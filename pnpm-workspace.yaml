@@ -1,0 +1,37 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Every dependency version is pinned once, here, and referenced as "catalog:".
+# All Effect packages share one exact version, because a program must never
+# load two versions of Effect.
+catalog:
+  "@changesets/cli": 3.0.3
+  "@effect/language-service": 0.87.3
+  "@effect/tsgo": 0.48.0
+  "@effect/vitest": 4.0.0
+  # The oldest Node line we support (engines: >=24.12), so code cannot use newer APIs.
+  "@types/node": 24.19.1
+  dprint: 0.59.0
+  effect: 4.0.0
+  knip: 6.39.0
+  oxlint: 1.86.0
+  oxlint-tsgolint: 7.0.2003
+  typescript: 7.0.2
+  vitest: 5.0.3
+
+catalogMode: strict
+
+# Wait a day before installing a newly published version, to sidestep most
+# compromised releases (pnpm's default, stated explicitly).
+minimumReleaseAge: 1440
+
+# Workspace packages are always linked locally. Our internal package names use a
+# scope we don't own on npm yet, so a dependency must never resolve from the
+# registry; "workspace:" ranges guarantee that.
+linkWorkspacePackages: true
+saveWorkspaceProtocol: rolling
+
+# Packages allowed to run install scripts; everything else is blocked.
+allowBuilds:
+  dprint: true

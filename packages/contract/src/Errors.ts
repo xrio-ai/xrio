@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT
+import { Schema } from "effect"
+import { BlockVerdict } from "./Common.ts"
+
+/** The request itself is malformed or asks for something unsupported. */
+export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
+  message: Schema.String
+}) {}
+
+/** The API key is missing or wrong. */
+export class Unauthorized extends Schema.TaggedError<Unauthorized>()("Unauthorized", {
+  message: Schema.String
+}) {}
+
+/** The target is not allowed: a private network address, or robots.txt for a Crawl. */
+export class ForbiddenTarget extends Schema.TaggedError<ForbiddenTarget>()("ForbiddenTarget", {
+  message: Schema.String,
+  url: Schema.String
+}) {}
+
+/** A resource Xrio owns, such as a job or a Named Session, does not exist. */
+export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
+  message: Schema.String
+}) {}
+
+/** Xrio's own limits were exceeded; retry later. */
+export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited", {
+  message: Schema.String
+}) {}
+
+/** Every attempt ended blocked, challenged or on a CAPTCHA. */
+export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
+  message: Schema.String,
+  verdict: BlockVerdict,
+  attempts: Schema.Int,
+  /** The anti-bot vendor the block page appears to come from, when recognized. */
+  vendor: Schema.optionalKey(Schema.String)
+}) {}
+
+/** The page could not be loaded: DNS, TLS, connection or proxy failure. */
+export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("NavigationFailed", {
+  message: Schema.String,
+  /** The browser's network error name, such as `ERR_NAME_NOT_RESOLVED`. */
+  reason: Schema.String
+}) {}
+
+/** The request did not finish within its time limit. */
+export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {
+  message: Schema.String,
+  timeoutMs: Schema.Int
+}) {}
+
+/** The LLM could not produce output that matches the requested schema. */
+export class ExtractionFailed extends Schema.TaggedError<ExtractionFailed>()("ExtractionFailed", {
+  message: Schema.String
+}) {}
+
+/** An unexpected failure inside Xrio. */
+export class Internal extends Schema.TaggedError<Internal>()("Internal", {
+  message: Schema.String
+}) {}
+
+/** Every error an Xrio operation can fail with. */
+export const XrioError = Schema.Union([
+  InvalidRequest,
+  Unauthorized,
+  ForbiddenTarget,
+  NotFound,
+  RateLimited,
+  Blocked,
+  NavigationFailed,
+  Timeout,
+  ExtractionFailed,
+  Internal
+])
+export type XrioError = typeof XrioError.Type
+
+/** The `type` of an error on the wire. */
+export const ErrorType = Schema.Literals([
+  "invalid_request",
+  "unauthorized",
+  "forbidden_target",
+  "not_found",
+  "rate_limited",
+  "blocked",
+  "navigation_failed",
+  "timeout",
+  "extraction_failed",
+  "internal"
+])
+export type ErrorType = typeof ErrorType.Type
+
+interface ErrorInfo {
+  readonly type: ErrorType
+  /** The HTTP status the REST API answers with. */
+  readonly status: number
+  /** Whether the same request may succeed if sent again. */
+  readonly retryable: boolean
+}
+
+/** Wire type, HTTP status and retryability of every error. */
+export const errorInfo: { readonly [Tag in XrioError["_tag"]]: ErrorInfo } = {
+  InvalidRequest: { type: "invalid_request", status: 400, retryable: false },
+  Unauthorized: { type: "unauthorized", status: 401, retryable: false },
+  ForbiddenTarget: { type: "forbidden_target", status: 403, retryable: false },
+  NotFound: { type: "not_found", status: 404, retryable: false },
+  RateLimited: { type: "rate_limited", status: 429, retryable: true },
+  Blocked: { type: "blocked", status: 502, retryable: true },
+  NavigationFailed: { type: "navigation_failed", status: 502, retryable: true },
+  Timeout: { type: "timeout", status: 504, retryable: true },
+  ExtractionFailed: { type: "extraction_failed", status: 502, retryable: false },
+  Internal: { type: "internal", status: 500, retryable: false }
+}
+
+/** An error as every interface reports it: `{ "error": { ... } }`. */
+export const ErrorBody = Schema.Struct({
+  error: Schema.Struct({
+    type: ErrorType,
+    message: Schema.String,
+    retryable: Schema.Boolean,
+    requestId: Schema.optionalKey(Schema.String),
+    details: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
+  })
+})
+export type ErrorBody = typeof ErrorBody.Type
+
+const encodeError = Schema.encodeSync(XrioError)
+
+/** Turns an error into its wire form. Fields beyond the message become `details`. */
+export const toErrorBody = (error: XrioError, requestId?: string): ErrorBody => {
+  // Encoding through the schema yields a plain object holding exactly the
+  // declared fields; error instances themselves also carry a stack and are
+  // iterable, so they must not be spread directly.
+  const { _tag, message, ...details } = encodeError(error)
+  const info = errorInfo[_tag]
+  return {
+    error: {
+      type: info.type,
+      message,
+      retryable: info.retryable,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(Object.keys(details).length === 0 ? {} : { details })
+    }
+  }
+}

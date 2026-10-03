@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+import { Schema } from "effect"
+
+const httpUrlFilter = Schema.makeFilter((value: string) => {
+  if (value !== value.trim()) return "Expected a URL without surrounding whitespace"
+  if (!URL.canParse(value)) return "Expected an absolute URL"
+  const url = new URL(value)
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "Expected an http or https URL"
+  // Credentials in a URL end up in logs, errors and responses; proxies and
+  // sites that need them are configured separately.
+  if (url.username !== "" || url.password !== "") return "Expected a URL without a user name or password"
+  return undefined
+})
+
+/** An absolute `http:` or `https:` URL without credentials, as a string. */
+export const HttpUrl = Schema.String.check(httpUrlFilter).pipe(Schema.brand("HttpUrl"))
+export type HttpUrl = typeof HttpUrl.Type
+
+/**
+ * A two-letter country code in upper case, such as `US`. Whether an Exit IP is
+ * available in that country is checked when the request runs.
+ */
+export const CountryCode = Schema.String.check(
+  Schema.isPattern(/^[A-Z]{2}$/, { message: "Expected a two-letter country code in upper case, such as US" })
+).pipe(Schema.brand("CountryCode"))
+export type CountryCode = typeof CountryCode.Type
+
+/** A representation of a fetched page. */
+export const Format = Schema.Literals(["markdown", "html", "rawHtml", "text", "links", "metadata"])
+export type Format = typeof Format.Type
+
+/** How a request may be carried out; `auto` lets Xrio choose and escalate. */
+export const Mode = Schema.Literals(["auto", "http", "headless", "headed"])
+export type Mode = typeof Mode.Type
+
+/** The Mode an attempt actually ran in. */
+export const ResolvedMode = Mode.pick(["http", "headless", "headed"])
+export type ResolvedMode = typeof ResolvedMode.Type
+
+/** Xrio's judgement of a loaded page. */
+export const Verdict = Schema.Literals(["ok", "blocked", "challenge", "captcha", "empty", "error", "timeout"])
+export type Verdict = typeof Verdict.Type
+
+/** The Verdicts that mean the site refused the page. */
+export const BlockVerdict = Verdict.pick(["blocked", "challenge", "captcha"])
+export type BlockVerdict = typeof BlockVerdict.Type
+
+/** The operating system a Persona presents. */
+export const PersonaOs = Schema.Literals(["windows", "macos", "linux"])
+export type PersonaOs = typeof PersonaOs.Type

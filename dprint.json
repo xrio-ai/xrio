@@ -1,0 +1,29 @@
+{
+  "lineWidth": 120,
+  "indentWidth": 2,
+  "typescript": {
+    "semiColons": "asi",
+    "quoteStyle": "alwaysDouble",
+    "trailingCommas": "never",
+    "operatorPosition": "maintain",
+    "arrowFunction.useParentheses": "force"
+  },
+  "json": {},
+  "markdown": {
+    "textWrap": "maintain"
+  },
+  "excludes": [
+    "**/node_modules",
+    "**/dist",
+    "**/.tsbuild",
+    "**/generated",
+    "pnpm-lock.yaml",
+    "LICENSE",
+    "**/LICENSE"
+  ],
+  "plugins": [
+    "npm:@dprint/typescript@0.96.1",
+    "npm:@dprint/json@0.25.1",
+    "npm:@dprint/markdown@0.26.0"
+  ]
+}

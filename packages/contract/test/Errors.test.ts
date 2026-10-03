@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+import { assert, describe, it } from "@effect/vitest"
+import { Exit, Schema } from "effect"
+import { Blocked, errorInfo, ErrorType, Internal, Timeout, toErrorBody } from "../src/index.ts"
+
+describe("toErrorBody", () => {
+  it("moves extra fields into details", () => {
+    const body = toErrorBody(new Blocked({ message: "Blocked by the site", verdict: "challenge", attempts: 4 }), "r1")
+    assert.deepStrictEqual(body, {
+      error: {
+        type: "blocked",
+        message: "Blocked by the site",
+        retryable: true,
+        requestId: "r1",
+        details: { verdict: "challenge", attempts: 4 }
+      }
+    })
+  })
+
+  it("omits empty details and a missing request id", () => {
+    const body = toErrorBody(new Internal({ message: "Unexpected" }))
+    assert.deepStrictEqual(body, { error: { type: "internal", message: "Unexpected", retryable: false } })
+  })
+
+  it("reports the timeout", () => {
+    const body = toErrorBody(new Timeout({ message: "Too slow", timeoutMs: 5_000 }))
+    assert.strictEqual(body.error.type, "timeout")
+    assert.deepStrictEqual(body.error.details, { timeoutMs: 5_000 })
+  })
+
+  it("maps every error to a distinct wire type, covering every ErrorType", () => {
+    const types = Object.values(errorInfo).map((info) => info.type)
+    assert.strictEqual(new Set(types).size, types.length)
+    assert.sameMembers(types, [...ErrorType.literals])
+  })
+})
+
+describe("Blocked", () => {
+  it("only carries the Verdicts that mean the site refused the page", () => {
+    const decode = Schema.decodeUnknownExit(Blocked)
+    const blocked = { _tag: "Blocked", message: "m", attempts: 1 }
+    assert.isTrue(Exit.isSuccess(decode({ ...blocked, verdict: "captcha" })))
+    assert.isTrue(Exit.isFailure(decode({ ...blocked, verdict: "ok" })))
+  })
+})
