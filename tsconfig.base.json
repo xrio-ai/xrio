@@ -29,6 +29,9 @@
     "plugins": [
       {
         "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "unstableApiUsage": "suggestion"
+        },
         "ignoreEffectSuggestionsInTscExitCode": true,
         "ignoreEffectWarningsInTscExitCode": false,
         "ignoreEffectErrorsInTscExitCode": false

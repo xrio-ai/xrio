@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it, layer } from "@effect/vitest"
+import { Effect, FileSystem, Path } from "effect"
+import * as Browser from "../src/Browser.ts"
+
+const options: Browser.LaunchOptions = {
+  executablePath: "/nonexistent/xrio-browser",
+  headless: true,
+  screen: { width: 1920, height: 1080 },
+  webRtcPolicy: "default",
+  environment: Browser.environmentFrom(process.env)
+}
+
+const webRtcSwitches = (webRtcPolicy: Browser.WebRtcPolicy) =>
+  Browser.switches({ ...options, webRtcPolicy }, "/tmp/p").filter((value) =>
+    value.startsWith("--force-webrtc-ip-handling-policy")
+  )
+
+describe("switches", () => {
+  it("sizes the window, and the screen when headless", () => {
+    assert.includeMembers([...Browser.switches(options, "/tmp/p")], [
+      "--headless",
+      "--window-size=1920,1080",
+      "--screen-info={1920x1080}"
+    ])
+    const headed = Browser.switches({ ...options, headless: false }, "/tmp/p")
+    assert.isFalse(headed.some((value) => value.startsWith("--headless") || value.startsWith("--screen-info")))
+  })
+
+  it("sets the WebRTC policy only when it differs from Chrome's default", () => {
+    assert.deepStrictEqual(webRtcSwitches("default"), [])
+    assert.deepStrictEqual(webRtcSwitches("disable_non_proxied_udp"), [
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    ])
+  })
+
+  it("never weakens the sandbox or announces automation", () => {
+    const all = [...Browser.switches(options, "/tmp/p"), ...Browser.switches({ ...options, headless: false }, "/tmp/p")]
+    for (const forbidden of ["--no-sandbox", "--enable-automation", "--remote-debugging-port"]) {
+      assert.isFalse(all.some((value) => value.startsWith(forbidden)), forbidden)
+    }
+  })
+})
+
+describe("environmentFrom", () => {
+  it("keeps what a browser needs and drops everything else", () => {
+    const environment = Browser.environmentFrom({
+      PATH: "/usr/bin",
+      HOME: "/home/xrio",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      LC_ALL: "en_US.UTF-8",
+      // Windows spells names in mixed case.
+      SystemRoot: "C:\\Windows",
+      XRIO_DEV_PROXY_RESIDENTIAL: "http://user:secret@proxy.test:8000",
+      AWS_SECRET_ACCESS_KEY: "secret",
+      TZ: undefined
+    })
+    assert.deepStrictEqual(environment, {
+      PATH: "/usr/bin",
+      HOME: "/home/xrio",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      LC_ALL: "en_US.UTF-8",
+      SystemRoot: "C:\\Windows"
+    })
+  })
+})
+
+const isRunning = (pid: number): boolean => {
+  try {
+    // Signal 0 checks that the process exists without signalling it.
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Writes an executable shell script that stands in for a browser. */
+const fakeBrowser = Effect.fnUntraced(function*(script: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const file = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+  yield* fileSystem.writeFileString(file, `#!/bin/sh\n${script}\n`)
+  yield* fileSystem.chmod(file, 0o755)
+  return file
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
+  it.effect("fails when the executable does not exist", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(Browser.launch(options))
+      assert.strictEqual(error._tag, "BrowserLaunchError")
+      assert.include(error.message, options.executablePath)
+    }))
+
+  it.effect("reports what a browser that exits at startup printed", () =>
+    Effect.gen(function*() {
+      const executablePath = yield* fakeBrowser("echo 'No usable sandbox!' >&2\nexit 1")
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+      assert.strictEqual(error.message, "The browser did not answer after starting")
+      assert.strictEqual(error.stderr, "No usable sandbox!")
+    }))
+
+  it.effect("starts the browser with exactly the environment it is given", () =>
+    Effect.gen(function*() {
+      const executablePath = yield* fakeBrowser("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, environment: { ONLY: "this" } }))
+      assert.strictEqual(error.stderr, "this unset")
+    }))
+
+  it.effect("stops a browser that never answers before reporting it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const state = path.join(yield* fileSystem.makeTempDirectoryScoped(), "state")
+      // Records its process id and profile directory, then never answers.
+      const executablePath = yield* fakeBrowser([
+        "for arg in \"$@\"; do case $arg in --user-data-dir=*) profile=${arg#--user-data-dir=};; esac; done",
+        `echo "$$ $profile" > '${state}'`,
+        "echo 'Starting' >&2",
+        "exec sleep 60"
+      ].join("\n"))
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, startTimeout: "200 millis" }))
+      assert.strictEqual(error.message, "The browser did not answer after starting")
+      assert.strictEqual(error.stderr, "Starting")
+
+      // Checked while this test's own scope is still open.
+      const [pid = "", profile = ""] = (yield* fileSystem.readFileString(state)).trim().split(" ")
+      assert.isFalse(isRunning(Number(pid)), "the browser process was stopped")
+      assert.isFalse(yield* fileSystem.exists(profile), "the profile directory was removed")
+    }), { timeout: 10_000 })
+})

@@ -8,6 +8,8 @@
   },
   "rules": {
     "no-console": "error",
+    "no-shadow": ["error", { "allow": ["it"] }],
+    "no-underscore-dangle": ["error", { "allow": ["_tag"] }],
     "typescript/no-explicit-any": "error",
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",

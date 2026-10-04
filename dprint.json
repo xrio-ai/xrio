@@ -17,6 +17,8 @@
     "**/dist",
     "**/.tsbuild",
     "**/generated",
+    "packages/driver/protocol/browser_protocol.json",
+    "packages/driver/protocol/js_protocol.json",
     "pnpm-lock.yaml",
     "LICENSE",
     "**/LICENSE"

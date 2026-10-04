@@ -8,6 +8,7 @@ packages:
 catalog:
   "@changesets/cli": 3.0.3
   "@effect/language-service": 0.87.3
+  "@effect/platform-node": 4.0.0
   "@effect/tsgo": 0.48.0
   "@effect/vitest": 4.0.0
   # The oldest Node line we support (engines: >=24.12), so code cannot use newer APIs.
@@ -35,3 +36,18 @@ saveWorkspaceProtocol: rolling
 # Packages allowed to run install scripts; everything else is blocked.
 allowBuilds:
   dprint: true
+
+# @effect/platform-node requires `redis` for its NodeRedis module, which we
+# never import. Marking it optional keeps an unused client out of the tree.
+packageExtensions:
+  "@effect/platform-node":
+    peerDependenciesMeta:
+      redis:
+        optional: true
+
+# Fixes for dependencies, each removed once the dependency ships its own fix.
+# platform-node-shared: a child's input pipe (the browser's command pipe) has
+# no error listener between writes, so a browser exiting with unread commands
+# crashed the process with an unhandled ECONNRESET on Linux.
+patchedDependencies:
+  "@effect/platform-node-shared@4.0.0": patches/@effect__platform-node-shared@4.0.0.patch
