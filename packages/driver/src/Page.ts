@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Duration, Effect, Option, Ref, Schema, Stream } from "effect"
+import type { BrowserContext } from "./BrowserContext.ts"
+import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
+import { CdpConnectionClosed } from "./Errors.ts"
+import type { Network, Page as PageDomain, Target } from "./generated/protocol.ts"
+import { releaseOnFailure } from "./Scopes.ts"
+
+/** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
+export interface Page extends Channel {
+  readonly targetId: Target.TargetID
+  readonly cdpSessionId: CdpSessionId
+}
+
+/** The browser could not load the page at all, for example because the host does not exist. */
+export class NavigationError extends Schema.TaggedError<NavigationError>()("NavigationError", {
+  url: Schema.String,
+  /** The browser's network error, such as `net::ERR_NAME_NOT_RESOLVED`, or why the URL was refused. */
+  reason: Schema.String,
+  /** Whether the response was a file to download rather than a page. */
+  download: Schema.Boolean
+}) {}
+
+/** The page's renderer process crashed while it loaded. */
+export class PageCrashed extends Schema.TaggedError<PageCrashed>()("PageCrashed", {
+  url: Schema.String
+}) {}
+
+/** Where a navigation ended, and how far the page got. */
+export interface Navigation {
+  /** The page's URL after every redirect, scripted ones included. */
+  readonly url: string
+  /**
+   * The HTTP response of the page's document. Absent when no response arrived
+   * in time, or for documents without one.
+   */
+  readonly response?: Network.Response
+  /** Whether the page's load event fired. */
+  readonly loaded: boolean
+  /** Whether the network went quiet: at most two connections for half a second, as Chrome measures it. */
+  readonly networkQuiet: boolean
+}
+
+/** How long to wait for a page. */
+export interface NavigateOptions {
+  /**
+   * How long the whole navigation may take: reaching the server, loading the
+   * page and the network going quiet. When the time is up, the navigation
+   * returns what the page has reached.
+   */
+  readonly maxWait: Duration.Input
+}
+
+/**
+ * Opens a page in a BrowserContext and attaches to it. Closing the scope
+ * closes the page; if opening fails, the page is closed before the error
+ * returns.
+ *
+ * Only the Page, Network and Inspector domains are enabled, to follow
+ * navigations and notice crashes. None of them changes anything a page can
+ * observe, unlike the Runtime domain, which is never enabled.
+ */
+export const open = Effect.fn("Page.open")(function*(browserContext: BrowserContext) {
+  return yield* releaseOnFailure(Effect.gen(function*() {
+    const { connection } = browserContext
+    const { targetId } = yield* Effect.acquireRelease(
+      connection.send("Target.createTarget", { url: "about:blank", browserContextId: browserContext.id }),
+      (created) => Effect.ignore(connection.send("Target.closeTarget", { targetId: created.targetId }))
+    )
+    const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
+    const page: Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
+    yield* page.send("Page.enable")
+    yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
+    // Response bodies are never read, so the browser keeps none in memory.
+    yield* page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+    yield* page.send("Inspector.enable")
+    return page
+  }))
+})
+
+const navigationEvents = [
+  "Page.lifecycleEvent",
+  "Page.frameNavigated",
+  "Network.responseReceived",
+  "Inspector.targetCrashed"
+] as const
+type NavigationEvent = EventMessage<(typeof navigationEvents)[number]>
+
+/** What a navigation has reached so far, for the main frame's current document. */
+interface Progress {
+  readonly frameId: PageDomain.FrameId
+  readonly loaderId: Network.LoaderId
+  readonly url: string
+  /** The lifecycle events of the current document, such as "load". */
+  readonly lifecycle: ReadonlySet<string>
+  /** Document responses of the main frame, by the document they loaded. */
+  readonly responses: ReadonlyMap<Network.LoaderId, Network.Response>
+  readonly crashed: boolean
+}
+
+/** Moves to a new document of the main frame, which starts its lifecycle over. */
+const toDocument = (progress: Progress, loaderId: Network.LoaderId, url: string): Progress =>
+  loaderId === progress.loaderId ? { ...progress, url } : { ...progress, loaderId, url, lifecycle: new Set() }
+
+const advance = (progress: Progress, item: NavigationEvent): Progress => {
+  if (item.method === "Inspector.targetCrashed") return { ...progress, crashed: true }
+  if (item.method === "Page.lifecycleEvent") {
+    const event = item.params
+    if (event.frameId !== progress.frameId) return progress
+    // "init" starts a new document, possibly before its frameNavigated.
+    const current = event.name === "init" ? toDocument(progress, event.loaderId, progress.url) : progress
+    if (event.loaderId !== current.loaderId) return current
+    return { ...current, lifecycle: new Set([...current.lifecycle, event.name]) }
+  }
+  if (item.method === "Page.frameNavigated") {
+    const { frame } = item.params
+    return frame.id === progress.frameId ? toDocument(progress, frame.loaderId, frame.url) : progress
+  }
+  const event = item.params
+  if (event.type !== "Document" || event.frameId !== progress.frameId) return progress
+  return { ...progress, responses: new Map([...progress.responses, [event.loaderId, event.response]]) }
+}
+
+const isSettled = (progress: Progress): boolean =>
+  progress.lifecycle.has("load") && progress.lifecycle.has("networkAlmostIdle")
+
+const toNavigation = (progress: Progress): Navigation => {
+  const response = progress.responses.get(progress.loaderId)
+  return {
+    url: progress.url,
+    ...(response === undefined ? {} : { response }),
+    loaded: progress.lifecycle.has("load"),
+    networkQuiet: progress.lifecycle.has("networkAlmostIdle")
+  }
+}
+
+const isWebUrl = (url: string): boolean => {
+  const parsed = URL.parse(url)
+  return parsed !== null && (parsed.protocol === "http:" || parsed.protocol === "https:")
+}
+
+/**
+ * Chrome's answer to an HTTP error with an empty body: it shows its own error
+ * page instead. The response still arrived, so the navigation carries it.
+ */
+const emptyHttpError = "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
+
+/**
+ * Navigates the page and waits for it to load and the network to go quiet,
+ * following redirects, scripted ones included, to the final document, for at
+ * most `maxWait`. A page that answers with an HTTP error is a navigation with
+ * that response. Fails when the browser cannot load the page at all, when
+ * the page crashes, and for URLs other than http and https, which could read
+ * local files or run script in the page.
+ */
+export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: string, options: NavigateOptions) {
+  if (!isWebUrl(url)) {
+    return yield* new NavigationError({ url, reason: "Only http and https URLs can be loaded", download: false })
+  }
+  // Scoped, so that the subscription ends when the navigation does.
+  return yield* Effect.scoped(Effect.gen(function*() {
+    // One subscription, so that events arrive in the browser's order, made
+    // before navigating, so that none is missed.
+    const events = yield* page.listenAll(navigationEvents)
+    const progress = yield* Ref.make(Option.none<Progress>())
+
+    const finished = yield* Effect.gen(function*() {
+      // Bounded by `maxWait` below, not by a timeout of its own.
+      const started = yield* page.send("Page.navigate", { url }, { timeout: Duration.infinity })
+      const failure = started.errorText ?? ""
+      if (failure !== "" && failure !== emptyHttpError) {
+        return yield* new NavigationError({ url, reason: failure, download: started.isDownload === true })
+      }
+      // Without a loader, the navigation stayed within the document, such as to an anchor.
+      if (started.loaderId === undefined) {
+        const navigation: Navigation = { url, loaded: true, networkQuiet: true }
+        return navigation
+      }
+      yield* Ref.set(
+        progress,
+        Option.some({
+          frameId: started.frameId,
+          loaderId: started.loaderId,
+          url,
+          lifecycle: new Set(),
+          responses: new Map(),
+          crashed: false
+        })
+      )
+      yield* events.pipe(
+        Stream.mapEffect((item) => Ref.updateAndGet(progress, Option.map((current) => advance(current, item)))),
+        Stream.takeUntil(Option.exists((current) => current.crashed || isSettled(current))),
+        Stream.runDrain
+      )
+      const reached = yield* Ref.get(progress)
+      if (Option.exists(reached, (current) => current.crashed)) return yield* new PageCrashed({ url })
+      // The events end before the page settles only when the connection closes.
+      if (Option.isNone(reached) || !isSettled(reached.value)) {
+        return yield* new CdpConnectionClosed({ reason: "The connection closed while the page was loading" })
+      }
+      return toNavigation(reached.value)
+    }).pipe(Effect.timeoutOption(options.maxWait))
+
+    if (Option.isSome(finished)) return finished.value
+    const reached = yield* Ref.get(progress)
+    if (Option.isSome(reached)) return toNavigation(reached.value)
+    // The server never answered: stop the navigation, so that the page does
+    // not change after it has been given up.
+    yield* Effect.ignore(page.send("Page.stopLoading"))
+    const navigation: Navigation = { url, loaded: false, networkQuiet: false }
+    return navigation
+  }))
+})
+
+/**
+ * The page's current HTML, as the browser has built it. Read through the DOM
+ * domain, so no script runs in the page.
+ */
+export const content = Effect.fn("Page.content")(function*(page: Page) {
+  const read = Effect.gen(function*() {
+    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+    const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId })
+    return outerHTML
+  })
+  // A navigation between the two commands invalidates the node; reading
+  // again gets the new document.
+  return yield* read.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+})

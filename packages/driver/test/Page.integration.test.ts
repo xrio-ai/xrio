@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Duration, Effect, Fiber } from "effect"
+import * as Browser from "../src/Browser.ts"
+import * as BrowserContext from "../src/BrowserContext.ts"
+import * as Page from "../src/Page.ts"
+import { makeTestServer, unusedPort } from "./TestServer.ts"
+
+// The browser to test, usually a build of Xrio Browser.
+const executablePath = process.env["XRIO_BROWSER_PATH"]
+
+/** Launches a browser and opens a page in a new BrowserContext. */
+const openPage = (options: BrowserContext.BrowserContextOptions = {}) =>
+  Effect.gen(function*() {
+    const { connection } = yield* Browser.launch({
+      executablePath: executablePath ?? "",
+      headless: true,
+      screen: { width: 1920, height: 1080 },
+      webRtcPolicy: "default",
+      environment: Browser.environmentFrom(process.env)
+    })
+    return yield* Page.open(yield* BrowserContext.make(connection, options))
+  })
+
+const maxWait = "10 seconds"
+
+layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
+  it.effect.skipIf(executablePath === undefined)("loads a page and reads its HTML", () =>
+    Effect.gen(function*() {
+      const server = yield* makeTestServer
+      const page = yield* openPage()
+      const navigation = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+      assert.deepStrictEqual(
+        [navigation.url, navigation.response?.status, navigation.loaded, navigation.networkQuiet],
+        [`${server.origin}/`, 200, true, true]
+      )
+      const html = yield* Page.content(page)
+      assert.match(html, /^<!DOCTYPE html><html>/)
+      assert.include(html, "<p id=\"marker\">Home</p>")
+    }))
+
+  it.effect.skipIf(executablePath === undefined)(
+    "returns an HTTP error as a navigation with its status",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const navigation = yield* Page.navigate(yield* openPage(), `${server.origin}/missing`, { maxWait })
+        assert.strictEqual(navigation.response?.status, 404)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "returns an HTTP error without a body with its status",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const navigation = yield* Page.navigate(yield* openPage(), `${server.origin}/empty-403`, { maxWait })
+        assert.strictEqual(navigation.response?.status, 403)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)("tells a download from a page", () =>
+    Effect.gen(function*() {
+      const server = yield* makeTestServer
+      const error = yield* Effect.flip(Page.navigate(yield* openPage(), `${server.origin}/download`, { maxWait }))
+      assert.isTrue(error._tag === "NavigationError" && error.download, String(error))
+    }))
+
+  it.effect.skipIf(executablePath === undefined)(
+    "fails at once when the page crashes while loading",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const navigating = yield* Effect.forkChild(
+          Effect.flip(Page.navigate(page, `${server.origin}/never-loads`, { maxWait }))
+        )
+        yield* Effect.sleep("500 millis")
+        // The renderer dies before it can answer.
+        yield* Effect.forkChild(page.send("Page.crash"))
+        const [elapsed, error] = yield* Effect.timed(Fiber.join(navigating))
+        assert.strictEqual(error._tag, "PageCrashed")
+        assert.isBelow(Duration.toMillis(elapsed), 5_000)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)("follows HTTP and scripted redirects", () =>
+    Effect.gen(function*() {
+      const server = yield* makeTestServer
+      const page = yield* openPage()
+      const redirected = yield* Page.navigate(page, `${server.origin}/redirect`, { maxWait })
+      assert.deepStrictEqual([redirected.url, redirected.response?.status], [`${server.origin}/`, 200])
+      const scripted = yield* Page.navigate(page, `${server.origin}/script-redirect`, { maxWait })
+      assert.deepStrictEqual([scripted.url, scripted.response?.status], [`${server.origin}/final`, 200])
+      assert.include(yield* Page.content(page), "Final")
+    }))
+
+  it.effect.skipIf(executablePath === undefined)("fails when nothing answers", () =>
+    Effect.gen(function*() {
+      const url = `http://127.0.0.1:${yield* unusedPort}/`
+      const error = yield* Effect.flip(Page.navigate(yield* openPage(), url, { maxWait }))
+      assert.deepStrictEqual([error._tag, error._tag === "NavigationError" ? error.reason : ""], [
+        "NavigationError",
+        "net::ERR_CONNECTION_REFUSED"
+      ])
+    }))
+
+  it.effect.skipIf(executablePath === undefined)(
+    "sends every request of a proxied BrowserContext through the proxy",
+    () =>
+      Effect.gen(function*() {
+        const proxy = yield* makeTestServer
+        const page = yield* openPage({ proxyServer: proxy.origin })
+        yield* Page.navigate(page, "http://xrio.test/", { maxWait })
+        assert.include(yield* Page.content(page), "Via the proxy: http://xrio.test/")
+        // Loopback too, which Chrome would otherwise reach directly.
+        const loopback = `http://127.0.0.1:${yield* unusedPort}/`
+        yield* Page.navigate(page, loopback, { maxWait })
+        assert.include(proxy.proxied, loopback)
+      })
+  )
+})

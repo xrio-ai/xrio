@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Exit, Fiber, Scope } from "effect"
+import { TestClock } from "effect/testing"
+import * as BrowserContext from "../src/BrowserContext.ts"
+import * as Connection from "../src/Connection.ts"
+import * as Page from "../src/Page.ts"
+import { type Answer, makeFakeBrowser, type SentCommand } from "./FakeBrowser.ts"
+
+interface Script {
+  /** The answer to Page.navigate; none leaves it unanswered. */
+  readonly navigate?: object
+  /** How many attempts to read the HTML fail first, as when the page navigated meanwhile. */
+  readonly staleReads?: number
+}
+
+/** Answers the commands of opening and reading a page, and navigates as the script says. */
+const answers = (script: Script) => {
+  let staleReads = script.staleReads ?? 0
+  return (command: SentCommand): Answer | undefined => {
+    switch (command.method) {
+      case "Target.createBrowserContext":
+        return { result: { browserContextId: "C1" } }
+      case "Target.createTarget":
+        return { result: { targetId: "F1" } }
+      case "Target.attachToTarget":
+        return { result: { sessionId: "S1" } }
+      case "Page.navigate":
+        return script.navigate === undefined ? undefined : { result: script.navigate }
+      case "DOM.getDocument":
+        return { result: { root: { nodeId: 1 } } }
+      case "DOM.getOuterHTML":
+        if (staleReads > 0) {
+          staleReads -= 1
+          return { error: { code: -32000, message: "Could not find node with given id" } }
+        }
+        return { result: { outerHTML: "<!DOCTYPE html><html><body>Hello</body></html>" } }
+      default:
+        return { result: {} }
+    }
+  }
+}
+
+const openPage = (script: Script = { navigate: { frameId: "F1", loaderId: "L1" } }) =>
+  Effect.gen(function*() {
+    const browser = yield* makeFakeBrowser(answers(script))
+    const connection = yield* Connection.make(browser.transport)
+    const page = yield* Page.open(yield* BrowserContext.make(connection))
+    const emit = (method: string, params: object) => browser.emit(method, params, "S1")
+    return {
+      browser,
+      page,
+      lifecycle: (name: string, loaderId = "L1", frameId = "F1") =>
+        emit("Page.lifecycleEvent", { frameId, loaderId, name, timestamp: 1 }),
+      committed: (url: string, loaderId = "L1", frameId = "F1") =>
+        emit("Page.frameNavigated", { frame: { id: frameId, loaderId, url }, type: "Navigation" }),
+      responded: (url: string, status: number, loaderId = "L1", frameId = "F1") =>
+        emit("Network.responseReceived", {
+          requestId: loaderId,
+          loaderId,
+          timestamp: 1,
+          type: "Document",
+          response: { url, status },
+          hasExtraInfo: false,
+          frameId
+        }),
+      crashed: emit("Inspector.targetCrashed", {})
+    }
+  })
+
+type FakeBrowser = Effect.Success<ReturnType<typeof makeFakeBrowser>>
+
+/** Collects the methods sent up to and including the first with this method. */
+const sentUntil = (browser: FakeBrowser, method: string) =>
+  Effect.gen(function*() {
+    const methods: Array<string> = []
+    let command = yield* browser.nextSent
+    while (command.method !== method) {
+      methods.push(command.method)
+      command = yield* browser.nextSent
+    }
+    return [...methods, method]
+  })
+
+const summary = (navigation: Page.Navigation) => ({
+  url: navigation.url,
+  status: navigation.response?.status,
+  loaded: navigation.loaded,
+  networkQuiet: navigation.networkQuiet
+})
+
+const maxWait = "30 seconds"
+
+describe("Page.navigate", () => {
+  it.effect("waits for the document to load and the network to go quiet", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* lifecycle("networkAlmostIdle")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: true
+      })
+    }))
+
+  it.effect("follows a scripted redirect to the final document", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/start", { maxWait }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/start", 200)
+      yield* committed("https://a.test/start")
+      yield* lifecycle("init")
+      yield* lifecycle("DOMContentLoaded")
+      // The page's script navigates before it has loaded.
+      yield* lifecycle("init", "L2")
+      yield* responded("https://a.test/final", 201, "L2")
+      yield* committed("https://a.test/final", "L2")
+      // Late events of the first document change nothing.
+      yield* lifecycle("load")
+      yield* lifecycle("networkAlmostIdle")
+      yield* lifecycle("load", "L2")
+      yield* lifecycle("networkAlmostIdle", "L2")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/final",
+        status: 201,
+        loaded: true,
+        networkQuiet: true
+      })
+    }))
+
+  it.effect("ignores the events of other frames", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* responded("https://ads.test/frame", 500, "L9", "F2")
+      yield* committed("https://ads.test/frame", "L9", "F2")
+      yield* lifecycle("load", "L9", "F2")
+      yield* lifecycle("networkAlmostIdle", "L9", "F2")
+      yield* lifecycle("load")
+      yield* lifecycle("networkAlmostIdle")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: true
+      })
+    }))
+
+  it.effect("returns an HTTP error without a body as a navigation with its status", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1", errorText: "net::ERR_HTTP_RESPONSE_CODE_FAILURE" }
+      })
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 403)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* lifecycle("networkAlmostIdle")
+      assert.strictEqual((yield* Fiber.join(fiber)).response?.status, 403)
+    }))
+
+  it.live("returns what the page reached when it does not settle in time", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait: "300 millis" }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: false
+      })
+    }))
+
+  it.effect("gives up on a server that never answers, and stops loading", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({})
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://slow.test/", { maxWait: "10 seconds" }))
+      yield* browser.waitFor("Page.navigate")
+      yield* TestClock.adjust("10 seconds")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://slow.test/",
+        status: undefined,
+        loaded: false,
+        networkQuiet: false
+      })
+      yield* browser.waitFor("Page.stopLoading")
+    }))
+
+  it.effect("fails when the page crashes", () =>
+    Effect.gen(function*() {
+      const { browser, committed, crashed, lifecycle, page } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigate(page, "https://a.test/", { maxWait })))
+      yield* browser.waitFor("Page.navigate")
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
+    }))
+
+  it.effect("fails when the connection closes while the page loads", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigate(page, "https://a.test/", { maxWait })))
+      yield* browser.waitFor("Page.navigate")
+      yield* browser.close
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "CdpConnectionClosed")
+    }))
+
+  it.effect("fails with the browser's reason when the page cannot load", () =>
+    Effect.gen(function*() {
+      const { page } = yield* openPage({ navigate: { frameId: "F1", errorText: "net::ERR_NAME_NOT_RESOLVED" } })
+      const error = yield* Effect.flip(Page.navigate(page, "https://nowhere.test/", { maxWait }))
+      assert.deepStrictEqual(
+        error,
+        new Page.NavigationError({
+          url: "https://nowhere.test/",
+          reason: "net::ERR_NAME_NOT_RESOLVED",
+          download: false
+        })
+      )
+    }))
+
+  it.effect("tells a download from a page", () =>
+    Effect.gen(function*() {
+      const { page } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1", errorText: "net::ERR_ABORTED", isDownload: true }
+      })
+      const error = yield* Effect.flip(Page.navigate(page, "https://a.test/report.pdf", { maxWait }))
+      assert.isTrue(error._tag === "NavigationError" && error.download)
+    }))
+
+  it.effect("refuses URLs other than http and https without navigating", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage()
+      for (const url of ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "not a url"]) {
+        const error = yield* Effect.flip(Page.navigate(page, url, { maxWait }))
+        assert.strictEqual(
+          error._tag === "NavigationError" ? error.reason : "",
+          "Only http and https URLs can be loaded"
+        )
+      }
+      yield* Page.content(page)
+      assert.notInclude(yield* sentUntil(browser, "DOM.getOuterHTML"), "Page.navigate")
+    }))
+
+  it.effect("returns at once for a navigation within the document", () =>
+    Effect.gen(function*() {
+      const { page } = yield* openPage({ navigate: { frameId: "F1" } })
+      const navigation = yield* Page.navigate(page, "https://a.test/#section", { maxWait })
+      assert.deepStrictEqual(summary(navigation), {
+        url: "https://a.test/#section",
+        status: undefined,
+        loaded: true,
+        networkQuiet: true
+      })
+    }))
+})
+
+describe("Page", () => {
+  it.effect("reads the page's HTML without running script in it", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage()
+      assert.strictEqual(yield* Page.content(page), "<!DOCTYPE html><html><body>Hello</body></html>")
+      assert.notInclude((yield* sentUntil(browser, "DOM.getOuterHTML")).join(" "), "Runtime.")
+    }))
+
+  it.effect("reads the HTML again when a navigation replaced the document meanwhile", () =>
+    Effect.gen(function*() {
+      const { page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 1 })
+      assert.strictEqual(yield* Page.content(page), "<!DOCTYPE html><html><body>Hello</body></html>")
+    }))
+
+  it.effect("closes the page, and disposes of the BrowserContext, with their scopes", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({}))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      yield* Effect.gen(function*() {
+        yield* Page.open(yield* BrowserContext.make(connection))
+      }).pipe(Scope.provide(scope))
+      yield* Scope.close(scope, Exit.void)
+      const closing = [
+        yield* browser.waitFor("Target.closeTarget"),
+        yield* browser.waitFor("Target.disposeBrowserContext")
+      ]
+      assert.deepStrictEqual(closing.map((command) => command.params), [{ targetId: "F1" }, { browserContextId: "C1" }])
+    }))
+
+  it.effect("closes the page at once when opening it fails", () =>
+    Effect.gen(function*() {
+      const answer = answers({})
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Inspector.enable" ? { error: { code: -32000, message: "Target crashed" } } : answer(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const error = yield* Effect.flip(Page.open(yield* BrowserContext.make(connection)))
+      assert.strictEqual(error._tag, "CdpProtocolError")
+      // Sent while this test's own scope is still open.
+      const closed = yield* browser.waitFor("Target.closeTarget")
+      assert.deepStrictEqual(closed.params, { targetId: "F1" })
+    }))
+})
+
+describe("BrowserContext", () => {
+  it.effect("sends all of a proxied BrowserContext's traffic through the proxy, loopback included", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({}))
+      const connection = yield* Connection.make(browser.transport)
+      yield* BrowserContext.make(connection, { proxyServer: "http://127.0.0.1:8080" })
+      const created = yield* browser.waitFor("Target.createBrowserContext")
+      assert.deepStrictEqual(created.params, { proxyServer: "http://127.0.0.1:8080", proxyBypassList: "<-loopback>" })
+    }))
+})

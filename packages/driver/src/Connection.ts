@@ -13,23 +13,29 @@ export type CommandResult<M extends CommandName> = Commands[M]["result"]
 export type EventName = keyof Events
 /** The parameters of a protocol event. */
 export type EventParams<E extends EventName> = Events[E]
+/** An event with its name, as `listenAll` delivers it. */
+export type EventMessage<E extends EventName> = {
+  readonly [K in E]: { readonly method: K; readonly params: EventParams<K> }
+}[E]
 
 /**
- * Identifies an attached target. Commands sent without one go to the browser
- * itself; events from the browser itself carry none.
+ * Identifies the protocol's channel to one attached target, such as a page,
+ * as returned by `Target.attachToTarget`. Not to be confused with a Session.
  */
-export type SessionId = string
+export type CdpSessionId = string
 
 /** Options for sending one command. */
 export interface SendOptions {
-  /** The attached target that receives the command. Without one, the browser itself does. */
-  readonly sessionId?: SessionId
   /** How long to wait for the answer. Defaults to 30 seconds. */
   readonly timeout?: Duration.Input
 }
 
-/** Parameters may be omitted when a command has no required ones. */
-type SendArgs<M extends CommandName> = {} extends CommandParams<M> ? [params?: CommandParams<M>, options?: SendOptions]
+/**
+ * The arguments that follow a command's name. Parameters may be omitted when
+ * the command has no required ones.
+ */
+export type CommandArgs<M extends CommandName> = {} extends CommandParams<M>
+  ? [params?: CommandParams<M>, options?: SendOptions]
   : [params: CommandParams<M>, options?: SendOptions]
 
 /** A message channel to a browser: the pipe of a child process, or a socket. */
@@ -42,21 +48,33 @@ export interface Transport {
   readonly send: (message: string) => Effect.Effect<void, CdpConnectionClosed>
 }
 
-/** A connection to a browser over the Chrome DevTools Protocol. */
-export interface Connection {
+/** The commands and events of the browser itself, or of one attached target. */
+export interface Channel {
   /** Sends a command and waits for its result. */
-  readonly send: <M extends CommandName>(method: M, ...args: SendArgs<M>) => Effect.Effect<CommandResult<M>, CdpError>
+  readonly send: <M extends CommandName>(
+    method: M,
+    ...args: CommandArgs<M>
+  ) => Effect.Effect<CommandResult<M>, CdpError>
   /**
-   * Subscribes to an event of one session, or of the browser itself when
-   * `sessionId` is absent. The subscription starts when this effect runs, so
+   * Subscribes to an event. The subscription starts when this effect runs, so
    * subscribe before sending the command that triggers the event. Events are
    * queued until the stream reads them; the stream ends after the last event
    * that arrived before the connection closed.
    */
-  readonly listen: <E extends EventName>(
-    event: E,
-    sessionId?: SessionId
-  ) => Effect.Effect<Stream.Stream<EventParams<E>>, never, Scope.Scope>
+  readonly listen: <E extends EventName>(event: E) => Effect.Effect<Stream.Stream<EventParams<E>>, never, Scope.Scope>
+  /** Subscribes to several events at once, delivered in the order they arrived, as `listen` does. */
+  readonly listenAll: <const E extends EventName>(
+    events: ReadonlyArray<E>
+  ) => Effect.Effect<Stream.Stream<EventMessage<E>>, never, Scope.Scope>
+}
+
+/**
+ * A connection to a browser over the Chrome DevTools Protocol. As a `Channel`,
+ * it reaches the browser itself.
+ */
+export interface Connection extends Channel {
+  /** The channel of one attached target. */
+  readonly attached: (cdpSessionId: CdpSessionId) => Channel
   /** Completes when the connection has ended. */
   readonly closed: Effect.Effect<void>
 }
@@ -89,9 +107,14 @@ interface Pending {
   readonly deferred: Deferred.Deferred<unknown, CdpError>
 }
 
+interface ReceivedEvent {
+  readonly method: string
+  readonly params: unknown
+}
+
 interface Listener {
-  readonly sessionId: SessionId | undefined
-  readonly queue: Queue.Queue<unknown, Cause.Done>
+  readonly cdpSessionId: CdpSessionId | undefined
+  readonly queue: Queue.Queue<ReceivedEvent, Cause.Done>
 }
 
 /**
@@ -130,7 +153,9 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
 
   const dispatch = (frame: typeof EventFrame.Type) => {
     for (const listener of listeners.get(frame.method) ?? []) {
-      if (listener.sessionId === frame.sessionId) Queue.offerUnsafe(listener.queue, frame.params ?? {})
+      if (listener.cdpSessionId === frame.sessionId) {
+        Queue.offerUnsafe(listener.queue, { method: frame.method, params: frame.params ?? {} })
+      }
     }
   }
 
@@ -169,7 +194,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   )
   yield* Effect.addFinalizer(() => shutDown("The connection was closed"))
 
-  const send = <M extends CommandName>(method: M, ...[params, options]: SendArgs<M>) =>
+  const request = (method: string, params: unknown, options: SendOptions | undefined, cdpSessionId?: CdpSessionId) =>
     Effect.suspend(() => {
       if (closedReason !== undefined) return Effect.fail(new CdpConnectionClosed({ reason: closedReason }))
       // Registered in the same step as the check above, so that a connection
@@ -182,42 +207,59 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         id,
         method,
         params: params ?? {},
-        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId })
+        ...(cdpSessionId === undefined ? {} : { sessionId: cdpSessionId })
       })).pipe(
         Effect.andThen(Deferred.await(deferred)),
         Effect.timeoutOrElse({
           duration: timeout,
           orElse: () => Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(timeout)) }))
         }),
-        Effect.ensuring(Effect.sync(() => pending.delete(id))),
-        // The one place an answer is trusted to match the generated types: the
-        // browser is our own build of the protocol they are generated from.
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        Effect.map((result) => result as CommandResult<M>)
+        Effect.ensuring(Effect.sync(() => pending.delete(id)))
       )
     }).pipe(Effect.withSpan("Connection.send", { attributes: { method } }))
 
-  const listen = <E extends EventName>(event: E, sessionId?: SessionId) =>
+  const subscribe = (events: ReadonlyArray<string>, cdpSessionId: CdpSessionId | undefined) =>
     Effect.gen(function*() {
-      const listener: Listener = { sessionId, queue: yield* Queue.unbounded<unknown, Cause.Done>() }
+      const listener: Listener = { cdpSessionId, queue: yield* Queue.unbounded<ReceivedEvent, Cause.Done>() }
       yield* Effect.acquireRelease(
         Effect.sync(() => {
           if (closedReason !== undefined) {
             Queue.endUnsafe(listener.queue)
             return
           }
-          const group = listeners.get(event) ?? new Set()
-          listeners.set(event, group.add(listener))
+          for (const event of events) listeners.set(event, (listeners.get(event) ?? new Set()).add(listener))
         }),
-        () => Effect.sync(() => listeners.get(event)?.delete(listener))
+        () =>
+          Effect.sync(() => {
+            for (const event of events) listeners.get(event)?.delete(listener)
+          })
       )
-      return Stream.fromQueue(listener.queue).pipe(
-        // Trusted for the same reason as command results, above.
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        Stream.map((params) => params as EventParams<E>)
-      )
+      return Stream.fromQueue(listener.queue)
     })
 
-  const connection: Connection = { send, listen, closed: Deferred.await(closed) }
+  const channel = (cdpSessionId?: CdpSessionId): Channel => ({
+    send: <M extends CommandName>(method: M, ...[params, options]: CommandArgs<M>) =>
+      request(method, params, options, cdpSessionId).pipe(
+        // One of the two places where payloads are trusted to match the
+        // generated types: the browser is our own build of the protocol they
+        // are generated from.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        Effect.map((result) => result as CommandResult<M>)
+      ),
+    listen: <E extends EventName>(event: E) =>
+      subscribe([event], cdpSessionId).pipe(
+        // The other place, trusted for the same reason.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        Effect.map(Stream.map((received) => received.params as EventParams<E>))
+      ),
+    listenAll: <const E extends EventName>(events: ReadonlyArray<E>) =>
+      subscribe(events, cdpSessionId).pipe(
+        // Trusted like `listen`: the method names an event of the same protocol.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        Effect.map(Stream.map((received) => received as EventMessage<E>))
+      )
+  })
+
+  const connection: Connection = { ...channel(), attached: channel, closed: Deferred.await(closed) }
   return connection
 })

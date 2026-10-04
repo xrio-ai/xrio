@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Duration, Effect, Exit, Fiber, FileSystem, Ref, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
+import { releaseOnFailure } from "./Scopes.ts"
 
 /**
  * The browser could not be started, or did not answer once started. `stderr`
@@ -231,9 +232,5 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * error is returned.
  */
 export const launch = Effect.fn("Browser.launch")(function*(options: LaunchOptions) {
-  const launchScope = yield* Scope.fork(yield* Scope.Scope)
-  return yield* start(options).pipe(
-    Scope.provide(launchScope),
-    Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(launchScope, exit) : Effect.void)
-  )
+  return yield* releaseOnFailure(start(options))
 })

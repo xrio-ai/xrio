@@ -41,10 +41,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const { connection } = yield* Browser.launch(options(executablePath ?? ""))
         const { targetId } = yield* connection.send("Target.createTarget", { url: "about:blank" })
         const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
-        const { result } = yield* connection.send("Runtime.evaluate", {
+        const { result } = yield* connection.attached(sessionId).send("Runtime.evaluate", {
           expression: "JSON.stringify([screen.width, screen.height, navigator.webdriver])",
           returnByValue: true
-        }, { sessionId })
+        })
         assert.strictEqual(result.value, "[1920,1080,false]")
       })
   )
