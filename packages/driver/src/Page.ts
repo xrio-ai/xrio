@@ -39,6 +39,12 @@ export interface Navigation {
   readonly loaded: boolean
   /** Whether the network went quiet: at most two connections for half a second, as Chrome measures it. */
   readonly networkQuiet: boolean
+  /**
+   * Whether the document is the browser's own error page, which it shows for
+   * an HTTP error without a body: the response is the site's, the document is
+   * not. The URL is still the site's.
+   */
+  readonly errorPage: boolean
 }
 
 /** How long to wait for a page. */
@@ -101,12 +107,16 @@ interface Progress {
   readonly lifecycle: ReadonlySet<string>
   /** Document responses of the main frame, by the document they loaded. */
   readonly responses: ReadonlyMap<Network.LoaderId, Network.Response>
+  /** Whether the current document is the browser's own error page. */
+  readonly errorPage: boolean
   readonly crashed: boolean
 }
 
 /** Moves to a new document of the main frame, which starts its lifecycle over. */
-const toDocument = (progress: Progress, loaderId: Network.LoaderId, url: string): Progress =>
-  loaderId === progress.loaderId ? { ...progress, url } : { ...progress, loaderId, url, lifecycle: new Set() }
+const toDocument = (progress: Progress, loaderId: Network.LoaderId, url: string, errorPage: boolean): Progress =>
+  loaderId === progress.loaderId
+    ? { ...progress, url, errorPage }
+    : { ...progress, loaderId, url, errorPage, lifecycle: new Set() }
 
 const advance = (progress: Progress, item: NavigationEvent): Progress => {
   if (item.method === "Inspector.targetCrashed") return { ...progress, crashed: true }
@@ -114,13 +124,18 @@ const advance = (progress: Progress, item: NavigationEvent): Progress => {
     const event = item.params
     if (event.frameId !== progress.frameId) return progress
     // "init" starts a new document, possibly before its frameNavigated.
-    const current = event.name === "init" ? toDocument(progress, event.loaderId, progress.url) : progress
+    const current = event.name === "init" ? toDocument(progress, event.loaderId, progress.url, false) : progress
     if (event.loaderId !== current.loaderId) return current
     return { ...current, lifecycle: new Set([...current.lifecycle, event.name]) }
   }
   if (item.method === "Page.frameNavigated") {
     const { frame } = item.params
-    return frame.id === progress.frameId ? toDocument(progress, frame.loaderId, frame.url) : progress
+    if (frame.id !== progress.frameId) return progress
+    // The browser's own error page has an address of its own,
+    // chrome-error://chromewebdata/, and names the site's as unreachable.
+    return frame.unreachableUrl === undefined
+      ? toDocument(progress, frame.loaderId, frame.url, false)
+      : toDocument(progress, frame.loaderId, frame.unreachableUrl, true)
   }
   const event = item.params
   if (event.type !== "Document" || event.frameId !== progress.frameId) return progress
@@ -136,7 +151,8 @@ const toNavigation = (progress: Progress): Navigation => {
     url: progress.url,
     ...(response === undefined ? {} : { response }),
     loaded: progress.lifecycle.has("load"),
-    networkQuiet: progress.lifecycle.has("networkAlmostIdle")
+    networkQuiet: progress.lifecycle.has("networkAlmostIdle"),
+    errorPage: progress.errorPage
   }
 }
 
@@ -180,7 +196,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       }
       // Without a loader, the navigation stayed within the document, such as to an anchor.
       if (started.loaderId === undefined) {
-        const navigation: Navigation = { url, loaded: true, networkQuiet: true }
+        const navigation: Navigation = { url, loaded: true, networkQuiet: true, errorPage: false }
         return navigation
       }
       yield* Ref.set(
@@ -191,6 +207,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
           url,
           lifecycle: new Set(),
           responses: new Map(),
+          errorPage: false,
           crashed: false
         })
       )
@@ -214,7 +231,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // The server never answered: stop the navigation, so that the page does
     // not change after it has been given up.
     yield* Effect.ignore(page.send("Page.stopLoading"))
-    const navigation: Navigation = { url, loaded: false, networkQuiet: false }
+    const navigation: Navigation = { url, loaded: false, networkQuiet: false, errorPage: false }
     return navigation
   }))
 })

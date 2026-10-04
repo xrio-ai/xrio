@@ -53,12 +53,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "returns an HTTP error without a body with its status",
+    "returns an HTTP error without a body with its status, the site's URL, and Chrome's page marked",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
-        const navigation = yield* Page.navigate(yield* openPage(), `${server.origin}/empty-403`, { maxWait })
-        assert.strictEqual(navigation.response?.status, 403)
+        const url = `${server.origin}/empty-403`
+        const page = yield* openPage()
+        const navigation = yield* Page.navigate(page, url, { maxWait })
+        assert.deepStrictEqual([navigation.response?.status, navigation.url, navigation.errorPage], [403, url, true])
+        // The document is Chrome's own, not anything the site sent.
+        assert.include(yield* Page.content(page), "HTTP ERROR 403")
+        const home = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        assert.isFalse(home.errorPage)
       })
   )
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
-import { FetchRequest } from "../src/index.ts"
+import { FetchRequest, type Format, HttpUrl, type Mode } from "../src/index.ts"
 
 const decode = Schema.decodeUnknownEffect(FetchRequest)
 
@@ -14,7 +14,24 @@ describe("FetchRequest", () => {
       assert.strictEqual(request.fullPage, false)
       assert.strictEqual(request.timeoutMs, 60_000)
       assert.isUndefined(request.country)
+      // A decoded request always has them, so its type says so: this does
+      // not compile if they are typed as possibly missing.
+      const filled: {
+        readonly formats: ReadonlyArray<Format>
+        readonly mode: Mode
+        readonly fullPage: boolean
+        readonly timeoutMs: number
+      } = request
+      assert.strictEqual(filled.timeoutMs, 60_000)
     }))
+
+  it("fills in the same defaults when constructed in code", () => {
+    const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/") })
+    assert.deepStrictEqual(
+      [request.formats, request.mode, request.fullPage, request.timeoutMs],
+      [["markdown"], "auto", false, 60_000]
+    )
+  })
 
   it.effect("keeps explicit values", () =>
     Effect.gen(function*() {

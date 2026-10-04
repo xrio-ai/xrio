@@ -2,23 +2,30 @@
 import { Effect, Schema } from "effect"
 import { CountryCode, Format, HttpUrl, Mode, PersonaOs, ResolvedMode, Verdict } from "./Common.ts"
 
+// Each default applies when a request is decoded from its wire form, where
+// the field may be left out, and when one is constructed in code.
+const defaultFormats = Effect.succeed<readonly [Format, ...Array<Format>]>(["markdown"])
+const defaultMode = Effect.succeed<Mode>("auto")
+const defaultFullPage = Effect.succeed(false)
+const defaultTimeoutMs = Effect.succeed(60_000)
+
 /** Retrieve one URL and return its content in the requested Formats. */
 export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   url: HttpUrl,
   formats: Schema.NonEmptyArray(Format).check(
     Schema.makeFilter((formats) => new Set(formats).size === formats.length ? undefined : "Expected each Format once")
-  ).pipe(
-    Schema.optional,
-    Schema.withDecodingDefault(Effect.succeed(["markdown"] as const))
-  ),
-  mode: Mode.pipe(Schema.optional, Schema.withDecodingDefault(Effect.succeed<Mode>("auto"))),
+  ).pipe(Schema.withDecodingDefault(defaultFormats), Schema.withConstructorDefault(defaultFormats)),
+  mode: Mode.pipe(Schema.withDecodingDefault(defaultMode), Schema.withConstructorDefault(defaultMode)),
   /** Where the Exit IP should be. Timezone and language follow it. */
   country: Schema.optionalKey(CountryCode),
   /** Markdown and text of the whole page instead of its main content. */
-  fullPage: Schema.Boolean.pipe(Schema.optional, Schema.withDecodingDefault(Effect.succeed(false))),
+  fullPage: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(defaultFullPage),
+    Schema.withConstructorDefault(defaultFullPage)
+  ),
   timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).pipe(
-    Schema.optional,
-    Schema.withDecodingDefault(Effect.succeed(60_000))
+    Schema.withDecodingDefault(defaultTimeoutMs),
+    Schema.withConstructorDefault(defaultTimeoutMs)
   )
 }) {}
 

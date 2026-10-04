@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export * as ExitIp from "./ExitIp.ts"
+export * as Fetcher from "./Fetcher.ts"
 export * as Guard from "./Guard.ts"
 export * as LocationDatabase from "./LocationDatabase.ts"
 export * as Relay from "./Relay.ts"

@@ -2,7 +2,7 @@
 import { Content } from "@xrio/content"
 import type { CountryCode, PersonaOs } from "@xrio/contract"
 import { Browser, BrowserContext, type CdpError, Page, Scopes } from "@xrio/driver"
-import { Context, Effect, Layer, Schema, type Scope } from "effect"
+import { Context, type Duration, Effect, Layer, Schema, type Scope } from "effect"
 import { randomBytes } from "node:crypto"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
@@ -39,6 +39,8 @@ export interface SessionPoolOptions {
 export interface FreshOptions {
   /** The country its Exit IP should be in. Its timezone follows the Exit IP. */
   readonly country?: CountryCode
+  /** How long the check of its Exit IP may take; 20 seconds if not given. Past it, the Session goes on without one. */
+  readonly checkMaxWait?: Duration.Input
 }
 
 /** A Session, ready for its pages. */
@@ -53,6 +55,8 @@ export interface Session {
   readonly exitIp: ExitIp.ExitIp | undefined
   /** Where the Exit IP is, as far as the location database knows. */
   readonly location: Location
+  /** The Exit IP's country: the location database's, or else the echo endpoint's. */
+  readonly exitCountry: CountryCode | undefined
   /** The bytes sent and received through the Session's route so far, the check of its Exit IP included. */
   readonly transferred: Effect.Effect<number>
   /**
@@ -144,7 +148,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   }
 
   const { connection } = yield* Browser.launch({ ...options.browser, webRtcPolicy: "disable_non_proxied_udp" })
-  const echo = options.echoEndpoint === undefined ? {} : { endpoint: options.echoEndpoint }
 
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
@@ -164,7 +167,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           undefined
         )
       const exitIp = yield* Effect.scoped(
-        Effect.flatMap(BrowserContext.make(connection, { proxyServer }), (context) => ExitIp.check(context, echo))
+        Effect.flatMap(BrowserContext.make(connection, { proxyServer }), (context) =>
+          ExitIp.check(context, {
+            ...(options.echoEndpoint === undefined ? {} : { endpoint: options.echoEndpoint }),
+            ...(freshOptions.checkMaxWait === undefined ? {} : { maxWait: freshOptions.checkMaxWait })
+          }))
       ).pipe(
         Effect.provideService(Content.Content, content),
         Effect.catchTags({
@@ -227,6 +234,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         browserContext,
         exitIp,
         location,
+        exitCountry,
         transferred: relayPort.transferred,
         openPage
       }
