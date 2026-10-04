@@ -5,6 +5,7 @@
 # explicitly: they slow the browser down and crash it on any broken
 # assumption, which Chrome itself never does.
 #
-# Not yet an official build (ThinLTO, CFI, profile-guided optimization),
-# which takes about twice as long to build; releases will switch to one.
+# Not yet an official build (ThinLTO and CFI, which make the build longer),
+# and without profile-guided optimization until its licensing question is
+# answered (common.gn). Releases will switch to an official build.
 dcheck_always_on = false

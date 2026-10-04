@@ -9,8 +9,8 @@
 is_debug = false
 is_component_build = false
 
-# No debug symbols, which halves build time and keeps the output small. Crash
-# symbolization comes with release engineering.
+# No debug symbols, Chromium's fastest setting to build. Crash symbolization
+# comes with release engineering.
 symbol_level = 0
 blink_symbol_level = 0
 v8_symbol_level = 0

@@ -110,8 +110,12 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
  *   page or another local process could reach.
  * - `--user-data-dir`: a fresh, temporary profile directory.
  * - `--no-first-run`, `--no-default-browser-check`: no first-run pages.
- * - `--disable-background-networking`, `--disable-component-update`: no
- *   background traffic to Google. Pages cannot observe either.
+ * - `--disable-background-networking`, `--disable-component-update`:
+ *   Chromium's switches against background requests to Google. They do not
+ *   stop all of them: with both, an idle browser still contacts Google's push
+ *   messaging, network time, component update, spell-check and sign-in
+ *   services. Removing those is left to Xrio Browser.
+ *   Pages cannot observe either switch.
  * - `--password-store=basic`, `--use-mock-keychain`: never ask the operating
  *   system's keyring for access, which would stop a headed browser with a
  *   dialog. Pages cannot observe either.
