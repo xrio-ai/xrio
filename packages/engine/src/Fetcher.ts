@@ -12,10 +12,12 @@ import {
   NavigationFailed,
   Timeout
 } from "@xrio/contract"
-import { Page } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Layer, Schema } from "effect"
+import { type CdpConnectionClosed, type CdpProtocolError, type CdpTimeout, Page, type Protocol } from "@xrio/driver"
+import { Clock, Context, Duration, Effect, Layer, Option, Schema } from "effect"
 import { randomUUID } from "node:crypto"
+import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
+import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { type CountryUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Verdict from "./Verdict.ts"
 
@@ -42,6 +44,15 @@ export class Fetcher extends Context.Service<Fetcher, {
    * For now there is one attempt, in `headless` Mode, which `auto` means.
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
+  /**
+   * Runs one diagnostic attempt through the same Session Pool and Verdict
+   * inspection as Fetch. Retains refused and partial pages for measurement,
+   * without turning them into successful Fetch responses. Never retries.
+   */
+  readonly diagnose: (
+    request: FetchRequest,
+    options: DiagnosticOptions
+  ) => Effect.Effect<DiagnosticResult, FetchError>
 }>()("xrio/engine/Fetcher") {}
 
 // Shares of a request's time: at most this much for checking the Session's
@@ -94,11 +105,46 @@ export const countryRefused = (error: CountryUnavailable) =>
 /** The browser's error name without its `net::` prefix, as the contract writes it. */
 const errorName = (reason: string) => reason.replace(/^net::/, "")
 
+const failures = () => ({
+  CountryUnavailable: (error: CountryUnavailable) => Effect.fail(countryRefused(error)),
+  InvalidProxySource: (error: InvalidProxySource) =>
+    Effect.fail(new Internal({ message: `The Proxy Source: ${error.reason}` })),
+  RelayUnavailable: (error: RelayUnavailable) => Effect.fail(new Internal({ message: `The Relay: ${error.reason}` })),
+  CdpProtocolError: (error: CdpProtocolError) =>
+    Effect.fail(new Internal({ message: `The browser: ${error.message}` })),
+  CdpConnectionClosed: (error: CdpConnectionClosed) =>
+    Effect.fail(new Internal({ message: `The browser: ${error.reason}` })),
+  CdpTimeout: (error: CdpTimeout) =>
+    Effect.fail(new Internal({ message: `The browser did not answer ${error.method} in time` }))
+})
+
+/** A typed operation failure, without browser protocol payloads. */
+const diagnosticError = (error: { readonly _tag: string }) => ({
+  type: error._tag === "PageCrashed" ? "NavigationFailed" as const : "Internal" as const,
+  message: error._tag === "PageCrashed" ?
+    "PAGE_CRASHED"
+    : "message" in error && typeof error.message === "string" ?
+    error.message
+    : "reason" in error && typeof error.reason === "string" ?
+    error.reason
+    : error._tag
+})
+
 /** Builds the Fetcher. */
 export const make = Effect.fn("Fetcher.make")(function*() {
   const pool = yield* SessionPool
   const content = yield* Content.Content
   const guard = yield* Guard
+
+  const inspect = Effect.fn("Fetcher.inspect")(function*(source: Content.Source, response: Protocol.Network.Response) {
+    const refreshHeader = headerOf(response.headers, "refresh")
+    return Verdict.judge({
+      _tag: "Loaded",
+      status: response.status,
+      signals: yield* content.inspect(source),
+      refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader)
+    })
+  })
 
   /** Loads the page in the Session and judges it, within `maxWait`; a block is the error `Blocked`. */
   const attempt = Effect.fn("Fetcher.attempt")(function*(request: FetchRequest, session: Session, maxWait: number) {
@@ -118,13 +164,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     // page: nothing of it is the site's.
     const html = navigation.errorPage ? "" : yield* Page.content(page)
     const source = { html, url: navigation.url }
-    const refreshHeader = headerOf(response.headers, "refresh")
-    const verdict = Verdict.judge({
-      _tag: "Loaded",
-      status: response.status,
-      signals: yield* content.inspect(source),
-      refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader)
-    })
+    const verdict = yield* inspect(source, response)
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
     if (isBlock(verdict)) {
       return yield* new Blocked({
@@ -180,35 +220,30 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         duration: Duration.millis(timeoutMs),
         orElse: () => Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
       }),
-      Effect.catchTags({
-        CountryUnavailable: (error) => Effect.fail(countryRefused(error)),
-        NavigationError: (error) =>
-          Effect.fail(
-            // Fetching a file again never makes it a page.
-            error.download
-              ? new InvalidRequest({ message: `${withoutQuery(url)} is a file to download; Xrio fetches pages` })
-              : new NavigationFailed({
-                message: `${withoutQuery(url)} could not be loaded: ${errorName(error.reason)}`,
-                reason: errorName(error.reason)
-              })
-          ),
-        // A crash, out of memory for instance, may well not happen again.
-        PageCrashed: () =>
+      Effect.catchTag("NavigationError", (error) =>
+        Effect.fail(
+          error.download
+            ? new InvalidRequest({ message: `${withoutQuery(url)} is a file to download; Xrio fetches pages` })
+            : new NavigationFailed({
+              message: `${withoutQuery(url)} could not be loaded: ${errorName(error.reason)}`,
+              reason: errorName(error.reason)
+            })
+        )),
+      Effect.catchTag(
+        "PageCrashed",
+        () =>
           Effect.fail(
             new NavigationFailed({
               message: `The page's renderer crashed while loading ${withoutQuery(url)}`,
               reason: "PAGE_CRASHED"
             })
-          ),
-        InvalidProxySource: (error) => Effect.fail(new Internal({ message: `The Proxy Source: ${error.reason}` })),
-        RelayUnavailable: (error) => Effect.fail(new Internal({ message: `The Relay: ${error.reason}` })),
-        UnreadableContent: (error) =>
-          Effect.fail(new Internal({ message: `The page could not be read: ${error.reason}` })),
-        CdpProtocolError: (error) => Effect.fail(new Internal({ message: `The browser: ${error.message}` })),
-        CdpConnectionClosed: (error) => Effect.fail(new Internal({ message: `The browser: ${error.reason}` })),
-        CdpTimeout: (error) =>
-          Effect.fail(new Internal({ message: `The browser did not answer ${error.method} in time` }))
-      })
+          )
+      ),
+      Effect.catchTag(
+        "UnreadableContent",
+        (error) => Effect.fail(new Internal({ message: `The page could not be read: ${error.reason}` }))
+      ),
+      Effect.catchTags(failures())
     )
   })
 
@@ -218,7 +253,152 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       return run(request, requestId).pipe(Effect.annotateLogs({ requestId }))
     })
 
-  return Fetcher.of({ fetch })
+  const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
+    const startedAt = yield* Clock.currentTimeMillis
+    yield* checkRequest(request, guard)
+    return yield* Effect.scoped(Effect.gen(function*() {
+      const notes: Array<string> = []
+      const session = yield* pool.fresh({
+        ...(request.country === undefined ? {} : { country: request.country }),
+        checkMaxWait: Duration.millis(request.timeoutMs * checkShare)
+      })
+      const page = yield* session.openPage
+      const snapshot = yield* Page.observeDocument(page)
+      const waitForNetwork = yield* Page.observeNetwork(page)
+      const pageStartedAt = yield* Clock.currentTimeMillis
+      // Reserve time for partial-page capture rather than destroying the
+      // Session when a wait consumes the request's entire budget.
+      const remaining = Effect.fn("Fetcher.diagnosticBudget")(function*() {
+        return Math.max(0, request.timeoutMs * (1 - renderShare) - ((yield* Clock.currentTimeMillis) - startedAt))
+      })
+      const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
+      const navigated = yield* Page.navigate(page, request.url, {
+        maxWait: Duration.millis(loadBudget),
+        until: "load"
+      }).pipe(
+        Effect.map((navigation) => ({ navigation, error: undefined })),
+        Effect.catchTags({
+          NavigationError: (error) =>
+            Effect.succeed({
+              navigation: undefined,
+              error: {
+                type: error.download ? "InvalidRequest" as const : "NavigationFailed" as const,
+                message: errorName(error.reason)
+              }
+            }),
+          PageCrashed: () =>
+            Effect.succeed({
+              navigation: undefined,
+              error: { type: "NavigationFailed" as const, message: "PAGE_CRASHED" }
+            })
+        })
+      )
+      let operationError: DiagnosticResult["error"] = navigated.error
+      let retained: { navigation: Page.Navigation & { networkError: string | undefined }; html: string } = {
+        navigation: {
+          ...(navigated.navigation ?? { url: request.url, loaded: false, networkQuiet: false, errorPage: false }),
+          networkError: undefined
+        },
+        html: ""
+      }
+      // Retain an initial document before optional waits. Later failures can
+      // then return that evidence with an error and an explicit stale note.
+      const capture = Effect.fn("Fetcher.captureDiagnostic")(function*() {
+        return yield* Effect.gen(function*() {
+          for (let captureAttempt = 0; captureAttempt < 3; captureAttempt++) {
+            const before = yield* snapshot()
+            const html = before.errorPage ? "" : yield* Page.content(page)
+            const after = yield* snapshot()
+            if (before.loaderId === after.loaderId) {
+              retained = { navigation: after, html }
+              return true
+            }
+          }
+          return yield* new Internal({ message: "The document kept changing during diagnostic capture" })
+        }).pipe(Effect.catch((error) => {
+          operationError ??= diagnosticError(error)
+          notes.push("final capture failed; retained the last observed document")
+          return Effect.succeed(false)
+        }))
+      })
+      yield* capture()
+      if (navigated.navigation !== undefined && !navigated.navigation.loaded) notes.push("load event timed out")
+      if (operationError === undefined && options.networkIdleTimeoutMs > 0) {
+        const quiet = yield* waitForNetwork(Duration.millis(Math.min(options.networkIdleTimeoutMs, yield* remaining())))
+        if (!quiet) notes.push("network idle timed out")
+      }
+      if (operationError === undefined && options.assertionTimeoutMs > 0 && (options.selector || options.text)) {
+        const assertion = Effect.gen(function*() {
+          while (true) {
+            const attached = options.selector
+              ? yield* Page.hasSelector(page, options.selector)
+              : (yield* content.render({ html: yield* Page.content(page), url: request.url }, {
+                formats: ["text"],
+                fullPage: true
+              })).text?.toLowerCase().includes(options.text?.toLowerCase() ?? "") === true
+            if (attached) return
+            yield* Effect.sleep("100 millis")
+          }
+        })
+        const seen = yield* assertion.pipe(
+          Effect.timeoutOption(Duration.millis(Math.min(options.assertionTimeoutMs, yield* remaining()))),
+          Effect.catch((error) => {
+            operationError = diagnosticError(error)
+            return Effect.succeed(Option.some(undefined))
+          })
+        )
+        if (Option.isNone(seen)) notes.push("assertion did not appear within the wait")
+      }
+      yield* capture()
+      const capturedAt = yield* Clock.currentTimeMillis
+      const { navigation, html } = retained
+      const url = navigation.url === "about:blank" ? request.url : navigation.url
+      if (navigation.networkError !== undefined) {
+        operationError = { type: "NavigationFailed", message: errorName(navigation.networkError) }
+      }
+      const verdict = operationError !== undefined ? "error" : navigation.response === undefined
+        ? "timeout"
+        : yield* inspect({ html, url }, navigation.response).pipe(Effect.catch((error) => {
+          operationError = diagnosticError(error)
+          return Effect.succeed("error" as const)
+        }))
+      const screenshotBase64 = yield* Page.screenshot(page).pipe(Effect.catch((error) => {
+        notes.push(`screenshot failed: ${error._tag}`)
+        return Effect.succeed(undefined)
+      }))
+      const result: DiagnosticResult = {
+        url,
+        ...(navigation.response === undefined ? {} : { status: navigation.response.status }),
+        verdict,
+        html,
+        ...(screenshotBase64 === undefined ? {} : { screenshotBase64 }),
+        session: {
+          id: session.id,
+          os: session.os,
+          ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
+        },
+        timingsMs: {
+          session: pageStartedAt - startedAt,
+          page: capturedAt - pageStartedAt,
+          total: (yield* Clock.currentTimeMillis) - startedAt
+        },
+        notes,
+        ...(operationError === undefined ? {} : { error: operationError })
+      }
+      return result
+    })).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(request.timeoutMs + 10_000),
+        orElse: () =>
+          Effect.fail(
+            new Timeout({ message: "Diagnostic capture exceeded its time budget", timeoutMs: request.timeoutMs })
+          )
+      }),
+      Effect.catchTags(failures())
+    )
+  })
+
+  return Fetcher.of({ fetch, diagnose })
 })
 
 /** The Fetcher as a Layer, for the Engine to provide. */

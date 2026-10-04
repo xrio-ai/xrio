@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Duration, Effect, Option, Ref, Schema, Stream } from "effect"
+import { Clock, Duration, Effect, Option, Ref, Schema, Stream } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
@@ -270,4 +270,139 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
   // A navigation between the two commands invalidates the node; reading
   // again gets the new document.
   return yield* read.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+})
+
+/**
+ * Watches the main document until the calling scope closes. Its snapshot
+ * pairs the current frame's loader with that loader's response, including
+ * redirects that happen after `navigate` returns. No script runs in the page.
+ */
+export const observeDocument = Effect.fn("Page.observeDocument")(function*(page: Page) {
+  const events = yield* page.listenAll([
+    ...navigationEvents,
+    "Network.requestWillBeSent",
+    "Network.loadingFailed"
+  ])
+  const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
+  const progress = yield* Ref.make<Progress>({
+    frameId: frame.id,
+    loaderId: frame.loaderId,
+    url: frame.url,
+    lifecycle: new Set(),
+    responses: new Map(),
+    errorPage: frame.unreachableUrl !== undefined,
+    crashed: false
+  })
+  const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
+  const failures = new Map<Network.LoaderId, string>()
+  yield* events.pipe(
+    Stream.runForEach((item) => {
+      if (item.method === "Network.requestWillBeSent") {
+        if (item.params.type === "Document" && item.params.frameId === frame.id) {
+          documentRequests.set(item.params.requestId, item.params.loaderId)
+        }
+        return Effect.void
+      }
+      if (item.method === "Network.loadingFailed") {
+        const loaderId = documentRequests.get(item.params.requestId)
+        if (loaderId !== undefined && !item.params.canceled && item.params.errorText !== emptyHttpError) {
+          failures.set(loaderId, item.params.errorText)
+        }
+        return Effect.void
+      }
+      return Ref.update(progress, (current) => advance(current, item))
+    }),
+    Effect.forkScoped
+  )
+  return Effect.fn("Page.documentSnapshot")(function*() {
+    const { frameTree: { frame: currentFrame } } = yield* page.send("Page.getFrameTree")
+    // Replies and event reduction run in separate fibers. Give an already
+    // queued response time to reach the observer; absence stays explicit.
+    let current = yield* Ref.get(progress)
+    if (isWebUrl(currentFrame.url)) {
+      for (let pending = 0; pending < 100; pending++) {
+        if (current.responses.has(currentFrame.loaderId) || failures.has(currentFrame.loaderId)) break
+        yield* Effect.sleep("1 millis")
+        current = yield* Ref.get(progress)
+      }
+    }
+    if (current.crashed) return yield* new PageCrashed({ url: current.url })
+    const reached = toDocument(
+      current,
+      currentFrame.loaderId,
+      currentFrame.unreachableUrl ?? currentFrame.url,
+      currentFrame.unreachableUrl !== undefined
+    )
+    return {
+      ...toNavigation(reached),
+      loaderId: reached.loaderId,
+      networkError: failures.get(reached.loaderId)
+    }
+  })
+})
+
+/**
+ * Tracks main-frame requests on the attached target until the scope closes. The
+ * returned wait requires zero requests for 500 ms, within its budget. Start
+ * tracking before navigation so requests already in flight are counted.
+ * Child frames and workers are not tracked. A cross-site frame's navigation
+ * starts on the parent channel but completes on its own, so counting that
+ * request here would leave a completed navigation in flight forever.
+ */
+export const observeNetwork = Effect.fn("Page.observeNetwork")(function*(page: Page) {
+  const events = yield* page.listenAll([
+    "Network.requestWillBeSent",
+    "Network.loadingFinished",
+    "Network.loadingFailed"
+  ])
+  const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
+  const state = yield* Ref.make({ requests: new Set<string>(), quietSince: yield* Clock.currentTimeMillis })
+  yield* events.pipe(
+    Stream.runForEach((item) =>
+      Effect.gen(function*() {
+        const now = yield* Clock.currentTimeMillis
+        yield* Ref.update(state, (current) => {
+          const requests = new Set(current.requests)
+          if (item.method === "Network.requestWillBeSent") {
+            if (item.params.frameId !== frame.id) return current
+            requests.add(item.params.requestId)
+          } else {
+            if (!requests.delete(item.params.requestId)) return current
+          }
+          return { requests, quietSince: requests.size === 0 ? now : current.quietSince }
+        })
+      })
+    ),
+    Effect.forkScoped
+  )
+  return Effect.fn("Page.waitForNetworkQuiet")(function*(maxWait: Duration.Input) {
+    return yield* Effect.gen(function*() {
+      while (true) {
+        const current = yield* Ref.get(state)
+        const now = yield* Clock.currentTimeMillis
+        if (current.requests.size === 0 && now - current.quietSince >= 500) return true
+        yield* Effect.sleep("50 millis")
+      }
+    }).pipe(Effect.timeoutOption(maxWait), Effect.map(Option.isSome))
+  })
+})
+
+/** Whether a selector has an attached node in the current document. */
+export const hasSelector = Effect.fn("Page.hasSelector")(function*(page: Page, selector: string) {
+  const query = Effect.gen(function*() {
+    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector })
+    return nodeId !== 0
+  })
+  return yield* query.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+})
+
+/** A JPEG of the viewport, as base64; capture is bounded by ten seconds. */
+export const screenshot = Effect.fn("Page.screenshot")(function*(page: Page) {
+  const { data } = yield* page.send("Page.captureScreenshot", {
+    format: "jpeg",
+    quality: 70,
+    captureBeyondViewport: false
+  }, { timeout: Duration.seconds(10) })
+  return data
 })

@@ -5,7 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Context, Effect, Layer, Schema, type Scope } from "effect"
+import { Context, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
+import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
@@ -38,6 +39,32 @@ const site = makeTextSite({
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
+  "/diagnostic-refusal": html(403, page("<h1>Request refused</h1>")),
+  "/diagnostic-late-redirect": html(
+    403,
+    page(
+      "<h1>Checking</h1><script>setTimeout(() => location.replace('/diagnostic-final'), 1200)</script>"
+    )
+  ),
+  "/diagnostic-final": html(201, page("<h1 id='finished'>Finished article</h1><p>Visible destination content.</p>")),
+  "/diagnostic-text": html(
+    200,
+    page(
+      "<p>Initial text</p><script>setTimeout(() => { const p = document.createElement('p'); p.textContent = 'Delayed article text'; document.body.append(p) }, 900)</script>"
+    )
+  ),
+  "/diagnostic-cross-frame": html(
+    200,
+    page(
+      "<h1>Main article</h1><script>const frame = document.createElement('iframe'); frame.src = location.origin.replace('127.0.0.1', 'localhost') + '/article'; document.body.append(frame)</script>"
+    )
+  ),
+  "/diagnostic-failed-redirect": html(
+    200,
+    page(
+      "<h1>Initial article</h1><script>setTimeout(() => location.replace('http://127.0.0.1:1/unreachable'), 1200)</script>"
+    )
+  ),
   "/data.csv": {
     status: 200,
     type: "text/csv",
@@ -48,6 +75,12 @@ const site = makeTextSite({
 
 /** The local site the tests fetch from. */
 class Site extends Context.Service<Site, { readonly origin: string }>()("test/Site") {}
+
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
+class DiagnosticFixtureError extends Schema.TaggedError<DiagnosticFixtureError>()("DiagnosticFixtureError", {
+  message: Schema.String
+}) {}
 
 /**
  * The Engine on the browser under test, with the local site beside it. Its
@@ -73,7 +106,7 @@ const fetcherLayer = (echo: (origin: string) => Effect.Effect<string, never, Sco
       },
       locationDatabase: path,
       echoEndpoint: yield* echo(origin),
-      allow: ["127.0.0.1"]
+      allow: ["127.0.0.1", "localhost"]
     })
     return Layer.mergeAll(engine, Layer.succeed(Site)(Site.of({ origin })))
   })).pipe(Layer.provideMerge(NodeServices.layer))
@@ -88,10 +121,181 @@ const fetchPath = (path: string, fields: Readonly<Record<string, unknown>> = {})
     return yield* fetcher.fetch(yield* request({ url: `${origin}${path}`, ...fields }))
   })
 
+const diagnostic = Effect.fn("test.diagnostic")(
+  function*(path: string, fields: Readonly<Record<string, unknown>> = {}) {
+    const fetcher = yield* Fetcher.Fetcher
+    const { origin } = yield* Site
+    return yield* fetcher.diagnose(
+      yield* request({ url: `${origin}${path}` }),
+      yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
+        loadTimeoutMs: 5_000,
+        networkIdleTimeoutMs: 2_000,
+        assertionTimeoutMs: 3_000,
+        ...fields
+      })
+    )
+  }
+)
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
     (it) => {
+      it.effect("does not retain completed cross-site frame requests in the main-frame idle counter", () =>
+        Effect.gen(function*() {
+          const result = yield* diagnostic("/diagnostic-cross-frame")
+          assert.strictEqual(result.status, 200)
+          assert.notInclude(result.notes, "network idle timed out")
+        }))
+
+      it.effect("reports a late transport failure without retaining the previous document's status", () =>
+        Effect.gen(function*() {
+          const result = yield* diagnostic("/diagnostic-failed-redirect", {
+            selector: "#never",
+            assertionTimeoutMs: 1_500
+          })
+          assert.strictEqual(result.url, "http://127.0.0.1:1/unreachable")
+          assert.isUndefined(result.status)
+          assert.strictEqual(result.verdict, "error")
+          assert.strictEqual(result.error?.type, "NavigationFailed")
+          assert.include(result.error?.message ?? "", "ERR_UNSAFE_PORT")
+        }))
+
+      it.effect("retains an observed article and timings when an assertion operation fails", () =>
+        Effect.gen(function*() {
+          const result = yield* diagnostic("/article", { selector: "[" })
+          assert.include(result.html, "old stone bridges")
+          assert.strictEqual(result.status, 200)
+          assert.strictEqual(result.error?.type, "Internal")
+          assert.strictEqual(result.verdict, "error")
+          assert.isAbove(result.timingsMs.page, 0)
+        }))
+
+      it.effect("retains observed HTML when its own browser process exits during an assertion wait", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-exit-" })
+          const wrapper = `${directory}/browser`
+          const processFile = `${directory}/process`
+          yield* fileSystem.writeFileString(
+            wrapper,
+            `#!/bin/sh\nprintf '%s' "$$" > ${quote(processFile)}\nexec ${quote(executablePath ?? "")} "$@"\n`
+          )
+          yield* fileSystem.chmod(wrapper, 0o700)
+          const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+          const { origin } = yield* Site
+          const diagnosticRequest = yield* request({ url: `${origin}/article`, timeoutMs: 20_000 })
+          const result = yield* Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const operations = yield* Effect.all({
+              attempt: fetcher.diagnose(
+                diagnosticRequest,
+                new DiagnosticOptions({
+                  loadTimeoutMs: 3_000,
+                  networkIdleTimeoutMs: 1_000,
+                  assertionTimeoutMs: 15_000,
+                  selector: "#never"
+                })
+              ),
+              exit: Effect.gen(function*() {
+                yield* Effect.sleep("4 seconds")
+                const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
+                  Number(yield* fileSystem.readFileString(processFile))
+                )
+                yield* Effect.try({
+                  try: () => process.kill(processId, "SIGKILL"),
+                  catch: (error) => new DiagnosticFixtureError({ message: String(error) })
+                })
+              })
+            }, { concurrency: 2 })
+            return operations.attempt
+          }).pipe(Effect.provide(
+            Engine.layer({
+              browser: {
+                executablePath: wrapper,
+                headless: true,
+                screen: { width: 1920, height: 1080 },
+                environment: Browser.environmentFrom(process.env)
+              },
+              locationDatabase: database,
+              echoEndpoint: `${origin}/trace`,
+              allow: ["127.0.0.1"]
+            }).pipe(Layer.fresh)
+          ))
+          yield* Effect.logInfo()
+          assert.include(result.html, "old stone bridges")
+          assert.strictEqual(result.status, 200)
+          assert.strictEqual(result.verdict, "error")
+          assert.strictEqual(result.error?.type, "Internal")
+          assert.include(result.notes, "final capture failed; retained the last observed document")
+          assert.isAbove(result.timingsMs.page, 0)
+        })))
+
+      it.effect("retains a refused page and viewport JPEG without changing the Fetch error contract", () =>
+        Effect.gen(function*() {
+          const result = yield* diagnostic("/diagnostic-refusal")
+          yield* Schema.decodeUnknownEffect(DiagnosticResult)(result)
+          assert.deepStrictEqual([result.status, result.verdict, result.error], [403, "blocked", undefined])
+          assert.include(result.html, "Request refused")
+          const screenshot = Buffer.from(result.screenshotBase64 ?? "", "base64")
+          assert.deepStrictEqual([...screenshot.subarray(0, 2)], [255, 216])
+          assert.isAbove(screenshot.length, 1_000)
+          assert.isAbove(result.timingsMs.session, 0)
+          assert.isAtLeast(result.timingsMs.page, 500)
+          assert.isAtLeast(result.timingsMs.total, result.timingsMs.session + result.timingsMs.page)
+          const error = yield* Effect.flip(fetchPath("/diagnostic-refusal"))
+          assert.strictEqual(error._tag, "Blocked")
+        }))
+
+      it.effect("pairs a late redirected document with its own HTTP response after an assertion wait", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* Site
+          const result = yield* diagnostic("/diagnostic-late-redirect", { selector: "#finished" })
+          assert.deepStrictEqual([result.url, result.status, result.verdict], [`${origin}/diagnostic-final`, 201, "ok"])
+          assert.include(result.html, "Visible destination content")
+          assert.notInclude(result.html, "Checking")
+          assert.deepStrictEqual(result.notes, [])
+        }))
+
+      it.effect("waits for whole-page text and captures a missing assertion without failing the attempt", () =>
+        Effect.gen(function*() {
+          const text = yield* diagnostic("/diagnostic-text", { text: "delayed ARTICLE text" })
+          assert.include(text.html, "Delayed article text</p>")
+          assert.deepStrictEqual(text.notes, [])
+          const missing = yield* diagnostic("/article", { selector: "#missing", assertionTimeoutMs: 250 })
+          assert.deepStrictEqual([missing.status, missing.verdict, missing.error], [200, "ok", undefined])
+          assert.include(missing.notes, "assertion did not appear within the wait")
+        }))
+
+      it.effect("captures a partial page when load times out and records a transport failure", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const stalled = yield* makeStalledSite("<html><body><h1>Partial article</h1>" + " ".repeat(4_096))
+          const options = new DiagnosticOptions({
+            loadTimeoutMs: 750,
+            networkIdleTimeoutMs: 250,
+            assertionTimeoutMs: 0
+          })
+          const partial = yield* fetcher.diagnose(yield* request({ url: stalled.origin, timeoutMs: 3_000 }), options)
+          assert.include(partial.html, "Partial article")
+          assert.include(partial.notes, "load event timed out")
+          assert.include(partial.notes, "network idle timed out")
+          const failed = yield* fetcher.diagnose(
+            yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/` }),
+            options
+          )
+          assert.strictEqual(failed.verdict, "error")
+          assert.strictEqual(failed.error?.type, "NavigationFailed")
+          assert.isUndefined(failed.status)
+        }))
+
+      it.effect("uses a distinct Fresh Session for every diagnostic attempt", () =>
+        Effect.gen(function*() {
+          const results = yield* Effect.all([diagnostic("/article"), diagnostic("/article")], { concurrency: 2 })
+          assert.notStrictEqual(results[0].session.id, results[1].session.id)
+          assert.deepStrictEqual(results.map((result) => String(result.session.exitCountry)), ["DE", "DE"])
+        }))
+
       it.effect("fetches a page's main content, and says how it was obtained", () =>
         Effect.gen(function*() {
           const { origin } = yield* Site
