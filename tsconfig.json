@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "packages/contract" },
-    { "path": "packages/driver" }
+    { "path": "packages/driver" },
+    { "path": "packages/engine" }
   ]
 }

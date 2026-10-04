@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Effect } from "effect"
+import { createServer as createHttpServer, request } from "node:http"
+import { connect, createServer, type Server, type Socket } from "node:net"
+
+/** Listens on a free loopback port until the scope closes. */
+const listen = (server: Server, connections: Set<Socket>) =>
+  Effect.acquireRelease(
+    Effect.callback<number>((resume) => {
+      server.on("connection", (socket: Socket) => {
+        connections.add(socket)
+        socket.on("close", () => connections.delete(socket))
+      })
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address()
+        resume(
+          address === null || typeof address === "string" ? Effect.die("no port") : Effect.succeed(address.port)
+        )
+      })
+    }),
+    () =>
+      Effect.callback<void>((resume) => {
+        for (const socket of connections) socket.destroy()
+        server.close(() => resume(Effect.void))
+      })
+  )
+
+/** One request a fake server received: its request line and its headers, in order. */
+export interface Received {
+  readonly line: string
+  readonly headers: ReadonlyArray<string>
+}
+
+const parseHead = (head: string): Received => {
+  const [line = "", ...headers] = head.split("\r\n")
+  return { line, headers }
+}
+
+/**
+ * How a fake proxy answers: opens tunnels (echoing what is sent through them)
+ * and serves plain HTTP, answers every request with a status, never answers,
+ * or resets the connection.
+ */
+export type ProxyAnswer = "tunnel" | "silent" | "reset" | number
+
+/**
+ * A stand-in for a residential proxy. It records every request's head and
+ * answers as `answer` says. Absolute-form HTTP requests get a short response
+ * when it opens tunnels.
+ */
+export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
+  Effect.gen(function*() {
+    const received: Array<Received> = []
+    const connections = new Set<Socket>()
+    let accepted = 0
+    const server = createServer((socket) => {
+      accepted += 1
+      let buffered = Buffer.alloc(0)
+      const onData = (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk])
+        const end = buffered.indexOf("\r\n\r\n")
+        if (end === -1) return
+        socket.off("data", onData)
+        const head = parseHead(buffered.subarray(0, end).toString("latin1"))
+        received.push(head)
+        const rest = buffered.subarray(end + 4)
+        if (answer === "silent") return
+        if (answer === "reset") {
+          socket.resetAndDestroy()
+        } else if (typeof answer === "number") {
+          socket.end(`HTTP/1.1 ${answer} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
+        } else if (head.line.startsWith("CONNECT ")) {
+          socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
+          if (rest.length > 0) socket.write(rest)
+          socket.pipe(socket)
+        } else {
+          socket.end("HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nfrom upstream")
+        }
+      }
+      socket.on("data", onData)
+      socket.on("error", () => socket.destroy())
+    })
+    const port = yield* listen(server, connections)
+    return { port, received, accepted: () => accepted, open: () => connections.size }
+  })
+
+/** A stand-in for a site behind a tunnel: echoes whatever it receives. */
+export const makeEchoServer = Effect.gen(function*() {
+  const connections = new Set<Socket>()
+  const server = createServer((socket) => {
+    socket.pipe(socket)
+    socket.on("error", () => socket.destroy())
+  })
+  const port = yield* listen(server, connections)
+  return { port }
+})
+
+/**
+ * A plain-HTTP site that records each request's line and headers, and answers
+ * with `headers` among its own. It accepts request heads of any size a test
+ * sends, so that only the Relay's limits are tested.
+ */
+export const makeHttpSite = (headers: Readonly<Record<string, string>> = {}) =>
+  Effect.gen(function*() {
+    const received: Array<Received> = []
+    const connections = new Set<Socket>()
+    const server = createHttpServer({ maxHeaderSize: 1024 * 1024 }, (req, res) => {
+      const lines: Array<string> = []
+      for (let index = 0; index < req.rawHeaders.length; index += 2) {
+        lines.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`)
+      }
+      received.push({ line: `${req.method} ${req.url} HTTP/${req.httpVersion}`, headers: lines })
+      res.writeHead(200, { "content-type": "text/plain", ...headers })
+      res.end("from the site")
+    })
+    const port = yield* listen(server, connections)
+    return { port, received }
+  })
+
+/** A plain-HTTP site whose answer starts and never ends, with its open connections. */
+export const makeStreamingSite = Effect.gen(function*() {
+  const connections = new Set<Socket>()
+  const server = createHttpServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" })
+    res.write("the start")
+  })
+  const port = yield* listen(server, connections)
+  return { port, open: () => connections.size }
+})
+
+/**
+ * A plain-HTTP site that answers the first request on each connection and
+ * keeps the connection, then closes it when a second request arrives, as a
+ * site does when it drops an idle connection just as it is reused.
+ */
+export const makeForgetfulSite = Effect.gen(function*() {
+  const connections = new Set<Socket>()
+  const server = createServer((socket) => {
+    let buffered = ""
+    let answered = false
+    socket.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("latin1")
+      if (!buffered.includes("\r\n\r\n")) return
+      if (answered) {
+        socket.destroy()
+        return
+      }
+      answered = true
+      buffered = ""
+      socket.write("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfresh")
+    })
+    socket.on("error", () => socket.destroy())
+  })
+  const port = yield* listen(server, connections)
+  return { port }
+})
+
+/** What a client saw after asking a proxy to open a tunnel. */
+export interface TunnelResult {
+  readonly status: number
+  /** What came back through the tunnel after sending `payload`, when it opened. */
+  readonly echoed?: string
+}
+
+/** Asks the proxy at `port` for a tunnel to `authority` and, if it opens, sends `payload` through it. */
+export const openTunnel = (port: number, authority: string, payload = "ping") =>
+  Effect.callback<TunnelResult, Error>((resume) => {
+    const req = request({ host: "127.0.0.1", port, method: "CONNECT", path: authority, agent: false })
+    req.on("connect", (res, socket) => {
+      const status = res.statusCode ?? 0
+      if (status !== 200) {
+        socket.destroy()
+        resume(Effect.succeed({ status }))
+        return
+      }
+      socket.once("data", (data: Buffer) => {
+        socket.destroy()
+        resume(Effect.succeed({ status, echoed: data.toString() }))
+      })
+      socket.write(payload)
+    })
+    req.on("error", (error) => resume(Effect.fail(error)))
+    req.end()
+    return Effect.sync(() => req.destroy())
+  })
+
+/** What a client saw after sending a plain-HTTP request through a proxy. */
+export type HttpResult =
+  | { readonly _tag: "Response"; readonly status: number; readonly body: string }
+  | { readonly _tag: "Closed" }
+
+/** Decodes a complete chunked body, or returns undefined while it is incomplete. */
+const decodeChunked = (body: string): string | undefined => {
+  let decoded = ""
+  let rest = body
+  for (;;) {
+    const lineEnd = rest.indexOf("\r\n")
+    if (lineEnd === -1) return undefined
+    const size = Number.parseInt(rest.slice(0, lineEnd), 16)
+    if (size === 0) return decoded
+    if (rest.length < lineEnd + 2 + size + 2) return undefined
+    decoded += rest.slice(lineEnd + 2, lineEnd + 2 + size)
+    rest = rest.slice(lineEnd + 2 + size + 2)
+  }
+}
+
+/** An absolute-form GET with the given headers in order and nothing else, as Chrome sends one to a proxy. */
+const getRequest = (url: string, headers: ReadonlyArray<string>): string => {
+  const lines = [`GET ${url} HTTP/1.1`]
+  for (let index = 0; index + 1 < headers.length; index += 2) lines.push(`${headers[index]}: ${headers[index + 1]}`)
+  return `${lines.join("\r\n")}\r\n\r\n`
+}
+
+const statusOf = (head: string): number => Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1] ?? 0)
+
+/** Sends a GET through the proxy at `port`, byte for byte as `getRequest` writes it. */
+export const getThrough = (port: number, url: string, headers: ReadonlyArray<string>) =>
+  Effect.callback<HttpResult>((resume) => {
+    const socket = connect(port, "127.0.0.1")
+    let buffered = Buffer.alloc(0)
+    let done = false
+    const finish = (result: HttpResult) => {
+      if (done) return
+      done = true
+      socket.destroy()
+      resume(Effect.succeed(result))
+    }
+    socket.on("connect", () => socket.write(getRequest(url, headers)))
+    socket.on("data", (chunk: Buffer) => {
+      buffered = Buffer.concat([buffered, chunk])
+      const end = buffered.indexOf("\r\n\r\n")
+      if (end === -1) return
+      const head = buffered.subarray(0, end).toString("latin1")
+      const status = statusOf(head)
+      const body = buffered.subarray(end + 4).toString("latin1")
+      if (/\r\ntransfer-encoding: *chunked/i.test(head)) {
+        const decoded = decodeChunked(body)
+        if (decoded !== undefined) finish({ _tag: "Response", status, body: decoded })
+        return
+      }
+      const length = Number(/\r\ncontent-length: *(\d+)/i.exec(head)?.[1] ?? 0)
+      if (body.length >= length) finish({ _tag: "Response", status, body: body.slice(0, length) })
+    })
+    socket.on("close", () => finish({ _tag: "Closed" }))
+    socket.on("error", () => finish({ _tag: "Closed" }))
+    return Effect.sync(() => socket.destroy())
+  })
+
+/**
+ * Sends a GET like `getThrough` and closes the connection as soon as the
+ * answer starts, as a page does when it navigates away. Returns the status.
+ */
+export const leaveMidAnswer = (port: number, url: string, headers: ReadonlyArray<string>) =>
+  Effect.callback<number>((resume) => {
+    const socket = connect(port, "127.0.0.1")
+    let buffered = ""
+    socket.on("connect", () => socket.write(getRequest(url, headers)))
+    socket.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("latin1")
+      if (!buffered.includes("\r\n\r\n")) return
+      socket.destroy()
+      resume(Effect.succeed(statusOf(buffered)))
+    })
+    socket.on("error", () => socket.destroy())
+    socket.on("close", () => resume(Effect.succeed(0)))
+    return Effect.sync(() => socket.destroy())
+  })
+
+/**
+ * Asks the proxy at `port` for a tunnel and leaves the request waiting until
+ * `abandon` resets the connection, as a browser that gives up does.
+ */
+export const askForTunnel = (port: number, authority: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const socket = connect(port, "127.0.0.1")
+      socket.on("error", () => socket.destroy())
+      socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`)
+      return { abandon: () => socket.resetAndDestroy() }
+    }),
+    ({ abandon }) => Effect.sync(abandon)
+  )
+
+/** Waits until `condition` holds, checking every 10 milliseconds, and fails after two seconds. */
+export const eventually = (condition: () => boolean) =>
+  Effect.gen(function*() {
+    while (!condition()) yield* Effect.sleep("10 millis")
+  }).pipe(Effect.timeout("2 seconds"))
+
+/** Whether anything accepts connections on a loopback port. */
+export const isListening = (port: number) =>
+  Effect.callback<boolean>((resume) => {
+    const socket = connect(port, "127.0.0.1")
+    socket.once("connect", () => {
+      socket.destroy()
+      resume(Effect.succeed(true))
+    })
+    socket.once("error", () => resume(Effect.succeed(false)))
+    return Effect.sync(() => socket.destroy())
+  })
