@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "test",
+    "outDir": ".tsbuild/test",
+    "emitDeclarationOnly": true,
+    "lib": ["es2024", "dom"],
+    "types": ["node"]
+  },
+  "include": ["test"],
+  "references": [
+    { "path": "tsconfig.src.json" },
+    { "path": "../contract/tsconfig.src.json" },
+    { "path": "../driver/tsconfig.src.json" }
+  ]
+}

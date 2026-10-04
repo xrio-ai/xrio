@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": ".tsbuild/src",
+    "emitDeclarationOnly": true,
+    "lib": ["es2024", "dom"],
+    "types": ["node"]
+  },
+  "include": ["src"],
+  "references": [{ "path": "../contract/tsconfig.src.json" }]
+}

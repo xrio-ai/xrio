@@ -40,6 +40,30 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
       return send(response, 200, "<p id=\"marker\">Loading</p><img src=\"/hang\">")
     case "/hang":
       return
+    case "/shadow":
+      // Web components with an open and a closed shadow root, next to
+      // elements whose controls live in the browser's own shadow roots.
+      return send(
+        response,
+        200,
+        `<x-card><span slot="title">Open title</span><p>Open body</p></x-card>
+<x-secret></x-secret>
+<video controls></video><input value="typed">
+<script>
+customElements.define("x-card", class extends HTMLElement {
+  constructor() {
+    super()
+    this.attachShadow({ mode: "open" }).innerHTML = "<h2><slot name=title></slot></h2><div><slot></slot></div>"
+  }
+})
+customElements.define("x-secret", class extends HTMLElement {
+  constructor() {
+    super()
+    this.attachShadow({ mode: "closed" }).innerHTML = "<p>Closed text</p>"
+  }
+})
+</script>`
+      )
     default:
       return send(response, 404, "")
   }

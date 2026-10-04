@@ -87,6 +87,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       })
   )
 
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the content of shadow roots, open and closed, but never the browser's own",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        yield* Page.navigate(page, `${server.origin}/shadow`, { maxWait })
+        const html = yield* Page.content(page)
+        assert.include(html, "<template shadowrootmode=\"open\"><h2><slot name=\"title\"></slot></h2>")
+        assert.include(html, "<template shadowrootmode=\"closed\"><p>Closed text</p></template>")
+        // The video's controls and the input's editor are user-agent shadow
+        // roots, which would add the browser's internals to every page.
+        assert.notInclude(html, "<template shadowrootmode=\"user-agent\"")
+        assert.match(html, /<video controls=""><\/video><input value="typed">/)
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined)("follows HTTP and scripted redirects", () =>
     Effect.gen(function*() {
       const server = yield* makeTestServer

@@ -215,11 +215,17 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
 /**
  * The page's current HTML, as the browser has built it. Read through the DOM
  * domain, so no script runs in the page.
+ *
+ * The content of every shadow root the page created, open or closed, is
+ * included as a `<template shadowrootmode>` element inside its host, the
+ * markup of declarative shadow DOM: pages built from web components keep
+ * their text there. The browser's own shadow roots, such as a video's
+ * controls, are never included.
  */
 export const content = Effect.fn("Page.content")(function*(page: Page) {
   const read = Effect.gen(function*() {
     const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-    const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId })
+    const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId, includeShadowDOM: true })
     return outerHTML
   })
   // A navigation between the two commands invalidates the node; reading

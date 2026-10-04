@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { descendantsOf, isComment } from "./Parsing.ts"
+
+// Elements whose content a page never shows: code, styles and templates.
+const notContent = "script, style, template"
+
+// The URL attributes that Markdown and links read. Others, such as `srcset`,
+// stay as written and resolve against the page's base.
+const urlAttributes = ["href", "src", "poster"] as const
+
+// Where pages keep an image's real URL until a script loads it.
+const lazySources = ["data-src", "data-lazy-src", "data-original"] as const
+
+// URLs that are no use away from the page: script run on click, and whole
+// files written into the URL, which can outweigh the page's text.
+const droppedSchemes = new Set(["javascript:", "data:"])
+
+/** `value` as an absolute URL against `base`, or undefined when it is empty or no use away from the page. */
+const absoluteUrl = (value: string, base: URL): string | undefined => {
+  if (value.trim() === "") return undefined
+  const url = URL.parse(value.trim(), base)
+  return url === null || droppedSchemes.has(url.protocol) ? undefined : url.href
+}
+
+/**
+ * Makes the URLs under `root` absolute, so that they keep working away from
+ * the page, and drops those that are no use away from it. A link with an
+ * empty `href` points at the page itself and stays; an empty `src` loads
+ * nothing and goes. An image left without a source takes the one a script
+ * would have loaded, or else becomes its alternative text, as a browser
+ * shows an image it cannot load.
+ */
+export const absolutizeUrls = (root: Document | Element, base: URL): void => {
+  for (const element of root.querySelectorAll(urlAttributes.map((name) => `[${name}]`).join(", "))) {
+    // The base itself was resolved against the page's URL, not against itself.
+    if (element.localName === "base") continue
+    for (const name of urlAttributes) {
+      const value = element.getAttribute(name)
+      if (value === null) continue
+      const url = name === "href" && value.trim() === "" ? base.href : absoluteUrl(value, base)
+      if (url === undefined) element.removeAttribute(name)
+      else element.setAttribute(name, url)
+    }
+  }
+  for (const image of root.querySelectorAll("img:not([src])")) {
+    const lazy = lazySources
+      .map((name) => absoluteUrl(image.getAttribute(name) ?? "", base))
+      .find((url) => url !== undefined)
+    if (lazy !== undefined) image.setAttribute("src", lazy)
+    else image.replaceWith(image.ownerDocument.createTextNode(image.getAttribute("alt") ?? ""))
+  }
+}
+
+/**
+ * Removes from a parsed page what it never shows (scripts, styles, templates,
+ * comments) and makes its URLs absolute. `<noscript>` stays for now, because
+ * Readability recovers lazily loaded images from it; `removeNoscript` takes
+ * it out afterwards. Hidden elements stay: in the whole page, what a page
+ * hides can be content a reader opens, such as a collapsed answer, while the
+ * main content follows Readability, which leaves hidden elements out.
+ */
+export const clean = (document: Document, base: URL): void => {
+  for (const element of document.querySelectorAll(notContent)) element.remove()
+  for (const node of descendantsOf(document)) {
+    if (isComment(node)) node.remove()
+  }
+  // Only the first base counts; it is written as the absolute URL it means.
+  const [first, ...others] = document.querySelectorAll("base[href]")
+  first?.setAttribute("href", base.href)
+  for (const other of others) other.removeAttribute("href")
+  absolutizeUrls(document, base)
+}
+
+/**
+ * Removes the fallback for browsers without JavaScript, which a browser that
+ * runs scripts never shows. Pages read without running their scripts will
+ * need it kept.
+ */
+export const removeNoscript = (document: Document): void => {
+  for (const element of document.querySelectorAll("noscript")) element.remove()
+}

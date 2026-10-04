@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pages for the tests, written for them: an article inside the furniture of a
+// typical site, and pages that exercise one rule each.
+
+const paragraph = (sentence: string) =>
+  `<p>${sentence} The water rises and falls twice a day along most coasts, and the timing shifts by about fifty minutes from one day to the next, which sailors have tracked for centuries.</p>`
+
+/** An article with navigation, a sidebar, a footer, a cookie banner and scripts around it. */
+export const article = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>How tides work | Coastal Notes</title>
+<meta name="description" content="Why the sea rises and falls.">
+<link rel="canonical" href="/tides">
+<style>.banner { position: fixed }</style>
+<script>window.tracker = "script text"</script>
+</head>
+<body>
+<nav><a href="/">Home</a> <a href="/archive">Archive</a> <a href="javascript:void(0)">Menu</a></nav>
+<div class="banner">We use cookies to improve your visit.</div>
+<main>
+<article>
+<h1>How tides work</h1>
+${paragraph("The Moon pulls on the oceans.")}
+${paragraph("The Sun pulls too, about half as strongly.")}
+<p>Read more about <a href="/moon#orbit">the Moon's orbit</a> and <a href="https://example.org/sun">the Sun</a>.</p>
+<ul><li>Spring tides come at new and full moon.</li><li>Neap tides come at the quarters.</li></ul>
+<table><tr><th>Place</th><th>Range</th></tr><tr><td>Bay of Fundy</td><td>16 m</td></tr></table>
+<pre><code>height = mean + amplitude * cos(phase)
+  indented line</code></pre>
+<img src="/images/tide.png" alt="A tide chart">
+<img src="data:image/png;base64,iVBORw0KGgo=" alt="Inline pixel">
+<!-- an editor's note -->
+${paragraph("Local geography shapes every tide.")}
+</article>
+</main>
+<aside><h2>Related</h2><a href="/waves">Waves</a></aside>
+<footer>Copyright Coastal Notes. <a href="/about">About</a></footer>
+<noscript>Please turn on JavaScript.</noscript>
+<script>document.write("more script text")</script>
+</body>
+</html>`
+
+/** A page built from web components, as Chrome serializes it with its shadow roots. */
+export const webComponents = `<!DOCTYPE html><html><head><title>Cards</title></head><body>
+<x-card><template shadowrootmode="open"><h2><slot name="title"></slot></h2><div><slot></slot></div><footer><slot name="footer">Fallback footer</slot></footer></template><span slot="title">Open title</span><p>Open body</p><p slot="nowhere">Assigned to no slot</p></x-card>
+<x-secret><template shadowrootmode="closed"><p>Closed text</p></template></x-secret>
+<x-outer><template shadowrootmode="open"><section><x-inner><template shadowrootmode="open"><em><slot></slot></em></template>Nested text</x-inner></section></template></x-outer>
+</body></html>`
+
+/** A page whose relative URLs resolve against a `<base href>` on another host. */
+export const withBase = `<!DOCTYPE html><html><head><base href="https://cdn.example/docs/"></head><body>
+<a href="guide">Guide</a> <a href="/root">Root</a> <a href="#top">Top</a> <a href="mailto:team@example.com">Mail</a>
+<a href="guide#part-2">Guide, part 2</a> <a href="https://other.example/x">Other</a>
+</body></html>`
+
+/** A page whose only title is its OpenGraph title, with its language in a header. */
+export const openGraphOnly = `<!DOCTYPE html><html><head>
+<meta property="og:title" content="  Shared   title ">
+<meta property="og:description" content="Shared description">
+<meta http-equiv="Content-Language" content="de">
+</head><body><p>Hallo</p></body></html>`
+
+/** A page with too little text for Readability to call anything its main content. */
+export const short =
+  `<!DOCTYPE html><html><head><title>Status</title></head><body><p>All systems normal.</p></body></html>`
+
+/** An article whose headline is not its page title. */
+export const headlineUnlikeTitle = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<article><h1>Notes from the shore</h1>
+${paragraph("The tide came in slowly over the flats.")}
+${paragraph("By evening the water had reached the dunes.")}
+</article></body></html>`
+
+/**
+ * A page whose article, under `title`, holds `body` between two paragraphs
+ * long enough for Readability to take it as the main content.
+ */
+export const articleWith = (title: string, body: string, head = "") =>
+  `<!DOCTYPE html><html><head><title>${title}</title>${head}</head><body>
+<nav><a href="/">Home</a></nav>
+<article>
+${paragraph("The tide came in slowly over the flats.")}
+${body}
+${paragraph("By evening the water had reached the dunes.")}
+</article></body></html>`

@@ -35,10 +35,19 @@ export type PageMetadata = typeof PageMetadata.Type
 export const FetchData = Schema.Struct({
   /** The URL of the page that was finally loaded, after redirects. */
   url: Schema.String,
+  /** The page's main content as Markdown, or the whole page with `fullPage`. */
   markdown: Schema.optionalKey(Schema.String),
+  /** The whole page, without what it never shows (scripts, styles, comments), its URLs absolute. */
   html: Schema.optionalKey(Schema.String),
+  /**
+   * The page's HTML before any cleaning: in a browser Mode, the document as
+   * the browser built it, the content of shadow roots included; in `http`
+   * Mode, what the server sent.
+   */
   rawHtml: Schema.optionalKey(Schema.String),
+  /** The same content as `markdown`, as plain text. */
   text: Schema.optionalKey(Schema.String),
+  /** The pages the page links to: absolute http and https URLs, without fragments, each once. */
   links: Schema.optionalKey(Schema.Array(Schema.String)),
   metadata: Schema.optionalKey(PageMetadata)
 })

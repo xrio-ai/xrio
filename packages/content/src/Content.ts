@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { htmlToMarkdown } from "@mdream/js"
+import type { FetchData, Format } from "@xrio/contract"
+import { Context, Effect, Layer, Schema } from "effect"
+import { clean, removeNoscript } from "./Cleaning.ts"
+import { linksOf } from "./Links.ts"
+import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
+import { metadataOf } from "./Metadata.ts"
+import { baseUrlOf, collapseWhiteSpace, isDocument, isWebUrl, parseDocument, serialize } from "./Parsing.ts"
+import { flattenShadowRoots } from "./ShadowRoots.ts"
+import { textOf } from "./Text.ts"
+
+/**
+ * A page's HTML, and the URL it was finally loaded from, which its relative
+ * URLs resolve against. Read from a browser, the HTML is the document as the
+ * browser built it, shadow roots included; read without one, it is what the
+ * server sent.
+ */
+export interface Source {
+  readonly html: string
+  readonly url: string
+}
+
+/** What to make of a page. */
+export interface RenderOptions {
+  /** The Formats to produce; nothing else is computed. */
+  readonly formats: ReadonlyArray<Format>
+  /** Markdown and text of the whole page instead of its main content. */
+  readonly fullPage: boolean
+}
+
+/** A page in the requested Formats: the contract's FetchData without the URL. */
+export type Rendered = Omit<FetchData, "url">
+
+/** A page could not be read at all, or its URL is not an absolute http or https URL. */
+export class UnreadableContent extends Schema.TaggedError<UnreadableContent>()("UnreadableContent", {
+  reason: Schema.String
+}) {}
+
+/**
+ * Turns a page's HTML into Formats: Markdown and text of its main content or
+ * of the whole page, cleaned HTML, the HTML it was given, its links and its
+ * metadata (see GLOSSARY.md, "Format").
+ */
+export class Content extends Context.Service<Content, {
+  readonly render: (source: Source, options: RenderOptions) => Effect.Effect<Rendered, UnreadableContent>
+}>()("xrio/content/Content") {}
+
+// Pages larger than this are not searched for their main content: Readability
+// takes about 0.3 seconds a megabyte, measured on a 2 MB page, and blocks the
+// process meanwhile.
+const largestPageForMainContent = 5 * 1024 * 1024
+
+const unreadable = (error: unknown) =>
+  new UnreadableContent({ reason: error instanceof Error ? error.message : String(error) })
+
+/** Text that Markdown shows as written, not as formatting or links. */
+const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<>]/g, "\\$&")
+
+/**
+ * The heading to put on top of the main content, or undefined when it shows
+ * its own. When Readability took out a heading for repeating its title, that
+ * heading goes back; otherwise the title goes on top of content without an
+ * `<h1>`. `document` is the page before Readability changed it.
+ */
+const headingFor = (document: Document, main: MainContent): string | undefined => {
+  if (main.title === undefined) return undefined
+  const removed = removedHeadingOf(document, main.title)
+  if (removed === undefined) return main.element.querySelector("h1") === null ? main.title : undefined
+  const shown = [...main.element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
+    .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed)
+  return shown ? undefined : removed
+}
+
+/** `body` under `top`, a blank line apart, leaving out whichever is empty. */
+const withHeading = (body: string, top: string | undefined): string =>
+  [top, body].filter((part) => part !== undefined && part !== "").join("\n\n")
+
+/** Parses a page, with its shadow roots put where a browser shows them. */
+const parsePage = (html: string): Document => {
+  const parsed = parseDocument(html)
+  // Shadow content moved into its host can form what no parser builds, such
+  // as a table row outside any table, which the Markdown converter fails on;
+  // parsed again, the page is one a browser could have parsed.
+  return flattenShadowRoots(parsed) ? parseDocument(serialize(parsed)) : parsed
+}
+
+/**
+ * The main content of a cleaned page, found in `copy`, or undefined when there
+ * is none to look for or none found. Each outcome is recorded on the span, and
+ * a failure is logged, since Markdown and text then cover the whole page.
+ */
+const findMainContent = Effect.fn("Content.findMainContent")(function*(copy: Document, size: number, base: URL) {
+  if (size > largestPageForMainContent) {
+    yield* Effect.annotateCurrentSpan("content.mainContent", "tooLarge")
+    return undefined
+  }
+  const found = yield* Effect.try({ try: () => mainContentOf(copy, base), catch: unreadable }).pipe(
+    Effect.tapError((error) =>
+      Effect.logWarning("Readability failed, so Markdown and text cover the whole page").pipe(
+        Effect.annotateLogs({ reason: error.reason })
+      )
+    ),
+    Effect.map((main) => ({ main, outcome: main === undefined ? "notFound" : "found" })),
+    Effect.orElseSucceed(() => ({ main: undefined, outcome: "failed" }))
+  )
+  yield* Effect.annotateCurrentSpan("content.mainContent", found.outcome)
+  return found.main
+})
+
+const render = Effect.fn("Content.render")(function*(source: Source, options: RenderOptions) {
+  const wanted = new Set(options.formats)
+  const rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] } = {}
+  if (wanted.has("rawHtml")) rendered.rawHtml = source.html
+  if (![...wanted].some((format) => format !== "rawHtml")) return rendered
+
+  const pageUrl = URL.parse(source.url)
+  if (pageUrl === null || !isWebUrl(pageUrl)) {
+    return yield* new UnreadableContent({ reason: "the page's URL is not an absolute http or https URL" })
+  }
+  const document = yield* Effect.try({ try: () => parsePage(source.html), catch: unreadable })
+  const base = baseUrlOf(document, pageUrl)
+  yield* Effect.try({ try: () => clean(document, base), catch: unreadable })
+  const wantsMarkdown = wanted.has("markdown")
+  const wantsText = wanted.has("text")
+  // Readability reads a copy taken before `<noscript>` goes, so that it can
+  // recover lazily loaded images from it.
+  const copy = (wantsMarkdown || wantsText) && !options.fullPage
+    ? yield* Effect.try({ try: () => document.cloneNode(true), catch: unreadable }).pipe(
+      Effect.filterOrFail(isDocument, () => new UnreadableContent({ reason: "the page could not be copied" }))
+    )
+    : undefined
+  yield* Effect.try({ try: () => removeNoscript(document), catch: unreadable })
+  const cleaned = serialize(document)
+  if (wanted.has("html")) rendered.html = cleaned
+  if (wanted.has("links")) rendered.links = yield* Effect.try({ try: () => linksOf(document, base), catch: unreadable })
+  if (wanted.has("metadata")) {
+    rendered.metadata = yield* Effect.try({ try: () => metadataOf(document, base), catch: unreadable })
+  }
+  if (!wantsMarkdown && !wantsText) return rendered
+
+  if (copy === undefined) yield* Effect.annotateCurrentSpan("content.mainContent", "fullPage")
+  const main = copy === undefined ? undefined : yield* findMainContent(copy, cleaned.length, base)
+  const element = main?.element ?? document.body
+  const heading = main === undefined ? undefined : headingFor(document, main)
+  if (wantsMarkdown) {
+    const markdown = yield* Effect.try({ try: () => htmlToMarkdown(element.innerHTML).trim(), catch: unreadable })
+    rendered.markdown = withHeading(markdown, heading === undefined ? undefined : `# ${escapeMarkdown(heading)}`)
+  }
+  if (wantsText) {
+    rendered.text = withHeading(yield* Effect.try({ try: () => textOf(element), catch: unreadable }), heading)
+  }
+  return rendered
+})
+
+/** The Content service, rendering in the calling process. */
+export const layer = Layer.succeed(Content)(Content.of({ render }))

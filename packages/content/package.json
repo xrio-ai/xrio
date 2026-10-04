@@ -1,0 +1,26 @@
+{
+  "name": "@xrio/content",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Turns a page's HTML into the Formats a Fetch returns: Markdown, HTML, text, links and metadata",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mdream/js": "catalog:",
+    "@mozilla/readability": "catalog:",
+    "@xrio/contract": "workspace:*",
+    "effect": "catalog:",
+    "linkedom": "catalog:",
+    "parse5": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "@xrio/driver": "workspace:*",
+    "vitest": "catalog:"
+  }
+}
