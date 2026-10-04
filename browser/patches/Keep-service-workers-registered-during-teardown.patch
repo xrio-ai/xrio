@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 4 Oct 2026 22:48:00 +0000
+Subject: Keep service workers registered during teardown
+
+OnVersionStoppedRunning moved the service worker node out of its registry
+before disconnecting clients. A shared worker that had already stopped
+then reached a DCHECK that identifies service workers through that registry,
+and the browser crashed while disposing a BrowserContext.
+
+Disconnect clients while the node is still registered, then transfer its
+ownership to deletion. Keep every consistency check enabled.
+
+License: AGPL-3.0-only
+Verified-By: tests/stealth/WorkerLifecycle.test.ts, run against the DCHECK build
+---
+diff --git a/components/performance_manager/worker_watcher.cc b/components/performance_manager/worker_watcher.cc
+index 9bfdd5a709dbf0dec70cee8b12ffa399276c3454..2aaba3b2298411c7ff0150ef12a22b545c31ada3 100644
+--- a/components/performance_manager/worker_watcher.cc
++++ b/components/performance_manager/worker_watcher.cc
+@@ -366,11 +366,11 @@ void WorkerWatcher::OnVersionStoppedRunning(int64_t version_id) {
+   auto it = service_worker_nodes_.find(version_id);
+   CHECK(it != service_worker_nodes_.end());
+ 
++  // Keep the node registered while disconnecting its clients: the
++  // missing-client checks identify service workers through this map.
++  DisconnectAllServiceWorkerClients(it->second.get(), version_id);
+   auto service_worker_node = std::move(it->second);
+ 
+-  // First, disconnect all current clients of this service worker.
+-  DisconnectAllServiceWorkerClients(service_worker_node.get(), version_id);
+-
+ #if DCHECK_IS_ON()
+   DCHECK(!detached_frame_count_per_worker_.contains(service_worker_node.get()));
+ #endif  // DCHECK_IS_ON()

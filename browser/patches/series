@@ -3,3 +3,4 @@
 # the commits, not this file.
 Set-navigator.webdriver-only-on-enable-automation.patch
 Leave-Headless-out-of-the-User-Agent.patch
+Keep-service-workers-registered-during-teardown.patch
