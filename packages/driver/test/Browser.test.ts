@@ -16,7 +16,7 @@ const options: Browser.LaunchOptions = {
 
 const webRtcSwitches = (webRtcPolicy: Browser.WebRtcPolicy) =>
   Browser.switches({ ...options, webRtcPolicy }, "/tmp/p").filter((value) =>
-    value.startsWith("--force-webrtc-ip-handling-policy")
+    value.startsWith("--webrtc-ip-handling-policy")
   )
 
 describe("switches", () => {
@@ -33,7 +33,7 @@ describe("switches", () => {
   it("sets the WebRTC policy only when it differs from Chrome's default", () => {
     assert.deepStrictEqual(webRtcSwitches("default"), [])
     assert.deepStrictEqual(webRtcSwitches("disable_non_proxied_udp"), [
-      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+      "--webrtc-ip-handling-policy=disable_non_proxied_udp"
     ])
   })
 

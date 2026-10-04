@@ -121,7 +121,9 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
  *   dialog. Pages cannot observe either.
  * Xrio Browser's own patch determines `navigator.webdriver`. A launch
  * switch must not hide a missing patch from the Engine or its tests.
- * - `--force-webrtc-ip-handling-policy`: see `WebRtcPolicy`.
+ * - `--webrtc-ip-handling-policy`: Chrome's profile preference for
+ *   `WebRtcPolicy`. The similarly named `--force-webrtc-ip-handling-policy`
+ *   belongs to content_shell and is ignored by Chrome.
  * - `--window-size`, `--screen-info`: the screen pages see, instead of the
  *   800x600 headless default.
  */
@@ -136,7 +138,7 @@ export const switches = (options: LaunchOptions, userDataDir: string): ReadonlyA
     "--disable-component-update",
     "--password-store=basic",
     "--use-mock-keychain",
-    ...(options.webRtcPolicy === "default" ? [] : [`--force-webrtc-ip-handling-policy=${options.webRtcPolicy}`]),
+    ...(options.webRtcPolicy === "default" ? [] : [`--webrtc-ip-handling-policy=${options.webRtcPolicy}`]),
     `--window-size=${width},${height}`,
     ...(options.headless ? ["--headless", `--screen-info={${width}x${height}}`] : []),
     "about:blank"
