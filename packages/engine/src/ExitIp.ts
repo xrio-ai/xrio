@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
-import { CountryCode } from "@xrio/contract"
+import type { CountryCode } from "@xrio/contract"
 import { type BrowserContext, Page } from "@xrio/driver"
-import { type Duration, Effect, Option, Schema } from "effect"
-import { isIP } from "node:net"
+import { type Duration, Effect, Schema } from "effect"
+import { canonicalAddress } from "./Address.ts"
+import { countryOf } from "./Country.ts"
 import * as Guard from "./Guard.ts"
 
 /** The Exit IP a Session's traffic appears to come from, as an IP echo endpoint saw it. */
@@ -28,35 +29,6 @@ export interface CheckOptions {
   readonly endpoint?: string
   /** How long the endpoint may take, through a proxy that may be slow to open. 20 seconds if not given. */
   readonly maxWait?: Duration.Input
-}
-
-/**
- * An address written the one way it can be, so that the same address always
- * compares equal: IPv6 compressed and in lower case, and an IPv4 address
- * written in IPv6 form (`::ffff:203.0.113.9`) as IPv4. Undefined for what is
- * not an address, or one with a zone, which only a local network has.
- */
-const canonicalAddress = (address: string): string | undefined => {
-  if (address.includes("%")) return undefined
-  if (isIP(address) === 4) return address
-  if (isIP(address) !== 6) return undefined
-  const compressed = new URL(`http://[${address}]`).hostname.slice(1, -1)
-  const mapped = /^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/.exec(compressed)
-  if (mapped === null) return compressed
-  const [high, low] = [Number.parseInt(mapped[1] ?? "0", 16), Number.parseInt(mapped[2] ?? "0", 16)]
-  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".")
-}
-
-// Codes that ISO 3166 leaves for private use, which endpoints answer with for
-// an address they cannot place, such as `XX`.
-const privateUseCountry = /^(AA|Q[M-Z]|X[A-Z]|ZZ)$/
-
-/** A country an endpoint names, as a CountryCode, or undefined when it names none. */
-const countryOf = (value: string | undefined): CountryCode | undefined => {
-  if (value === undefined || !/^[a-zA-Z]{2}$/.test(value)) return undefined
-  const upper = value.toUpperCase()
-  if (privateUseCountry.test(upper)) return undefined
-  return Option.getOrUndefined(Schema.decodeOption(CountryCode)(upper))
 }
 
 /**

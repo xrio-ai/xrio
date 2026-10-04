@@ -9,10 +9,12 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@photostructure/tz-lookup": "catalog:",
     "@xrio/content": "workspace:*",
     "@xrio/contract": "workspace:*",
     "@xrio/driver": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "mmdb-lib": "catalog:"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",

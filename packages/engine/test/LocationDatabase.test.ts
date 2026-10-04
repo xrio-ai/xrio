@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { CountryCode } from "@xrio/contract"
+import { Effect, FileSystem, Schema } from "effect"
+import { join } from "node:path"
+import * as LocationDatabase from "../src/LocationDatabase.ts"
+import { type Entry, maxMindDb, type WriteOptions } from "./MaxMindDb.ts"
+
+const countryCode = Schema.decodeSync(CountryCode)
+
+/** A city as DB-IP Lite City records it: coordinates, but no timezone. */
+const dbIpCity = (country: string, city: string, latitude: number, longitude: number) => ({
+  city: { names: { en: city } },
+  continent: { code: "EU", names: { en: "Europe" } },
+  country: { iso_code: country, names: { en: country } },
+  location: { latitude, longitude },
+  subdivisions: [{ names: { en: city } }]
+})
+
+/** A city as MaxMind's databases record it: with a timezone, and a radius around the coordinates. */
+const maxMindCity = (city: string, latitude: number, longitude: number, timezone: string) => ({
+  city: { names: { en: city } },
+  location: { accuracy_radius: 20, latitude, longitude, time_zone: timezone }
+})
+
+const entries: ReadonlyArray<Entry> = [
+  ["93.184.216.0/24", dbIpCity("DE", "Berlin", 52.5244, 13.4105)],
+  ["2001:db8::/32", dbIpCity("JP", "Tokyo", 35.6895, 139.6917)],
+  // A timezone the database names wins over the coordinates (New York's here),
+  // and is written as Chrome takes it; one ICU does not know, or an offset, is
+  // not used.
+  ["203.0.113.0/26", maxMindCity("New York", 40.7128, -74.006, "America/Chicago")],
+  ["203.0.113.64/26", maxMindCity("Lisbon", 38.7167, -9.1333, "europe/lisbon")],
+  ["203.0.113.128/26", maxMindCity("London", 51.5072, -0.1276, "Mars/Olympus")],
+  ["203.0.113.192/26", maxMindCity("Paris", 48.8566, 2.3522, "+01:00")],
+  // Without a city, coordinates may be the middle of the country, which says
+  // nothing of the timezone in a country with several; or a placeholder.
+  ["198.51.100.0/26", {
+    country: { iso_code: "US" },
+    location: { accuracy_radius: 1000, latitude: 37.751, longitude: -97.822 }
+  }],
+  ["198.51.100.64/26", {
+    country: { iso_code: "US" },
+    location: { latitude: 37.751, longitude: -97.822, time_zone: "America/Chicago" }
+  }],
+  ["198.51.100.128/26", { country: { iso_code: "ZZ" }, location: { latitude: 0, longitude: 0 } }],
+  ["198.51.100.192/26", { ...dbIpCity("FR", "", 48.8566, 2.3522) }],
+  ["192.0.2.0/25", { location: { latitude: "north", longitude: 13.4 } }],
+  ["192.0.2.128/25", { location: { latitude: 200, longitude: 13.4 } }]
+]
+
+const nowhere = { country: undefined, city: undefined, timezone: undefined }
+
+/** Writes a database to a file of its own, which is removed when the test ends. */
+const fileWith = (bytes: Uint8Array) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-location-" })
+    const path = join(directory, "location.mmdb")
+    yield* fileSystem.writeFile(path, bytes)
+    return path
+  })
+
+const openWith = (databaseEntries: ReadonlyArray<Entry>, options?: WriteOptions) =>
+  Effect.flatMap(fileWith(maxMindDb(databaseEntries, options)), LocationDatabase.open)
+
+layer(NodeServices.layer, { excludeTestServices: true })("LocationDatabase", (it) => {
+  it.effect("places an address as DB-IP Lite City records it, with the timezone from its coordinates", () =>
+    Effect.gen(function*() {
+      const database = yield* openWith(entries)
+      assert.deepStrictEqual(yield* database.lookup("93.184.216.34"), {
+        country: countryCode("DE"),
+        city: "Berlin",
+        timezone: "Europe/Berlin"
+      })
+      assert.deepStrictEqual(yield* database.lookup("2001:db8::1"), {
+        country: countryCode("JP"),
+        city: "Tokyo",
+        timezone: "Asia/Tokyo"
+      })
+    }))
+
+  it.effect("finds an IPv4 address written in IPv6 form where the address itself is", () =>
+    Effect.gen(function*() {
+      const database = yield* openWith(entries)
+      for (const address of ["::ffff:93.184.216.34", "::FFFF:5db8:d822"]) {
+        assert.strictEqual((yield* database.lookup(address)).city, "Berlin", address)
+      }
+    }))
+
+  it.effect("uses the timezone a database names, as Chrome takes it, or else the city's coordinates", () =>
+    Effect.gen(function*() {
+      const database = yield* openWith(entries)
+      for (
+        const [address, timezone] of [
+          ["203.0.113.1", "America/Chicago"],
+          ["203.0.113.65", "Europe/Lisbon"],
+          ["203.0.113.129", "Europe/London"],
+          ["203.0.113.193", "Europe/Paris"]
+        ] as const
+      ) {
+        assert.strictEqual((yield* database.lookup(address)).timezone, timezone, address)
+      }
+    }))
+
+  it.effect("leaves out what the database does not know", () =>
+    Effect.gen(function*() {
+      const database = yield* openWith(entries)
+      assert.deepStrictEqual(yield* database.lookup("8.8.8.8"), nowhere)
+      assert.deepStrictEqual(yield* database.lookup("2001:db9::1"), nowhere)
+      const unitedStates = countryCode("US")
+      assert.deepStrictEqual(yield* database.lookup("198.51.100.1"), {
+        country: unitedStates,
+        city: undefined,
+        timezone: undefined
+      })
+      assert.deepStrictEqual(yield* database.lookup("198.51.100.65"), {
+        country: unitedStates,
+        city: undefined,
+        timezone: "America/Chicago"
+      })
+      // ZZ is for private use, as databases write an address they cannot place.
+      assert.deepStrictEqual(yield* database.lookup("198.51.100.129"), nowhere)
+      assert.deepStrictEqual(yield* database.lookup("198.51.100.193"), {
+        country: countryCode("FR"),
+        city: undefined,
+        timezone: undefined
+      })
+    }))
+
+  it.effect("refuses what is not an IP address, and a malformed record", () =>
+    Effect.gen(function*() {
+      const database = yield* openWith(entries)
+      // The reader itself would read `1.2.3` as some address.
+      for (const address of ["1.2.3", "fe80::1%eth0", "example.com", ""]) {
+        const error = yield* Effect.flip(database.lookup(address))
+        assert.strictEqual(error.reason, "not an IP address", address)
+      }
+      for (const address of ["192.0.2.1", "192.0.2.200"]) {
+        const error = yield* Effect.flip(database.lookup(address))
+        assert.include(error.reason, "malformed", address)
+      }
+    }))
+
+  it.effect("places IPv4 addresses with an IPv4-only database, and refuses IPv6 ones", () =>
+    Effect.gen(function*() {
+      const database = yield* openWith([["93.184.216.0/24", dbIpCity("DE", "Berlin", 52.5244, 13.4105)]], {
+        ipVersion: 4
+      })
+      assert.strictEqual((yield* database.lookup("93.184.216.34")).timezone, "Europe/Berlin")
+      assert.include((yield* Effect.flip(database.lookup("2001:db8::1"))).reason, "IPv4-only")
+    }))
+
+  it.effect("cannot open a missing file, a file that is not a database, or one of no IP version", () =>
+    Effect.gen(function*() {
+      const missing = yield* Effect.flip(LocationDatabase.open("/nonexistent/xrio/location.mmdb"))
+      assert.strictEqual(missing._tag, "LocationDatabaseUnavailable")
+      const text = yield* fileWith(new TextEncoder().encode("not a database"))
+      assert.include((yield* Effect.flip(LocationDatabase.open(text))).reason, "not a MaxMind DB file")
+      assert.include((yield* Effect.flip(openWith([], { ipVersion: 5 }))).reason, "no IP version")
+    }))
+
+  it.effect.prop(
+    "finds a timezone Chrome takes anywhere on Earth, sea included",
+    [
+      Schema.Finite.check(Schema.isBetween({ minimum: -90, maximum: 90 })),
+      Schema.Finite.check(Schema.isBetween({ minimum: -180, maximum: 180 }))
+    ],
+    ([latitude, longitude]) =>
+      Effect.gen(function*() {
+        const database = yield* openWith([["93.184.216.0/24", dbIpCity("DE", "Somewhere", latitude, longitude)]])
+        const { timezone = "" } = yield* database.lookup("93.184.216.34")
+        // Written as ICU writes it, which is how Chrome takes it.
+        assert.strictEqual(
+          new Intl.DateTimeFormat("en-US", { timeZone: timezone }).resolvedOptions().timeZone,
+          timezone
+        )
+      })
+  )
+})

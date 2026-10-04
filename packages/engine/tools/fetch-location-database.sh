@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Downloads DB-IP Lite City, the location database Xrio uses by default, for
+# development and tests. Xrio itself never downloads it.
+#
+# Usage: fetch-location-database.sh [file]
+#
+# The file is $XDG_CACHE_HOME/xrio/dbip-city-lite.mmdb if not given, that is
+# ~/.cache/xrio/dbip-city-lite.mmdb. An existing file is replaced only once
+# the new one has downloaded whole. Tests that use the database find it
+# through XRIO_LOCATION_DATABASE.
+#
+# DB-IP publishes the database each month at https://db-ip.com under the
+# Creative Commons Attribution 4.0 International License.
+set -euo pipefail
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+file=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/xrio/dbip-city-lite.mmdb}
+directory=$(dirname "$file")
+mkdir -p "$directory"
+
+# Downloaded next to the file, so that moving it into place is atomic.
+partial=$(mktemp "$directory/.dbip-city-lite.XXXXXX")
+trap 'rm -f "$partial" "$partial.gz"' EXIT
+
+year=$(date -u +%Y)
+month=$((10#$(date -u +%m)))
+# This month's database, or last month's while this month's is not out yet:
+# DB-IP answers 404 until then.
+for attempt in 0 1; do
+  if ((month - attempt == 0)); then
+    edition=$(printf "%04d-12" $((year - 1)))
+  else
+    edition=$(printf "%04d-%02d" "$year" $((month - attempt)))
+  fi
+  url="https://download.db-ip.com/free/dbip-city-lite-$edition.mmdb.gz"
+  status=$(curl --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+    --output "$partial.gz" --write-out '%{http_code}' "$url") || die "could not download $url"
+  case $status in
+    200) break ;;
+    404) [[ $attempt == 0 ]] || die "neither this month's nor last month's database is published" ;;
+    *) die "$url answered $status" ;;
+  esac
+done
+
+# gzip checks its own checksum, so a download cut short fails here.
+gzip --decompress --stdout "$partial.gz" >"$partial" || die "the download from $url is damaged"
+chmod 644 "$partial"
+mv -f "$partial" "$file"
+
+echo "Saved DB-IP Lite City $edition to $file ($(du -h "$file" | cut -f1 | tr -d ' '))."
+echo "IP geolocation by DB-IP (https://db-ip.com), licensed under CC BY 4.0."
+echo "Run the tests that use it with: XRIO_LOCATION_DATABASE=$file"

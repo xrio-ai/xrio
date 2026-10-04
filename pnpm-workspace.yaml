@@ -15,12 +15,17 @@ catalog:
   # with identical output and no platform binaries to ship.
   "@mdream/js": 1.7.2
   "@mozilla/readability": 0.6.0
+  # A timezone from coordinates, for location databases that have none (DB-IP
+  # Lite City). Its boundaries are compiled into the package: no file to load.
+  "@photostructure/tz-lookup": 11.7.0
   # The oldest Node line we support (engines: >=24.12), so code cannot use newer APIs.
   "@types/node": 24.19.1
   dprint: 0.59.0
   effect: 4.0.0
   knip: 6.39.0
   linkedom: 0.18.13
+  # Reads MaxMind DB files, the format of the location database.
+  mmdb-lib: 3.0.3
   oxlint: 1.86.0
   oxlint-tsgolint: 7.0.2003
   # The HTML standard's parsing algorithm, which linkedom does not implement.
