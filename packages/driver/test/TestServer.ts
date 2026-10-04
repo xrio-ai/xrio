@@ -40,6 +40,16 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
       return send(response, 200, "<p id=\"marker\">Loading</p><img src=\"/hang\">")
     case "/hang":
       return
+    case "/timezone":
+      // The timezone the page's scripts see, and its offset on 1 January.
+      return send(
+        response,
+        200,
+        `<p id="timezone"></p><script>
+document.getElementById("timezone").textContent =
+  Intl.DateTimeFormat().resolvedOptions().timeZone + " " + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()
+</script>`
+      )
     case "/shadow":
       // Web components with an open and a closed shadow root, next to
       // elements whose controls live in the browser's own shadow roots.

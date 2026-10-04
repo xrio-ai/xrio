@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Effect, FileSystem } from "effect"
+import { join } from "node:path"
+
 /**
  * Writes small MaxMind DB files, the location database's format, for tests,
  * as the format's specification describes it
@@ -155,3 +158,13 @@ export const maxMindDb = (entries: ReadonlyArray<Entry>, options: WriteOptions =
   const marker = Uint8Array.from([0xab, 0xcd, 0xef, ...new TextEncoder().encode("MaxMind.com")])
   return concat([tree, new Uint8Array(16), ...records, marker, metadata])
 }
+
+/** Writes `bytes` to a file of its own, which is removed when the scope closes, and gives its path. */
+export const temporaryFile = (bytes: Uint8Array) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-location-" })
+    const path = join(directory, "location.mmdb")
+    yield* fileSystem.writeFile(path, bytes)
+    return path
+  })

@@ -117,19 +117,21 @@ export const makeHttpSite = (headers: Readonly<Record<string, string>> = {}) =>
     return { port, received }
   })
 
-/** A plain-text answer for one path. */
+/** An answer for one path: plain text unless `type` says otherwise, with any other `headers`. */
 export interface TextAnswer {
   readonly status: number
   readonly body: string
+  readonly type?: string
+  readonly headers?: Readonly<Record<string, string>>
 }
 
-/** A site answering each path with its plain text, and 404 for any other. */
+/** A site answering each path with its text, and 404 for any other. */
 export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>) =>
   Effect.gen(function*() {
     const connections = new Set<Socket>()
     const server = createHttpServer((req, res) => {
       const answer = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
-      res.writeHead(answer.status, { "content-type": "text/plain" })
+      res.writeHead(answer.status, { "content-type": answer.type ?? "text/plain", ...answer.headers })
       res.end(answer.body)
     })
     const port = yield* listen(server, connections)

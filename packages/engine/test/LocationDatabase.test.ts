@@ -4,10 +4,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { CountryCode } from "@xrio/contract"
-import { Effect, FileSystem, Schema } from "effect"
-import { join } from "node:path"
+import { Effect, Schema } from "effect"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
-import { type Entry, maxMindDb, type WriteOptions } from "./MaxMindDb.ts"
+import { type Entry, maxMindDb, temporaryFile, type WriteOptions } from "./MaxMindDb.ts"
 
 const countryCode = Schema.decodeSync(CountryCode)
 
@@ -54,18 +53,8 @@ const entries: ReadonlyArray<Entry> = [
 
 const nowhere = { country: undefined, city: undefined, timezone: undefined }
 
-/** Writes a database to a file of its own, which is removed when the test ends. */
-const fileWith = (bytes: Uint8Array) =>
-  Effect.gen(function*() {
-    const fileSystem = yield* FileSystem.FileSystem
-    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-location-" })
-    const path = join(directory, "location.mmdb")
-    yield* fileSystem.writeFile(path, bytes)
-    return path
-  })
-
 const openWith = (databaseEntries: ReadonlyArray<Entry>, options?: WriteOptions) =>
-  Effect.flatMap(fileWith(maxMindDb(databaseEntries, options)), LocationDatabase.open)
+  Effect.flatMap(temporaryFile(maxMindDb(databaseEntries, options)), LocationDatabase.open)
 
 layer(NodeServices.layer, { excludeTestServices: true })("LocationDatabase", (it) => {
   it.effect("places an address as DB-IP Lite City records it, with the timezone from its coordinates", () =>
@@ -158,7 +147,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("LocationDatabase", (it
     Effect.gen(function*() {
       const missing = yield* Effect.flip(LocationDatabase.open("/nonexistent/xrio/location.mmdb"))
       assert.strictEqual(missing._tag, "LocationDatabaseUnavailable")
-      const text = yield* fileWith(new TextEncoder().encode("not a database"))
+      const text = yield* temporaryFile(new TextEncoder().encode("not a database"))
       assert.include((yield* Effect.flip(LocationDatabase.open(text))).reason, "not a MaxMind DB file")
       assert.include((yield* Effect.flip(openWith([], { ipVersion: 5 }))).reason, "no IP version")
     }))

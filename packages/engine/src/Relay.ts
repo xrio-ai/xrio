@@ -29,6 +29,12 @@ export interface RelayPort {
   readonly port: number
   /** The proxy address to give the Session's BrowserContext. */
   readonly proxyServer: string
+  /**
+   * The bytes this Session has sent to and received from sites, or the Proxy
+   * Source, so far: what a metered Proxy Source counts, TLS and headers
+   * included. The browser's own connections to the Relay do not count.
+   */
+  readonly transferred: Effect.Effect<number>
 }
 
 /** How to build the Relay. */
@@ -99,6 +105,10 @@ const parseProxySource = (url: string) =>
     }
     return upstream
   })
+
+/** Checks, without opening anything, that the Relay can use `route`: it fails as `open` would for it. */
+export const checkRoute = (route: Route): Effect.Effect<void, InvalidProxySource> =>
+  route._tag === "Direct" ? Effect.void : Effect.asVoid(parseProxySource(route.url))
 
 interface Authority {
   readonly host: string
@@ -203,6 +213,9 @@ const closedBy = (client: Duplex) =>
     return Effect.sync(() => client.off("close", onClose))
   })
 
+/** The bytes a socket has sent and received. */
+const carried = (socket: Socket) => socket.bytesRead + socket.bytesWritten
+
 /** Joins two sockets until either closes. */
 const splice = (a: Duplex, b: Duplex) => {
   a.pipe(b)
@@ -268,6 +281,23 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       socket.on("close", () => sockets.delete(socket))
       return socket
     }
+    // The sockets to sites or the Proxy Source, not the browser's own, and
+    // what the closed ones carried.
+    const outward = new Set<Socket>()
+    let carriedByClosed = 0
+    const trackOutward = (socket: Socket) => {
+      if (!outward.has(socket)) {
+        outward.add(socket)
+        socket.on("close", () => {
+          outward.delete(socket)
+          carriedByClosed += carried(socket)
+        })
+      }
+      return track(socket)
+    }
+    const transferred = Effect.sync(() =>
+      [...outward].reduce((total, socket) => total + carried(socket), carriedByClosed)
+    )
     // Reused connections for plain HTTP, as a browser keeps them, each opened
     // as a browser opens one: trying a name's addresses in turn (RFC 8305).
     const agent = new Agent({ keepAlive: true, autoSelectFamily: true })
@@ -282,7 +312,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       opened: Set<Socket>
     ) =>
       Effect.callback<Socket, ForwardFailed>((resume) => {
-        const socket = track(connect({
+        const socket = trackOutward(connect({
           host: unbracket(target.host),
           port: target.port,
           autoSelectFamily: true,
@@ -407,7 +437,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             agent
           })
           current = outbound
-          outbound.on("socket", track)
+          outbound.on("socket", trackOutward)
           outbound.on("response", (response) => {
             // A 407 comes from the Proxy Source, refusing its credentials, not
             // from the site. Passed on, it would read as the Relay asking the
@@ -523,7 +553,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           for (const socket of sockets) socket.destroy()
         })
     )
-    const relayPort: RelayPort = { port, proxyServer: `http://127.0.0.1:${port}` }
+    const relayPort: RelayPort = { port, proxyServer: `http://127.0.0.1:${port}`, transferred }
     return relayPort
   })
 

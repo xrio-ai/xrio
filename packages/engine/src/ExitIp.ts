@@ -80,8 +80,9 @@ export const check = Effect.fn("ExitIp.check")(
     const { text = "" } = yield* content.render({ html, url: navigation.url }, { formats: ["text"], fullPage: true })
     const exitIp = parseEcho(text)
     if (exitIp === undefined) return yield* unknown("the endpoint's answer holds no IP address")
-    // A Guard that opens nothing knows which addresses are public.
-    const publicOnly = yield* Guard.make({ allow: [] })
+    // A Guard that opens nothing knows which addresses are public. Its empty
+    // allow-list holds no entry that could be invalid.
+    const publicOnly = yield* Guard.make({ allow: [] }).pipe(Effect.orDie)
     yield* publicOnly.checkAddress(exitIp.address).pipe(
       Effect.mapError(() => unknown(`the endpoint saw ${exitIp.address}, which is not a public address`))
     )

@@ -68,7 +68,7 @@ export const Meta = Schema.Struct({
   cached: Schema.Boolean,
   timingsMs: Schema.Struct({ total: Schema.Finite }),
   cost: Schema.Struct({
-    /** Bytes received through the proxy for this request. */
+    /** Bytes sent and received through the request's route, as a metered Proxy Source counts them. */
     bytes: Schema.Int,
     llmTokens: Schema.Int
   })

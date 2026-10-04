@@ -101,6 +101,23 @@ describe("Relay through a Proxy Source", () => {
       yield* eventually(() => proxy.open() === 0)
     }))
 
+  it.live("counts the bytes a Session sends and receives, through a tunnel and as plain HTTP", () =>
+    Effect.gen(function*() {
+      const site = yield* makeEchoServer
+      const proxy = yield* makeFakeProxy()
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const tunnelled = yield* relay.open(direct)
+      yield* openTunnel(tunnelled.port, `127.0.0.1:${site.port}`, "hello")
+      // Five bytes to the site and five back, still counted once the socket
+      // closes; not the browser's own request to the Relay.
+      yield* eventually(() => Effect.runSync(tunnelled.transferred) === 10)
+      const proxied = yield* relay.open(proxySource(proxy.port))
+      yield* getThrough(proxied.port, "http://example.com/", ["Host", "example.com"])
+      // The request to the proxy, credentials included, and its whole answer.
+      assert.isAbove(yield* proxied.transferred, credentials.length + "from upstream".length)
+      assert.strictEqual(yield* tunnelled.transferred, 10)
+    }))
+
   it.live("never goes direct when the proxy cannot be reached", () =>
     Effect.gen(function*() {
       const site = yield* makeEchoServer

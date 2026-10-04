@@ -220,6 +220,21 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
 })
 
 /**
+ * Makes the page's scripts see `timezone`, an IANA name such as
+ * `Europe/Berlin`, as theirs, in this document and the ones the page goes on
+ * to, other sites' included. Set it before navigating, once: Chrome takes a
+ * name only as ICU writes it, and fails for `europe/berlin` or `+01:00` on a
+ * page without a timezone of its own, but ignores such a name without an
+ * error on a page that has one.
+ *
+ * A stopgap until Xrio Browser sets the timezone of a whole BrowserContext:
+ * frames from other sites and some workers keep the machine's timezone.
+ */
+export const setTimezone = Effect.fn("Page.setTimezone")(function*(page: Page, timezone: string) {
+  yield* page.send("Emulation.setTimezoneOverride", { timezoneId: timezone })
+})
+
+/**
  * The page's current HTML, as the browser has built it. Read through the DOM
  * domain, so no script runs in the page.
  *
