@@ -28,3 +28,20 @@ jobs:
           persist-credentials: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # The build of Xrio Browser made from this commit's browser/, which the
+      # build server stages under the hash of its inputs, and the location
+      # database beside it, both mounted read-only.
+      - name: Find this commit's build of Xrio Browser
+        run: |
+          inputs=$(infra/ci-runner/browser-inputs.sh .)
+          build=/opt/xrio/builds/$inputs
+          if [[ ! -f $build/STAGED.txt ]]; then
+            echo "::error::No build of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build it on the build server, then run infra/ci-runner/stage-browser.sh."
+            exit 1
+          fi
+          cat "$build/STAGED.txt"
+          echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
+      - run: pnpm test:integration
+        env:
+          XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
+      - run: pnpm test:stealth

@@ -10,8 +10,15 @@ ARG PNPM_VERSION=11.22.0
 
 USER root
 
+# Tools for the jobs, then what Xrio Browser needs to run for the integration
+# and stealth tests: the libraries Chromium links against that the base image
+# lacks, and one font family. The browser itself is mounted from the build
+# server (stage-browser.sh).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 xz-utils \
+    fontconfig fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
+    libcairo2 libcups2t64 libgbm1 libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 \
+    libxkbcommon0 libxrandr2 \
   && rm -rf /var/lib/apt/lists/*
 
 # Node.js from the official release, checked against a checksum pinned here.

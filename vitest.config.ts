@@ -6,8 +6,8 @@ import { defineConfig } from "vitest/config"
 // work), or the location database named by XRIO_LOCATION_DATABASE; each is
 // skipped without its variable. Stealth tests check Xrio Browser's patches, so
 // they need a build of Xrio Browser in XRIO_BROWSER_PATH: they fail without
-// it, and other browsers fail them. CI runs the unit tests only, until it has
-// a browser build.
+// it, and other browsers fail them. CI runs all three, against the build of
+// Xrio Browser staged on the build server.
 export default defineConfig({
   test: {
     projects: [
