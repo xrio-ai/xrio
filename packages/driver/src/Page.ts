@@ -49,6 +49,12 @@ export interface NavigateOptions {
    * returns what the page has reached.
    */
   readonly maxWait: Duration.Input
+  /**
+   * What ends the wait: by default the wait rule, the page's `load` event and
+   * then the network going quiet; or `load` alone, for a page whose content
+   * is its own document, such as a short text answer.
+   */
+  readonly until?: "load" | "networkQuiet"
 }
 
 /**
@@ -121,8 +127,8 @@ const advance = (progress: Progress, item: NavigationEvent): Progress => {
   return { ...progress, responses: new Map([...progress.responses, [event.loaderId, event.response]]) }
 }
 
-const isSettled = (progress: Progress): boolean =>
-  progress.lifecycle.has("load") && progress.lifecycle.has("networkAlmostIdle")
+const isSettled = (progress: Progress, until: "load" | "networkQuiet"): boolean =>
+  progress.lifecycle.has("load") && (until === "load" || progress.lifecycle.has("networkAlmostIdle"))
 
 const toNavigation = (progress: Progress): Navigation => {
   const response = progress.responses.get(progress.loaderId)
@@ -162,6 +168,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
+    const until = options.until ?? "networkQuiet"
     const progress = yield* Ref.make(Option.none<Progress>())
 
     const finished = yield* Effect.gen(function*() {
@@ -189,13 +196,13 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       )
       yield* events.pipe(
         Stream.mapEffect((item) => Ref.updateAndGet(progress, Option.map((current) => advance(current, item)))),
-        Stream.takeUntil(Option.exists((current) => current.crashed || isSettled(current))),
+        Stream.takeUntil(Option.exists((current) => current.crashed || isSettled(current, until))),
         Stream.runDrain
       )
       const reached = yield* Ref.get(progress)
       if (Option.exists(reached, (current) => current.crashed)) return yield* new PageCrashed({ url })
       // The events end before the page settles only when the connection closes.
-      if (Option.isNone(reached) || !isSettled(reached.value)) {
+      if (Option.isNone(reached) || !isSettled(reached.value, until)) {
         return yield* new CdpConnectionClosed({ reason: "The connection closed while the page was loading" })
       }
       return toNavigation(reached.value)

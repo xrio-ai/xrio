@@ -117,6 +117,37 @@ export const makeHttpSite = (headers: Readonly<Record<string, string>> = {}) =>
     return { port, received }
   })
 
+/** A plain-text answer for one path. */
+export interface TextAnswer {
+  readonly status: number
+  readonly body: string
+}
+
+/** A site answering each path with its plain text, and 404 for any other. */
+export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>) =>
+  Effect.gen(function*() {
+    const connections = new Set<Socket>()
+    const server = createHttpServer((req, res) => {
+      const answer = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
+      res.writeHead(answer.status, { "content-type": "text/plain" })
+      res.end(answer.body)
+    })
+    const port = yield* listen(server, connections)
+    return { origin: `http://127.0.0.1:${port}` }
+  })
+
+/** A site that sends the start of a plain-text answer, `start`, and then nothing more. */
+export const makeStalledSite = (start: string) =>
+  Effect.gen(function*() {
+    const connections = new Set<Socket>()
+    const server = createHttpServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" })
+      res.write(start)
+    })
+    const port = yield* listen(server, connections)
+    return { origin: `http://127.0.0.1:${port}/` }
+  })
+
 /** A plain-HTTP site whose answer starts and never ends, with its open connections. */
 export const makeStreamingSite = Effect.gen(function*() {
   const connections = new Set<Socket>()

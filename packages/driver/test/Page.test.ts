@@ -110,6 +110,23 @@ describe("Page.navigate", () => {
       })
     }))
 
+  it.effect("stops at the load event when asked to", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait, until: "load" }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: false
+      })
+    }))
+
   it.effect("follows a scripted redirect to the final document", () =>
     Effect.gen(function*() {
       const { browser, committed, lifecycle, page, responded } = yield* openPage()
