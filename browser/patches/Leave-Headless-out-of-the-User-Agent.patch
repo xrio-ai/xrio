@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 4 Oct 2026 18:03:20 +0000
+Subject: Leave Headless out of the User-Agent
+
+Headless mode adds "Headless" to the product name, so the User-Agent
+header and navigator.userAgent say HeadlessChrome/154.0.0.0 where a
+browser with windows says Chrome/154.0.0.0. No browser code depends on
+the prefix; it only changes what servers and pages read.
+
+Two of Chromium's own tests expect the prefix: HeadlessUserAgent in
+components/embedder_support/user_agent_utils_unittest.cc and
+UserAgentHasHeadless in
+chrome/browser/headless/test/headless_mode_browsertest.cc. Xrio does not
+build them, so they stay as they are, as does
+embedder_support::kHeadless, now unused.
+
+License: AGPL-3.0-only
+Verified-By: tests/stealth/Automation.test.ts, "the User-Agent of a headless browser does not say Headless"
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+ components/embedder_support/user_agent_utils.cc | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 5d96c604058070930d59de9b0d672cbdb6d32439..66834c8c64514c1710a1846486756369fcdf5475 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -215,9 +215,6 @@ const blink::UserAgentBrandList GetUserAgentBrandFullVersionListInternal(
+ // depending on the Reduce User-Agent reduction phase features.
+ std::string GetUserAgentInternal() {
+   std::string product = GetProductAndVersion();
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kHeadless)) {
+-    product.insert(0, "Headless");
+-  }
+ 
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(kUseMobileUserAgent)) {

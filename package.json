@@ -11,6 +11,7 @@
     "fmt:check": "dprint check",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "test:stealth": "vitest run --project stealth",
     "test:watch": "vitest --project unit",
     "knip": "knip",
     "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test && pnpm knip",

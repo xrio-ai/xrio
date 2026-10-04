@@ -4,8 +4,10 @@ import { defineConfig } from "vitest/config"
 // Unit tests run anywhere. Integration tests use what the machine has: a real
 // browser named by XRIO_BROWSER_PATH (browser/README.md says which browsers
 // work), or the location database named by XRIO_LOCATION_DATABASE; each is
-// skipped without its variable. CI runs the unit tests only, until it has a
-// browser build.
+// skipped without its variable. Stealth tests check Xrio Browser's patches, so
+// they need a build of Xrio Browser in XRIO_BROWSER_PATH: they fail without
+// it, and other browsers fail them. CI runs the unit tests only, until it has
+// a browser build.
 export default defineConfig({
   test: {
     projects: [
@@ -21,6 +23,14 @@ export default defineConfig({
           name: "integration",
           include: ["{apps,packages}/*/test/**/*.integration.test.ts"],
           passWithNoTests: true,
+          testTimeout: 120_000,
+          hookTimeout: 120_000
+        }
+      },
+      {
+        test: {
+          name: "stealth",
+          include: ["tests/stealth/**/*.test.ts"],
           testTimeout: 120_000,
           hookTimeout: 120_000
         }

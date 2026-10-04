@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 4 Oct 2026 18:03:20 +0000
+Subject: Set navigator.webdriver only on --enable-automation
+
+Chromium sets navigator.webdriver when the browser is controlled over
+--remote-debugging-pipe, a switch it copies to every renderer process,
+or listens on an ephemeral debugging port (--remote-debugging-port=0).
+Xrio always controls the browser over the pipe, so every page would see
+navigator.webdriver as true. Only --enable-automation, an explicit
+request, still sets it.
+
+The mapping from --headless goes too, for the same reason. It has no
+effect in chrome, which does not copy that switch to renderers; only
+headless shell passes it on.
+
+The include of base/strings/string_number_conversions.h, now unused,
+stays, to keep the patch small.
+
+License: AGPL-3.0-only
+Verified-By: tests/stealth/Automation.test.ts, the three navigator.webdriver tests
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+ content/child/runtime_features.cc | 19 -------------------
+ 1 file changed, 19 deletions(-)
+
+diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
+index eb27b44d69b9dd45141a450a34fbebd49fd0e168..14de1dea6622cc55e85a74a5a8e1a3971597b74a 100644
+--- a/content/child/runtime_features.cc
++++ b/content/child/runtime_features.cc
+@@ -375,8 +375,6 @@ void SetRuntimeFeaturesFromCommandLine(const base::CommandLine& command_line) {
+        switches::kDisableBackgroundTimerThrottling, false},
+       // End of Stable Features
+       {wrf::EnableAutomationControlled, switches::kEnableAutomation, true},
+-      {wrf::EnableAutomationControlled, switches::kHeadless, true},
+-      {wrf::EnableAutomationControlled, switches::kRemoteDebuggingPipe, true},
+       {wrf::EnableFileSystem, switches::kDisableFileSystem, false},
+       {wrf::EnableNetInfoDownlinkMax,
+        switches::kEnableNetworkInformationDownlinkMax, true},
+@@ -416,23 +414,6 @@ void SetRuntimeFeaturesFromCommandLine(const base::CommandLine& command_line) {
+       mapping.feature_enabler(mapping.target_enabled_state);
+     }
+   }
+-
+-  // Set EnableAutomationControlled if the caller passes
+-  // --remote-debugging-port=0 on the command line. This means
+-  // the caller has requested an ephemeral port which is how ChromeDriver
+-  // launches the browser by default.
+-  // If the caller provides a specific port number, this is
+-  // more likely for attaching a debugger, so we should leave
+-  // EnableAutomationControlled unset to ensure the browser behaves as it does
+-  // when not under automation control.
+-  if (command_line.HasSwitch(switches::kRemoteDebuggingPort)) {
+-    std::string port_str =
+-        command_line.GetSwitchValueASCII(::switches::kRemoteDebuggingPort);
+-    int port;
+-    if (base::StringToInt(port_str, &port) && port == 0) {
+-      WebRuntimeFeatures::EnableAutomationControlled(true);
+-    }
+-  }
+ }
+ 
+ // Sets blink runtime features that depend on a combination

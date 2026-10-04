@@ -4,6 +4,7 @@
     { "path": "packages/content" },
     { "path": "packages/contract" },
     { "path": "packages/driver" },
-    { "path": "packages/engine" }
+    { "path": "packages/engine" },
+    { "path": "tests" }
   ]
 }

@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - packages/*
+  - tests
 
 # Every dependency version is pinned once, here, and referenced as "catalog:".
 # All Effect packages share one exact version, because a program must never
