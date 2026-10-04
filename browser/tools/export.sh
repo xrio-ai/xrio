@@ -32,6 +32,11 @@ git -C "$src" merge-base --is-ancestor "$tag" xrio ||
 [[ -z $(git -C "$src" rev-list --merges "$tag..xrio") ]] ||
   die "the xrio branch has a merge commit: rebuild it with import.sh instead of merging"
 
+# Our own code is copied into the checkout, never committed there: a patch
+# that held it would collide with the copy on every import.
+[[ -z $(git -C "$src" diff --name-only "$tag" refs/heads/xrio -- xrio/) ]] ||
+  die "a commit on the xrio branch changes files in xrio/: our code belongs in browser/xrio, not in a patch"
+
 # Every commit is checked before any file is written.
 count=0
 for commit in $(git -C "$src" rev-list --reverse "$tag..xrio"); do

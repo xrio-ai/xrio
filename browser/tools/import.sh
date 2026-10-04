@@ -3,7 +3,8 @@
 #
 # Applies the patch series to a Chromium checkout: starts the `xrio` branch at
 # the release tag and turns every patch in browser/patches/series into a
-# commit on it, in order.
+# commit on it, in order. It also copies our own code, browser/xrio, into
+# the checkout.
 #
 #   browser/tools/import.sh CHROMIUM_SRC
 #
@@ -46,6 +47,11 @@ while IFS= read -r line || [[ -n $line ]]; do
   [[ -f $browser_dir/patches/$line ]] || die "patches/series names $line, which does not exist"
   patches+=("$browser_dir/patches/$line")
 done <"$browser_dir/patches/series"
+
+# Our code goes in before the branch changes. A copy that cannot be made, or a
+# copy that was changed in the checkout, then stops the import with the
+# patches still in place.
+copy_xrio "$src"
 
 if git -C "$src" rev-parse --verify --quiet refs/heads/xrio >/dev/null &&
   [[ -n $(git -C "$src" rev-list "$tag..xrio") ]]; then

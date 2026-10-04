@@ -62,3 +62,64 @@ require_xrio_branch() {
   git -C "$src" merge-base --is-ancestor "refs/tags/$version" xrio ||
     die "the xrio branch is not based on $version: run import.sh"
 }
+
+# Every file under a directory with its checksum, to tell whether anything in
+# the directory changed. The .DS_Store files that macOS adds are no change.
+directory_checksums() {
+  (cd "$1" && find . -type f ! -name .DS_Store -exec cksum {} + | LC_ALL=C sort)
+}
+
+# Where the checksums of the checkout's copy of browser/xrio are kept: inside
+# the checkout's git directory, which neither git nor a sync cleans.
+xrio_copy_record() {
+  echo "$(git -C "$1" rev-parse --absolute-git-dir)/xrio-copy"
+}
+
+# Fails if the checkout's copy of browser/xrio was changed there. copy_xrio
+# replaces the copy, and would otherwise throw such changes away.
+require_unchanged_xrio_copy() {
+  local src=$1 record current
+  record=$(xrio_copy_record "$src")
+  [[ -e $src/xrio || -L $src/xrio ]] || return 0
+  [[ -d $src/xrio && ! -L $src/xrio ]] || die "$src/xrio is not a directory: remove it"
+  current=$(directory_checksums "$src/xrio") || die "$src/xrio could not be read"
+  [[ -f $record && $current == "$(<"$record")" ]] ||
+    die "$src/xrio was changed in the checkout, or was not put there by these tools, or a copy of it was interrupted: move what you need to browser/xrio, then delete it"
+}
+
+# Copies our own C++ code, browser/xrio, into the checkout as src/xrio, where
+# the patches expect it. The code is changed in browser/xrio and
+# never in the checkout, whose copy is replaced.
+copy_xrio() {
+  local src=$1 git_dir exclude record status=0
+  command -v rsync >/dev/null || die "rsync not found"
+  [[ -d $browser_dir/xrio ]] || die "$browser_dir/xrio is missing"
+  [[ -z $(find "$browser_dir/xrio" -type l) ]] ||
+    die "browser/xrio holds a symbolic link, which is not copied: use a file instead"
+  require_unchanged_xrio_copy "$src"
+
+  # git must ignore the copy, for two reasons. A sync deletes every untracked
+  # directory that git does not ignore, and `git add` in the checkout could
+  # otherwise put our code inside a patch. So the entry comes before the copy.
+  if ! git -C "$src" check-ignore -q xrio/; then
+    git_dir=$(git -C "$src" rev-parse --absolute-git-dir)
+    exclude=$git_dir/info/exclude
+    mkdir -p "$git_dir/info"
+    # Appended to a last line without a newline, the entry would become part
+    # of that line.
+    [[ ! -s $exclude || -z $(tail -c1 "$exclude") ]] || echo >>"$exclude"
+    echo /xrio/ >>"$exclude"
+    git -C "$src" check-ignore -q xrio/ || die "git in $src does not ignore xrio/, although $exclude names it"
+  fi
+
+  # Only files whose content differs are written, so that the next build
+  # compiles again exactly what changed. File modes are carried too.
+  rsync --recursive --checksum --perms --delete --exclude .DS_Store "$browser_dir/xrio/" "$src/xrio/" || status=$?
+  # Recorded even when the copy failed partway: everything in the directory
+  # was put there by these tools, so the next run may replace it.
+  record=$(xrio_copy_record "$src")
+  if [[ -d $src/xrio ]]; then
+    directory_checksums "$src/xrio" >"$record.new" && mv "$record.new" "$record"
+  fi
+  (( status == 0 )) || die "rsync could not copy browser/xrio into $src (exit status $status)"
+}

@@ -46,7 +46,7 @@ if [[ -d $browser_dir/xrio ]]; then
   diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "$src/xrio differs from $browser_dir/xrio: build again"
 fi
 [[ -x $out/chrome ]] || die "$out has no chrome"
-(($(stat -c %Y "$out/chrome") >= $(git -C "$src" log -1 --format=%ct xrio))) ||
+(($(stat -c %Y "$out/chrome") >= $(git -C "$src" log -1 --format=%ct refs/heads/xrio))) ||
   die "$out/chrome is older than the last commit of the xrio branch: build again"
 
 inputs=$(bash "$here/browser-inputs.sh" "$repo")
@@ -112,7 +112,7 @@ cp "$out"/locales/*.pak "$next/locales/"
 {
   "$next/chrome" --version
   echo "inputs $inputs"
-  echo "xrio branch at $(git -C "$src" rev-parse xrio), built $(date -u -d "@$(stat -c %Y "$out/chrome")" +%FT%TZ)"
+  echo "xrio branch at $(git -C "$src" rev-parse refs/heads/xrio), built $(date -u -d "@$(stat -c %Y "$out/chrome")" +%FT%TZ)"
   echo "staged $(date -u +%FT%TZ) from $out"
 } >"$next/STAGED.txt"
 chmod -R a+rX "$next"

@@ -9,7 +9,9 @@
 # VARIANT names a file in browser/args (release or dcheck), whose settings are
 # added to args/common.gn. TARGET defaults to chrome. The output goes to
 # CHROMIUM_SRC/out/xrio-VARIANT. The checkout must be on the xrio branch
-# (import.sh). --gen-only writes the settings and stops before compiling.
+# (import.sh). Our own code, browser/xrio, is copied into the checkout first,
+# so a build always compiles the code next to these tools. --gen-only writes
+# the settings and stops before compiling.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
 set -euo pipefail
 # shellcheck source=common.sh
@@ -37,6 +39,8 @@ require_xrio_branch "$src" "$version"
 for tool in gn autoninja; do
   command -v "$tool" >/dev/null || die "$tool not found: put depot_tools on PATH"
 done
+
+copy_xrio "$src"
 
 out="out/xrio-$variant"
 mkdir -p "$src/$out"
