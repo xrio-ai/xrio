@@ -172,6 +172,12 @@ importers:
 
   packages/engine:
     dependencies:
+      '@xrio/content':
+        specifier: workspace:*
+        version: link:../content
+      '@xrio/contract':
+        specifier: workspace:*
+        version: link:../contract
       effect:
         specifier: 'catalog:'
         version: 4.0.0

@@ -7,5 +7,10 @@
     "types": ["node"]
   },
   "include": ["test"],
-  "references": [{ "path": "tsconfig.src.json" }, { "path": "../driver/tsconfig.src.json" }]
+  "references": [
+    { "path": "tsconfig.src.json" },
+    { "path": "../content/tsconfig.src.json" },
+    { "path": "../contract/tsconfig.src.json" },
+    { "path": "../driver/tsconfig.src.json" }
+  ]
 }

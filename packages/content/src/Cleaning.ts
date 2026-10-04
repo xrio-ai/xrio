@@ -51,6 +51,11 @@ export const absolutizeUrls = (root: Document | Element, base: URL): void => {
   }
 }
 
+/** Removes the elements whose content a page never shows: scripts, styles and templates. */
+export const removeUnshown = (document: Document): void => {
+  for (const element of document.querySelectorAll(notContent)) element.remove()
+}
+
 /**
  * Removes from a parsed page what it never shows (scripts, styles, templates,
  * comments) and makes its URLs absolute. `<noscript>` stays for now, because
@@ -60,7 +65,7 @@ export const absolutizeUrls = (root: Document | Element, base: URL): void => {
  * main content follows Readability, which leaves hidden elements out.
  */
 export const clean = (document: Document, base: URL): void => {
-  for (const element of document.querySelectorAll(notContent)) element.remove()
+  removeUnshown(document)
   for (const node of descendantsOf(document)) {
     if (isComment(node)) node.remove()
   }

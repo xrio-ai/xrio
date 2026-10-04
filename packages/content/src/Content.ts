@@ -2,13 +2,17 @@
 import { htmlToMarkdown } from "@mdream/js"
 import type { FetchData, Format } from "@xrio/contract"
 import { Context, Effect, Layer, Schema } from "effect"
-import { clean, removeNoscript } from "./Cleaning.ts"
+import { clean, removeNoscript, removeUnshown } from "./Cleaning.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import { baseUrlOf, collapseWhiteSpace, isDocument, isWebUrl, parseDocument, serialize } from "./Parsing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
+import { type PageSignals, signalsOf } from "./Signals.ts"
 import { textOf } from "./Text.ts"
+
+export { refreshDelayOf } from "./Signals.ts"
+export type { PageSignals } from "./Signals.ts"
 
 /**
  * A page's HTML, and the URL it was finally loaded from, which its relative
@@ -40,10 +44,13 @@ export class UnreadableContent extends Schema.TaggedError<UnreadableContent>()("
 /**
  * Turns a page's HTML into Formats: Markdown and text of its main content or
  * of the whole page, cleaned HTML, the HTML it was given, its links and its
- * metadata (see GLOSSARY.md, "Format").
+ * metadata. Also measures what a page shows, the
+ * signals its Verdict is judged by.
  */
 export class Content extends Context.Service<Content, {
   readonly render: (source: Source, options: RenderOptions) => Effect.Effect<Rendered, UnreadableContent>
+  /** Measures what the whole page shows, for judging its Verdict. */
+  readonly inspect: (source: Source) => Effect.Effect<PageSignals, UnreadableContent>
 }>()("xrio/content/Content") {}
 
 // Pages larger than this are not searched for their main content: Readability
@@ -108,16 +115,24 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(copy: Doc
   return found.main
 })
 
+/** The page's URL, which must be an absolute http or https URL. */
+const pageUrlOf = (source: Source): Effect.Effect<URL, UnreadableContent> => {
+  const url = URL.parse(source.url)
+  return url !== null && isWebUrl(url)
+    ? Effect.succeed(url)
+    : Effect.fail(new UnreadableContent({ reason: "the page's URL is not an absolute http or https URL" }))
+}
+
+/** The page's `<body>`. Not `document.body`: in linkedom it adds a `<body>` to a page of frames. */
+const bodyOf = (document: Document): Element => document.querySelector("body") ?? document.documentElement
+
 const render = Effect.fn("Content.render")(function*(source: Source, options: RenderOptions) {
   const wanted = new Set(options.formats)
   const rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] } = {}
   if (wanted.has("rawHtml")) rendered.rawHtml = source.html
   if (![...wanted].some((format) => format !== "rawHtml")) return rendered
 
-  const pageUrl = URL.parse(source.url)
-  if (pageUrl === null || !isWebUrl(pageUrl)) {
-    return yield* new UnreadableContent({ reason: "the page's URL is not an absolute http or https URL" })
-  }
+  const pageUrl = yield* pageUrlOf(source)
   const document = yield* Effect.try({ try: () => parsePage(source.html), catch: unreadable })
   const base = baseUrlOf(document, pageUrl)
   yield* Effect.try({ try: () => clean(document, base), catch: unreadable })
@@ -141,7 +156,7 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
 
   if (copy === undefined) yield* Effect.annotateCurrentSpan("content.mainContent", "fullPage")
   const main = copy === undefined ? undefined : yield* findMainContent(copy, cleaned.length, base)
-  const element = main?.element ?? document.body
+  const element = main?.element ?? bodyOf(document)
   const heading = main === undefined ? undefined : headingFor(document, main)
   if (wantsMarkdown) {
     const markdown = yield* Effect.try({ try: () => htmlToMarkdown(element.innerHTML).trim(), catch: unreadable })
@@ -153,5 +168,20 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
   return rendered
 })
 
-/** The Content service, rendering in the calling process. */
-export const layer = Layer.succeed(Content)(Content.of({ render }))
+// The signals need only what the page never shows taken out: its URLs stay
+// as written, and nothing else is cleaned.
+const inspect = Effect.fn("Content.inspect")(function*(source: Source) {
+  yield* pageUrlOf(source)
+  return yield* Effect.try({
+    try: () => {
+      const document = parsePage(source.html)
+      removeUnshown(document)
+      removeNoscript(document)
+      return signalsOf(document)
+    },
+    catch: unreadable
+  })
+})
+
+/** The Content service, working in the calling process. */
+export const layer = Layer.succeed(Content)(Content.of({ inspect, render }))

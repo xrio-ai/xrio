@@ -11,6 +11,12 @@ const render = (html: string, fullPage: boolean) =>
     return yield* content.render({ html, url: "https://example.com/dir/page" }, { formats: allFormats, fullPage })
   }).pipe(Effect.provide(Content.layer))
 
+const inspect = (html: string) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    return yield* content.inspect({ html, url: "https://example.com/dir/page" })
+  }).pipe(Effect.provide(Content.layer))
+
 /** Markup that stresses a parser: unclosed and misplaced tags, shadow roots, comments, odd characters. */
 const TagSoup = Schema.Array(
   Schema.Literals([
@@ -128,13 +134,13 @@ const wordsOf = (child: Child): Array<string> => {
 
 describe("Content.render, for any markup", () => {
   it.effect.prop(
-    "never fails, whatever the markup",
+    "never fails to render or inspect, whatever the markup",
     [TagSoup, Schema.String, Schema.Boolean],
     ([soup, text, fullPage]) =>
       Effect.gen(function*() {
         for (const html of [soup, text]) {
-          const exit = yield* Effect.exit(render(html, fullPage))
-          assert.isTrue(Exit.isSuccess(exit), JSON.stringify(html))
+          assert.isTrue(Exit.isSuccess(yield* Effect.exit(render(html, fullPage))), JSON.stringify(html))
+          assert.isTrue(Exit.isSuccess(yield* Effect.exit(inspect(html))), JSON.stringify(html))
         }
       })
   )

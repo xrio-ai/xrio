@@ -9,6 +9,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@xrio/content": "workspace:*",
+    "@xrio/contract": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {
