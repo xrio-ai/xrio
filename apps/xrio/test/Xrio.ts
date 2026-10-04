@@ -17,8 +17,8 @@ interface Ran {
 interface XrioOptions {
   /**
    * Variables over this process's environment, `undefined` to leave one out.
-   * The Proxy Source's are always left out unless given here, so that a
-   * developer's own does not change what tests do.
+   * `XRIO_PROXY` is always left out unless given here, so that a developer's
+   * own proxy does not change what tests do.
    */
   readonly env?: Readonly<Record<string, string | undefined>>
   /** Whether writing to standard output fails, as on a full disk. */
@@ -61,8 +61,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     })
     const variables: Readonly<Record<string, string | undefined>> = {
       ...process.env,
-      XRIO_PROXY_SOURCE: undefined,
-      XRIO_PROXY_SOURCE_COUNTRY: undefined,
+      XRIO_PROXY: undefined,
       ...options.env
     }
     const env = Object.fromEntries(

@@ -88,24 +88,24 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       assert.deepStrictEqual([ran.code, body.error.type], [engineUnavailable, "internal"])
     }))
 
-  it.effect("reads the Proxy Source from the environment: empty is none, and its country in either case", () =>
+  it.effect("reads the proxy from XRIO_PROXY: empty is none, and it must have -session-", () =>
     Effect.gen(function*() {
       const direct = yield* xrio(["fetch", "https://example.com/", "--country", "DE", ...noBrowser], {
-        env: { XRIO_PROXY_SOURCE: "" }
+        env: { XRIO_PROXY: "" }
       })
       assert.strictEqual(direct.code, exitCodes.invalid_request, direct.stderr)
-      const gateway = "http://user-{country}-{session}:secret@127.0.0.1:8000"
-      // Accepted, with its countries in lower case: it gets as far as starting the Engine.
+      // Accepted, a country with it: it gets as far as starting the Engine.
       const proxied = yield* xrio(["fetch", "https://example.com/", "--country", "de", ...noBrowser], {
-        env: { XRIO_PROXY_SOURCE: gateway, XRIO_PROXY_SOURCE_COUNTRY: "us" }
+        env: { XRIO_PROXY: "http://user-country-us-session-abc:secret@127.0.0.1:8000" }
       })
       assert.strictEqual(proxied.code, engineUnavailable, proxied.stderr)
-      const wrong = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
-        env: { XRIO_PROXY_SOURCE: gateway, XRIO_PROXY_SOURCE_COUNTRY: "usa" }
+      assert.notInclude(proxied.stderr, "XRIO_PROXY cannot be used")
+      const noSession = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+        env: { XRIO_PROXY: "http://user-country-us:secret@127.0.0.1:8000" }
       })
-      assert.strictEqual(wrong.code, engineUnavailable)
-      assert.include(wrong.stderr, "XRIO_PROXY_SOURCE_COUNTRY is not a two-letter country code")
-      assert.notInclude(direct.stderr + proxied.stderr + wrong.stderr, "secret")
+      assert.strictEqual(noSession.code, engineUnavailable)
+      assert.include(noSession.stderr, "XRIO_PROXY cannot be used: its user name has no -session-")
+      assert.notInclude(direct.stderr + proxied.stderr + noSession.stderr, "secret")
     }))
 
   it.effect("exits as for an internal failure when it cannot write its output", () =>

@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
-import { Effect, Layer, Logger, Schema } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as Relay from "../src/Relay.ts"
@@ -13,7 +13,11 @@ import * as SessionPool from "../src/SessionPool.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 
 const countryCode = Schema.decodeSync(CountryCode)
-const gateway = "http://user-country-{country}-session-{session}:secret@gateway.example:8000"
+const proxy = "http://user-country-us-session-abc123:secret@proxy.example:8000"
+
+/** A user name's two flags, in either order. */
+const flags = (countryFirst: boolean, country: string, session: string) =>
+  countryFirst ? `-country-${country}-session-${session}` : `-session-${session}-country-${country}`
 
 describe("routeFor", () => {
   it.effect("goes Direct without a Proxy Source, which cannot choose a country", () =>
@@ -23,28 +27,62 @@ describe("routeFor", () => {
       assert.strictEqual(error._tag, "CountryUnavailable")
     }))
 
-  it.effect("fills in the Session and the country asked for, or else the default one", () =>
+  it.effect("gives each Session its own -session- value, and the country it asks for in the proxy's case", () =>
     Effect.gen(function*() {
-      const source = { url: gateway, defaultCountry: countryCode("US") }
-      assert.deepStrictEqual(yield* SessionPool.routeFor(source, "a1", countryCode("DE")), {
+      const source = { url: proxy }
+      assert.deepStrictEqual(yield* SessionPool.routeFor(source, "a1", undefined), {
         _tag: "ProxySource",
-        url: "http://user-country-DE-session-a1:secret@gateway.example:8000"
+        url: "http://user-country-us-session-a1:secret@proxy.example:8000/"
       })
-      assert.deepStrictEqual(yield* SessionPool.routeFor(source, "b2", undefined), {
+      assert.deepStrictEqual(yield* SessionPool.routeFor(source, "b2", countryCode("DE")), {
         _tag: "ProxySource",
-        url: "http://user-country-US-session-b2:secret@gateway.example:8000"
+        url: "http://user-country-de-session-b2:secret@proxy.example:8000/"
+      })
+      const upper = { url: "http://user-session-abc-country-US:secret@proxy.example:8000" }
+      assert.deepStrictEqual(yield* SessionPool.routeFor(upper, "c3", countryCode("GB")), {
+        _tag: "ProxySource",
+        url: "http://user-session-c3-country-GB:secret@proxy.example:8000/"
       })
     }))
 
-  it.effect("cannot choose a country with an address that has no {country}", () =>
+  it.effect("reads the last of each flag, after the account name, and keeps everything else as written", () =>
     Effect.gen(function*() {
-      const source = { url: "http://user-{session}-x-{session}:secret@gateway.example:8000" }
-      assert.deepStrictEqual(yield* SessionPool.routeFor(source, "a1", undefined), {
+      const source = { url: "http://acme-session-tools-country-us_ny-session-abc-city-x:secret@proxy.example:8000" }
+      assert.deepStrictEqual(yield* SessionPool.routeFor(source, "a1", countryCode("DE")), {
         _tag: "ProxySource",
-        url: "http://user-a1-x-a1:secret@gateway.example:8000"
+        url: "http://acme-session-tools-country-de-session-a1-city-x:secret@proxy.example:8000/"
       })
-      const error = yield* Effect.flip(SessionPool.routeFor(source, "a1", countryCode("DE")))
-      assert.strictEqual(error._tag, "CountryUnavailable")
+    }))
+
+  it.effect.prop(
+    "changes only the values of -session- and -country-, whatever the account name holds",
+    [
+      Schema.Array(Schema.Literals(["acme", "session", "country", "x1"])).check(Schema.isMinLength(1)),
+      Schema.String.check(Schema.isPattern(/^[a-z0-9]{0,8}$/)),
+      Schema.Boolean
+    ],
+    ([words, value, countryFirst]) =>
+      Effect.gen(function*() {
+        const account = words.join("-")
+        const source = { url: `http://${account}${flags(countryFirst, value, value)}-zone-z:secret@proxy.example:8000` }
+        const route = yield* SessionPool.routeFor(source, "id1", countryCode("DE"))
+        assert.deepStrictEqual(route, {
+          _tag: "ProxySource",
+          url: `http://${account}${flags(countryFirst, "de", "id1")}-zone-z:secret@proxy.example:8000/`
+        })
+      })
+  )
+
+  it.effect("cannot choose a country without -country-, nor give a Session an exit without -session-", () =>
+    Effect.gen(function*() {
+      const noCountry = { url: "http://user-session-abc:secret@proxy.example:8000" }
+      assert.strictEqual((yield* SessionPool.routeFor(noCountry, "a1", undefined))._tag, "ProxySource")
+      const country = yield* Effect.flip(SessionPool.routeFor(noCountry, "a1", countryCode("DE")))
+      assert.strictEqual(country._tag, "CountryUnavailable")
+      const noSession = yield* Effect.flip(
+        SessionPool.routeFor({ url: "http://user-country-us:secret@proxy.example:8000" }, "a1", undefined)
+      )
+      assert.strictEqual(noSession._tag, "InvalidProxySource")
     }))
 })
 
@@ -75,24 +113,24 @@ const makePool = (proxySource: SessionPool.ProxySource) =>
 layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it) => {
   it.effect("refuses a Proxy Source it cannot use before starting the browser", () =>
     Effect.gen(function*() {
-      const noCountry = yield* Effect.flip(makePool({ url: gateway }))
-      assert.strictEqual(noCountry._tag, "InvalidProxySource")
-      const malformed = yield* Effect.flip(makePool({ url: "gateway.example:8000" }))
-      assert.strictEqual(malformed._tag, "InvalidProxySource")
+      const reasons = []
+      for (
+        const url of [
+          "http://user-country-us:secret@proxy.example:8000",
+          "proxy.example:8000",
+          "socks5://user-session-abc:secret@proxy.example:1080"
+        ]
+      ) {
+        const error = yield* Effect.flip(makePool({ url }))
+        reasons.push(error._tag === "InvalidProxySource" ? error.reason : error._tag)
+      }
+      // Each with its own reason: the Relay reads the address before -session- is looked for.
+      assert.deepStrictEqual(reasons, [
+        "its user name has no -session-, with which each Session gets an Exit IP of its own",
+        "proxy.example: proxies are not supported, only http:",
+        "socks5: proxies are not supported, only http:"
+      ])
       // A usable one gets as far as starting the browser.
-      const usable = yield* Effect.flip(makePool({ url: gateway, defaultCountry: countryCode("US") }))
-      assert.strictEqual(usable._tag, "BrowserLaunchError")
-    }))
-
-  it.effect("warns that Sessions may share an Exit IP when the address has no {session}", () =>
-    Effect.gen(function*() {
-      const logged: Array<string> = []
-      const collector = Logger.make((options) => {
-        logged.push(JSON.stringify(options.message))
-      })
-      yield* Effect.flip(makePool({ url: "http://user:secret@gateway.example:8000" })).pipe(
-        Effect.provide(Logger.layer([collector]))
-      )
-      assert.isTrue(logged.some((line) => line.includes("has no {session}")), logged.join("\n"))
+      assert.strictEqual((yield* Effect.flip(makePool({ url: proxy })))._tag, "BrowserLaunchError")
     }))
 })

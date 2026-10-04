@@ -54,7 +54,7 @@ describe("environmentFrom", () => {
       LC_ALL: "en_US.UTF-8",
       // Windows spells names in mixed case.
       SystemRoot: "C:\\Windows",
-      XRIO_DEV_PROXY_RESIDENTIAL: "http://user:secret@proxy.test:8000",
+      XRIO_PROXY: "http://user-session-abc:secret@proxy.test:8000",
       AWS_SECRET_ACCESS_KEY: "secret",
       TZ: undefined
     })

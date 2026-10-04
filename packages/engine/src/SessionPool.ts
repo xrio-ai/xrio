@@ -9,16 +9,16 @@ import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayUnavailable, type Route } from "./Relay.ts"
 
 /**
- * A Proxy Source that is a gateway (see GLOSSARY.md, "Proxy Source"): one
- * proxy address whose user name chooses the exit. In it, `{session}` becomes
- * a new value for each Session, which gives the Session an Exit IP of its
- * own, and `{country}` the Session's country, in upper case, such as `US`.
+ * A Proxy Source: one proxy, of any kind, whose user name
+ * chooses a sticky session with `-session-` and, if the proxy can, the
+ * country with `-country-` and a two-letter code. Each Session
+ * gets the proxy with a `-session-` value of its own, and so an Exit IP of
+ * its own, and the country it asks for; one that asks for none keeps the
+ * proxy's own.
  */
 export interface ProxySource {
-  /** Such as `http://user-country-{country}-session-{session}:password@gateway.example:8000`. */
+  /** Such as `http://user-country-us-session-a1b2c3:password@proxy.example:8000`. */
   readonly url: string
-  /** The country of Sessions that ask for none. Needed when the address holds `{country}`. */
-  readonly defaultCountry?: CountryCode
 }
 
 /** How to build the Session Pool. */
@@ -45,7 +45,7 @@ export interface FreshOptions {
 
 /** A Session, ready for its pages. */
 export interface Session {
-  /** The Session's own name, which is also the `{session}` of its Proxy Source address. */
+  /** The Session's own name, which is also the `-session-` value in its proxy's user name. */
   readonly id: string
   /** The operating system its Persona presents: until Personas exist, the machine's own. */
   readonly os: PersonaOs
@@ -68,7 +68,7 @@ export interface Session {
   readonly openPage: Effect.Effect<Page.Page, CdpError, Scope.Scope>
 }
 
-/** The route cannot choose the country asked for: Sessions go Direct, or the Proxy Source's address has no `{country}`. */
+/** The route cannot choose the country asked for: Sessions go Direct, or the proxy's user name has no `-country-`. */
 export class CountryUnavailable extends Schema.TaggedError<CountryUnavailable>()("CountryUnavailable", {
   country: Schema.String,
   reason: Schema.String
@@ -91,9 +91,30 @@ export class SessionPool extends Context.Service<SessionPool, {
 }>()("xrio/engine/SessionPool") {}
 
 /**
- * The Route of a Session called `session`: Direct without a Proxy Source, or
- * the Proxy Source's address with `{session}` and `{country}` filled in.
- * Fails when `country` is asked for and the route cannot choose one.
+ * Where the value of the flag `-name-` in a proxy's user name starts and
+ * ends: it runs to the next `-`. The last flag of that name counts, since an
+ * account name before the flags may hold the same word, even right before it
+ * (`acme-session-session-abc`).
+ */
+const flagValue = (username: string, name: string) => {
+  const flag = username.lastIndexOf(`-${name}-`)
+  if (flag === -1) return undefined
+  const start = flag + name.length + 2
+  const next = username.indexOf("-", start)
+  return { start, end: next === -1 ? username.length : next }
+}
+
+/** The user name with `value` as the value of its flag found at `at`. */
+const withValue = (username: string, at: { readonly start: number; readonly end: number }, value: string) =>
+  `${username.slice(0, at.start)}${value}${username.slice(at.end)}`
+
+/**
+ * The Route of a Session called `session`: Direct without a Proxy
+ * Source, or the proxy with `session` as the value of `-session-` in its user
+ * name and, when `country` is asked for, that as the value of `-country-`, in
+ * the case the proxy writes it. The rest of the user name is kept as written.
+ * Fails for a proxy the Relay cannot use or without `-session-`, and when
+ * `country` is asked for and the route cannot choose one.
  */
 export const routeFor = Effect.fn("SessionPool.routeFor")(function*(
   source: ProxySource | undefined,
@@ -107,15 +128,33 @@ export const routeFor = Effect.fn("SessionPool.routeFor")(function*(
       reason: "without a Proxy Source, Sessions leave from this machine"
     })
   }
-  const chosen = source.url.includes("{country}") ? country ?? source.defaultCountry : undefined
-  if (country !== undefined && chosen === undefined) {
-    return yield* new CountryUnavailable({
-      country,
-      reason: "the Proxy Source's address has no {country} to choose one with"
+  // The Relay's own reading first, so that a mistake there gets its own reason.
+  yield* checkRoute({ _tag: "ProxySource", url: source.url })
+  const url = URL.parse(source.url)
+  if (url === null) return yield* new InvalidProxySource({ reason: "not a URL" })
+  const sessionAt = flagValue(url.username, "session")
+  if (sessionAt === undefined) {
+    return yield* new InvalidProxySource({
+      reason: "its user name has no -session-, with which each Session gets an Exit IP of its own"
     })
   }
-  const url = source.url.replaceAll("{session}", session).replaceAll("{country}", chosen ?? "")
-  return { _tag: "ProxySource", url } satisfies Route
+  url.username = withValue(url.username, sessionAt, session)
+  if (country !== undefined) {
+    const countryAt = flagValue(url.username, "country")
+    if (countryAt === undefined) {
+      return yield* new CountryUnavailable({
+        country,
+        reason: "the proxy's user name has no -country- to choose one with"
+      })
+    }
+    const written = url.username.slice(countryAt.start, countryAt.end)
+    url.username = withValue(
+      url.username,
+      countryAt,
+      written === written.toLowerCase() ? country.toLowerCase() : country
+    )
+  }
+  return { _tag: "ProxySource", url: url.href } satisfies Route
 })
 
 // What a browser on this machine presents, before Personas.
@@ -135,16 +174,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const { proxySource } = options
 
   if (proxySource !== undefined) {
-    if (proxySource.url.includes("{country}") && proxySource.defaultCountry === undefined) {
-      return yield* new InvalidProxySource({ reason: "the address holds {country}, so it needs a default country" })
-    }
     // Now, so that a mistake shows before the browser starts, not with the first Session.
-    yield* Effect.flatMap(routeFor(proxySource, "check", undefined), checkRoute)
-    if (!proxySource.url.includes("{session}")) {
-      yield* Effect.logWarning(
-        "The Proxy Source's address has no {session}: Sessions may share an Exit IP, or see it change at a rotating gateway"
-      )
-    }
+    yield* routeFor(proxySource, "check", undefined)
   }
 
   const { connection } = yield* Browser.launch({ ...options.browser, webRtcPolicy: "disable_non_proxied_udp" })

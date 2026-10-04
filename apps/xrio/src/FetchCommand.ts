@@ -56,7 +56,7 @@ const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): strin
   if (error._tag === "InvalidAllowEntry") {
     return `--allow ${error.entry} is not a host name, an IP address or a CIDR range (${input.allow.join(", ")})`
   }
-  return `XRIO_PROXY_SOURCE cannot be used: ${error.reason}`
+  return `XRIO_PROXY cannot be used: ${error.reason}`
 }
 
 const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
@@ -88,7 +88,10 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   )
   yield* Fetcher.checkRequest(request, guard).pipe(Effect.catch(refuse))
   yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(
-    Effect.catch((error) => refuse(Fetcher.countryRefused(error)))
+    Effect.catchTags({
+      CountryUnavailable: (error) => refuse(Fetcher.countryRefused(error)),
+      InvalidProxySource: (error) => failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)
+    })
   )
 
   // Written while the Engine still runs: stopping the browser takes a moment.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CountryCode, HttpUrl } from "@xrio/contract"
+import { HttpUrl } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import type { Engine, SessionPool } from "@xrio/engine"
 import { Config, Effect, Option, Redacted, Schema } from "effect"
@@ -54,35 +54,21 @@ class SettingProblem extends Schema.TaggedError<SettingProblem>()("SettingProble
   message: Schema.String
 }) {}
 
-const decodeCountry = Schema.decodeUnknownOption(CountryCode)
-
-/** A variable of the environment, unless it is missing or empty. */
-const read = (name: string) =>
-  Effect.gen(function*() {
-    const value = yield* Config.option(Config.Redacted(name))
-    return Option.filter(Option.map(value, Redacted.value), (text) => text.trim() !== "")
-  }).pipe(Effect.mapError((error) => new SettingProblem({ message: `${name} cannot be read: ${error.message}` })))
-
 /**
- * The Proxy Source, from the environment only, since a command line, with
- * the password in it, is visible to every user of the machine:
- * `XRIO_PROXY_SOURCE`, a gateway's address with `{session}` and `{country}`
- * in its user name, and `XRIO_PROXY_SOURCE_COUNTRY`, the country of Sessions
- * that ask for none. Without the first, or with it empty, Sessions go Direct.
+ * The Proxy Source, `XRIO_PROXY`: a proxy URL whose user name holds
+ * `-session-`, and `-country-` to choose countries. It is read
+ * from the environment only, since a command line, with the password in it,
+ * is visible to every user of the machine. Without it, or with it empty,
+ * Sessions go Direct.
  */
 export const proxySource = Effect.gen(function*() {
-  const url = yield* read("XRIO_PROXY_SOURCE")
-  const country = yield* read("XRIO_PROXY_SOURCE_COUNTRY")
-  if (Option.isNone(url)) return Option.none<SessionPool.ProxySource>()
-  if (Option.isNone(country)) return Option.some<SessionPool.ProxySource>({ url: url.value })
-  const defaultCountry = decodeCountry(country.value.trim().toUpperCase())
-  if (Option.isNone(defaultCountry)) {
-    return yield* new SettingProblem({
-      message: "XRIO_PROXY_SOURCE_COUNTRY is not a two-letter country code, such as US"
-    })
-  }
-  return Option.some<SessionPool.ProxySource>({ url: url.value, defaultCountry: defaultCountry.value })
-})
+  const value = yield* Config.option(Config.Redacted("XRIO_PROXY"))
+  return value.pipe(
+    Option.map(Redacted.value),
+    Option.filter((url) => url.trim() !== ""),
+    Option.map((url): SessionPool.ProxySource => ({ url }))
+  )
+}).pipe(Effect.mapError((error) => new SettingProblem({ message: `XRIO_PROXY cannot be read: ${error.message}` })))
 
 /** How to run the Engine, from the settings and the Proxy Source. */
 export const engineOptions = (

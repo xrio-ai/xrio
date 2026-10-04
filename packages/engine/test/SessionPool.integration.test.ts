@@ -136,24 +136,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "gives each Session its own sticky session at the Proxy Source, in the country asked for",
+    "gives each Session its own -session- value at the proxy, in the country asked for or the proxy's own",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const proxy = yield* makeFakeProxy()
         const pool = yield* makePool({
           echoEndpoint: `${origin}/trace`,
-          proxySource: {
-            url: `http://user-{country}-{session}:secret@127.0.0.1:${proxy.port}`,
-            defaultCountry: countryCode("US")
-          }
+          proxySource: { url: `http://user-country-us-session-abc123:secret@127.0.0.1:${proxy.port}` }
         })
         const asked = yield* pool.fresh({ country: countryCode("DE") })
         const unasked = yield* pool.fresh()
         assert.notStrictEqual(asked.id, unasked.id)
         const sent = proxy.received.flatMap((received) => received.headers)
-        assert.include(sent, credentials(`user-DE-${asked.id}`))
-        assert.include(sent, credentials(`user-US-${unasked.id}`))
+        assert.include(sent, credentials(`user-country-de-session-${asked.id}`))
+        assert.include(sent, credentials(`user-country-us-session-${unasked.id}`))
         // The stand-in proxy answers every request with the same text, which holds no address.
         assert.isUndefined(asked.exitIp)
       })
