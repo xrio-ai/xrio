@@ -4,6 +4,8 @@ Xrio is an open-source scraping and search engine for AI agents, built on its ow
 
 **Status:** early development. Nothing here is ready to use yet.
 
+The current implementation is `xrio fetch`: one headless Fetch in a Fresh Session.
+
 
 ## License
 
