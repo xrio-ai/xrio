@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { ErrorBody } from "@xrio/contract"
+import { Effect, Schema } from "effect"
+import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
+import { xrio } from "./Xrio.ts"
+
+// A browser that does not exist: nothing in these tests gets as far as starting one.
+const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
+
+describe("xrio fetch, before any page is fetched", () => {
+  it.effect("calls a URL that is not one an invalid request, and says why on standard error", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "not-a-url", ...noBrowser])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.strictEqual(ran.stdout, "")
+      assert.match(ran.stderr, /^xrio: invalid_request: Expected an absolute URL/)
+    }))
+
+  it.effect("writes the error as JSON to standard output with --json", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "not-a-url", "--json", ...noBrowser])
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
+      assert.deepStrictEqual([body.error.type, body.error.retryable], ["invalid_request", false])
+      assert.match(body.error.requestId ?? "", /^[\da-f-]{36}$/)
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+    }))
+
+  it.effect("writes several Formats only as JSON", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "https://example.com/", "-f", "links", "-f", "metadata", ...noBrowser])
+      assert.strictEqual(ran.code, exitCodes.invalid_request)
+      assert.include(ran.stderr, "--json")
+    }))
+
+  it.effect("exits with its own code when the Engine cannot start, and says why", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio([
+        "fetch",
+        "https://example.com/",
+        ...noBrowser,
+        "--location-database",
+        "/nonexistent/location.mmdb"
+      ])
+      assert.strictEqual(ran.code, engineUnavailable)
+      assert.match(ran.stderr, /^xrio: .*(location database|browser)/)
+    }))
+
+  it.effect("exits like an invalid request when it cannot read the command line, and 0 for help", () =>
+    Effect.gen(function*() {
+      assert.strictEqual((yield* xrio(["fetch", "--no-such-flag"])).code, usageError)
+      assert.strictEqual((yield* xrio(["fetch"])).code, usageError)
+      assert.strictEqual((yield* xrio(["fetch", "--help"])).code, 0)
+    }))
+})
+
+describe("xrio fetch, refusing what it can before the browser starts", () => {
+  it.effect("keeps the help for a command line it cannot read off standard output, even with --json", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "--no-such-flag", "--json"])
+      assert.deepStrictEqual([ran.code, ran.stdout], [usageError, ""])
+      assert.include(ran.stderr, "USAGE")
+      // Asked for, the help is the output.
+      const help = yield* xrio(["fetch", "--help"])
+      assert.deepStrictEqual([help.code, help.stdout.includes("USAGE")], [0, true])
+    }))
+
+  it.effect("refuses with the code of what is wrong, without a browser to start", () =>
+    Effect.gen(function*() {
+      const cases = [
+        [["http://10.0.0.1/"], exitCodes.forbidden_target],
+        [["https://example.com/", "--mode", "http"], exitCodes.invalid_request],
+        [["https://example.com/", "--country", "de"], exitCodes.invalid_request],
+        [["https://example.com/", "--allow", "bad entry!"], exitCodes.invalid_request],
+        [["https://example.com/", "--timeout", "0"], usageError],
+        [["https://example.com/", "--echo-endpoint", "not a url"], usageError]
+      ] as const
+      for (const [args, code] of cases) {
+        const ran = yield* xrio(["fetch", ...args, ...noBrowser])
+        assert.strictEqual(ran.code, code, `${args.join(" ")}: ${ran.stderr}`)
+      }
+    }))
+
+  it.effect("says with --json, as an error body, why the Engine could not start", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "https://example.com/", "--json", ...noBrowser])
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
+      assert.deepStrictEqual([ran.code, body.error.type], [engineUnavailable, "internal"])
+    }))
+
+  it.effect("reads the Proxy Source from the environment: empty is none, and its country in either case", () =>
+    Effect.gen(function*() {
+      const direct = yield* xrio(["fetch", "https://example.com/", "--country", "DE", ...noBrowser], {
+        env: { XRIO_PROXY_SOURCE: "" }
+      })
+      assert.strictEqual(direct.code, exitCodes.invalid_request, direct.stderr)
+      const gateway = "http://user-{country}-{session}:secret@127.0.0.1:8000"
+      // Accepted, with its countries in lower case: it gets as far as starting the Engine.
+      const proxied = yield* xrio(["fetch", "https://example.com/", "--country", "de", ...noBrowser], {
+        env: { XRIO_PROXY_SOURCE: gateway, XRIO_PROXY_SOURCE_COUNTRY: "us" }
+      })
+      assert.strictEqual(proxied.code, engineUnavailable, proxied.stderr)
+      const wrong = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+        env: { XRIO_PROXY_SOURCE: gateway, XRIO_PROXY_SOURCE_COUNTRY: "usa" }
+      })
+      assert.strictEqual(wrong.code, engineUnavailable)
+      assert.include(wrong.stderr, "XRIO_PROXY_SOURCE_COUNTRY is not a two-letter country code")
+      assert.notInclude(direct.stderr + proxied.stderr + wrong.stderr, "secret")
+    }))
+
+  it.effect("exits as for an internal failure when it cannot write its output", () =>
+    Effect.gen(function*() {
+      const ran = yield* xrio(["fetch", "not-a-url", "--json", ...noBrowser], { failingStdout: true })
+      assert.strictEqual(ran.code, exitCodes.internal)
+      assert.include(ran.stderr, "cannot write to stdout")
+    }))
+})
+
+describe("exit codes", () => {
+  it("tells every type of error apart, from success and from an Engine that cannot start", () => {
+    const codes = Object.values(exitCodes)
+    assert.strictEqual(new Set([...codes, engineUnavailable, 0]).size, codes.length + 2)
+    assert.strictEqual(usageError, exitCodes.invalid_request)
+  })
+})

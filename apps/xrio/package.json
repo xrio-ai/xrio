@@ -1,0 +1,23 @@
+{
+  "name": "@xrio/xrio",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The xrio command; for now `xrio fetch`, with the Engine running inside it",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "xrio": "./src/main.ts"
+  },
+  "dependencies": {
+    "@effect/platform-node": "catalog:",
+    "@xrio/contract": "workspace:*",
+    "@xrio/driver": "workspace:*",
+    "@xrio/engine": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}

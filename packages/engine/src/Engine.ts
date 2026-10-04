@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Content } from "@xrio/content"
+import type { Browser } from "@xrio/driver"
+import { type FileSystem, Layer } from "effect"
+import type { ChildProcessSpawner } from "effect/process"
+import * as Fetcher from "./Fetcher.ts"
+import * as Guard from "./Guard.ts"
+import * as LocationDatabase from "./LocationDatabase.ts"
+import * as Relay from "./Relay.ts"
+import * as SessionPool from "./SessionPool.ts"
+
+/** How to run the Engine. */
+export interface EngineOptions {
+  /** The browser Sessions run in. */
+  readonly browser: SessionPool.SessionPoolOptions["browser"]
+  /** The location database: a MaxMind DB file with city records, such as DB-IP Lite City. */
+  readonly locationDatabase: string
+  /** Where Sessions leave from; Direct, from this machine's own address, without one. */
+  readonly proxySource?: SessionPool.ProxySource
+  /** The IP echo endpoint; the default one if not given. */
+  readonly echoEndpoint?: string
+  /** Destinations on a private network that the Guard lets through. */
+  readonly allow: ReadonlyArray<string>
+}
+
+/** Why the Engine could not start: its settings, the browser, or the location database. */
+export type EngineUnavailable =
+  | Guard.InvalidAllowEntry
+  | Relay.InvalidProxySource
+  | SessionPool.CountryUnavailable
+  | LocationDatabase.LocationDatabaseUnavailable
+  | Browser.BrowserLaunchError
+
+/**
+ * The Engine: its Guard, its Relay, the location database,
+ * the Session Pool, which starts the browser, and the Fetcher, wired together
+ * as every interface needs them. Closing the Layer stops the browser.
+ */
+export const layer = (
+  options: EngineOptions
+): Layer.Layer<
+  Fetcher.Fetcher,
+  EngineUnavailable,
+  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+> => {
+  const guard = Guard.layer({ allow: options.allow })
+  const pool = SessionPool.layer({
+    browser: options.browser,
+    ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
+    ...(options.echoEndpoint === undefined ? {} : { echoEndpoint: options.echoEndpoint })
+  }).pipe(
+    Layer.provide(Layer.mergeAll(
+      Relay.layer().pipe(Layer.provide(guard)),
+      LocationDatabase.layer(options.locationDatabase),
+      Content.layer
+    ))
+  )
+  return Fetcher.layer.pipe(Layer.provide(Layer.mergeAll(pool, Content.layer, guard)))
+}

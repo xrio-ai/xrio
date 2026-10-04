@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+export * as Engine from "./Engine.ts"
 export * as ExitIp from "./ExitIp.ts"
 export * as Fetcher from "./Fetcher.ts"
 export * as Guard from "./Guard.ts"

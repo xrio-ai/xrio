@@ -1,6 +1,7 @@
 {
   "files": [],
   "references": [
+    { "path": "apps/xrio" },
     { "path": "packages/content" },
     { "path": "packages/contract" },
     { "path": "packages/driver" },

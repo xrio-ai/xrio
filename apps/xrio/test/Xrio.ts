@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { ConfigProvider, Console, Effect, Layer, PlatformError, Runtime, Sink, Stdio } from "effect"
+import { format } from "node:util"
+import { runWith } from "../src/Cli.ts"
+
+/** What `xrio` wrote, and the code it would have exited with. */
+interface Ran {
+  readonly stdout: string
+  readonly stderr: string
+  readonly code: number
+}
+
+/** How to run `xrio`. */
+interface XrioOptions {
+  /**
+   * Variables over this process's environment, `undefined` to leave one out.
+   * The Proxy Source's are always left out unless given here, so that a
+   * developer's own does not change what tests do.
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>
+  /** Whether writing to standard output fails, as on a full disk. */
+  readonly failingStdout?: boolean
+}
+
+/** Standard output that cannot be written to, as on a full disk. */
+const failing = () => Sink.fail(PlatformError.systemError({ _tag: "WriteZero", module: "Stdio", method: "stdout" }))
+
+/**
+ * Runs `xrio` in this process with `args`, the command line without the
+ * program's name, collecting what it writes to standard output and standard
+ * error, through the Stdio service or the console, as effect/cli writes help.
+ * The code is computed as the runtime of `main.ts` computes it.
+ */
+export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
+  Effect.gen(function*() {
+    const written = { stdout: "", stderr: "" }
+    const append = (to: "stdout" | "stderr", text: string) => {
+      written[to] += text
+    }
+    const collect = (to: "stdout" | "stderr") => () =>
+      Sink.forEach((chunk: string | Uint8Array) =>
+        Effect.sync(() => append(to, typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
+      )
+    const stdio = Stdio.layerTest({
+      stdout: options.failingStdout === true ? failing : collect("stdout"),
+      stderr: collect("stderr")
+    })
+    const console = new Proxy(globalThis.console, {
+      get: (target, key, receiver) => {
+        if (key === "log" || key === "info") {
+          return (...items: Array<unknown>) => append("stdout", `${format(...items)}\n`)
+        }
+        if (key === "error" || key === "warn") {
+          return (...items: Array<unknown>) => append("stderr", `${format(...items)}\n`)
+        }
+        return Reflect.get(target, key, receiver)
+      }
+    })
+    const variables: Readonly<Record<string, string | undefined>> = {
+      ...process.env,
+      XRIO_PROXY_SOURCE: undefined,
+      XRIO_PROXY_SOURCE_COUNTRY: undefined,
+      ...options.env
+    }
+    const env = Object.fromEntries(
+      Object.entries(variables).filter((entry): entry is [string, string] => entry[1] !== undefined)
+    )
+    const exit = yield* Effect.exit(
+      runWith(args).pipe(
+        Effect.provide(Layer.merge(NodeServices.layer, stdio)),
+        Effect.provideService(Console.Console, console),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
+      )
+    )
+    let code = -1
+    Runtime.defaultTeardown(exit, (exitCode) => {
+      code = exitCode
+    })
+    const ran: Ran = { ...written, code }
+    return ran
+  })

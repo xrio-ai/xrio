@@ -3,15 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Content } from "@xrio/content"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Context, Effect, Layer, Schema, type Scope } from "effect"
+import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
-import * as Guard from "../src/Guard.ts"
-import * as LocationDatabase from "../src/LocationDatabase.ts"
-import * as Relay from "../src/Relay.ts"
-import * as SessionPool from "../src/SessionPool.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 
@@ -60,7 +56,7 @@ const site = makeTextSite({
 class Site extends Context.Service<Site, { readonly origin: string }>()("test/Site") {}
 
 /**
- * A Fetcher on the browser under test, with the local site beside it. Its
+ * The Engine on the browser under test, with the local site beside it. Its
  * Guard opens loopback, where the site stands in for the web, and its
  * location database places 93.184.216.0/24 in Berlin. `echo` gives the IP
  * echo endpoint.
@@ -74,24 +70,18 @@ const fetcherLayer = (echo: (origin: string) => Effect.Effect<string, never, Sco
       location: { latitude: 52.5244, longitude: 13.4105 }
     }
     const path = yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]]))
-    const guard = Guard.layer({ allow: ["127.0.0.1"] })
-    const pool = SessionPool.layer({
+    const engine = Engine.layer({
       browser: {
         executablePath: executablePath ?? "",
         headless: true,
         screen: { width: 1920, height: 1080 },
         environment: Browser.environmentFrom(process.env)
       },
-      echoEndpoint: yield* echo(origin)
-    }).pipe(
-      Layer.provide(
-        Layer.mergeAll(Relay.layer().pipe(Layer.provide(guard)), LocationDatabase.layer(path), Content.layer)
-      )
-    )
-    return Layer.mergeAll(
-      Fetcher.layer.pipe(Layer.provide(Layer.mergeAll(pool, Content.layer, guard))),
-      Layer.succeed(Site)(Site.of({ origin }))
-    )
+      locationDatabase: path,
+      echoEndpoint: yield* echo(origin),
+      allow: ["127.0.0.1"]
+    })
+    return Layer.mergeAll(engine, Layer.succeed(Site)(Site.of({ origin })))
   })).pipe(Layer.provideMerge(NodeServices.layer))
 
 const request = Schema.decodeUnknownEffect(FetchRequest)

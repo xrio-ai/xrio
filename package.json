@@ -15,7 +15,8 @@
     "test:watch": "vitest --project unit",
     "knip": "knip",
     "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test && pnpm knip",
-    "changeset": "changeset"
+    "changeset": "changeset",
+    "xrio": "node --env-file-if-exists=.env apps/xrio/src/main.ts"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:",

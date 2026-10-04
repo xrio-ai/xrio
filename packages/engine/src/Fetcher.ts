@@ -16,7 +16,7 @@ import { Page } from "@xrio/driver"
 import { Clock, Context, Duration, Effect, Layer, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import { Guard } from "./Guard.ts"
-import { type Session, SessionPool } from "./SessionPool.ts"
+import { type CountryUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Verdict from "./Verdict.ts"
 
 /** The errors a Fetch can end with. */
@@ -66,6 +66,30 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
   const value = Object.entries(headers).find(([candidate]) => candidate.toLowerCase() === name)?.[1]
   return typeof value === "string" ? value : undefined
 }
+
+/**
+ * Refuses a request the Fetcher cannot carry out, before anything starts for
+ * it: a Mode not available yet, or a URL the Guard refuses. The Relay
+ * refuses such a URL too, but only as a network error; this says why.
+ */
+export const checkRequest = Effect.fn("Fetcher.checkRequest")(
+  function*(request: FetchRequest, guard: Guard["Service"]) {
+    if (request.mode === "http" || request.mode === "headed") {
+      return yield* new InvalidRequest({
+        message: `The ${request.mode} Mode is not available yet; use auto or headless`
+      })
+    }
+    return yield* guard.checkHost(new URL(request.url).hostname).pipe(
+      Effect.mapError((error) =>
+        new ForbiddenTarget({ message: `The Guard refuses ${request.url}: ${error.reason}`, url: request.url })
+      )
+    )
+  }
+)
+
+/** The error for a Session that cannot be in the country asked for. */
+export const countryRefused = (error: CountryUnavailable) =>
+  new InvalidRequest({ message: `Cannot fetch from ${error.country}: ${error.reason}` })
 
 /** The browser's error name without its `net::` prefix, as the contract writes it. */
 const errorName = (reason: string) => reason.replace(/^net::/, "")
@@ -117,16 +141,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     const { formats, fullPage, timeoutMs, url } = request
     yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
 
-    if (request.mode === "http" || request.mode === "headed") {
-      return yield* new InvalidRequest({
-        message: `The ${request.mode} Mode is not available yet; use auto or headless`
-      })
-    }
-    // The Relay refuses such a page too, but only as a network error; this
-    // says why, before a Session is prepared for nothing.
-    yield* guard.checkHost(new URL(url).hostname).pipe(
-      Effect.mapError((error) => new ForbiddenTarget({ message: `The Guard refuses ${url}: ${error.reason}`, url }))
-    )
+    yield* checkRequest(request, guard)
 
     const fetched = Effect.scoped(Effect.gen(function*() {
       const session = yield* pool.fresh({
@@ -166,8 +181,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         orElse: () => Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
       }),
       Effect.catchTags({
-        CountryUnavailable: (error) =>
-          Effect.fail(new InvalidRequest({ message: `Cannot fetch from ${error.country}: ${error.reason}` })),
+        CountryUnavailable: (error) => Effect.fail(countryRefused(error)),
         NavigationError: (error) =>
           Effect.fail(
             // Fetching a file again never makes it a page.

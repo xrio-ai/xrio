@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import {
+  errorInfo,
+  type FetchData,
+  FetchResponse,
+  type Format,
+  Internal,
+  toErrorBody,
+  type XrioError
+} from "@xrio/contract"
+import { Effect, Schema, Stdio, Stream } from "effect"
+import { Exit, exitCodes } from "./ExitCode.ts"
+
+/**
+ * Writes `text` as a line to standard output or standard error; nothing at
+ * all for empty text, so that a page without links prints no line. When the
+ * line cannot be written, a full disk say, or a reader that went away, `xrio`
+ * says so on standard error if it can, and exits as for an internal failure:
+ * whoever reads its output must not take it for complete.
+ */
+const writeLine = Effect.fn("Output.writeLine")(function*(to: "stdout" | "stderr", text: string) {
+  if (text === "") return
+  const stdio = yield* Stdio.Stdio
+  const sink = to === "stdout" ? stdio.stdout({ endOnDone: false }) : stdio.stderr({ endOnDone: false })
+  yield* Stream.run(Stream.make(text.endsWith("\n") ? text : `${text}\n`), sink).pipe(
+    Effect.catch((error) =>
+      Effect.andThen(
+        Effect.ignore(
+          Stream.run(Stream.make(`xrio: cannot write to ${to}: ${error.message}\n`), stdio.stderr({ endOnDone: false }))
+        ),
+        Effect.fail(new Exit({ code: exitCodes.internal }))
+      )
+    )
+  )
+})
+
+/** A page's content in one Format, as text for a terminal or a pipe. */
+const plain = (data: FetchData, format: Format): string => {
+  switch (format) {
+    case "links":
+      return (data.links ?? []).join("\n")
+    case "metadata":
+      return JSON.stringify(data.metadata ?? {}, null, 2)
+    default:
+      return data[format] ?? ""
+  }
+}
+
+/**
+ * Writes a fetched page to standard output: the envelope as JSON, or the
+ * content of its one Format as it is (links one per line).
+ */
+export const writeFetched = Effect.fn("Output.writeFetched")(
+  function*(response: FetchResponse, format: Format, json: boolean) {
+    if (json) {
+      const encoded = yield* Schema.encodeEffect(FetchResponse)(response).pipe(Effect.orDie)
+      return yield* writeLine("stdout", JSON.stringify(encoded))
+    }
+    return yield* writeLine("stdout", plain(response.data, format))
+  }
+)
+
+/**
+ * Writes an error and ends with `code`: with `--json` as the error body every
+ * interface uses, on standard output where the envelope would have been;
+ * otherwise as a line on standard error, which says whether trying again may
+ * work.
+ */
+export const failWith = Effect.fn("Output.failWith")(
+  function*(error: XrioError, requestId: string, json: boolean, code = exitCodes[errorInfo[error._tag].type]) {
+    if (json) {
+      yield* writeLine("stdout", JSON.stringify(toErrorBody(error, requestId)))
+    } else {
+      const { retryable, type } = errorInfo[error._tag]
+      yield* writeLine("stderr", `xrio: ${type}: ${error.message}${retryable ? " (trying again may work)" : ""}`)
+    }
+    return yield* new Exit({ code })
+  }
+)
+
+/**
+ * Writes why the Engine could not start, and ends with `code`: with `--json`
+ * as an internal error's body, otherwise as a line on standard error.
+ */
+export const failToStart = Effect.fn("Output.failToStart")(
+  function*(message: string, requestId: string, json: boolean, code: number) {
+    if (json) return yield* failWith(new Internal({ message }), requestId, true, code)
+    yield* writeLine("stderr", `xrio: ${message}`)
+    return yield* new Exit({ code })
+  }
+)
