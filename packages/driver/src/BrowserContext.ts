@@ -16,9 +16,10 @@ export interface BrowserContext {
 export interface BrowserContextOptions {
   /**
    * The proxy for all of the BrowserContext's traffic, such as
-   * `http://127.0.0.1:8080`. Without one, traffic goes direct. Chrome ignores
-   * credentials in this URL, so a proxy that needs them sits behind a local
-   * relay that adds them.
+   * `http://127.0.0.1:8080`. Without one, traffic goes direct. Chrome takes no
+   * credentials here: with them, every request fails with
+   * `net::ERR_NO_SUPPORTED_PROXIES`. A proxy that needs credentials sits behind
+   * the Engine's Relay, which adds them.
    */
   readonly proxyServer?: string
 }
@@ -27,9 +28,11 @@ export interface BrowserContextOptions {
  * Creates a BrowserContext. Closing the scope disposes of it, with its pages
  * and everything they stored.
  *
- * With a proxy, every request goes through it, loopback addresses included,
- * which Chrome would otherwise reach directly. The proxy is then the one place
- * that sees every destination, so it can refuse private addresses.
+ * With a proxy, every request goes through it, including requests to loopback
+ * and link-local addresses (among them the cloud metadata address
+ * 169.254.169.254), which Chrome would otherwise send around any proxy. The
+ * proxy, the Engine's Relay, is then the one place that sees every
+ * destination, so it can refuse private ones.
  */
 export const make = Effect.fn("BrowserContext.make")(function*(
   connection: Connection,
