@@ -1,0 +1,3 @@
+# The patches of Xrio Browser, applied in this order by tools/import.sh.
+# Written by tools/export.sh from the commits of the xrio branch: change
+# the commits, not this file.

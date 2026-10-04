@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The optimized build. Chromium turns DCHECKs, its internal consistency
+# checks, on for every build that is not official, so they are turned off
+# explicitly: they slow the browser down and crash it on any broken
+# assumption, which Chrome itself never does.
+#
+# Not yet an official build (ThinLTO, CFI, profile-guided optimization),
+# which takes about twice as long to build; releases will switch to one.
+dcheck_always_on = false

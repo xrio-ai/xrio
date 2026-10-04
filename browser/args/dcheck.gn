@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The test build for developing patches. DCHECKs, Chromium's internal
+# consistency checks, crash the browser as soon as a patch breaks one of
+# Chromium's assumptions, which a release build would let pass silently.
+dcheck_always_on = true

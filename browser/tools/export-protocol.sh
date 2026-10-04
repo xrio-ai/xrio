@@ -7,19 +7,26 @@
 #   browser/tools/export-protocol.sh CHROMIUM_SRC [OUT_DIR]
 #
 # CHROMIUM_SRC is the `src` directory of a Chromium checkout at the version in
-# browser/chromium_version.txt. OUT_DIR defaults to packages/driver/protocol.
+# browser/chromium_version.txt, with or without our patches. OUT_DIR defaults
+# to packages/driver/protocol in the repository this directory belongs to.
 # Afterwards, run `pnpm --filter @xrio/driver generate:protocol`.
 set -euo pipefail
+# shellcheck source=common.sh
+source "$(dirname "$0")/common.sh"
 
-repo=$(cd "$(dirname "$0")/../.." && pwd)
-src=${1:?usage: export-protocol.sh CHROMIUM_SRC [OUT_DIR]}
-out=${2:-$repo/packages/driver/protocol}
+(( $# == 1 || $# == 2 )) || die "usage: export-protocol.sh CHROMIUM_SRC [OUT_DIR]"
+src=$(chromium_src "$1")
+version=$(pinned_version)
+actual=$(source_version "$src")
+[[ $actual == "$version" ]] || die "$src is at $actual, but browser/chromium_version.txt pins $version"
 
-expected=$(<"$repo/browser/chromium_version.txt")
-actual=$(git -C "$src" describe --tags --exact-match HEAD 2>/dev/null || echo "an untagged commit")
-if [[ $actual != "$expected" ]]; then
-  echo "error: $src is at $actual, but browser/chromium_version.txt pins $expected" >&2
-  exit 1
+if (( $# == 2 )); then
+  out=$2
+else
+  # Only a copy of browser/ inside the repository has a driver to write to.
+  [[ -d $browser_dir/../packages/driver ]] ||
+    die "$browser_dir is not inside the repository: give OUT_DIR"
+  out=$browser_dir/../packages/driver/protocol
 fi
 
 # Binary fields travel as base64 strings over CDP, so they are mapped to strings.
@@ -30,4 +37,4 @@ convert() {
 mkdir -p "$out"
 convert "$src/third_party/blink/public/devtools_protocol/browser_protocol.pdl" "$out/browser_protocol.json"
 convert "$src/v8/include/js_protocol.pdl" "$out/js_protocol.json"
-echo "Exported the protocol of Chromium $expected to $out"
+echo "Exported the protocol of Chromium $version to $out"

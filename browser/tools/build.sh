@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Builds Xrio Browser from a Chromium checkout, at the lowest CPU and disk
+# priority, so that it never slows down other work on the machine.
+#
+#   browser/tools/build.sh [--gen-only] CHROMIUM_SRC VARIANT [TARGET...]
+#
+# VARIANT names a file in browser/args (release or dcheck), whose settings are
+# added to args/common.gn. TARGET defaults to chrome. The output goes to
+# CHROMIUM_SRC/out/xrio-VARIANT. The checkout must be on the xrio branch
+# (import.sh). --gen-only writes the settings and stops before compiling.
+# XRIO_BUILD_JOBS caps the number of parallel jobs.
+set -euo pipefail
+# shellcheck source=common.sh
+source "$(dirname "$0")/common.sh"
+
+gen_only=false
+if [[ ${1:-} == --gen-only ]]; then
+  gen_only=true
+  shift
+fi
+(( $# >= 2 )) || die "usage: build.sh [--gen-only] CHROMIUM_SRC VARIANT [TARGET...]"
+src=$(chromium_src "$1")
+variant=$2
+shift 2
+targets=("${@:-chrome}")
+
+[[ $variant =~ ^[a-z]+$ && $variant != common && -f $browser_dir/args/$variant.gn ]] ||
+  die "no build variant '$variant': see browser/args"
+version=$(pinned_version)
+actual=$(source_version "$src")
+[[ $actual == "$version" ]] || die "the checkout's source is $actual, not the pinned $version: run sync.sh"
+# Right after sync.sh the checkout is plain Chromium; only the xrio branch has
+# our patches.
+require_xrio_branch "$src" "$version"
+for tool in gn autoninja; do
+  command -v "$tool" >/dev/null || die "$tool not found: put depot_tools on PATH"
+done
+
+out="out/xrio-$variant"
+mkdir -p "$src/$out"
+{
+  echo "# Written by browser/tools/build.sh from browser/args/common.gn and"
+  echo "# browser/args/$variant.gn: change those files, not this one."
+  echo
+  cat "$browser_dir/args/common.gn"
+  echo
+  cat "$browser_dir/args/$variant.gn"
+} >"$src/$out/args.gn"
+
+# GN only warns about a setting it does not know, a misspelled one for
+# example, and builds as if it were absent. A silently ignored line such as
+# safe_browsing_use_unrar would ship code we must not ship, so it is an error.
+(cd "$src" && gn gen --fail-on-unused-args "$out")
+echo "Settings that differ from Chromium's defaults:"
+(cd "$src" && gn args "$out" --list --short --overrides-only)
+if $gen_only; then
+  exit 0
+fi
+
+priority=(nice -n 19)
+if command -v ionice >/dev/null; then
+  priority+=(ionice -c 3)
+fi
+jobs=()
+if [[ -n ${XRIO_BUILD_JOBS:-} ]]; then
+  jobs=(-j "$XRIO_BUILD_JOBS")
+fi
+started=$(date +%s)
+echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
+(cd "$src" && "${priority[@]}" autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
+minutes=$(( ($(date +%s) - started + 59) / 60 ))
+echo "== $(date -u +%FT%TZ) built ${targets[*]} in $out in $minutes minutes"
+if [[ -x $src/$out/chrome ]]; then
+  "$src/$out/chrome" --version
+fi

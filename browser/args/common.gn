@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# GN arguments shared by every Xrio Browser build. tools/build.sh appends a
+# variant (release.gn or dcheck.gn) and writes the result to the build's
+# args.gn. Start from Chrome's own defaults and change only what websites
+# cannot observe, or what licensing requires.
+
+# One executable, as Chrome ships, rather than hundreds of shared libraries.
+is_debug = false
+is_component_build = false
+
+# No debug symbols, which halves build time and keeps the output small. Crash
+# symbolization comes with release engineering.
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# Play H.264 and AAC as Chrome does, from a separate media library that can be
+# swapped without rebuilding the browser.
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+is_component_ffmpeg = true
+
+# No Widevine until the user-supplied module is supported. Turning its
+# support on also registers Chromium's automatic download of Widevine from
+# Google's servers, which Xrio must never start on its own: in
+# third_party/widevine/cdm/widevine.gni, enable_widevine_cdm_component follows
+# enable_widevine and cannot be set on its own. Pages see Widevine as unavailable, as they will until a user
+# supplies it.
+enable_widevine = false
+
+# UnRAR's license is incompatible with the AGPL. Safe Browsing then simply
+# does not look inside RAR archives, which pages cannot observe.
+safe_browsing_use_unrar = false
+
+# No Google API keys: they cannot be shared outside the entity that accepted
+# Google's terms.
+use_official_google_api_keys = false
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+
+# Chromium's testing field-trial configuration turns on experiments that
+# Chrome stable users do not get. Google Chrome applies it only when asked on
+# the command line, but an unbranded build like ours would apply it by
+# default (ShouldUseFieldTrialTestingConfig in
+# components/variations/service/variations_field_trial_creator.cc).
+disable_fieldtrial_testing_config = true
+
+# Profile-guided optimization stays off until its licensing question is
+# answered (whether the profile must be published with our source).
+chrome_pgo_phase = 0
+
+# Lists every bundled component's license at chrome://credits, which a
+# release must ship.
+generate_about_credits = true

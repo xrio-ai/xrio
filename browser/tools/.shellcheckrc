@@ -1,0 +1,3 @@
+# The tools source common.sh from their own directory; resolve it there,
+# wherever shellcheck runs from.
+source-path=SCRIPTDIR
