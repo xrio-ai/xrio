@@ -39,7 +39,9 @@ describe("switches", () => {
 
   it("never weakens the sandbox or announces automation", () => {
     const all = [...Browser.switches(options, "/tmp/p"), ...Browser.switches({ ...options, headless: false }, "/tmp/p")]
-    for (const forbidden of ["--no-sandbox", "--enable-automation", "--remote-debugging-port"]) {
+    for (
+      const forbidden of ["--no-sandbox", "--enable-automation", "--remote-debugging-port", "--disable-blink-features"]
+    ) {
       assert.isFalse(all.some((value) => value.startsWith(forbidden)), forbidden)
     }
   })

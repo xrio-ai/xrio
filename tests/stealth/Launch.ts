@@ -4,25 +4,15 @@ import { Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
 /**
- * The stealth tests cannot run as set up: no browser is named, or the driver
- * no longer passes a switch the launcher leaves out, so a test could pass
- * without the patch it checks.
+ * The stealth tests cannot run because no build of Xrio Browser is named.
  */
 class StealthSetupError extends Schema.TaggedError<StealthSetupError>()("StealthSetupError", {
   message: Schema.String
 }) {}
 
 /**
- * Switches the driver still passes to hide what a patch now fixes inside the
- * browser. They stay in the driver while its integration tests also run on
- * official Chrome, which lacks the patches. The launcher leaves them out, so
- * that a test sees the patch and not the switch.
- */
-const replacedSwitches = ["--disable-blink-features=AutomationControlled"]
-
-/**
  * Starts the browser headless, as the Engine does: with the driver's
- * switches, except those the patches replace, plus `extraSwitches`, and
+ * switches plus `extraSwitches`, and
  * controlled over the pipe. The browser is the build of Xrio Browser named by
  * `XRIO_BROWSER_PATH` (see browser/README.md); without it the tests fail
  * rather than skip, since a stealth run that checked nothing must not pass.
@@ -51,13 +41,7 @@ export const launch = Effect.fn("Launch.launch")(function*(extraSwitches: Readon
   }
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-stealth-" })
   const driverSwitches = Browser.switches(options, userDataDir)
-  const missing = replacedSwitches.filter((name) => !driverSwitches.includes(name))
-  if (missing.length > 0) {
-    return yield* new StealthSetupError({
-      message: `The driver no longer passes ${missing.join(", ")}: update replacedSwitches in tests/stealth/Launch.ts`
-    })
-  }
-  const switches = [...extraSwitches, ...driverSwitches.filter((name) => !replacedSwitches.includes(name))]
+  const switches = [...extraSwitches, ...driverSwitches]
 
   const handle = yield* spawner.spawn(
     ChildProcess.make(executablePath, switches, {

@@ -119,11 +119,8 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
  * - `--password-store=basic`, `--use-mock-keychain`: never ask the operating
  *   system's keyring for access, which would stop a headed browser with a
  *   dialog. Pages cannot observe either.
- * - `--disable-blink-features=AutomationControlled`: keeps
- *   `navigator.webdriver` false while controlled over the pipe. Pages can
- *   observe one side effect: a headed browser shows a warning bar for this
- *   switch, which makes the page area shorter. Xrio Browser's own patch for
- *   `navigator.webdriver` will replace the switch.
+ * Xrio Browser's own patch determines `navigator.webdriver`. A launch
+ * switch must not hide a missing patch from the Engine or its tests.
  * - `--force-webrtc-ip-handling-policy`: see `WebRtcPolicy`.
  * - `--window-size`, `--screen-info`: the screen pages see, instead of the
  *   800x600 headless default.
@@ -139,7 +136,6 @@ export const switches = (options: LaunchOptions, userDataDir: string): ReadonlyA
     "--disable-component-update",
     "--password-store=basic",
     "--use-mock-keychain",
-    "--disable-blink-features=AutomationControlled",
     ...(options.webRtcPolicy === "default" ? [] : [`--force-webrtc-ip-handling-policy=${options.webRtcPolicy}`]),
     `--window-size=${width},${height}`,
     ...(options.headless ? ["--headless", `--screen-info={${width}x${height}}`] : []),

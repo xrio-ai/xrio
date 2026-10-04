@@ -35,17 +35,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "presents the configured screen, not automation",
+    "presents the configured screen and the browser's own automation state",
     () =>
       Effect.gen(function*() {
-        const { connection } = yield* Browser.launch(options(executablePath ?? ""))
+        const { connection, version } = yield* Browser.launch(options(executablePath ?? ""))
         const { targetId } = yield* connection.send("Target.createTarget", { url: "about:blank" })
         const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
         const { result } = yield* connection.attached(sessionId).send("Runtime.evaluate", {
           expression: "JSON.stringify([screen.width, screen.height, navigator.webdriver])",
           returnByValue: true
         })
-        assert.strictEqual(result.value, "[1920,1080,false]")
+        // Official headless Chrome reports automation under pipe control;
+        // Xrio Browser's patches remove the token and that automation state.
+        const webdriver = version.userAgent.includes("HeadlessChrome")
+        assert.strictEqual(result.value, JSON.stringify([1920, 1080, webdriver]))
       })
   )
 })
