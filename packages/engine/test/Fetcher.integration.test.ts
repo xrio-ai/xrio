@@ -8,13 +8,12 @@ import { Browser } from "@xrio/driver"
 import { Context, Effect, Layer, Schema, type Scope } from "effect"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
-
-const page = (body: string, head = "") => `<!DOCTYPE html><html><head>${head}</head><body>${body}</body></html>`
 
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
@@ -36,11 +35,6 @@ const site = makeTextSite({
       "<title>Rivers</title><meta name=\"description\" content=\"About rivers\">"
     )
   ),
-  "/refused": html(403, page("<h1>Access denied</h1>")),
-  "/refused-without-body": html(403, ""),
-  "/captcha": html(403, page("<div id=\"captcha-box\"></div><p>Please show that you are a person.</p>")),
-  "/checking": html(429, page("<p>Checking your browser.</p>", "<meta http-equiv=\"refresh\" content=\"5\">")),
-  "/checking-by-header": html(429, page("<p>Checking your browser.</p>"), { refresh: "3" }),
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
@@ -133,24 +127,46 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual(Object.keys(data).toSorted(), ["links", "metadata", "url"])
         }))
 
-      it.effect("turns a page the site refused into the error Blocked, of the kind it is", () =>
+      it.effect("ends each page of the block site as it should: blocked, of its kind, or a result", () =>
         Effect.gen(function*() {
-          for (
-            const [path, verdict] of [
-              ["/refused", "blocked"],
-              ["/refused-without-body", "blocked"],
-              ["/captcha", "captcha"],
-              ["/checking", "challenge"],
-              ["/checking-by-header", "challenge"]
-            ] as const
-          ) {
-            const error = yield* Effect.flip(fetchPath(path))
-            assert.deepStrictEqual(
-              [error._tag, error._tag === "Blocked" ? [error.verdict, error.attempts] : error.message],
-              ["Blocked", [verdict, 1]],
-              path
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, served } = yield* makeBlockSite
+          // Every page is fetched, four at a time, before any is compared, so
+          // that a failure shows every page that differs.
+          const outcomes = yield* Effect.forEach(
+            blockPages,
+            ({ path }) =>
+              Effect.flatMap(request({ url: `${origin}${path}` }), (fetchRequest) =>
+                fetcher.fetch(fetchRequest).pipe(
+                  Effect.map((response): Readonly<Record<string, unknown>> => ({
+                    path,
+                    _tag: "Result",
+                    status: response.meta.status,
+                    verdict: response.meta.verdict
+                  })),
+                  Effect.catch((error) =>
+                    Effect.succeed<Readonly<Record<string, unknown>>>(
+                      error._tag === "Blocked"
+                        ? { path, _tag: "Blocked", verdict: error.verdict, attempts: error.attempts }
+                        : { path, _tag: error._tag, message: error.message }
+                    )
+                  )
+                )),
+            { concurrency: 4 }
+          )
+          assert.deepStrictEqual(
+            outcomes,
+            blockPages.map(({ expected, path }): Readonly<Record<string, unknown>> =>
+              expected._tag === "Blocked"
+                ? { path, _tag: "Blocked", verdict: expected.verdict, attempts: 1 }
+                : { path, _tag: "Result", status: expected.status, verdict: expected.verdict }
             )
-          }
+          )
+          // The check a browser passes was served, and then the article.
+          assert.deepStrictEqual(
+            served.filter((entry) => entry.path === "/passed-in-a-browser").map((entry) => entry.status),
+            [403, 200]
+          )
         }))
 
       it.effect("returns a site's own error page and an empty page as results, with their status and Verdict", () =>

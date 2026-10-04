@@ -4,7 +4,7 @@ import { createServer as createHttpServer, request } from "node:http"
 import { connect, createServer, type Server, type Socket } from "node:net"
 
 /** Listens on a free loopback port until the scope closes. */
-const listen = (server: Server, connections: Set<Socket>) =>
+export const listen = (server: Server, connections: Set<Socket>) =>
   Effect.acquireRelease(
     Effect.callback<number>((resume) => {
       server.on("connection", (socket: Socket) => {
