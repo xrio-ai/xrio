@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 4 Oct 2026 23:25:21 +0000
+Subject: Give headless desktops a mouse capability
+
+Delegate missing headless desktop input defaults to Xrio. Preserve configured touch and pointer capabilities.
+
+License: AGPL-3.0-only
+Verified-By: tests/stealth/DesktopInput.test.ts
+---
+ chrome/browser/BUILD.gn                         | 1 +
+ chrome/browser/chrome_content_browser_client.cc | 5 +++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index f261c72029a989e0fc0cdf0f7042b1bc12b84e07..875a6a988bd96245fefba3664b7340f729962c00 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1269,6 +1269,7 @@ source_set("core") {
+     "//ui/webui",
+     "//ui/webui:buildflags",
+     "//ui/webui/tracked_element",
++    "//xrio/browser:input_preferences",
+   ]
+ 
+   if (!is_android) {
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 033f22b4146513c92f89eaa26bffc0366d7c9f19..7ab5a2154411cc8d9a9ab34af7ea640227f52239 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -457,6 +457,7 @@
+ #include "ui/native_theme/native_theme.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "xrio/browser/input_preferences.h"
+ #include "url/third_party/mozilla/url_parse.h"
+ #include "url/url_constants.h"
+ 
+@@ -4848,6 +4849,10 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+       prefs->GetBoolean(prefs::kWebXRImmersiveArEnabled);
+ #endif
+ 
++  if (headless::IsHeadlessMode()) {
++    xrio::ApplyHeadlessDesktopInput(*web_prefs);
++  }
++
+   web_prefs->touch_drag_drop_enabled =
+       base::FeatureList::IsEnabled(features::kTouchDragAndDrop);
+ 

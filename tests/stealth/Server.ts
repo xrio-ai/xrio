@@ -10,6 +10,16 @@ interface Site {
   readonly userAgents: ReadonlyMap<string, string>
 }
 
+const inputProbe = `const input = () => ({
+  fine: matchMedia('(pointer: fine)').matches,
+  coarse: matchMedia('(pointer: coarse)').matches,
+  none: matchMedia('(pointer: none)').matches,
+  anyFine: matchMedia('(any-pointer: fine)').matches,
+  hover: matchMedia('(hover: hover)').matches,
+  anyHover: matchMedia('(any-hover: hover)').matches,
+  touchPoints: navigator.maxTouchPoints
+})`
+
 /**
  * The probe page frames a page on `localhost`, another site, so the frame runs
  * in a renderer process of its own, as cross-site frames do on desktop. The
@@ -21,17 +31,21 @@ const pages = (port: number): Record<string, { readonly type: string; readonly b
     type: "text/html",
     body: `<!DOCTYPE html>
 <script>
+${inputProbe}
 const fromFrame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)))
 const fromWorker = new Promise((resolve) => { new Worker("/worker.js").onmessage = (event) => resolve(event.data) })
 window.report = Promise.all([fromFrame, fromWorker]).then(([frame, worker]) =>
-  ({ page: { webdriver: navigator.webdriver, userAgent: navigator.userAgent }, frame, worker }))
+  ({ page: { webdriver: navigator.webdriver, userAgent: navigator.userAgent, input: input() }, frame, worker }))
+window.input = input
 </script>
+<button style="position:fixed;left:10px;top:10px;width:100px;height:40px" onclick="window.clicked = event.isTrusted">click</button>
 <iframe src="http://localhost:${port}/frame"></iframe>`
   },
   "/frame": {
     type: "text/html",
     body: `<!DOCTYPE html>
-<script>parent.postMessage({ webdriver: navigator.webdriver, userAgent: navigator.userAgent }, "*")</script>`
+<script>${inputProbe}
+parent.postMessage({ webdriver: navigator.webdriver, userAgent: navigator.userAgent, input: input() }, "*")</script>`
   },
   "/worker.js": {
     type: "text/javascript",

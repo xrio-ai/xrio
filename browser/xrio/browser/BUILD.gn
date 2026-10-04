@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+source_set("input_preferences") {
+  sources = [
+    "input_preferences.cc",
+    "input_preferences.h",
+  ]
+  deps = [ "//third_party/blink/public/common" ]
+}
