@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
+import { propertyRelations } from "./PropertyRelations.ts"
 
 /** A bounded library identifier, never a filename or a path. */
 export const PersonaId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/))
@@ -82,12 +83,13 @@ export const PersonaDisplay = Schema.Struct({
   colorDepth: depth,
   pixelDepth: depth,
   devicePixelRatio: Schema.Finite.check(Schema.isBetween({ minimum: 0.25, maximum: 8 }))
-}).check(Schema.makeFilter((display) => {
-  if (display.availableWidth > display.width) return "Expected availableWidth to fit the display width"
-  if (display.availableHeight > display.height) return "Expected availableHeight to fit the display height"
-  if (display.pixelDepth !== display.colorDepth) return "Expected matching pixelDepth and colorDepth"
-  return undefined
-}, { identifier: "xrio/PersonaDisplay/coherence" }))
+}).check(
+  propertyRelations([
+    { left: "availableWidth", operator: "atMost", right: "width" },
+    { left: "availableHeight", operator: "atMost", right: "height" },
+    { left: "pixelDepth", operator: "equal", right: "colorDepth" }
+  ]).annotate({ identifier: "xrio/PersonaDisplay/coherence" })
+)
 export type PersonaDisplay = typeof PersonaDisplay.Type
 
 const maxTouchPoints = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 256 }))

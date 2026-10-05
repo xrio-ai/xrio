@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+import { assert, describe, it } from "@effect/vitest"
+import { Ajv2020 } from "ajv/dist/2020.js"
+import { Effect, Schema } from "effect"
+import { readFileSync } from "node:fs"
+import {
+  BrowserVersion,
+  decodePersona,
+  Persona,
+  PersonaHardware,
+  PersonaId,
+  PersonaOperatingSystem
+} from "../src/Persona.ts"
+import { generatePersonaJsonSchema, UnsupportedPersonaSchema } from "../src/PersonaGeneration.ts"
+import {
+  personaDialectIdentity,
+  propertyRelations,
+  propertyRelationsIdentity,
+  propertyRelationsKeyword,
+  propertyRelationsVocabulary
+} from "../src/PropertyRelations.ts"
+
+// Authored transport data, not an admitted device or library entry.
+const fixture: Persona = {
+  schemaVersion: 1,
+  id: "generation-control",
+  browserVersion: "154.0.8037.97",
+  operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
+  hardware: { concurrency: 8, deviceMemoryGiB: 8 },
+  display: {
+    width: 1920,
+    height: 1080,
+    availableWidth: 1920,
+    availableHeight: 1040,
+    colorDepth: 24,
+    pixelDepth: 24,
+    devicePixelRatio: 1
+  },
+  input: { maxTouchPoints: 0, pointer: "fine", hover: true }
+}
+
+describe("Persona JSON Schema generation", () => {
+  it.effect("validates the core and rejects an oversized work area through the generated document", () =>
+    Effect.gen(function*() {
+      const document = yield* generatePersonaJsonSchema(Persona)
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      const validate = validator.compile(document.schema)
+      assert.isTrue(validate(fixture))
+      assert.isFalse(validate({ ...fixture, display: { ...fixture.display, availableWidth: 1921 } }))
+    }))
+
+  it.effect.each([
+    { ...fixture, display: { ...fixture.display, availableHeight: 1081 } },
+    { ...fixture, display: { ...fixture.display, pixelDepth: 30 } },
+    { ...fixture, hardware: { ...fixture.hardware, concurrency: 1.5 } },
+    { ...fixture, hardware: { ...fixture.hardware, concurrency: 4097 } },
+    { ...fixture, hardware: { ...fixture.hardware, deviceMemoryGiB: 3 } },
+    { ...fixture, operatingSystem: { ...fixture.operatingSystem, architecture: "arm", wow64: true } },
+    { ...fixture, id: "../outside" },
+    { ...fixture, browserVersion: "154.00.8037.97" },
+    { ...fixture, input: { maxTouchPoints: 0, pointer: "none", hover: true } },
+    { ...fixture, credentials: "not-device-data" },
+    { ...fixture, operatingSystem: { ...fixture.operatingSystem, undeclared: true } },
+    { ...fixture, hardware: { ...fixture.hardware, undeclared: true } },
+    { ...fixture, display: { ...fixture.display, undeclared: true } },
+    { ...fixture, input: { ...fixture.input, undeclared: true } }
+  ])("rejects a contradictory or undeclared JSON core %s", (value) =>
+    Effect.gen(function*() {
+      const document = yield* generatePersonaJsonSchema(Persona)
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      assert.isFalse(validator.compile(document.schema)(value))
+    }))
+
+  it.effect.each<PersonaHardware>([
+    { concurrency: 1, deviceMemoryGiB: null },
+    { concurrency: 4096, deviceMemoryGiB: 32, cpuPerformance: null },
+    { concurrency: 8, deviceMemoryGiB: 8, cpuPerformance: 0 }
+  ])("preserves unavailable, unmeasured and zero hardware values %s", (hardware) =>
+    Effect.gen(function*() {
+      const document = yield* generatePersonaJsonSchema(Persona)
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      const value = { ...fixture, hardware }
+      assert.isTrue(validator.compile(document.schema)(value))
+      assert.deepStrictEqual(yield* decodePersona(value, fixture.browserVersion), value)
+    }))
+
+  it.effect("requires the declared vocabulary instead of accepting a weakened core", () =>
+    Effect.gen(function*() {
+      const document = yield* generatePersonaJsonSchema(Persona)
+      assert.strictEqual(document.schema.$schema, personaDialectIdentity)
+      assert.strictEqual(document.dialect.$vocabulary[propertyRelationsVocabulary], true)
+      const validator = new Ajv2020({ strict: true })
+      validator.addMetaSchema(document.dialect)
+      assert.throws(() => validator.compile(document.schema), /unknown keyword/)
+    }))
+
+  it.effect("generates identical bytes for the same definition", () =>
+    Effect.gen(function*() {
+      const first = yield* generatePersonaJsonSchema(Persona)
+      const second = yield* generatePersonaJsonSchema(Persona)
+      assert.strictEqual(JSON.stringify(first), JSON.stringify(second))
+    }))
+
+  it.effect.each<readonly [Schema.Top, string, string]>([
+    [Schema.Struct({}), "$", "empty object semantics"],
+    [Schema.Struct({ nested: Schema.Struct({}) }), "$/nested", "empty object semantics"],
+    [Schema.Struct({ nested: Schema.Array(Schema.String) }), "$/nested", "Arrays"],
+    [Schema.Struct({ nested: Schema.Unknown }), "$/nested", "Unknown"],
+    [
+      Schema.Struct({ nested: Schema.String.check(Schema.isPattern(/^.$/)) }),
+      "$/nested/checks/0",
+      "pattern requires a supported ASCII expression"
+    ],
+    [
+      Schema.Struct({ nested: Schema.String.check(Schema.isPattern(/^[^a]$/)) }),
+      "$/nested/checks/0",
+      "pattern requires a supported ASCII expression"
+    ],
+    ...["]", "}", "a{b}", "a{1,"].map((source): readonly [Schema.Top, string, string] => [
+      Schema.Struct({ nested: Schema.String.check(Schema.isPattern(new RegExp(source))) }),
+      "$/nested/checks/0",
+      "pattern incompatible with Unicode regex mode"
+    ]),
+    [Schema.Struct({ nested: Schema.Date }), "$/nested", "Declaration"],
+    [Schema.Struct({ nested: Schema.NumberFromString }), "$/nested", "transformation"],
+    [
+      Schema.Struct({ nested: Schema.String.check(Schema.isPattern(/a/i)) }),
+      "$/nested/checks/0",
+      "invalid effect/schema/isPattern payload"
+    ],
+    [
+      Schema.Struct({ nested: Schema.String.check(Schema.makeFilter((value) => value === "a")) }),
+      "$/nested/checks/0",
+      "opaque refinement without representation"
+    ],
+    [
+      Schema.Struct({
+        nested: Schema.String.check(
+          Schema.makeFilter(() => true, { representation: { id: "future/check", payload: null } })
+        )
+      }),
+      "$/nested/checks/0",
+      "future/check"
+    ],
+    [
+      Schema.Struct({
+        nested: Schema.Struct({ a: Schema.Int }).check(
+          propertyRelations([{ left: "a", operator: "equal", right: "missing" }])
+        )
+      }),
+      "$/nested/checks/0",
+      "relation requires a declared required numeric property: missing"
+    ],
+    [
+      Schema.Struct({
+        nested: Schema.Struct({ a: Schema.Int, b: Schema.optionalKey(Schema.Int) }).check(
+          propertyRelations([{ left: "a", operator: "equal", right: "b" }])
+        )
+      }),
+      "$/nested/checks/0",
+      "relation requires a declared required numeric property: b"
+    ],
+    [
+      Schema.Struct({
+        nested: Schema.Struct({ a: Schema.Int }).check(
+          Schema.makeFilter(() => true, {
+            representation: { id: propertyRelationsIdentity, payload: [{ left: "a", operator: "future", right: "a" }] }
+          })
+        )
+      }),
+      "$/nested/checks/0",
+      "invalid xrio/schema/propertyRelations/1 payload"
+    ]
+  ])(
+    "fails unsupported schema semantics with their location %s",
+    ([definition, path, construct]) =>
+      Effect.gen(function*() {
+        const error = yield* generatePersonaJsonSchema(definition).pipe(Effect.flip)
+        assert.instanceOf(error, UnsupportedPersonaSchema)
+        assert.strictEqual(error.path, path)
+        assert.strictEqual(error.construct, construct)
+      })
+  )
+
+  it.effect.prop("agrees with strict Effect decoding for generated JSON cores", [
+    PersonaId,
+    BrowserVersion,
+    PersonaOperatingSystem,
+    PersonaHardware,
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 }))
+  ], ([id, browserVersion, operatingSystem, hardware, width, height]) =>
+    Effect.gen(function*() {
+      const document = yield* generatePersonaJsonSchema(Persona)
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      const validate = validator.compile(document.schema)
+      const value = {
+        ...fixture,
+        id,
+        browserVersion,
+        operatingSystem,
+        hardware,
+        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height }
+      }
+      assert.isTrue(validate(value))
+      assert.deepStrictEqual(yield* decodePersona(value, browserVersion), value)
+      const contradiction = { ...value, display: { ...value.display, availableWidth: width + 1 } }
+      assert.isFalse(validate(contradiction))
+      assert.isFalse(Schema.decodeUnknownOption(Persona, { onExcessProperty: "error" })(contradiction)._tag === "Some")
+    }))
+
+  it.effect.prop("preserves generated ASCII expression semantics", [
+    Schema.String.check(Schema.isPattern(/^[a-z0-9]{1,16}$/))
+  ], ([literal]) =>
+    Effect.gen(function*() {
+      const definition = Schema.String.check(Schema.isPattern(new RegExp(`^${literal}$`)))
+      const document = yield* generatePersonaJsonSchema(definition)
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      const validate = validator.compile(document.schema)
+      assert.isTrue(validate(literal))
+      for (const value of [`${literal}x`, `${literal}\n`, `${String.fromCodePoint(0x1f600)}${literal}`]) {
+        assert.isFalse(validate(value))
+        assert.isFalse(Schema.is(definition)(value))
+      }
+    }))
+
+  it.effect("keeps the committed schema and dialect synchronized with the definition", () =>
+    Effect.gen(function*() {
+      const document = yield* generatePersonaJsonSchema(Persona)
+      assert.strictEqual(
+        readFileSync(new URL("../../../docs/generated/persona.schema.json", import.meta.url), "utf8"),
+        JSON.stringify(document.schema, null, 2) + "\n"
+      )
+      assert.strictEqual(
+        readFileSync(new URL("../../../docs/generated/persona-dialect.schema.json", import.meta.url), "utf8"),
+        JSON.stringify(document.dialect, null, 2) + "\n"
+      )
+    }))
+
+  it.effect("retains comparisons through named numeric references", () =>
+    Effect.gen(function*() {
+      const amount = Schema.Int.annotate({ identifier: "test/Amount" })
+      const definition = Schema.Struct({ a: amount, b: amount }).check(propertyRelations([
+        { left: "a", operator: "atMost", right: "b" }
+      ]))
+      const document = yield* generatePersonaJsonSchema(definition)
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      const validate = validator.compile(document.schema)
+      assert.isTrue(validate({ a: 1, b: 2 }))
+      assert.isFalse(validate({ a: 3, b: 2 }))
+    }))
+})

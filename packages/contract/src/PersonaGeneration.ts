@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+import { Effect, type JsonSchema, Schema, type SchemaAST, SchemaRepresentation } from "effect"
+import {
+  personaDialectIdentity,
+  PropertyRelations,
+  propertyRelationsIdentity,
+  propertyRelationsKeyword,
+  propertyRelationsVocabulary
+} from "./PropertyRelations.ts"
+
+/** A construct or refinement cannot be translated without changing its meaning. */
+export class UnsupportedPersonaSchema extends Schema.TaggedError<UnsupportedPersonaSchema>()(
+  "UnsupportedPersonaSchema",
+  { path: Schema.String, construct: Schema.String }
+) {}
+
+const unsupported = (path: string, construct: string) => Effect.fail(new UnsupportedPersonaSchema({ path, construct }))
+const pointer = (value: string) => value.replaceAll("~", "~0").replaceAll("/", "~1")
+const betweenPayload = Schema.Struct({ minimum: Schema.Finite, maximum: Schema.Finite })
+const patternPayload = Schema.Struct({ source: Schema.String, flags: Schema.Literal("") })
+
+const supportsAsciiPattern = (source: string): boolean => {
+  let inClass = false
+  for (let index = 0; index < source.length; index++) {
+    const character = source[index]
+    if (character === undefined || !/[A-Za-z0-9_[\](){}?:|+*^$.,\\-]/.test(character)) return false
+    if (character === "\\") {
+      if (source[++index] !== ".") return false
+    } else if (character === "[") {
+      if (inClass || source[index + 1] === "^") return false
+      inClass = true
+    } else if (character === "]") {
+      inClass = false
+    } else if (character === "." && !inClass) {
+      return false
+    }
+  }
+  return !inClass
+}
+
+// Representation selects the encoded shape. Reject transformations before that
+// selection can hide a decoding rule from the generated validator.
+const inspectAst: (ast: SchemaAST.AST, path: string) => Effect.Effect<void, UnsupportedPersonaSchema> = Effect.fn(
+  "PersonaGeneration.inspectAst"
+)(function*(ast, path) {
+  if (ast.encoding !== undefined) return yield* unsupported(path, "transformation")
+  if (ast._tag === "Objects") {
+    for (const property of ast.propertySignatures) {
+      yield* inspectAst(property.type, `${path}/${pointer(String(property.name))}`)
+    }
+  } else if (ast._tag === "Union") {
+    for (const [index, branch] of ast.types.entries()) yield* inspectAst(branch, `${path}/anyOf/${index}`)
+  } else if (ast._tag === "Suspend") {
+    return yield* unsupported(path, "suspended or recursive schema")
+  }
+  return yield* Effect.void
+})
+
+const numericProperty = (
+  node: SchemaRepresentation.Representation,
+  references: SchemaRepresentation.References,
+  visited: ReadonlySet<string> = new Set()
+): boolean => {
+  if (node._tag === "Reference") {
+    const target = references[node.$ref]
+    return Object.hasOwn(references, node.$ref) && target !== undefined && !visited.has(node.$ref) &&
+      numericProperty(target, references, new Set([...visited, node.$ref]))
+  }
+  if (node._tag === "Number") return true
+  if (node._tag === "Literal") return typeof node.literal === "number" && Number.isFinite(node.literal)
+  return node._tag === "Union" && node.types.length > 0 &&
+    node.types.every((branch) => numericProperty(branch, references, visited))
+}
+
+const compileCheck: (
+  check: SchemaRepresentation.Check,
+  node: SchemaRepresentation.Representation,
+  path: string,
+  references: SchemaRepresentation.References
+) => Effect.Effect<JsonSchema.JsonSchema, UnsupportedPersonaSchema> = Effect.fn("PersonaGeneration.compileCheck")(
+  function*(check, node, path, references) {
+    if (check._tag === "FilterGroup") {
+      if (check.representation !== undefined) return yield* unsupported(path, "opaque filter group")
+      return {
+        allOf: yield* Effect.forEach(
+          check.checks,
+          (child, index) => compileCheck(child, node, `${path}/${index}`, references)
+        )
+      }
+    }
+    const representation = check.representation
+    if (representation === undefined) return yield* unsupported(path, "opaque refinement without representation")
+    if ((representation.schemas?.length ?? 0) > 0) return yield* unsupported(path, "refinement schema dependencies")
+    const decodePayload = <T>(decoder: Schema.Decoder<T>) =>
+      Schema.decodeUnknownEffect(decoder, { onExcessProperty: "error" })(representation.payload).pipe(
+        Effect.mapError(() => new UnsupportedPersonaSchema({ path, construct: `invalid ${representation.id} payload` }))
+      )
+    switch (representation.id) {
+      case "effect/schema/isInt":
+        if (node._tag !== "Number" || representation.payload !== null) return yield* unsupported(path, "integer check")
+        return { type: "integer" }
+      case "effect/schema/isFinite":
+        if (node._tag !== "Number" || representation.payload !== null) return yield* unsupported(path, "finite check")
+        return {}
+      case "effect/schema/isBetween": {
+        if (node._tag !== "Number") return yield* unsupported(path, "numeric bounds on a non-number")
+        const bounds = yield* decodePayload(betweenPayload)
+        if (bounds.minimum > bounds.maximum) return yield* unsupported(path, "reversed numeric bounds")
+        return { minimum: bounds.minimum, maximum: bounds.maximum }
+      }
+      case "effect/schema/isPattern": {
+        if (node._tag !== "String") return yield* unsupported(path, "pattern on a non-string")
+        const pattern = yield* decodePayload(patternPayload)
+        // Positive ASCII classes and escaped dots have the same interpretation
+        // with and without Unicode regex mode. Wildcards and negated classes
+        // can consume a surrogate pair differently in another validator.
+        if (!supportsAsciiPattern(pattern.source)) {
+          return yield* unsupported(path, "pattern requires a supported ASCII expression")
+        }
+        yield* Effect.try({
+          try: () => new RegExp(pattern.source),
+          catch: () => new UnsupportedPersonaSchema({ path, construct: "invalid pattern expression" })
+        })
+        yield* Effect.try({
+          try: () => new RegExp(pattern.source, "u"),
+          catch: () => new UnsupportedPersonaSchema({ path, construct: "pattern incompatible with Unicode regex mode" })
+        })
+        return { pattern: pattern.source }
+      }
+      case propertyRelationsIdentity: {
+        if (node._tag !== "Objects") return yield* unsupported(path, "property relations on a non-object")
+        const relations = yield* decodePayload(PropertyRelations)
+        for (const relation of relations) {
+          for (const name of [relation.left, relation.right]) {
+            const property = node.propertySignatures.find((candidate) => candidate.name === name)
+            if (property === undefined || property.isOptional || !numericProperty(property.type, references)) {
+              return yield* unsupported(path, `relation requires a declared required numeric property: ${name}`)
+            }
+          }
+        }
+        return { xrioPropertyRelations: relations }
+      }
+      default:
+        return yield* unsupported(path, representation.id)
+    }
+  }
+)
+
+const compileNode: (
+  node: SchemaRepresentation.Representation,
+  references: SchemaRepresentation.References,
+  path: string
+) => Effect.Effect<JsonSchema.JsonSchema, UnsupportedPersonaSchema> = Effect.fn("PersonaGeneration.compileNode")(
+  function*(node, references, path) {
+    let schema: JsonSchema.JsonSchema
+    switch (node._tag) {
+      case "Reference":
+        if (!Object.hasOwn(references, node.$ref)) return yield* unsupported(path, "unresolved reference")
+        return { $ref: `#/$defs/${encodeURIComponent(pointer(node.$ref))}` }
+      case "Null":
+        schema = { type: "null" }
+        break
+      case "String":
+        schema = { type: "string" }
+        break
+      case "Boolean":
+        schema = { type: "boolean" }
+        break
+      case "Number":
+        schema = { type: "number" }
+        break
+      case "Literal":
+        if (
+          typeof node.literal !== "string" && typeof node.literal !== "boolean" &&
+          !(typeof node.literal === "number" && Number.isFinite(node.literal))
+        ) return yield* unsupported(path, "non-JSON literal")
+        schema = { const: node.literal }
+        break
+      case "Union": {
+        const branches = yield* Effect.forEach(
+          node.types,
+          (branch, index) => compileNode(branch, references, `${path}/anyOf/${index}`)
+        )
+        schema = node.options?.mode === "oneOf" ? { oneOf: branches } : { anyOf: branches }
+        break
+      }
+      case "Objects": {
+        if (node.indexSignatures.length > 0) return yield* unsupported(path, "index signature")
+        // Effect's empty struct accepts non-nullish values, including primitives
+        // and objects with undeclared keys. A closed JSON object would narrow it.
+        if (node.propertySignatures.length === 0) return yield* unsupported(path, "empty object semantics")
+        const entries: Array<readonly [string, JsonSchema.JsonSchema]> = []
+        const required: Array<string> = []
+        for (const property of node.propertySignatures) {
+          if (typeof property.name !== "string") return yield* unsupported(path, "non-string property name")
+          entries.push([
+            property.name,
+            yield* compileNode(property.type, references, `${path}/${pointer(property.name)}`)
+          ])
+          if (!property.isOptional) required.push(property.name)
+        }
+        schema = { type: "object", properties: Object.fromEntries(entries), required, additionalProperties: false }
+        break
+      }
+      default:
+        return yield* unsupported(path, node._tag)
+    }
+    const checks = yield* Effect.forEach(
+      node.checks,
+      (check, index) => compileCheck(check, node, `${path}/checks/${index}`, references)
+    )
+    return checks.length === 0 ? schema : { ...schema, allOf: checks }
+  }
+)
+
+/**
+ * Generate exact, closed JSON validation for the currently supported Persona
+ * subset. Unsupported constructs fail with their location instead of becoming
+ * approximations. The returned dialect and vocabulary work entirely offline.
+ * This does not generate C++ or compare an input with the running browser.
+ */
+export const generatePersonaJsonSchema = Effect.fn("PersonaGeneration.generateJsonSchema")(
+  function*(schema: Schema.Top) {
+    yield* inspectAst(schema.ast, "$")
+    const document = yield* Effect.try({
+      try: () => SchemaRepresentation.toRepresentation(schema.ast),
+      catch: () => new UnsupportedPersonaSchema({ path: "$", construct: "unrepresentable schema" })
+    })
+    const root = yield* compileNode(document.representation, document.references, "$")
+    const definitions = yield* Effect.forEach(
+      Object.entries(document.references),
+      ([name, node]) =>
+        compileNode(node, document.references, `$/$defs/${pointer(name)}`).pipe(
+          Effect.map((definition) => [name, definition])
+        )
+    )
+    return {
+      schema: {
+        $comment: "SPDX-License-Identifier: MIT. Generated from the input Effect Schema.",
+        $schema: personaDialectIdentity,
+        ...root,
+        $defs: Object.fromEntries(definitions)
+      },
+      dialect: {
+        $comment: "SPDX-License-Identifier: MIT. Generated Persona validation dialect.",
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        $id: personaDialectIdentity,
+        $dynamicAnchor: "meta",
+        $vocabulary: {
+          "https://json-schema.org/draft/2020-12/vocab/core": true,
+          "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+          "https://json-schema.org/draft/2020-12/vocab/validation": true,
+          [propertyRelationsVocabulary]: true
+        },
+        allOf: [
+          { $ref: "https://json-schema.org/draft/2020-12/schema" },
+          { properties: { xrioPropertyRelations: propertyRelationsKeyword.metaSchema } }
+        ]
+      }
+    }
+  }
+)

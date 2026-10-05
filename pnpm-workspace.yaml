@@ -21,6 +21,7 @@ catalog:
   "@photostructure/tz-lookup": 11.7.0
   # The oldest Node line we support (engines: >=24.12), so code cannot use newer APIs.
   "@types/node": 24.19.1
+  ajv: 8.20.0
   dprint: 0.59.0
   effect: 4.0.0
   knip: 6.39.0
