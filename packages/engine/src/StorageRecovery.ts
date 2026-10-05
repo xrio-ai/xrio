@@ -20,6 +20,7 @@ export const Outcome = Schema.Union([
     run: NodeBrowserOwner.OwnedRun,
     browserStatus: StorageOwnership.TerminalStatus
   }),
+  Schema.TaggedStruct("Discarded", { run: NodeBrowserOwner.OwnedRun }),
   Schema.TaggedStruct("Retained", {
     record: StorageState.Record,
     errorTag: Schema.Literals([
@@ -43,7 +44,8 @@ export type StorageRecoveryError =
  * Recover a snapshot of this state owner's obligations before new allocations.
  * Pending state requires the existing native Root. Each failure remains a
  * visible retained record and does not prevent independent Runs from recovering.
- * Active/unstarted writers cannot be inferred complete from missing receipts.
+ * Native completion or positive unstarted admission supplies the authority;
+ * missing receipts do not establish either outcome.
  */
 export const run: (
   input: typeof Options.Type
@@ -67,15 +69,30 @@ export const run: (
   const outcomes: Array<typeof Outcome.Type> = []
   for (const record of records) {
     const ownedRun = { rootId: record.rootId, rootPath: record.rootPath, runId: record.runId }
-    if (record.phase === "Reserved") {
-      outcomes.push({ _tag: "Retained", record, errorTag: "UnstartedRun" })
-      continue
-    }
-    const recovered = yield* state.retire(record.runId, options.ownerPath).pipe(Effect.result)
+    const discard = state.discard(record.runId, options.ownerPath).pipe(
+      Effect.map(() => ({ _tag: "Discarded" as const, run: ownedRun }))
+    )
+    const operation: Effect.Effect<typeof Outcome.Type, StorageState.StorageStateError> =
+      record.phase === "Reserved" || record.phase === "DiscardRecorded"
+        ? discard
+        : state.retire(record.runId, options.ownerPath).pipe(
+          Effect.map((browserStatus) => ({ _tag: "Resolved" as const, run: ownedRun, browserStatus })),
+          Effect.catchTag("StorageOwnershipRetainedError", (failure) =>
+            Effect.gen(function*() {
+              // A failed native removal may be an unstarted launch intent. A
+              // committed removal must keep its own acknowledgment family.
+              const current = yield* state.get(record.runId)
+              if (record.phase === "LaunchRequested" && current?.phase === "LaunchRequested") {
+                return yield* discard
+              }
+              return yield* Effect.fail(failure)
+            }))
+        )
+    const recovered = yield* operation.pipe(Effect.result)
     if (recovered._tag === "Success") {
-      outcomes.push({ _tag: "Resolved", run: ownedRun, browserStatus: recovered.success })
+      outcomes.push(recovered.success)
     } else {
-      const retained = (yield* state.list()).find((entry) => entry.runId === record.runId)
+      const retained = yield* state.get(record.runId)
       // Another cooperating operation can resolve a snapshot entry. Absence
       // reports journal progress only; it cannot reconstruct native history.
       outcomes.push(

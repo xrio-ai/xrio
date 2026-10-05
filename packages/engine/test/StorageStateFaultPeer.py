@@ -11,13 +11,14 @@ import sys
 parent = Path(sys.argv[4]).parent
 owner = (parent / "native-owner").read_text().strip()
 mode = (parent / "acknowledgment-fault").read_text().strip()
-if sys.argv[2] == "acknowledge-run" and mode == "before":
+if sys.argv[2] in ("acknowledge-run", "acknowledge-discard") and mode == "before":
     print('{"event":"storageOwnership","outcome":"retained","errno":5}')
     sys.exit(2)
 result = subprocess.run([owner, *sys.argv[1:]], capture_output=True, check=False)
-if sys.argv[2] == "create-run" and mode == "created" and result.returncode == 0:
+if ((sys.argv[2] == "create-run" and mode == "created") or
+        (sys.argv[2] == "discard-run" and mode == "discarded")) and result.returncode == 0:
     sys.exit(2)
-if sys.argv[2] == "acknowledge-run" and mode == "after" and result.returncode == 0:
+if sys.argv[2] in ("acknowledge-run", "acknowledge-discard") and mode == "after" and result.returncode == 0:
     sys.exit(2)
 if sys.argv[2] == "remove-run" and mode == "space" and result.returncode == 0:
     filesystem = os.statvfs(parent)

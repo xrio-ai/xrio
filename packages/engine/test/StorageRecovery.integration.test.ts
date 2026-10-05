@@ -59,7 +59,7 @@ it.live.skipIf(!available)(
 )
 
 it.live.skipIf(!available)(
-  "retains unstarted Runs while independently recovering completed native writers",
+  "discards positively admitted unstarted Runs while recovering completed native writers",
   () =>
     Effect.scoped(Effect.gen(function*() {
       const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/recovery-mixed-`))
@@ -83,31 +83,90 @@ it.live.skipIf(!available)(
         run: done,
         browserStatus: 0
       })
-      const pending = outcomes.filter((outcome) => outcome._tag === "Retained")
-      assert.strictEqual(pending.length, 2)
-      assert.deepStrictEqual(pending.find((outcome) => outcome.record.runId === reserved.runId), {
-        _tag: "Retained",
-        record: { ...reserved, phase: "Reserved" },
-        errorTag: "UnstartedRun"
-      })
-      assert.deepStrictEqual(pending.find((outcome) => outcome.record.runId === intended.runId), {
-        _tag: "Retained",
-        record: { ...intended, phase: "LaunchRequested" },
-        errorTag: "StorageOwnershipRetainedError"
-      })
-      assert.strictEqual((yield* state.list()).length, 2)
+      const discarded = outcomes.filter((outcome) => outcome._tag === "Discarded")
+      assert.strictEqual(discarded.length, 2)
       for (const run of [reserved, intended]) {
-        assert.strictEqual(
-          yield* Effect.promise(() => readFile(`${run.rootPath}/${run.runId}/profile/keep`, "utf8")),
-          "owned residue"
-        )
+        assert.deepStrictEqual(discarded.find((outcome) => outcome.run.runId === run.runId), {
+          _tag: "Discarded",
+          run
+        })
+        assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+        assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
       }
+      assert.deepStrictEqual(yield* state.list(), [])
       assert.strictEqual(
         yield* Effect.promise(() => readFile(`${state.root.rootPath}/unowned-data`, "utf8")),
         "unrelated"
       )
     }))
 )
+
+for (const partial of [false, true]) {
+  it.live.skipIf(!available)(
+    `retains unproven allocation ${partial ? "with unknown partial payload" : "without a native Run"}`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/recovery-unknown-`))
+        const state = yield* StorageState.make({ directory })
+        yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+        const run = yield* state.reserve()
+        if (partial) {
+          yield* Effect.promise(() => mkdir(`${run.rootPath}/${run.runId}/profile`, { mode: 0o700, recursive: true }))
+          yield* Effect.promise(() =>
+            writeFile(`${run.rootPath}/${run.runId}/profile/keep`, "unknown allocation", { mode: 0o600 })
+          )
+        }
+        assert.deepStrictEqual(yield* recover.pipe(Effect.provideService(StorageState.StorageState, state)), [{
+          _tag: "Retained",
+          record: { ...run, phase: "Reserved" },
+          errorTag: "StorageOwnershipRetainedError"
+        }])
+        assert.deepStrictEqual(yield* state.get(run.runId), { ...run, phase: "Reserved" })
+        if (partial) {
+          assert.strictEqual(
+            yield* Effect.promise(() => readFile(`${run.rootPath}/${run.runId}/profile/keep`, "utf8")),
+            "unknown allocation"
+          )
+        } else assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      }))
+  )
+}
+
+for (const mode of ["before", "after"]) {
+  it.live.skipIf(!available)(
+    `recovers status-free recorded discard after acknowledgment report loss ${mode}`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/recovery-discard-ack-`))
+        const run = yield* Effect.scoped(Effect.gen(function*() {
+          const state = yield* StorageState.make({ directory })
+          yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+          const allocated = yield* state.reserve()
+          yield* NodeStorageOwnership.execute({ ownerPath, request: { ...allocated, action: "create-run" } })
+          yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+          yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, mode, { mode: 0o600 }))
+          const peer = fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+          assert.deepStrictEqual(
+            yield* StorageRecovery.run({ ownerPath: peer }).pipe(
+              Effect.provideService(StorageState.StorageState, state)
+            ),
+            [{
+              _tag: "Retained",
+              record: { ...allocated, phase: "DiscardRecorded" },
+              errorTag: "StorageOwnershipRetainedError"
+            }]
+          )
+          return allocated
+        }))
+        const state = yield* StorageState.make({ directory })
+        assert.deepStrictEqual(yield* recover.pipe(Effect.provideService(StorageState.StorageState, state)), [{
+          _tag: "Discarded",
+          run
+        }])
+        assert.deepStrictEqual(yield* state.list(), [])
+      }))
+  )
+}
 
 it.live.skipIf(!available)(
   "refuses a missing Root with retained obligations without replacing it",

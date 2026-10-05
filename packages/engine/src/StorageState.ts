@@ -31,9 +31,13 @@ const RemovalRecorded = Schema.Struct({
   phase: Schema.Literal("RemovalRecorded"),
   browserStatus: StorageOwnership.TerminalStatus
 })
+const DiscardRecorded = Schema.Struct({
+  ...NodeBrowserOwner.OwnedRun.fields,
+  phase: Schema.Literal("DiscardRecorded")
+})
 /** Validated retained ownership state; status belongs only to an observed removal. */
-export const Record = Schema.Union([Pending, RemovalRecorded])
-const Row = Schema.Union([
+export const Record = Schema.Union([Pending, RemovalRecorded, DiscardRecorded])
+const LegacyRow = Schema.Union([
   Schema.Struct({
     runId: NodeBrowserOwner.OwnedRun.fields.runId,
     phase: Pending.fields.phase,
@@ -45,25 +49,42 @@ const Row = Schema.Union([
     browserStatus: StorageOwnership.TerminalStatus
   })
 ])
+const Row = Schema.Union([
+  LegacyRow,
+  Schema.Struct({
+    runId: NodeBrowserOwner.OwnedRun.fields.runId,
+    phase: DiscardRecorded.fields.phase,
+    browserStatus: Schema.Null
+  })
+])
 const rootTable = "CREATE TABLE root (rootId TEXT NOT NULL, rootPath TEXT NOT NULL) STRICT"
-const runTable =
+const legacyRunTable =
   "CREATE TABLE runs (runId TEXT PRIMARY KEY NOT NULL, phase TEXT NOT NULL CHECK (phase IN ('Reserved', 'LaunchRequested', 'RemovalRecorded')), browserStatus INTEGER, CHECK ((phase = 'RemovalRecorded' AND browserStatus IS NOT NULL) OR (phase != 'RemovalRecorded' AND browserStatus IS NULL))) STRICT"
+const runTable =
+  "CREATE TABLE \"runs\" (runId TEXT PRIMARY KEY NOT NULL, phase TEXT NOT NULL CHECK (phase IN ('Reserved', 'LaunchRequested', 'RemovalRecorded', 'DiscardRecorded')), browserStatus INTEGER, CHECK ((phase = 'RemovalRecorded' AND browserStatus IS NOT NULL) OR (phase != 'RemovalRecorded' AND browserStatus IS NULL))) STRICT"
 const maximumRecords = 10_000
 const maximumBytes = 16 * 1024 * 1024
 
-/** A retained allocation/launch obligation or durable removal awaiting proof acknowledgment. */
+/** A retained allocation/launch obligation or recorded removal/discard awaiting proof acknowledgment. */
 export type Record = typeof Record.Type
 
 /** Configuration for private, local ownership state. The directory must already exist. */
 export const Options = Schema.Struct({
   directory: NodeBrowserOwner.OwnedRun.fields.rootPath,
-  maximumRuns: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maximumRecords })))
+  maximumRuns: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maximumRecords }))),
+  migration: Schema.optionalKey(Schema.Literals(["Refuse", "Version1"]))
 })
 
 /** Durable caller state could not be admitted or committed; retain all existing obligations. */
 export class StorageStateUnavailable extends Schema.TaggedError<StorageStateUnavailable>()("StorageStateUnavailable", {
   reason: Schema.String
 }) {}
+
+/** Native admission, command configuration or durable caller progress refused resolution. */
+export type StorageStateError =
+  | StorageStateUnavailable
+  | StorageOwnership.StorageOwnershipRetainedError
+  | NodeStorageOwnership.StorageOwnershipConfigurationError
 
 /** SQLite ownership obligations, separate from native filesystem and writer authority. */
 export class StorageState extends Context.Service<StorageState, {
@@ -73,21 +94,17 @@ export class StorageState extends Context.Service<StorageState, {
   readonly reserve: () => Effect.Effect<typeof NodeBrowserOwner.OwnedRun.Type, StorageStateUnavailable>
   /** Read retained obligations, including after caller restart. */
   readonly list: () => Effect.Effect<ReadonlyArray<Record>, StorageStateUnavailable>
+  /** Read one retained Run through its index. Absence supplies no historical status. */
+  readonly get: (runId: string) => Effect.Effect<Record | undefined, StorageStateUnavailable>
   /** Commit launch intent before invoking any browser owner; repeatable while pending. */
   readonly requestLaunch: (runId: string) => Effect.Effect<void, StorageStateUnavailable>
   /**
    * Check native removal, commit its result, confirm proof acknowledgment and
    * only then forget the obligation. Resume recorded removals without re-removal.
    */
-  readonly retire: (
-    runId: string,
-    ownerPath: string
-  ) => Effect.Effect<
-    number,
-    | StorageStateUnavailable
-    | StorageOwnership.StorageOwnershipRetainedError
-    | NodeStorageOwnership.StorageOwnershipConfigurationError
-  >
+  readonly retire: (runId: string, ownerPath: string) => Effect.Effect<number, StorageStateError>
+  /** Record status-free native discard before proof acknowledgment, then resolve its obligation. */
+  readonly discard: (runId: string, ownerPath: string) => Effect.Effect<void, StorageStateError>
 }>()("xrio/engine/StorageState") {}
 
 const unavailable = (reason: string) => new StorageStateUnavailable({ reason })
@@ -95,6 +112,9 @@ const sql = Effect.fn("StorageState.sql")(<A>(operation: () => A) =>
   Effect.try({ try: operation, catch: () => unavailable("Ownership state could not be read or durably committed") })
 )
 const decodeRoot = Schema.decodeUnknownEffect(Root, { onExcessProperty: "error" })
+const decodeLegacyRows = Schema.decodeUnknownEffect(Schema.Array(LegacyRow).check(Schema.isMaxLength(maximumRecords)), {
+  onExcessProperty: "error"
+})
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Row).check(Schema.isMaxLength(maximumRecords)), {
   onExcessProperty: "error"
 })
@@ -106,7 +126,7 @@ const privateFile = (entry: Stats, uid: number) =>
 
 /** Open one scoped, exclusive SQLite owner. Closing releases its cooperating caller lock. */
 export const make = Effect.fn("StorageState.make")(function*(input: typeof Options.Type) {
-  const { directory, maximumRuns = maximumRecords } = yield* Schema.decodeUnknownEffect(Options, {
+  const { directory, maximumRuns = maximumRecords, migration = "Refuse" } = yield* Schema.decodeUnknownEffect(Options, {
     onExcessProperty: "error"
   })(input).pipe(
     Effect.mapError(() => unavailable("Invalid ownership state configuration"))
@@ -202,7 +222,7 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
   )
   if (initial === undefined) {
     yield* sql(() => {
-      database.exec(`${rootTable}; ${runTable}; PRAGMA application_id = 1481787727; PRAGMA user_version = 1;`)
+      database.exec(`${rootTable}; ${runTable}; PRAGMA application_id = 1481787727; PRAGMA user_version = 2;`)
       database.prepare("INSERT INTO root (rootId, rootPath) VALUES (?, ?)").run(candidate.rootId, candidate.rootPath)
     })
   }
@@ -210,29 +230,36 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
     application: database.prepare("PRAGMA application_id").get(),
     version: database.prepare("PRAGMA user_version").get()
   }))
-  yield* Schema.decodeUnknownEffect(Schema.Struct({
+  const admittedMetadata = yield* Schema.decodeUnknownEffect(Schema.Struct({
     application: Schema.Struct({ application_id: Schema.Literal(1481787727) }),
-    version: Schema.Struct({ user_version: Schema.Literal(1) })
+    version: Schema.Struct({ user_version: Schema.Literals([1, 2]) })
   }))(metadata).pipe(
     Effect.mapError(() => unavailable("Ownership state format is incompatible; no automatic replacement is allowed"))
   )
-  const schema = yield* sql(() =>
-    database.prepare("SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
-  )
-  yield* Schema.decodeUnknownEffect(
-    Schema.Tuple([
-      Schema.Struct({ name: Schema.Literal("root"), type: Schema.Literal("table"), sql: Schema.Literal(rootTable) }),
-      Schema.Struct({ name: Schema.Literal("runs"), type: Schema.Literal("table"), sql: Schema.Literal(runTable) })
-    ]),
-    { onExcessProperty: "error" }
-  )(schema).pipe(Effect.mapError(() => unavailable("Ownership state schema is incompatible")))
+  const version = admittedMetadata.version.user_version
+  if (version === 1 && migration !== "Version1") {
+    return yield* unavailable("Version-1 ownership state requires explicit migration")
+  }
+  const checkSchema = Effect.fn("StorageState.checkSchema")(function*(expectedRunTable: string) {
+    const schema = yield* sql(() =>
+      database.prepare("SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
+    )
+    yield* Schema.decodeUnknownEffect(
+      Schema.Tuple([
+        Schema.Struct({ name: Schema.Literal("root"), type: Schema.Literal("table"), sql: Schema.Literal(rootTable) }),
+        Schema.Struct({
+          name: Schema.Literal("runs"),
+          type: Schema.Literal("table"),
+          sql: Schema.Literal(expectedRunTable)
+        })
+      ]),
+      { onExcessProperty: "error" }
+    )(schema).pipe(Effect.mapError(() => unavailable("Ownership state schema is incompatible")))
+  })
+  yield* checkSchema(version === 1 ? legacyRunTable : runTable)
   const pageSize = yield* sql(() => database.prepare("PRAGMA page_size").get())
   yield* Schema.decodeUnknownEffect(Schema.Struct({ page_size: Schema.Literal(4096) }))(pageSize).pipe(
     Effect.mapError(() => unavailable("Ownership state page size is incompatible"))
-  )
-  const limit = yield* sql(() => database.prepare("PRAGMA max_page_count = 4096").get())
-  yield* Schema.decodeUnknownEffect(Schema.Struct({ max_page_count: Schema.Literal(4096) }))(limit).pipe(
-    Effect.mapError(() => unavailable("Ownership state exceeds its file bound"))
   )
   const roots = yield* sql(() => database.prepare("SELECT rootId, rootPath FROM root LIMIT 2").all())
   if (roots.length !== 1) return yield* unavailable("Ownership state must contain exactly one Root")
@@ -243,10 +270,42 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
   const initialRows = yield* sql(() =>
     database.prepare("SELECT runId, phase, browserStatus FROM runs ORDER BY runId LIMIT 10001").all()
   )
-  yield* decodeRows(initialRows).pipe(
+  const admittedRows = yield* (version === 1 ? decodeLegacyRows(initialRows) : decodeRows(initialRows)).pipe(
     Effect.mapError(() => unavailable("Stored ownership obligations are invalid or exceed the record bound"))
   )
+  const limit = yield* sql(() => database.prepare("PRAGMA max_page_count = 4096").get())
+  yield* Schema.decodeUnknownEffect(Schema.Struct({ max_page_count: Schema.Literal(4096) }))(limit).pipe(
+    Effect.mapError(() => unavailable("Ownership state exceeds its file bound"))
+  )
+  if (version === 1) {
+    // Rebuild in SQLite's transaction, preserving every admitted obligation.
+    // The exact old schema has no user indexes, triggers or foreign references.
+    yield* sql(() =>
+      database.exec(`${runTable.replace("CREATE TABLE \"runs\"", "CREATE TABLE runs_version2")};
+      INSERT INTO runs_version2 (runId, phase, browserStatus) SELECT runId, phase, browserStatus FROM runs;
+      DROP TABLE runs; ALTER TABLE runs_version2 RENAME TO runs; PRAGMA user_version = 2;`)
+    )
+    yield* checkSchema(runTable)
+    yield* Schema.decodeUnknownEffect(Schema.Struct({ user_version: Schema.Literal(2) }))(
+      yield* sql(() => database.prepare("PRAGMA user_version").get())
+    ).pipe(Effect.mapError(() => unavailable("Ownership migration did not publish the new version")))
+    const migratedRows = yield* decodeRows(
+      yield* sql(() =>
+        database.prepare(
+          "SELECT runId, phase, browserStatus FROM runs ORDER BY runId LIMIT 10001"
+        ).all()
+      )
+    ).pipe(Effect.mapError(() => unavailable("Migrated ownership obligations are invalid")))
+    const migratedRoots = yield* sql(() => database.prepare("SELECT rootId, rootPath FROM root LIMIT 2").all())
+    if (
+      JSON.stringify(migratedRows) !== JSON.stringify(admittedRows) ||
+      JSON.stringify(migratedRoots) !== JSON.stringify(roots)
+    ) {
+      return yield* unavailable("Ownership migration did not preserve every Root and Run")
+    }
+  }
   yield* sql(() => database.exec("COMMIT"))
+  yield* checkIdentity()
   const reserve = Effect.fn("StorageState.reserve")(function*() {
     yield* checkIdentity()
     const runId = yield* sql(() => randomBytes(16).toString("hex"))
@@ -257,6 +316,17 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
     if (inserted.changes !== 1) return yield* unavailable("Ownership state has no capacity for another retained Run")
     return { ...root, runId }
   })
+  const recordFromRow = (row: typeof Row.Type): Record =>
+    row.phase === "RemovalRecorded"
+      ? {
+        rootId: root.rootId,
+        rootPath: root.rootPath,
+        runId: row.runId,
+        phase: row.phase,
+        browserStatus: row.browserStatus
+      }
+      : { rootId: root.rootId, rootPath: root.rootPath, runId: row.runId, phase: row.phase }
+
   const list = Effect.fn("StorageState.list")(function*() {
     yield* checkIdentity()
     const rows = yield* sql(() =>
@@ -265,17 +335,21 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
     const records = yield* decodeRows(rows).pipe(
       Effect.mapError(() => unavailable("Stored ownership obligations are invalid or exceed the record bound"))
     )
-    return records.map((row): Record =>
-      row.phase === "RemovalRecorded"
-        ? {
-          rootId: root.rootId,
-          rootPath: root.rootPath,
-          runId: row.runId,
-          phase: row.phase,
-          browserStatus: row.browserStatus
-        }
-        : { rootId: root.rootId, rootPath: root.rootPath, runId: row.runId, phase: row.phase }
+    return records.map(recordFromRow)
+  })
+  const get = Effect.fn("StorageState.get")(function*(runIdInput: string) {
+    const runId = yield* Schema.decodeUnknownEffect(NodeBrowserOwner.OwnedRun.fields.runId)(runIdInput).pipe(
+      Effect.mapError(() => unavailable("Invalid Run identity"))
     )
+    yield* checkIdentity()
+    const row = yield* sql(() =>
+      database.prepare("SELECT runId, phase, browserStatus FROM runs WHERE runId = ?").get(runId)
+    )
+    if (row === undefined) return undefined
+    const admitted = yield* Schema.decodeUnknownEffect(Row, { onExcessProperty: "error" })(row).pipe(
+      Effect.mapError(() => unavailable("Stored ownership obligation is invalid"))
+    )
+    return recordFromRow(admitted)
   })
   const requestLaunch = Effect.fn("StorageState.requestLaunch")(function*(runIdInput: string) {
     const runId = yield* Schema.decodeUnknownEffect(NodeBrowserOwner.OwnedRun.fields.runId)(runIdInput).pipe(
@@ -297,9 +371,8 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
     const runId = yield* Schema.decodeUnknownEffect(NodeBrowserOwner.OwnedRun.fields.runId)(runIdInput).pipe(
       Effect.mapError(() => unavailable("Invalid Run identity"))
     )
-    const records = yield* list()
-    const record = records.find((entry) => entry.runId === runId)
-    if (record === undefined || record.phase === "Reserved") {
+    const record = yield* get(runId)
+    if (record === undefined || record.phase === "Reserved" || record.phase === "DiscardRecorded") {
       return yield* unavailable("The Run has no recorded launch or removal obligation")
     }
     const request = { ...root, runId }
@@ -320,7 +393,7 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
       )
       // Read-back admission precedes consumption even when another caller made
       // the same transition. A conflicting result can never erase recovery proof.
-      const persisted = (yield* list()).find((entry) => entry.runId === runId)
+      const persisted = yield* get(runId)
       if (persisted?.phase !== "RemovalRecorded" || persisted.browserStatus !== browserStatus) {
         return yield* unavailable("The removal result was not durably recorded")
       }
@@ -333,12 +406,46 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
         browserStatus
       )
     )
-    if ((yield* list()).some((entry) => entry.runId === runId)) {
+    if ((yield* get(runId)) !== undefined) {
       return yield* unavailable("The acknowledged ownership obligation was not durably resolved")
     }
     return browserStatus
   })
-  return StorageState.of({ root, reserve, list, requestLaunch, retire })
+  const discard = Effect.fn("StorageState.discard")(function*(runIdInput: string, ownerPath: string) {
+    const record = yield* get(runIdInput)
+    if (record === undefined || record.phase === "RemovalRecorded") {
+      return yield* unavailable("The Run has no unstarted or recorded discard obligation")
+    }
+    const request = { ...root, runId: record.runId }
+    if (record.phase !== "DiscardRecorded") {
+      const discarded = yield* NodeStorageOwnership.execute({
+        ownerPath,
+        request: { ...request, action: "discard-run" }
+      })
+      if (discarded.outcome !== "discarded") return yield* unavailable("The native command did not admit discard")
+      yield* checkIdentity()
+      yield* sql(() =>
+        database.prepare(
+          "UPDATE runs SET phase = 'DiscardRecorded', browserStatus = NULL WHERE runId = ? AND phase IN ('Reserved', 'LaunchRequested')"
+        ).run(record.runId)
+      )
+      // Status-free progress must be read back before consuming its own proof.
+      // Conflicting transitions preserve the native recovery evidence.
+      if ((yield* get(record.runId))?.phase !== "DiscardRecorded") {
+        return yield* unavailable("The discard result was not durably recorded")
+      }
+    }
+    yield* NodeStorageOwnership.execute({ ownerPath, request: { ...request, action: "acknowledge-discard" } })
+    yield* checkIdentity()
+    yield* sql(() =>
+      database.prepare("DELETE FROM runs WHERE runId = ? AND phase = 'DiscardRecorded'").run(record.runId)
+    )
+    if ((yield* get(record.runId)) !== undefined) {
+      return yield* unavailable("The acknowledged discard obligation was not durably resolved")
+    }
+    return yield* Effect.void
+  })
+  return StorageState.of({ root, reserve, list, get, requestLaunch, retire, discard })
 }, (effect) => Scopes.releaseOnFailure(effect))
 
 /** The opt-in ownership state Layer; the production Engine does not provide it yet. */

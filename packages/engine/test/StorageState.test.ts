@@ -21,6 +21,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import * as StorageState from "../src/StorageState.ts"
+import * as Version1Fixture from "./StorageStateVersion1Fixture.ts"
 
 const temporaryState = Effect.fn("StorageStateTest.temporaryState")(() =>
   Effect.acquireRelease(
@@ -46,6 +47,127 @@ const probe = Effect.fn("StorageStateTest.probe")(function*(directory: string) {
 })
 
 describe.skipIf(process.getuid === undefined)("durable storage ownership state", () => {
+  it.effect("admits recorded discard without any fabricated browser status", () =>
+    Effect.gen(function*() {
+      const record = {
+        rootId: "0".repeat(32),
+        rootPath: "/private/storage",
+        runId: "1".repeat(32),
+        phase: "DiscardRecorded"
+      }
+      assert.deepStrictEqual(
+        yield* Schema.decodeUnknownEffect(StorageState.Record, { onExcessProperty: "error" })(record),
+        record
+      )
+      assert.strictEqual(
+        (yield* Schema.decodeUnknownEffect(StorageState.Record, { onExcessProperty: "error" })({
+          ...record,
+          browserStatus: 0
+        }).pipe(Effect.result))._tag,
+        "Failure"
+      )
+    }))
+  it.effect("requires explicit version-1 migration and preserves every admitted obligation", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* temporaryState()
+      const fixture = yield* Version1Fixture.create(directory, [
+        { runId: "1".repeat(32), phase: "Reserved", browserStatus: null },
+        { runId: "2".repeat(32), phase: "LaunchRequested", browserStatus: null },
+        { runId: "3".repeat(32), phase: "RemovalRecorded", browserStatus: 9 * 256 }
+      ])
+      const before = yield* Effect.promise(() => readFile(`${directory}/storage-state.sqlite`))
+      assert.strictEqual((yield* Effect.flip(StorageState.make({ directory })))._tag, "StorageStateUnavailable")
+      assert.deepStrictEqual(yield* Effect.promise(() => readFile(`${directory}/storage-state.sqlite`)), before)
+      yield* Effect.scoped(Effect.gen(function*() {
+        const state = yield* StorageState.make({ directory, migration: "Version1" })
+        assert.deepStrictEqual(state.root, fixture.root)
+        assert.deepStrictEqual(yield* state.list(), fixture.records)
+      }))
+      const state = yield* StorageState.make({ directory })
+      assert.deepStrictEqual(state.root, fixture.root)
+      assert.deepStrictEqual(yield* state.list(), fixture.records)
+    })))
+  it.effect.each([
+    "application",
+    "version",
+    "extra-schema",
+    "invalid-root",
+    "second-root",
+    "discard-phase",
+    "pending-status",
+    "missing-status",
+    "invalid-status",
+    "wal"
+  ])(
+    "refuses incompatible version-1 migration without changing bytes: %s",
+    (kind) =>
+      Effect.scoped(Effect.gen(function*() {
+        const directory = yield* temporaryState()
+        yield* Version1Fixture.create(directory, [
+          { runId: "1".repeat(32), phase: "Reserved", browserStatus: null },
+          { runId: "2".repeat(32), phase: "RemovalRecorded", browserStatus: 9 * 256 }
+        ])
+        yield* Effect.sync(() => {
+          const fixture = new DatabaseSync(`${directory}/storage-state.sqlite`)
+          try {
+            if (kind === "application") fixture.exec("PRAGMA application_id = 0")
+            else if (kind === "version") fixture.exec("PRAGMA user_version = 3")
+            else if (kind === "extra-schema") fixture.exec("CREATE TABLE unrelated (value TEXT) STRICT")
+            else if (kind === "invalid-root") fixture.exec("UPDATE root SET rootPath = '/unrelated'")
+            else if (kind === "second-root") fixture.exec("INSERT INTO root SELECT * FROM root")
+            else if (kind === "wal") fixture.exec("PRAGMA journal_mode = WAL")
+            else {
+              fixture.exec("PRAGMA ignore_check_constraints = ON")
+              if (kind === "discard-phase") {
+                fixture.exec("UPDATE runs SET phase = 'DiscardRecorded' WHERE phase = 'Reserved'")
+              } else if (kind === "pending-status") {
+                fixture.exec("UPDATE runs SET browserStatus = 9 WHERE phase = 'Reserved'")
+              } else if (kind === "missing-status") {
+                fixture.exec("UPDATE runs SET browserStatus = NULL WHERE phase = 'RemovalRecorded'")
+              } else fixture.exec("UPDATE runs SET browserStatus = 65 WHERE phase = 'RemovalRecorded'")
+            }
+          } finally {
+            fixture.close()
+          }
+        })
+        const before = yield* Effect.promise(() => readFile(`${directory}/storage-state.sqlite`))
+        assert.strictEqual(
+          (yield* Effect.flip(StorageState.make({ directory, migration: "Version1" })))._tag,
+          "StorageStateUnavailable"
+        )
+        assert.deepStrictEqual(yield* Effect.promise(() => readFile(`${directory}/storage-state.sqlite`)), before)
+      }))
+  )
+  it.effect("retains every version-1 obligation when its record count exceeds admission", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* temporaryState()
+      yield* Version1Fixture.create(
+        directory,
+        Array.from({ length: 10_001 }, (_, index) => ({
+          runId: index.toString(16).padStart(32, "0"),
+          phase: "Reserved" as const,
+          browserStatus: null
+        }))
+      )
+      const before = yield* Effect.promise(() => readFile(`${directory}/storage-state.sqlite`))
+      assert.strictEqual(
+        (yield* Effect.flip(StorageState.make({ directory, migration: "Version1" })))._tag,
+        "StorageStateUnavailable"
+      )
+      assert.deepStrictEqual(yield* Effect.promise(() => readFile(`${directory}/storage-state.sqlite`)), before)
+    })))
+  it.effect("reads a single retained Run without supplying historical status for absence", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const state = yield* StorageState.make({ directory: yield* temporaryState() })
+      const first = yield* state.reserve()
+      const second = yield* state.reserve()
+      yield* state.requestLaunch(second.runId)
+      assert.deepStrictEqual(yield* state.get(first.runId), { ...first, phase: "Reserved" })
+      assert.deepStrictEqual(yield* state.get(second.runId), { ...second, phase: "LaunchRequested" })
+      assert.strictEqual(yield* state.get("f".repeat(32)), undefined)
+      assert.strictEqual((yield* Effect.flip(state.get("invalid")))._tag, "StorageStateUnavailable")
+      assert.strictEqual((yield* state.list()).length, 2)
+    })))
   it.effect("reopens the same Root and reserved obligation after the caller closes", () =>
     Effect.scoped(Effect.gen(function*() {
       const directory = yield* temporaryState()
@@ -288,7 +410,7 @@ describe.skipIf(process.getuid === undefined)("durable storage ownership state",
       yield* Effect.sync(() => {
         const fixture = new DatabaseSync(`${directory}/storage-state.sqlite`)
         try {
-          if (kind === "version") fixture.exec("PRAGMA user_version = 2")
+          if (kind === "version") fixture.exec("PRAGMA user_version = 3")
           else if (kind === "application") fixture.exec("PRAGMA application_id = 0")
           else if (kind === "extra-schema") fixture.exec("CREATE TABLE other (value TEXT)")
           else if (kind === "missing-root") fixture.exec("DELETE FROM root")
@@ -337,7 +459,7 @@ describe.skipIf(process.getuid === undefined)("durable storage ownership state",
       assert.strictEqual(yield* Effect.promise(() => readFile(`${directory}/neighbor/sentinel`, "utf8")), "preserved")
     })))
   it.effect.prop("retained record parsing admits status only after removal", [
-    Schema.Literals(["Reserved", "LaunchRequested", "RemovalRecorded", "Unknown"]),
+    Schema.Literals(["Reserved", "LaunchRequested", "RemovalRecorded", "DiscardRecorded", "Unknown"]),
     Schema.Int
   ], ([phase, browserStatus]) =>
     Effect.gen(function*() {
@@ -367,4 +489,17 @@ it.effect.skipIf(process.getuid !== undefined)(
       const error = yield* Effect.flip(StorageState.make({ directory: "/private/state" }))
       assert.strictEqual(error.reason, "Private ownership state requires POSIX file ownership")
     }))
+)
+
+it.effect.prop(
+  "admits only an explicit known migration choice",
+  [Schema.String],
+  ([migration]) =>
+    Effect.gen(function*() {
+      const result = yield* Schema.decodeUnknownEffect(StorageState.Options, { onExcessProperty: "error" })({
+        directory: "/private",
+        migration
+      }).pipe(Effect.result)
+      assert.strictEqual(result._tag, ["Refuse", "Version1"].includes(migration) ? "Success" : "Failure")
+    })
 )

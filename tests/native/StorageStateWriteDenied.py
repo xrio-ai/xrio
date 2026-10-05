@@ -31,7 +31,7 @@ def deny_page_writes():
 
 if __name__ == "__main__":
     source = Path(__file__).resolve().parents[2] / "packages/engine/test/StorageStateProcess.ts"
-    result = subprocess.run([sys.argv[3], str(source), sys.argv[1], "retire", sys.argv[2]],
+    result = subprocess.run([sys.argv[3], str(source), sys.argv[1], sys.argv[4] if len(sys.argv) > 4 else "retire", sys.argv[2]],
                             capture_output=True, check=False, preexec_fn=deny_page_writes)
     sys.stdout.buffer.write(result.stdout)
     sys.stderr.buffer.write(result.stderr)

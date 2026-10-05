@@ -66,6 +66,14 @@ it.effect("keeps resolved status separate from state-only resolution", () =>
       "Failure"
     )
   }))
+it.effect("reports a positively observed discard without a browser status", () =>
+  Effect.gen(function*() {
+    assert.deepStrictEqual(yield* decode({ _tag: "Discarded", run }), { _tag: "Discarded", run })
+    assert.strictEqual(
+      (yield* decode({ _tag: "Discarded", run, browserStatus: 0 }).pipe(Effect.result))._tag,
+      "Failure"
+    )
+  }))
 it.effect("admits only declared retained error tags", () =>
   Effect.gen(function*() {
     for (
@@ -115,7 +123,7 @@ it.effect.prop(
       )
       assert.strictEqual(
         result._tag,
-        ["Reserved", "LaunchRequested", "RemovalRecorded"].includes(phase) ? "Success" : "Failure"
+        ["Reserved", "LaunchRequested", "RemovalRecorded", "DiscardRecorded"].includes(phase) ? "Success" : "Failure"
       )
     })
 )
