@@ -310,6 +310,40 @@ it.live.skipIf(!available)(
 )
 
 it.live.skipIf(!available)(
+  "discards positive unstarted allocation after actual native launch refusal",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-launch-refused-`))
+      const state = yield* StorageState.make({ directory })
+      yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+      yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, "launch-refused", { mode: 0o600 }))
+      let invoked = false
+      const result = yield* Effect.exit(
+        BrowserRun.use({
+          ...options,
+          ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+        }, () =>
+          Effect.sync(() => {
+            invoked = true
+          })).pipe(Effect.provideService(StorageState.StorageState, state))
+      )
+      assert.isTrue(Exit.isFailure(result))
+      assert.isFalse(invoked)
+      if (Exit.isFailure(result)) {
+        assert.deepStrictEqual(result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag), [
+          "BrowserOwnerRetainedError"
+        ])
+      }
+      const run = yield* observedCreation(directory)
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.strictEqual(yield* state.get(run.runId), undefined)
+      assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+    }))
+)
+
+it.live.skipIf(!available)(
   "preserves interruption while discarding creation whose real report is pending",
   () =>
     Effect.scoped(Effect.gen(function*() {
@@ -347,6 +381,198 @@ it.live.skipIf(!available)(
       assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
     }))
 )
+
+it.live.skipIf(!available)(
+  "preserves interruption during an unstarted native owner handoff",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-launch-interrupt-`))
+      const state = yield* StorageState.make({ directory })
+      yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+      yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, "launch-held", { mode: 0o600 }))
+      let invoked = false
+      const operation = yield* BrowserRun.use({
+        ...options,
+        ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+      }, () =>
+        Effect.sync(() => {
+          invoked = true
+        })).pipe(
+          Effect.provideService(StorageState.StorageState, state),
+          Effect.forkChild
+        )
+      let ready = false
+      for (let attempt = 0; attempt < 200 && !ready; attempt++) {
+        ready = !(yield* missing(`${directory}/observed-launch`))
+        if (!ready) yield* Effect.sleep("10 millis")
+      }
+      assert.isTrue(ready)
+      const run = yield* observedCreation(directory)
+      assert.strictEqual((yield* state.get(run.runId))?.phase, "LaunchRequested")
+      assert.isTrue((yield* Effect.promise(() => stat(`${run.rootPath}/${run.runId}/profile`))).isDirectory())
+      yield* Fiber.interrupt(operation)
+      const result = yield* Fiber.await(operation)
+      assert.isTrue(Exit.isFailure(result))
+      if (Exit.isFailure(result)) assert.isTrue(Cause.hasInterruptsOnly(result.cause))
+      assert.isFalse(invoked)
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+    }))
+)
+
+it.live.skipIf(!available)(
+  "retains a lost handoff while an actual native writer remains active",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-handoff-active-`))
+      const state = yield* StorageState.make({ directory })
+      yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+      yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, "launch-active", { mode: 0o600 }))
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => writeFile(`${directory}/release-native`, "release", { mode: 0o600 }))
+      )
+      let invoked = false
+      const result = yield* Effect.exit(
+        BrowserRun.use({
+          ...options,
+          ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+        }, () =>
+          Effect.sync(() => {
+            invoked = true
+          })).pipe(
+            Effect.provideService(StorageState.StorageState, state)
+          )
+      )
+      const run = yield* observedCreation(directory)
+      yield* Effect.gen(function*() {
+        assert.isTrue(Exit.isFailure(result))
+        assert.isFalse(invoked)
+        if (Exit.isFailure(result)) {
+          assert.deepStrictEqual(result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag), [
+            "BrowserOwnerRetainedError",
+            "BrowserRunRetainedError"
+          ])
+        }
+        assert.deepStrictEqual(yield* state.get(run.runId), { ...run, phase: "LaunchRequested" })
+        const marker = yield* Effect.promise(() => readFile(`${run.rootPath}/${run.runId}/profile/marker`, "utf8"))
+        assert.isTrue(marker.length > 0)
+        assert.isTrue(/^w+$/.test(marker))
+        assert.isTrue(yield* missing(`${directory}/observed-native-exit`))
+        assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+        assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+        const retained = yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+        assert.deepStrictEqual(retained, [{
+          _tag: "Retained",
+          record: { ...run, phase: "LaunchRequested" },
+          errorTag: "StorageOwnershipRetainedError"
+        }])
+        assert.isTrue(
+          (yield* Effect.promise(() => readFile(`${run.rootPath}/${run.runId}/profile/marker`, "utf8"))).startsWith(
+            marker
+          )
+        )
+      }).pipe(
+        Effect.ensuring(Effect.promise(() => writeFile(`${directory}/release-native`, "release", { mode: 0o600 })))
+      )
+      let stopped = false
+      for (let attempt = 0; attempt < 500 && !stopped; attempt++) {
+        stopped = !(yield* missing(`${directory}/observed-native-exit`))
+        if (!stopped) yield* Effect.sleep("10 millis")
+      }
+      assert.isTrue(stopped)
+      assert.strictEqual(yield* Effect.promise(() => readFile(`${directory}/observed-native-exit`, "utf8")), "0")
+      const recovered = yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.strictEqual(recovered[0]?._tag, "Resolved")
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+    }))
+)
+
+for (
+  const mode of [
+    "launch-refused-discarded",
+    "launch-refused-before",
+    "launch-refused-after",
+    "launch-started",
+    "launch-started-before",
+    "launch-started-after"
+  ] as const
+) {
+  it.live.skipIf(!available)(
+    `resolves or retains the actual native proof family after ${mode} handoff loss`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-handoff-loss-`))
+        const state = yield* StorageState.make({ directory })
+        yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+        yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, mode, { mode: 0o600 }))
+        let invoked = false
+        const result = yield* Effect.exit(
+          BrowserRun.use({
+            ...options,
+            ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+          }, () =>
+            Effect.sync(() => {
+              invoked = true
+            })).pipe(
+              Effect.provideService(StorageState.StorageState, state)
+            )
+        )
+        assert.isTrue(Exit.isFailure(result))
+        assert.isFalse(invoked)
+        if (Exit.isFailure(result)) {
+          const failures = result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
+          assert.deepStrictEqual(
+            failures.map((error) => error._tag),
+            mode === "launch-started"
+              ? ["BrowserOwnerRetainedError"]
+              : ["BrowserOwnerRetainedError", "BrowserRunRetainedError"]
+          )
+          const retained = failures.find((error) => error._tag === "BrowserRunRetainedError")
+          if (mode !== "launch-started") {
+            assert.strictEqual(retained?._tag === "BrowserRunRetainedError" ? retained.phase : undefined, "removal")
+            assert.strictEqual(
+              retained?._tag === "BrowserRunRetainedError" ? retained.errorTag : undefined,
+              "StorageOwnershipRetainedError"
+            )
+          }
+        }
+        const run = yield* observedCreation(directory)
+        const record = yield* state.get(run.runId)
+        assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+        if (mode.startsWith("launch-started")) {
+          assert.strictEqual(yield* Effect.promise(() => readFile(`${directory}/observed-native-exit`, "utf8")), "0")
+          assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+          if (mode === "launch-started") {
+            assert.strictEqual(record, undefined)
+            assert.deepStrictEqual(yield* state.list(), [])
+            assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+          } else {
+            assert.strictEqual(record?.phase, "RemovalRecorded")
+            assert.strictEqual(yield* missing(`${run.rootPath}/retired-${run.runId}`), mode === "launch-started-after")
+            if (record?.phase === "RemovalRecorded") {
+              const recovered = yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+              assert.deepStrictEqual(recovered, [{ _tag: "Resolved", run, browserStatus: record.browserStatus }])
+            }
+          }
+        } else {
+          assert.strictEqual(record?.phase, mode === "launch-refused-discarded" ? "LaunchRequested" : "DiscardRecorded")
+          assert.isFalse(record !== undefined && "browserStatus" in record)
+          assert.strictEqual(yield* missing(`${run.rootPath}/discarded-${run.runId}`), mode === "launch-refused-after")
+          assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+          const recovered = yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+          assert.deepStrictEqual(recovered, [{ _tag: "Discarded", run }])
+        }
+        assert.deepStrictEqual(yield* state.list(), [])
+        assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+        assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+      }))
+  )
+}
 
 for (const mode of ["created-discarded", "created-before", "created-after"] as const) {
   it.live.skipIf(!available)(

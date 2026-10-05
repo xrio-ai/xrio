@@ -66,9 +66,10 @@ export type BrowserRunError =
 /**
  * Allocate and use one real Browser under durable ownership. The callback's
  * scope closes before retirement. Profile deletion requires native checked
- * completed-browser removal or positive unstarted discard. Cleanup after failed
- * creation attempts durably recorded, status-free discard; cancellation and
- * combined work/cleanup failures remain observable.
+ * completed-browser removal or positive unstarted discard. Failed creation uses
+ * recorded discard; failed owner acquisition tries removal, then discard only
+ * for a still-pending launch refused by native removal. Cancellation and combined
+ * work/cleanup failures remain observable.
  */
 export const use: <A, E, R>(
   input: typeof Options.Type,
@@ -123,21 +124,36 @@ export const use: <A, E, R>(
         browser = { connection, version }
         return yield* Effect.scoped(operation(browser))
       })))
-      if (Exit.isFailure(work) && !launchRequested) {
-        const discarded = yield* Effect.exit(
-          state.discard(run.runId, options.ownerPath).pipe(
+      if (Exit.isFailure(work) && owner === undefined) {
+        const resolve = !launchRequested
+          ? state.discard(run.runId, options.ownerPath)
+          : state.retire(run.runId, options.ownerPath).pipe(
+            Effect.asVoid,
+            Effect.catchTag("StorageOwnershipRetainedError", (failure) =>
+              Effect.gen(function*() {
+                // A lost handoff can follow real writer admission. Only native
+                // positive discard can resolve an intent with no completion;
+                // recorded removal must keep its own acknowledgment family.
+                const current = yield* state.get(run.runId)
+                return yield* current?.phase === "LaunchRequested"
+                  ? state.discard(run.runId, options.ownerPath)
+                  : Effect.fail(failure)
+              }))
+          )
+        const resolved = yield* Effect.exit(
+          resolve.pipe(
             Effect.mapError((error) =>
               new BrowserRunRetainedError({
                 run,
-                phase: "unstarted",
-                reason: "The unstarted storage obligation remains unresolved",
+                phase: launchRequested ? "removal" : "unstarted",
+                reason: "The storage obligation after failed owner acquisition remains unresolved",
                 errorTag: error._tag
               })
             )
           )
         )
         return yield* Effect.failCause(
-          Exit.isFailure(discarded) ? Cause.combine(work.cause, discarded.cause) : work.cause
+          Exit.isFailure(resolved) ? Cause.combine(work.cause, resolved.cause) : work.cause
         )
       }
       const cleanup = yield* Effect.exit(Effect.gen(function*() {
