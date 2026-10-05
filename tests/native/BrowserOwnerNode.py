@@ -16,7 +16,7 @@ import time
 from BrowserOwnerChromium import FixtureHandler
 from FixtureOwner import assert_no_children, own_children, require
 from StorageOwnership import command, ROOT_ID
-from StorageRetirement import retire
+from StorageRetirement import record_removal, retire
 
 
 def parent_frame(pipe):
@@ -126,9 +126,14 @@ if __name__ == "__main__":
                         report = retire(owner, storage, "removed", status, run_id=identity)
                         require(report["browserStatus"] == status and not run.exists(),
                                 "Real Node/Chromium Run did not reach checked removal")
+                        record_removal(root, identity, status)
+                        command(owner, storage, "acknowledge-run", "acknowledged", run_id=identity)
+                        require(not (storage / ("retired-" + identity)).exists(),
+                                "Real Node/Chromium proof was not acknowledged after durable caller recording")
                     require(all(path.read_bytes() == value for path, value in preserved.items()),
                             "Real Node/Chromium removal changed unrelated storage")
-                    print(json.dumps({"case": "node-owned-chromium", "runsRemoved": 2, "outerBarrier": "ECHILD"}), flush=True)
+                    print(json.dumps({"case": "node-owned-chromium", "runsRemoved": 2, "proofsAcknowledged": 2,
+                                      "outerBarrier": "ECHILD"}), flush=True)
             finally:
                 server.shutdown()
                 thread.join()

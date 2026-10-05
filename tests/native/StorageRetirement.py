@@ -20,7 +20,7 @@ import subprocess
 import time
 
 from BrowserOwnerReceipt import fill_private_tmpfs
-from FixtureOwner import assert_no_children, own_children, require
+from FixtureOwner import assert_no_children, deny_directory_sync, own_children, require
 from StorageCompletion import complete, receipt_owner
 from StorageOwnership import command, ROOT_ID, RUN_ID
 
@@ -36,6 +36,22 @@ RETENTION_CASES = ("copied-retired-run", "locked-retired-lease", "changed-retire
                    "wrong-retirement-inode", "wrong-retirement-status", "pending-with-retirement")
 
 
+def record_removal(home, run_id, browser_status, root_id=ROOT_ID):
+    """Persist the fixture caller's observed result before consuming its proof."""
+    contents = f"XRIO_TEST_REMOVED 1 {root_id} {run_id} {browser_status}\n".encode()
+    descriptor = os.open(home / ("removed-" + run_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        require(os.write(descriptor, contents) == len(contents), "Fixture caller removal record was incomplete")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    directory = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def retire(owner, root, expected, browser_status=0, write_limit=None, deny_sync=False, run_id=RUN_ID):
     def prepare():
         if write_limit is not None:
@@ -43,18 +59,7 @@ def retire(owner, root, expected, browser_status=0, write_limit=None, deny_sync=
         if deny_sync:
             # Restrict only this fresh remover. Its admitted, already published
             # proof must be synchronized before it can resume any unlink.
-            require(os.uname().machine == "x86_64", "The syscall filter requires Linux x86_64")
-            class Instruction(ctypes.Structure):
-                _fields_ = [("code", ctypes.c_ushort), ("yes", ctypes.c_ubyte), ("no", ctypes.c_ubyte), ("value", ctypes.c_uint)]
-            class Program(ctypes.Structure):
-                _fields_ = [("count", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
-            instructions = (Instruction * 4)(Instruction(0x20, 0, 0, 0), Instruction(0x15, 0, 1, 74),
-                                             Instruction(0x06, 0, 0, 0x00050000 | errno.EPERM),
-                                             Instruction(0x06, 0, 0, 0x7fff0000))
-            program = Program(4, instructions)
-            library = ctypes.CDLL(None, use_errno=True)
-            require(library.prctl(38, 1, 0, 0, 0) == 0 and library.prctl(22, 2, ctypes.byref(program), 0, 0) == 0,
-                    "Could not restrict fresh remover synchronization")
+            deny_directory_sync()
     result = subprocess.run([owner, "--storage-root", "remove-run", ROOT_ID, str(root), run_id],
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, preexec_fn=prepare)
     require(result.returncode == (2 if expected == "retained" else 0),

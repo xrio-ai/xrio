@@ -599,6 +599,28 @@ struct ReceiptDescriptors {
   Descriptor directory{-1};
 };
 
+bool Acknowledge(int root, std::string_view root_id, std::string_view run_id) {
+  const std::string run(run_id);
+  const std::string name = "retired-" + run;
+  const std::string pending = name + ".pending";
+  if (!AbsentEntry(root, run.c_str()) || !AbsentEntry(root, pending.c_str())) {
+    return false;
+  }
+  Descriptor file(OpenRecord(root, name.c_str(), O_RDONLY));
+  if (file.get() < 0) {
+    // A lost unlink report may have consumed the proof. Repeat directory sync
+    // before confirming metadata absence; this is not a writer-barrier result.
+    return errno == ENOENT && fsync(root) == 0;
+  }
+  RetirementRecord record;
+  struct stat metadata;
+  return ReadRetirement(root, name.c_str(), file.get(), root_id, run_id,
+                        record) &&
+         fstat(file.get(), &metadata) == 0 &&
+         SameEntry(root, name.c_str(), metadata) &&
+         unlinkat(root, name.c_str(), 0) == 0 && fsync(root) == 0;
+}
+
 bool Run(int root,
          std::string_view root_id,
          std::string_view run_id,
@@ -733,6 +755,9 @@ bool Root(std::string_view action,
       return true;
     }
   }
+  if (action == "acknowledge-run") {
+    return Acknowledge(root.get(), identity, run_id);
+  }
   return run_id.empty() || Run(root.get(), identity, run_id, action,
                                browser_status, receipt_descriptors);
 }
@@ -783,7 +808,8 @@ int StorageOwnership::Command(std::span<char*> arguments) {
     const bool run_command =
         arguments.size() == 4 &&
         (action == "create-run" || action == "check-run" ||
-         action == "check-completed-run" || action == "remove-run") &&
+         action == "check-completed-run" || action == "remove-run" ||
+         action == "acknowledge-run") &&
         Identity(arguments[3]);
     success = (root_command || run_command)
                   ? Root(action, arguments[1], arguments[2],
@@ -795,6 +821,7 @@ int StorageOwnership::Command(std::span<char*> arguments) {
                 : action == "create-run"          ? "created"
                 : action == "check-completed-run" ? "completed"
                 : action == "remove-run"          ? "removed"
+                : action == "acknowledge-run"     ? "acknowledged"
                                                   : "owned";
     }
   } else {

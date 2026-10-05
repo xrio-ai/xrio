@@ -73,6 +73,10 @@ case ${XRIO_STORAGE_MOUNT_SUITE:-ownership} in
   records=(retirement pending browser-data)
   test -x "$build/xrio_browser_owner_fixture"
   ;;
+ acknowledgment)
+  program=StorageAcknowledgment.py
+  records=(root retirement)
+  ;;
  *) printf 'Unknown storage mount suite\n' >&2; exit 2 ;;
 esac
 sha256sum "$0" "$repo/tests/native/$program" "$repo/browser/xrio/process/storage_ownership.cc" "$build/xrio_browser_owner"

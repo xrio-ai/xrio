@@ -11,7 +11,8 @@ namespace xrio {
 class CompletionReceipt;
 
 // This command interface constructs private ownership, checks completion and
-// removes admitted runs under inactive leases. Read-only observations never
+// removes admitted runs under inactive leases and acknowledges absent-run
+// retirement metadata. Read-only observations never
 // transfer removal authority; removal independently holds its own locks.
 class StorageOwnership {
  public:

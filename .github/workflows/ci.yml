@@ -112,3 +112,9 @@ jobs:
           timeout --foreground -k 10s 120s python3 tests/native/StorageOwnerLaunch.py \
             --owner "$build/xrio_browser_owner" \
             --writer "$build/xrio_browser_owner_fixture" --case suite
+      - name: Check native retirement-proof acknowledgment
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 120s python3 tests/native/StorageAcknowledgment.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture" --case suite

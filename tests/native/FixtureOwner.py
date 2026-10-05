@@ -4,6 +4,7 @@
 
 from contextlib import contextmanager
 import ctypes
+import errno
 import os
 from pathlib import Path
 import select
@@ -16,6 +17,22 @@ import time
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def deny_directory_sync():
+    """Restrict a fresh command so directory durability cannot be acknowledged."""
+    require(os.uname().machine == "x86_64", "The syscall filter requires Linux x86_64")
+    class Instruction(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_ushort), ("yes", ctypes.c_ubyte), ("no", ctypes.c_ubyte), ("value", ctypes.c_uint)]
+    class Program(ctypes.Structure):
+        _fields_ = [("count", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
+    instructions = (Instruction * 4)(Instruction(0x20, 0, 0, 0), Instruction(0x15, 0, 1, 74),
+                                     Instruction(0x06, 0, 0, 0x00050000 | errno.EPERM),
+                                     Instruction(0x06, 0, 0, 0x7fff0000))
+    program = Program(4, instructions)
+    library = ctypes.CDLL(None, use_errno=True)
+    require(library.prctl(38, 1, 0, 0, 0) == 0 and library.prctl(22, 2, ctypes.byref(program), 0, 0) == 0,
+            "Could not restrict fresh command synchronization")
 
 
 def assert_no_children():
