@@ -45,6 +45,14 @@ export class BrowserOwnerReportError extends Schema.TaggedError<BrowserOwnerRepo
   reason: Schema.String
 }) {}
 
+/** The reports and terminal owner result do not establish successful completion. */
+export class BrowserOwnerCompletionError extends Schema.TaggedError<BrowserOwnerCompletionError>()(
+  "BrowserOwnerCompletionError",
+  { reason: Schema.String }
+) {}
+
+const invalidSequence = () => new BrowserOwnerCompletionError({ reason: "The owner report sequence is invalid" })
+
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Message), { onExcessProperty: "error" })
 const maximumFrameBytes = 1_024
 
@@ -87,4 +95,60 @@ export const readReports = Effect.fn("BrowserOwner.readReports")(function*<A, E1
     return yield* new BrowserOwnerReportError({ reason: "The report stream ends inside a frame" })
   }
   return yield* Effect.void
+})
+
+/**
+ * Admit the native ancestry barrier from its private report stream and the
+ * matching helper's terminal result. Browser failure remains a separate result.
+ * This does not launch an owner, retire writers or authorize storage deletion.
+ */
+export const confirmCompletion = Effect.fn("BrowserOwner.confirmCompletion")(function*<E1, R1, E2, R2>(
+  bytes: Stream.Stream<Uint8Array, E1, R1>,
+  terminal: Effect.Effect<number, E2, R2>
+) {
+  const completion: {
+    phase: "waiting" | "ready" | "retiring" | "complete"
+    browserPid?: number
+    browserStatus?: number
+  } = { phase: "waiting" }
+  yield* readReports(
+    bytes,
+    Effect.fn("BrowserOwner.admitReport")(function*(report) {
+      switch (report.event) {
+        case "ready":
+          if (completion.phase !== "waiting") return yield* invalidSequence()
+          completion.browserPid = report.browserPid
+          completion.phase = "ready"
+          break
+        case "retiring":
+          if (completion.phase !== "ready") return yield* invalidSequence()
+          completion.phase = "retiring"
+          break
+        case "writersStopped":
+          if (completion.phase !== "retiring") return yield* invalidSequence()
+          if (report.faulted) {
+            return yield* new BrowserOwnerCompletionError({ reason: "The owner reports faulted writer shutdown" })
+          }
+          completion.browserStatus = report.browserStatus
+          completion.phase = "complete"
+          break
+        case "error":
+          return yield* new BrowserOwnerCompletionError({
+            reason: `The owner reports a fault in ${report.operation} (errno ${report.errno})`
+          })
+      }
+      return yield* Effect.void
+    })
+  )
+  const { browserPid, browserStatus } = completion
+  if (browserPid === undefined || browserStatus === undefined) {
+    return yield* new BrowserOwnerCompletionError({ reason: "The owner did not report complete writer shutdown" })
+  }
+  const exitCode = yield* terminal
+  if (exitCode !== 0) {
+    return yield* new BrowserOwnerCompletionError({
+      reason: `The owner terminated without successful completion (exit ${exitCode})`
+    })
+  }
+  return { browserPid, browserStatus }
 })
