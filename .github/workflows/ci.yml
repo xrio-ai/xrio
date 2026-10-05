@@ -94,3 +94,15 @@ jobs:
           timeout --foreground -k 10s 120s python3 tests/native/StorageCompletion.py \
             --owner "$build/xrio_browser_owner" \
             --writer "$build/xrio_browser_owner_fixture" --case suite
+      - name: Check protected storage removal
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 120s python3 tests/native/StorageRetirement.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture" --case suite
+          version=$(cat browser/chromium_version.txt)
+          for control in orderly browser-kill engine-kill owner-kill pipe-loss; do
+            timeout --foreground -k 10s 30s python3 tests/native/BrowserOwnerChromium.py \
+              --browser "$XRIO_BROWSER_PATH" --owner "$build/xrio_browser_owner" \
+              --version "$version" --case "$control" --completion-receipt --checked-removal
+          done

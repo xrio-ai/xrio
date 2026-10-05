@@ -7,8 +7,9 @@
 
 namespace xrio {
 
-// This command interface constructs private ownership and checks completion
-// under an inactive lease. Its observation never transfers removal authority.
+// This command interface constructs private ownership, checks completion and
+// removes admitted runs under inactive leases. Read-only observations never
+// transfer removal authority; removal independently holds its own locks.
 class StorageOwnership {
  public:
   // Execute a bounded native storage command and report a retained errno on

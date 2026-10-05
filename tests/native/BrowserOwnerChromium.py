@@ -15,6 +15,9 @@ import signal
 import threading
 import time
 
+from StorageOwnership import command, ROOT_ID, RUN_ID
+from StorageRetirement import retire
+
 from FixtureOwner import assert_no_children, own_children, require
 
 
@@ -132,17 +135,26 @@ def signal_descriptor(descriptor):
         signal.pidfd_send_signal(descriptor, signal.SIGKILL)
 
 
-def execute(case, browser, owner, expected_version, home, completion_receipt=False):
+def execute(case, browser, owner, expected_version, home, completion_receipt=False, checked_removal=False):
     receipt_root = home / "run"
-    receipt_identity = "abcdef0123456789abcdef0123456789"
+    receipt_identity = RUN_ID
+    if checked_removal:
+        require(completion_receipt, "Checked removal requires a real completion receipt")
+        root = home / "storage"
+        command(str(owner), root, "initialize", "initialized")
+        command(str(owner), root, "create-run", "created", run_id=RUN_ID)
+        receipt_root = root / RUN_ID
+        (receipt_root / "tmp").mkdir(mode=0o700)
     receipt_descriptors = ()
     if completion_receipt:
-        receipt_root.mkdir(mode=0o700)
-        lease = os.open(receipt_root / "owner", os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        if not checked_removal:
+            receipt_root.mkdir(mode=0o700)
+        lease = os.open(receipt_root / "owner", os.O_RDWR | (0 if checked_removal else os.O_CREAT | os.O_EXCL), 0o600)
         directory = os.open(receipt_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         receipt_descriptors = (lease, directory)
     profile = (receipt_root if completion_receipt else home) / "profile"
-    profile.mkdir(mode=0o700)
+    if not checked_removal:
+        profile.mkdir(mode=0o700)
     commands_r, commands_w = os.pipe()
     events_r, events_w = os.pipe()
     control_r, control_w = os.pipe()
@@ -165,6 +177,9 @@ def execute(case, browser, owner, expected_version, home, completion_receipt=Fal
                          "--password-store=basic", "--use-mock-keychain", "--headless", "about:blank"]
             environment = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
                            "XDG_CACHE_HOME": str(home / "cache"), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
+            if checked_removal:
+                environment.update({"HOME": str(receipt_root), "XDG_CONFIG_HOME": str(receipt_root / "config"),
+                                    "XDG_CACHE_HOME": str(receipt_root / "cache"), "TMPDIR": str(receipt_root / "tmp")})
             os.execve(str(owner), arguments, environment)
         write_all(identity_w, (str(helper) + "\n").encode())
         for descriptor in (commands_r, commands_w, events_r, events_w, control_r,
@@ -288,10 +303,19 @@ def execute(case, browser, owner, expected_version, home, completion_receipt=Fal
                 require(stat.S_IMODE(receipt.stat().st_mode) == 0o600 and receipt.stat().st_nlink == 1,
                         "Chromium completion receipt has unsafe permissions or links")
                 require(not (receipt_root / "writers-stopped.pending").exists(), "Chromium receipt is incomplete")
+        storage_removed = False
+        if checked_removal:
+            require(any(path.is_file() for path in profile.rglob("*")), "Actual Chromium produced no profile files")
+            root_before = (root / "root").read_bytes()
+            retire(str(owner), root, "retained" if case == "owner-kill" else "removed",
+                   0 if case == "owner-kill" else receipt_status)
+            storage_removed = case != "owner-kill"
+            require(receipt_root.exists() != storage_removed and (root / "root").read_bytes() == root_before,
+                    "Checked Chromium removal lost its correct storage obligation")
         # The owner removes no storage. The outer fixture removes its private
         # home only after its separate all-child barrier in failure cleanup.
         result = {"case": case, "version": version, "fixture": reading, "reports": reports,
-                  "positive_barrier": case != "owner-kill", "storage_removed": False, "report_reader_lost": case == "pipe-loss",
+                  "positive_barrier": case != "owner-kill", "storage_removed": storage_removed, "report_reader_lost": case == "pipe-loss",
                   "owner_loss_browser_survived": case == "owner-kill", "completion_receipt": completion_receipt and case != "owner-kill"}
     finally:
         if server is not None:
@@ -311,6 +335,7 @@ if __name__ == "__main__":
     parser.add_argument("--owner", required=True, type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--completion-receipt", action="store_true")
+    parser.add_argument("--checked-removal", action="store_true")
     arguments = parser.parse_args()
-    with own_children() as home:
-        execute(arguments.case, arguments.browser.resolve(strict=True), arguments.owner.resolve(strict=True), arguments.version, home, arguments.completion_receipt)
+    with own_children(prefix="xr-" if arguments.checked_removal else "xrio-native-fixture-") as home:
+        execute(arguments.case, arguments.browser.resolve(strict=True), arguments.owner.resolve(strict=True), arguments.version, home, arguments.completion_receipt, arguments.checked_removal)

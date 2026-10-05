@@ -53,7 +53,7 @@ def stop_owned_children():
 
 
 @contextmanager
-def own_children():
+def own_children(*, prefix="xrio-native-fixture-"):
     """Contain setup, faults and handled termination for one fixture process."""
     require(os.getuid() != 0, "The fixture must run without root privileges")
     assert_no_children()
@@ -73,7 +73,9 @@ def own_children():
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         for number in stops:
             signal.signal(number, interrupt)
-        root = Path(tempfile.mkdtemp(prefix="xrio-native-fixture-"))
+        # Chromium's Unix socket path includes its private temporary directory.
+        # Tests with nested owned runs use a shorter fixture prefix.
+        root = Path(tempfile.mkdtemp(prefix=prefix))
         yield root
     finally:
         signal.pthread_sigmask(signal.SIG_BLOCK, stops)

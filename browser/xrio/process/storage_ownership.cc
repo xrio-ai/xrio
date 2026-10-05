@@ -2,8 +2,10 @@
 
 #include "xrio/process/storage_ownership.h"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <linux/fcntl.h>
+#include <linux/fs.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -12,6 +14,9 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
+#include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -33,11 +38,12 @@ class Descriptor {
     errno = error;
   }
   int get() const { return descriptor_; }
-  bool Close() {
+  int Release() {
     const int descriptor = descriptor_;
     descriptor_ = -1;
-    return close(descriptor) == 0;
+    return descriptor;
   }
+  bool Close() { return close(Release()) == 0; }
 
  private:
   int descriptor_;
@@ -189,6 +195,26 @@ bool ReadRecord(int directory,
          (contents == expected || Reject(EINVAL));
 }
 
+bool TerminalStatus(std::string_view status, int& browser_status) {
+  if (status.empty() || status.size() > 5) {
+    return Reject(EINVAL);
+  }
+  int value = 0;
+  for (const char digit : status) {
+    if (digit < '0' || digit > '9') {
+      return Reject(EINVAL);
+    }
+    value = value * 10 + digit - '0';
+  }
+  if (value > 65535 || std::to_string(value) != status ||
+      !((value & 0xff) == 0 || ((value & 0xff00) == 0 && WIFSIGNALED(value) &&
+                                WTERMSIG(value) <= 64))) {
+    return Reject(EINVAL);
+  }
+  browser_status = value;
+  return true;
+}
+
 bool Completion(int run,
                 int lease,
                 std::string_view run_id,
@@ -229,20 +255,7 @@ bool Completion(int run,
   }
   std::string_view status = std::string_view(contents).substr(prefix.size());
   status.remove_suffix(1);
-  int value = 0;
-  for (const char digit : status) {
-    if (digit < '0' || digit > '9') {
-      return Reject(EINVAL);
-    }
-    value = value * 10 + digit - '0';
-  }
-  if (value > 65535 || std::to_string(value) != status ||
-      !((value & 0xff) == 0 || ((value & 0xff00) == 0 && WIFSIGNALED(value) &&
-                                WTERMSIG(value) <= 64))) {
-    return Reject(EINVAL);
-  }
-  browser_status = value;
-  return true;
+  return TerminalStatus(status, browser_status);
 }
 
 bool CreateDirectory(int parent, const char* name) {
@@ -256,6 +269,318 @@ bool CreateDirectory(int parent, const char* name) {
   return result == 0;
 }
 
+struct DirectoryCloser {
+  void operator()(DIR* entries) const {
+    const int error = errno;
+    closedir(entries);
+    errno = error;
+  }
+};
+
+bool SameEntry(int parent, const char* name, const struct stat& expected) {
+  struct stat entry;
+  if (fstatat(parent, name, &entry, AT_SYMLINK_NOFOLLOW) != 0) {
+    return false;
+  }
+  return (entry.st_dev == expected.st_dev && entry.st_ino == expected.st_ino &&
+          (entry.st_mode & S_IFMT) == (expected.st_mode & S_IFMT) &&
+          entry.st_uid == expected.st_uid) ||
+         Reject(EINVAL);
+}
+
+bool RemoveContents(int directory, size_t depth, size_t& remaining) {
+  if (depth >= 128) {
+    return Reject(E2BIG);
+  }
+  Descriptor cursor(OpenDirectory(directory, ".", true));
+  if (cursor.get() < 0) {
+    return false;
+  }
+  std::unique_ptr<DIR, DirectoryCloser> entries(fdopendir(cursor.get()));
+  if (entries.get() == nullptr) {
+    return false;
+  }
+  cursor.Release();
+  for (;;) {
+    errno = 0;
+    const struct dirent* entry = readdir(entries.get());
+    if (entry == nullptr) {
+      return errno == 0 && closedir(entries.release()) == 0 &&
+             fsync(directory) == 0;
+    }
+    const std::string name(entry->d_name);
+    if (name == "." || name == "..") {
+      continue;
+    }
+    if (remaining == 0) {
+      return Reject(E2BIG);
+    }
+    --remaining;
+    // O_PATH with NOFOLLOW inspects a final symlink itself. Browser data links
+    // are unlinked without following targets; private authority records were
+    // separately admitted as regular files before retirement was published.
+    Descriptor item(OpenPath(directory, name.c_str(), O_PATH, true));
+    struct stat metadata;
+    if (item.get() < 0 || fstat(item.get(), &metadata) != 0) {
+      return false;
+    }
+    if (metadata.st_uid != geteuid() || S_ISCHR(metadata.st_mode) ||
+        S_ISBLK(metadata.st_mode)) {
+      return Reject(EINVAL);
+    }
+    int flags = 0;
+    if (S_ISDIR(metadata.st_mode)) {
+      Descriptor child(OpenDirectory(directory, name.c_str(), true));
+      struct stat opened;
+      if (child.get() < 0 || fstat(child.get(), &opened) != 0) {
+        return false;
+      }
+      if (opened.st_dev != metadata.st_dev ||
+          opened.st_ino != metadata.st_ino) {
+        return Reject(EINVAL);
+      }
+      if (!RemoveContents(child.get(), depth + 1, remaining)) {
+        return false;
+      }
+      flags = AT_REMOVEDIR;
+    }
+    if (!SameEntry(directory, name.c_str(), metadata) ||
+        unlinkat(directory, name.c_str(), flags) != 0) {
+      return false;
+    }
+  }
+}
+
+bool RemoveRun(int root,
+               int run,
+               std::string_view run_id,
+               const struct stat& metadata) {
+  const std::string name(run_id);
+  size_t remaining = 65536;
+  return SameEntry(root, name.c_str(), metadata) &&
+         RemoveContents(run, 0, remaining) &&
+         SameEntry(root, name.c_str(), metadata) &&
+         unlinkat(root, name.c_str(), AT_REMOVEDIR) == 0 && fsync(root) == 0;
+}
+
+bool AbsentEntry(int directory, const char* name) {
+  struct stat metadata;
+  if (fstatat(directory, name, &metadata, AT_SYMLINK_NOFOLLOW) == 0) {
+    return Reject(EEXIST);
+  }
+  return errno == ENOENT;
+}
+
+std::string RunRecord(std::string_view root_id,
+                      std::string_view run_id,
+                      const struct stat& metadata) {
+  return "XRIO_STORAGE_RUN 1 " + std::string(root_id) + " " +
+         std::string(run_id) + " " + std::to_string(metadata.st_dev) + " " +
+         std::to_string(metadata.st_ino) + "\n";
+}
+
+bool RepairPending(int root, const char* name, std::string_view expected) {
+  Descriptor file(OpenRecord(root, name, O_RDONLY));
+  if (file.get() < 0) {
+    return errno == ENOENT;
+  }
+  struct stat metadata;
+  if (fstat(file.get(), &metadata) != 0) {
+    return false;
+  }
+  if (metadata.st_size < 0 ||
+      metadata.st_size > static_cast<off_t>(expected.size())) {
+    return Reject(EINVAL);
+  }
+  std::string contents;
+  if (!ReadContents(root, name, file.get(),
+                    static_cast<size_t>(metadata.st_size), contents)) {
+    return false;
+  }
+  if (!expected.starts_with(contents)) {
+    return Reject(EINVAL);
+  }
+  // This repair is reached only after full run/receipt admission under the
+  // inactive lease. A private partial prefix grants no authority by itself.
+  return SameEntry(root, name, metadata) && unlinkat(root, name, 0) == 0 &&
+         fsync(root) == 0;
+}
+
+bool Retire(int root,
+            int run,
+            std::string_view root_id,
+            std::string_view run_id,
+            const struct stat& metadata,
+            int browser_status) {
+  const std::string name = "retired-" + std::string(run_id);
+  const std::string pending = name + ".pending";
+  struct stat existing;
+  if (fstatat(root, name.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+    return Reject(EEXIST);
+  }
+  if (errno != ENOENT) {
+    return false;
+  }
+  const std::string contents =
+      "XRIO_STORAGE_RETIRED 1 " + std::string(root_id) + " " +
+      std::string(run_id) + " " + std::to_string(metadata.st_dev) + " " +
+      std::to_string(metadata.st_ino) + " " + std::to_string(browser_status) +
+      "\n";
+  // Preserve the admitted barrier outside the directory that is about to lose
+  // its identity and receipt. No user data is unlinked before durable
+  // publication.
+  if (!RepairPending(root, pending.c_str(), contents) ||
+      !WriteRecord(root, pending.c_str(), contents) ||
+      syscall(__NR_renameat2, root, pending.c_str(), root, name.c_str(),
+              RENAME_NOREPLACE) != 0 ||
+      fsync(root) != 0) {
+    return false;
+  }
+  return RemoveRun(root, run, run_id, metadata);
+}
+
+struct RetirementRecord {
+  uint64_t device = 0;
+  uint64_t inode = 0;
+  int browser_status = 0;
+};
+
+bool DirectoryNumber(std::string_view text, uint64_t& number) {
+  if (text.empty() || text.size() > 20 ||
+      (text.size() > 1 && text.front() == '0')) {
+    return Reject(EINVAL);
+  }
+  uint64_t value = 0;
+  for (const char digit : text) {
+    if (digit < '0' || digit > '9' ||
+        value > (std::numeric_limits<uint64_t>::max() - (digit - '0')) / 10) {
+      return Reject(EINVAL);
+    }
+    value = value * 10 + digit - '0';
+  }
+  number = value;
+  return true;
+}
+
+bool ReadRetirement(int root,
+                    const char* name,
+                    int descriptor,
+                    std::string_view root_id,
+                    std::string_view run_id,
+                    RetirementRecord& record) {
+  struct stat metadata;
+  if (fstat(descriptor, &metadata) != 0) {
+    return false;
+  }
+  const std::string prefix = "XRIO_STORAGE_RETIRED 1 " + std::string(root_id) +
+                             " " + std::string(run_id) + " ";
+  if (metadata.st_size < static_cast<off_t>(prefix.size() + 6) ||
+      metadata.st_size > static_cast<off_t>(prefix.size() + 48)) {
+    return Reject(EINVAL);
+  }
+  std::string contents;
+  if (!ReadContents(root, name, descriptor,
+                    static_cast<size_t>(metadata.st_size), contents)) {
+    return false;
+  }
+  if (!contents.starts_with(prefix) || contents.back() != '\n') {
+    return Reject(EINVAL);
+  }
+  std::string_view fields = std::string_view(contents).substr(prefix.size());
+  fields.remove_suffix(1);
+  const size_t first = fields.find(' ');
+  const size_t second = first == std::string_view::npos
+                            ? std::string_view::npos
+                            : fields.find(' ', first + 1);
+  if (second == std::string_view::npos) {
+    return Reject(EINVAL);
+  }
+  return DirectoryNumber(fields.substr(0, first), record.device) &&
+         DirectoryNumber(fields.substr(first + 1, second - first - 1),
+                         record.inode) &&
+         TerminalStatus(fields.substr(second + 1), record.browser_status);
+}
+
+bool OptionalRecord(int directory,
+                    const char* name,
+                    std::string_view expected) {
+  Descriptor file(OpenRecord(directory, name, O_RDONLY));
+  return file.get() < 0 ? errno == ENOENT
+                        : ReadRecord(directory, name, file.get(), expected);
+}
+
+bool RecoverRemoved(int root,
+                    std::string_view root_id,
+                    std::string_view run_id,
+                    int& browser_status,
+                    bool& recovered) {
+  const std::string name = "retired-" + std::string(run_id);
+  Descriptor file(OpenRecord(root, name.c_str(), O_RDONLY));
+  if (file.get() < 0) {
+    return errno == ENOENT;
+  }
+  RetirementRecord record;
+  if (!ReadRetirement(root, name.c_str(), file.get(), root_id, run_id,
+                      record)) {
+    return false;
+  }
+  const std::string run_name(run_id);
+  const std::string pending = name + ".pending";
+  if (!AbsentEntry(root, pending.c_str())) {
+    return false;
+  }
+  Descriptor run(OpenDirectory(root, run_name.c_str(), true));
+  if (run.get() < 0) {
+    if (errno != ENOENT || !AbsentEntry(root, run_name.c_str()) ||
+        fsync(root) != 0) {
+      return false;
+    }
+  } else {
+    struct stat metadata;
+    if (!PrivateDirectory(run.get(), metadata)) {
+      return false;
+    }
+    if (static_cast<uint64_t>(metadata.st_dev) != record.device ||
+        static_cast<uint64_t>(metadata.st_ino) != record.inode) {
+      return Reject(EINVAL);
+    }
+    // The published root record survives metadata unlinked by an earlier
+    // helper. Records that still exist must remain valid, and any remaining
+    // lease is independently locked through the resumed removal.
+    Descriptor lease(OpenRecord(run.get(), "owner", O_RDWR));
+    if (lease.get() < 0) {
+      if (errno != ENOENT) {
+        return false;
+      }
+    } else if (flock(lease.get(), LOCK_EX | LOCK_NB) != 0 ||
+               !ReadRecord(run.get(), "owner", lease.get(),
+                           "XRIO_BROWSER_OWNER 1 " + run_name + "\n")) {
+      return false;
+    }
+    Descriptor profile(OpenDirectory(run.get(), "profile", true));
+    struct stat profile_metadata;
+    if (profile.get() < 0) {
+      if (errno != ENOENT) {
+        return false;
+      }
+    } else if (!PrivateDirectory(profile.get(), profile_metadata)) {
+      return false;
+    }
+    if (!OptionalRecord(run.get(), "identity",
+                        RunRecord(root_id, run_id, metadata)) ||
+        !OptionalRecord(run.get(), "writers-stopped",
+                        "XRIO_WRITERS_STOPPED 1 " + run_name + " " +
+                            std::to_string(record.browser_status) + "\n") ||
+        !AbsentEntry(run.get(), "writers-stopped.pending") ||
+        fsync(root) != 0 || !RemoveRun(root, run.get(), run_id, metadata)) {
+      return false;
+    }
+  }
+  browser_status = record.browser_status;
+  recovered = true;
+  return true;
+}
+
 bool Run(int root,
          std::string_view root_id,
          std::string_view run_id,
@@ -263,18 +588,21 @@ bool Run(int root,
          int& browser_status) {
   const bool create = action == "create-run";
   const std::string name(run_id);
-  if (create && !CreateDirectory(root, name.c_str())) {
-    return false;
+  if (create) {
+    const std::string retired = "retired-" + name;
+    const std::string pending = retired + ".pending";
+    if (!AbsentEntry(root, retired.c_str()) ||
+        !AbsentEntry(root, pending.c_str()) ||
+        !CreateDirectory(root, name.c_str())) {
+      return false;
+    }
   }
   Descriptor run(OpenDirectory(root, name.c_str(), true));
   struct stat metadata;
   if (run.get() < 0 || !PrivateDirectory(run.get(), metadata)) {
     return false;
   }
-  const std::string expected = "XRIO_STORAGE_RUN 1 " + std::string(root_id) +
-                               " " + name + " " +
-                               std::to_string(metadata.st_dev) + " " +
-                               std::to_string(metadata.st_ino) + "\n";
+  const std::string expected = RunRecord(root_id, run_id, metadata);
   if (create) {
     if (!WriteRecord(run.get(), "identity", expected) ||
         !WriteRecord(run.get(), "owner", "") ||
@@ -287,7 +615,9 @@ bool Run(int root,
   }
   Descriptor identity(OpenRecord(run.get(), "identity", O_RDONLY));
   Descriptor lease(OpenRecord(
-      run.get(), "owner", action == "check-completed-run" ? O_RDWR : O_RDONLY));
+      run.get(), "owner",
+      (action == "check-completed-run" || action == "remove-run") ? O_RDWR
+                                                                  : O_RDONLY));
   Descriptor profile(OpenDirectory(run.get(), "profile", true));
   struct stat lease_metadata;
   struct stat profile_metadata;
@@ -297,8 +627,10 @@ bool Run(int root,
       fstat(lease.get(), &lease_metadata) != 0) {
     return false;
   }
-  if (action == "check-completed-run") {
-    return Completion(run.get(), lease.get(), run_id, browser_status);
+  if (action == "check-completed-run" || action == "remove-run") {
+    return Completion(run.get(), lease.get(), run_id, browser_status) &&
+           (action != "remove-run" ||
+            Retire(root, run.get(), root_id, run_id, metadata, browser_status));
   }
   const std::string owner = "XRIO_BROWSER_OWNER 1 " + name + "\n";
   // This is ownership admission only. A valid active lease is allowed; its
@@ -351,6 +683,16 @@ bool Root(std::string_view action,
       !ReadRecord(root.get(), "root", record.get(), expected)) {
     return false;
   }
+  if (action == "remove-run") {
+    bool recovered = false;
+    if (!RecoverRemoved(root.get(), identity, run_id, browser_status,
+                        recovered)) {
+      return false;
+    }
+    if (recovered) {
+      return true;
+    }
+  }
   return run_id.empty() ||
          Run(root.get(), identity, run_id, action, browser_status);
 }
@@ -375,10 +717,11 @@ int StorageOwnership::Command(std::span<char*> arguments) {
     const bool root_command =
         arguments.size() == 3 &&
         (action == "initialize" || action == "check-root");
-    const bool run_command = arguments.size() == 4 &&
-                             (action == "create-run" || action == "check-run" ||
-                              action == "check-completed-run") &&
-                             Identity(arguments[3]);
+    const bool run_command =
+        arguments.size() == 4 &&
+        (action == "create-run" || action == "check-run" ||
+         action == "check-completed-run" || action == "remove-run") &&
+        Identity(arguments[3]);
     success = (root_command || run_command)
                   ? Root(action, arguments[1], arguments[2],
                          run_command ? arguments[3] : std::string_view(),
@@ -388,6 +731,7 @@ int StorageOwnership::Command(std::span<char*> arguments) {
       outcome = action == "initialize"            ? "initialized"
                 : action == "create-run"          ? "created"
                 : action == "check-completed-run" ? "completed"
+                : action == "remove-run"          ? "removed"
                                                   : "owned";
     }
   } else {
@@ -395,7 +739,7 @@ int StorageOwnership::Command(std::span<char*> arguments) {
   }
   const int error = success ? 0 : errno;
   const std::string completion =
-      outcome == "completed"
+      (outcome == "completed" || outcome == "removed")
           ? ",\"browserStatus\":" + std::to_string(browser_status)
           : "";
   const std::string report = "{\"event\":\"storageOwnership\",\"outcome\":\"" +
