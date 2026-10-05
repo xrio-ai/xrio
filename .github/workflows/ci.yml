@@ -118,3 +118,9 @@ jobs:
           timeout --foreground -k 10s 120s python3 tests/native/StorageAcknowledgment.py \
             --owner "$build/xrio_browser_owner" \
             --writer "$build/xrio_browser_owner_fixture" --case suite
+      - name: Check Node storage ownership commands
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 60s python3 tests/native/StorageOwnershipNode.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture"

@@ -7,8 +7,10 @@ import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
 import * as NodeBrowserOwner from "../src/NodeBrowserOwner.ts"
+import * as NodeStorageOwnership from "../src/NodeStorageOwnership.ts"
 import * as Page from "../src/Page.ts"
 import * as PipeTransport from "../src/PipeTransport.ts"
+import { recordRemoval } from "./StorageRemovalFixture.ts"
 
 const ownerPath = process.env["XRIO_BROWSER_OWNER_PATH"]
 const writerPath = process.env["XRIO_OWNER_WRITER_PATH"]
@@ -189,6 +191,22 @@ for (
         else yield* Effect.sync(() => process.kill(owner.browserPid, "SIGKILL"))
         const completion = yield* owner.completion.pipe(Effect.timeout("10 seconds"))
         assert.strictEqual(completion.browserStatus, mode === "orderly" ? 0 : 9)
+        if (runId !== undefined) {
+          const run = { rootId: storageRootId ?? "", rootPath: storageRoot ?? "", runId }
+          const command = Effect.fn("NodeBrowserOwnerTest.storageCommand")((
+            action: "check-completed-run" | "remove-run" | "acknowledge-run"
+          ) => NodeStorageOwnership.execute({ ownerPath: ownerPath ?? "", request: { ...run, action } }))
+          assert.deepStrictEqual(yield* command("check-completed-run"), {
+            outcome: "completed",
+            browserStatus: completion.browserStatus
+          })
+          assert.deepStrictEqual(yield* command("remove-run"), {
+            outcome: "removed",
+            browserStatus: completion.browserStatus
+          })
+          yield* recordRemoval(fixtureRoot ?? "", run, completion.browserStatus)
+          assert.deepStrictEqual(yield* command("acknowledge-run"), { outcome: "acknowledged" })
+        }
       })
   )
 }

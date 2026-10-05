@@ -16,7 +16,6 @@ import time
 from BrowserOwnerChromium import FixtureHandler
 from FixtureOwner import assert_no_children, own_children, require
 from StorageOwnership import command, ROOT_ID
-from StorageRetirement import record_removal, retire
 
 
 def parent_frame(pipe):
@@ -121,15 +120,11 @@ if __name__ == "__main__":
                     assert_no_children()
                     for identity, status in (("1" * 32, 0), ("2" * 32, signal.SIGKILL)):
                         run = storage / identity
-                        require((run / "writers-stopped").read_text() == f"XRIO_WRITERS_STOPPED 1 {identity} {status}\n",
-                                "Real Node/Chromium completion lacks its matching durable receipt")
-                        report = retire(owner, storage, "removed", status, run_id=identity)
-                        require(report["browserStatus"] == status and not run.exists(),
-                                "Real Node/Chromium Run did not reach checked removal")
-                        record_removal(root, identity, status)
-                        command(owner, storage, "acknowledge-run", "acknowledged", run_id=identity)
+                        require(not run.exists(), "Node storage adapter did not finish checked Run removal")
+                        require((root / ("removed-" + identity)).read_text() == f"XRIO_TEST_REMOVED 1 {ROOT_ID} {identity} {status}\n",
+                                "Node adapter did not durably record its observed removal result")
                         require(not (storage / ("retired-" + identity)).exists(),
-                                "Real Node/Chromium proof was not acknowledged after durable caller recording")
+                                "Node adapter did not acknowledge proof after durable caller recording")
                     require(all(path.read_bytes() == value for path, value in preserved.items()),
                             "Real Node/Chromium removal changed unrelated storage")
                     print(json.dumps({"case": "node-owned-chromium", "runsRemoved": 2, "proofsAcknowledged": 2,

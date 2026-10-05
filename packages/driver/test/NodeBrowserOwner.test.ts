@@ -38,7 +38,9 @@ const invalid = [
     "/private/./root",
     "/private/../root",
     "/private/root/",
-    "/private/\0root"
+    "/private/\0root",
+    "/" + "a".repeat(4096),
+    "/" + "é".repeat(2048)
   ]
     .map((rootPath) => ({
       name: `invalid owned root path ${JSON.stringify(rootPath)}`,
@@ -99,7 +101,8 @@ it.effect.prop(
     Effect.scoped(Effect.gen(function*() {
       const rootPath = "/" + components.join("/")
       const parts = rootPath.slice(1).split("/")
-      const valid = !rootPath.includes("\0") && parts.every((value) => value !== "" && value !== "." && value !== "..")
+      const valid = !rootPath.includes("\0") && Buffer.byteLength(rootPath, "utf8") <= 4_096 &&
+        parts.every((value) => value !== "" && value !== "." && value !== "..")
       const error = yield* Effect.flip(NodeBrowserOwner.launch({ ...options, ownedRun: { ...ownedRun, rootPath } }))
       assert.strictEqual(error._tag, "BrowserOwnerLaunchError")
       assert.strictEqual(

@@ -11,6 +11,7 @@ const argument = Schema.String.check(Schema.makeFilter((value) => !value.include
 const absolutePath = argument.check(Schema.makeFilter((value) => value.startsWith("/")))
 const storageIdentity = Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/))
 const storageRootPath = absolutePath.check(
+  Schema.makeFilter((value) => new TextEncoder().encode(value).length <= 4_096),
   Schema.makeFilter((value) =>
     value.slice(1).split("/").every((component) => component !== "" && component !== "." && component !== "..")
   )

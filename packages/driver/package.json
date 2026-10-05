@@ -7,7 +7,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./NodeBrowserOwner": "./src/NodeBrowserOwner.ts"
+    "./NodeBrowserOwner": "./src/NodeBrowserOwner.ts",
+    "./NodeStorageOwnership": "./src/NodeStorageOwnership.ts"
   },
   "scripts": {
     "generate:protocol": "node scripts/generate-protocol.ts"
