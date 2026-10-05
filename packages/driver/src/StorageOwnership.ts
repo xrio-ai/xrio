@@ -18,13 +18,14 @@ export const Action = Schema.Literals([
   "acknowledge-run"
 ])
 
-const terminalStatus = Schema.Int.check(
+/** Canonical persisted Linux terminal wait status; it is not live writer authority. */
+export const TerminalStatus = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 65_535 }),
   Schema.makeFilter((value) => value % 256 === 0 || (value < 256 && value % 128 >= 1 && value % 128 <= 64))
 )
 const Success = Schema.Union([
   Schema.Struct({ outcome: Schema.Literals(["initialized", "owned", "created", "acknowledged"]) }),
-  Schema.Struct({ outcome: Schema.Literals(["completed", "removed"]), browserStatus: terminalStatus })
+  Schema.Struct({ outcome: Schema.Literals(["completed", "removed"]), browserStatus: TerminalStatus })
 ])
 
 /** A confirmed native result. Acknowledgment carries no prior completion evidence. */
@@ -40,7 +41,7 @@ const Report = Schema.Union([
     event: Schema.Literal("storageOwnership"),
     outcome: Schema.Literals(["completed", "removed"]),
     errno: Schema.Literal(0),
-    browserStatus: terminalStatus
+    browserStatus: TerminalStatus
   }),
   Schema.Struct({
     event: Schema.Literal("storageOwnership"),

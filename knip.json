@@ -1,6 +1,9 @@
 {
   "$schema": "https://unpkg.com/knip@6.39.0/schema.json",
   "workspaces": {
+    "packages/engine": {
+      "entry": ["test/StorageStateProcess.ts"]
+    },
     "packages/driver": {
       "entry": ["test/OwnerParent.ts"]
     }

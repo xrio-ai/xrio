@@ -124,3 +124,9 @@ jobs:
           timeout --foreground -k 10s 60s python3 tests/native/StorageOwnershipNode.py \
             --owner "$build/xrio_browser_owner" \
             --writer "$build/xrio_browser_owner_fixture"
+      - name: Check durable Engine storage ownership state
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 60s python3 tests/native/StorageState.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture"
