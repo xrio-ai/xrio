@@ -83,3 +83,8 @@ jobs:
               --browser "$XRIO_BROWSER_PATH" --owner "$build/xrio_browser_owner" \
               --version "$version" --case "$control" --completion-receipt
           done
+      - name: Check private storage ownership
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 120s python3 tests/native/StorageOwnership.py \
+            --owner "$build/xrio_browser_owner" --case suite

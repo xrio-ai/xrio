@@ -20,6 +20,7 @@
 
 #include "base/compiler_specific.h"
 #include "xrio/process/completion_receipt.h"
+#include "xrio/process/storage_ownership.h"
 
 namespace xrio {
 namespace {
@@ -244,6 +245,10 @@ class Owner {
 };
 
 int Start(std::span<char*> arguments) {
+  if (arguments.size() >= 2 &&
+      std::string_view(arguments[1]) == "--storage-root") {
+    return StorageOwnership::Command(arguments.subspan(2));
+  }
   Reporter reporter;
   CompletionReceipt completion_receipt;
   CompletionReceipt* receipt = nullptr;

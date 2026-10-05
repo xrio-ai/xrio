@@ -16,8 +16,13 @@ if (is_linux) {
       "browser_owner.cc",
       "completion_receipt.cc",
       "completion_receipt.h",
+      "storage_ownership.cc",
+      "storage_ownership.h",
     ]
-    deps = [ "//base:compiler_specific" ]
+    deps = [
+      "//base:compiler_specific",
+      "//sandbox/linux:sandbox_services_headers",
+    ]
   }
 
   executable("xrio_browser_owner_fixture") {
