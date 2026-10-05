@@ -137,6 +137,13 @@ jobs:
           timeout --foreground -k 10s 120s python3 tests/native/BrowserRun.py \
             --owner "$build/xrio_browser_owner" \
             --browser "$XRIO_BROWSER_PATH" --version "$version"
+      - name: Check owned Session Pool lifetime
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          version=$(cat browser/chromium_version.txt)
+          timeout --foreground -k 10s 120s python3 tests/native/OwnedSessionPool.py \
+            --owner "$build/xrio_browser_owner" \
+            --browser "$XRIO_BROWSER_PATH" --version "$version"
       - name: Check owned storage recovery
         run: |
           build=$(dirname "$XRIO_BROWSER_PATH")
