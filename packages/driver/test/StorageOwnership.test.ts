@@ -128,3 +128,49 @@ it.effect("returns the native retained errno only with the matching failure exit
     assert.strictEqual(error._tag, "StorageOwnershipRetainedError")
     assert.strictEqual(error.errno, 13)
   }))
+
+it.effect.each(
+  [
+    ["discard-run", "discarded"],
+    ["acknowledge-discard", "discard-acknowledged"]
+  ] as const
+)("admits status-free unstarted result for %s", ([actionText, outcome]) =>
+  Effect.gen(function*() {
+    const action = yield* Schema.decodeUnknownEffect(StorageOwnership.Action)(actionText)
+    assert.deepStrictEqual(yield* StorageOwnership.confirm(action, frame({ ...initialized, outcome }), 0), { outcome })
+    const error = yield* StorageOwnership.confirm(action, frame({ ...initialized, outcome, browserStatus: 0 }), 0).pipe(
+      Effect.flip
+    )
+    assert.strictEqual(error._tag, "StorageOwnershipRetainedError")
+  }))
+
+it.effect.prop(
+  "unstarted commands refuse every supplied browser status",
+  [Schema.Int],
+  ([browserStatus]) =>
+    Effect.gen(function*() {
+      for (
+        const [action, outcome] of [["discard-run", "discarded"], [
+          "acknowledge-discard",
+          "discard-acknowledged"
+        ]] as const
+      ) {
+        const error = yield* StorageOwnership.confirm(action, frame({ ...initialized, outcome, browserStatus }), 0)
+          .pipe(Effect.flip)
+        assert.strictEqual(error._tag, "StorageOwnershipRetainedError")
+      }
+    })
+)
+
+it.effect.each(
+  [
+    ["discard-run", "removed"],
+    ["discard-run", "discard-acknowledged"],
+    ["acknowledge-discard", "acknowledged"],
+    ["acknowledge-run", "discard-acknowledged"]
+  ] as const
+)("rejects mismatched proof-family result for %s: %s", ([action, outcome]) =>
+  Effect.gen(function*() {
+    const error = yield* StorageOwnership.confirm(action, frame({ ...initialized, outcome }), 0).pipe(Effect.flip)
+    assert.strictEqual(error._tag, "StorageOwnershipRetainedError")
+  }))

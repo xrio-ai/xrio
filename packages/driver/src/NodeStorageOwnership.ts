@@ -11,7 +11,15 @@ const root = {
 const Request = Schema.Union([
   Schema.Struct({ action: Schema.Literals(["initialize", "check-root"]), ...root }),
   Schema.Struct({
-    action: Schema.Literals(["create-run", "check-run", "check-completed-run", "remove-run", "acknowledge-run"]),
+    action: Schema.Literals([
+      "create-run",
+      "check-run",
+      "check-completed-run",
+      "remove-run",
+      "acknowledge-run",
+      "discard-run",
+      "acknowledge-discard"
+    ]),
     ...NodeBrowserOwner.OwnedRun.fields
   })
 ])
@@ -54,7 +62,7 @@ const cancelCommand = Effect.fn("NodeStorageOwnership.cancelCommand")((child: Ch
 /**
  * Execute one internal Linux storage command. Mutations may precede failure or
  * cancellation; callers retain the requested obligation until its result is
- * admitted. Acknowledgment requires prior durable caller recording of removal.
+ * admitted. Acknowledgment requires prior durable caller recording of removal or discard.
  */
 export const execute = Effect.fn("NodeStorageOwnership.execute")(function*(input: typeof CommandOptions.Type) {
   const options = yield* decodeOptions(input).pipe(

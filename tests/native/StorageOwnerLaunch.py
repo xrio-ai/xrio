@@ -32,7 +32,7 @@ NEGATIVE_CASES = ("empty-root-inherited", "wrong-root-id", "wrong-run-id", "malf
 
 
 @contextmanager
-def owned_owner(owner, root, browser_arguments, case="normal", expected_ready=True, run_id=RUN_ID):
+def owned_owner(owner, root, browser_arguments, case="normal", expected_ready=True, run_id=RUN_ID, prepare_child=None, before_ready=None):
     commands, events, control, reports = [os.pipe() for _ in range(4)]
     inherited = ()
     if case in ("empty-root-inherited", "foreign-inherited"):
@@ -52,6 +52,8 @@ def owned_owner(owner, root, browser_arguments, case="normal", expected_ready=Tr
             path = "" if case == "empty-root-inherited" else str(root) + "/../storage" if case == "dot-path" else str(root)
             root_id = "f" * 32 if case == "wrong-root-id" else "UPPER" if case == "malformed-root-id" else ROOT_ID
             identity = "f" * 32 if case == "wrong-run-id" else "UPPER" if case == "malformed-run-id" else run_id
+            if prepare_child is not None:
+                prepare_child()
             os.execve(owner, [owner, "--owned-run", root_id, path, identity, *browser_arguments],
                       {"PATH": "/usr/bin:/bin", "LANG": "C"})
         except BaseException:
@@ -60,6 +62,8 @@ def owned_owner(owner, root, browser_arguments, case="normal", expected_ready=Tr
     for descriptor in (commands[0], events[1], control[0], reports[1], *inherited):
         os.close(descriptor)
     try:
+        if before_ready is not None:
+            before_ready(child)
         ready, pending = read_frame(reports[0], b"", time.monotonic() + 5)
         require(ready.get("event") == ("ready" if expected_ready else "error"),
                 "Wrong owned Run birth outcome: " + json.dumps(ready))

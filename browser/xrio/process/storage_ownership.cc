@@ -413,8 +413,9 @@ bool RepairPending(int root, const char* name, std::string_view expected) {
   if (!expected.starts_with(contents)) {
     return Reject(EINVAL);
   }
-  // This repair is reached only after full run/receipt admission under the
-  // inactive lease. A private partial prefix grants no authority by itself.
+  // Repair requires full physical Run admission and the independently locked
+  // matching lease: completed-writer proof or positive unstarted authority.
+  // A private partial prefix grants no authority by itself.
   return SameEntry(root, name, metadata) && unlinkat(root, name, 0) == 0 &&
          fsync(root) == 0;
 }
@@ -424,8 +425,10 @@ bool Retire(int root,
             std::string_view root_id,
             std::string_view run_id,
             const struct stat& metadata,
-            int browser_status) {
-  const std::string name = "retired-" + std::string(run_id);
+            int browser_status,
+            bool unstarted = false) {
+  const std::string name =
+      std::string(unstarted ? "discarded-" : "retired-") + std::string(run_id);
   const std::string pending = name + ".pending";
   struct stat existing;
   if (fstatat(root, name.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
@@ -435,13 +438,14 @@ bool Retire(int root,
     return false;
   }
   const std::string contents =
-      "XRIO_STORAGE_RETIRED 1 " + std::string(root_id) + " " +
-      std::string(run_id) + " " + std::to_string(metadata.st_dev) + " " +
-      std::to_string(metadata.st_ino) + " " + std::to_string(browser_status) +
-      "\n";
-  // Preserve the admitted barrier outside the directory that is about to lose
-  // its identity and receipt. No user data is unlinked before durable
-  // publication.
+      std::string(unstarted ? "XRIO_STORAGE_DISCARDED 1 "
+                            : "XRIO_STORAGE_RETIRED 1 ") +
+      std::string(root_id) + " " + std::string(run_id) + " " +
+      std::to_string(metadata.st_dev) + " " + std::to_string(metadata.st_ino) +
+      (unstarted ? "" : " " + std::to_string(browser_status)) + "\n";
+  // Preserve admitted removal authority outside the directory that will lose
+  // its identity and lease. Completed writers and unstarted allocations use
+  // distinct proof families; no user data is unlinked before durable publication.
   if (!RepairPending(root, pending.c_str(), contents) ||
       !WriteRecord(root, pending.c_str(), contents) ||
       syscall(__NR_renameat2, root, pending.c_str(), root, name.c_str(),
@@ -480,15 +484,20 @@ bool ReadRetirement(int root,
                     int descriptor,
                     std::string_view root_id,
                     std::string_view run_id,
-                    RetirementRecord& record) {
+                    RetirementRecord& record,
+                    bool unstarted = false) {
   struct stat metadata;
   if (fstat(descriptor, &metadata) != 0) {
     return false;
   }
-  const std::string prefix = "XRIO_STORAGE_RETIRED 1 " + std::string(root_id) +
-                             " " + std::string(run_id) + " ";
-  if (metadata.st_size < static_cast<off_t>(prefix.size() + 6) ||
-      metadata.st_size > static_cast<off_t>(prefix.size() + 48)) {
+  const std::string prefix =
+      std::string(unstarted ? "XRIO_STORAGE_DISCARDED 1 "
+                            : "XRIO_STORAGE_RETIRED 1 ") +
+      std::string(root_id) + " " + std::string(run_id) + " ";
+  if (metadata.st_size <
+          static_cast<off_t>(prefix.size() + (unstarted ? 4 : 6)) ||
+      metadata.st_size >
+          static_cast<off_t>(prefix.size() + (unstarted ? 42 : 48))) {
     return Reject(EINVAL);
   }
   std::string contents;
@@ -502,6 +511,11 @@ bool ReadRetirement(int root,
   std::string_view fields = std::string_view(contents).substr(prefix.size());
   fields.remove_suffix(1);
   const size_t first = fields.find(' ');
+  if (unstarted) {
+    return first != std::string_view::npos &&
+           DirectoryNumber(fields.substr(0, first), record.device) &&
+           DirectoryNumber(fields.substr(first + 1), record.inode);
+  }
   const size_t second = first == std::string_view::npos
                             ? std::string_view::npos
                             : fields.find(' ', first + 1);
@@ -526,15 +540,17 @@ bool RecoverRemoved(int root,
                     std::string_view root_id,
                     std::string_view run_id,
                     int& browser_status,
-                    bool& recovered) {
-  const std::string name = "retired-" + std::string(run_id);
+                    bool& recovered,
+                    bool unstarted = false) {
+  const std::string name =
+      std::string(unstarted ? "discarded-" : "retired-") + std::string(run_id);
   Descriptor file(OpenRecord(root, name.c_str(), O_RDONLY));
   if (file.get() < 0) {
     return errno == ENOENT;
   }
   RetirementRecord record;
-  if (!ReadRetirement(root, name.c_str(), file.get(), root_id, run_id,
-                      record)) {
+  if (!ReadRetirement(root, name.c_str(), file.get(), root_id, run_id, record,
+                      unstarted)) {
     return false;
   }
   const std::string run_name(run_id);
@@ -567,7 +583,9 @@ bool RecoverRemoved(int root,
       }
     } else if (flock(lease.get(), LOCK_EX | LOCK_NB) != 0 ||
                !ReadRecord(run.get(), "owner", lease.get(),
-                           "XRIO_BROWSER_OWNER 1 " + run_name + "\n")) {
+                           unstarted
+                               ? std::string()
+                               : "XRIO_BROWSER_OWNER 1 " + run_name + "\n")) {
       return false;
     }
     Descriptor profile(OpenDirectory(run.get(), "profile", true));
@@ -581,9 +599,11 @@ bool RecoverRemoved(int root,
     }
     if (!OptionalRecord(run.get(), "identity",
                         RunRecord(root_id, run_id, metadata)) ||
-        !OptionalRecord(run.get(), "writers-stopped",
-                        "XRIO_WRITERS_STOPPED 1 " + run_name + " " +
-                            std::to_string(record.browser_status) + "\n") ||
+        !(unstarted ? AbsentEntry(run.get(), "writers-stopped")
+                    : OptionalRecord(
+                          run.get(), "writers-stopped",
+                          "XRIO_WRITERS_STOPPED 1 " + run_name + " " +
+                              std::to_string(record.browser_status) + "\n")) ||
         !AbsentEntry(run.get(), "writers-stopped.pending") ||
         fsync(root) != 0 || !RemoveRun(root, run.get(), run_id, metadata)) {
       return false;
@@ -599,11 +619,23 @@ struct ReceiptDescriptors {
   Descriptor directory{-1};
 };
 
-bool Acknowledge(int root, std::string_view root_id, std::string_view run_id) {
+bool ProofAbsent(int root, std::string_view run_id, bool unstarted) {
+  const std::string name =
+      std::string(unstarted ? "discarded-" : "retired-") + std::string(run_id);
+  return AbsentEntry(root, name.c_str()) &&
+         AbsentEntry(root, (name + ".pending").c_str());
+}
+
+bool Acknowledge(int root,
+                 std::string_view root_id,
+                 std::string_view run_id,
+                 bool unstarted = false) {
   const std::string run(run_id);
-  const std::string name = "retired-" + run;
+  const std::string name =
+      std::string(unstarted ? "discarded-" : "retired-") + run;
   const std::string pending = name + ".pending";
-  if (!AbsentEntry(root, run.c_str()) || !AbsentEntry(root, pending.c_str())) {
+  if (!AbsentEntry(root, run.c_str()) || !AbsentEntry(root, pending.c_str()) ||
+      !ProofAbsent(root, run_id, !unstarted)) {
     return false;
   }
   Descriptor file(OpenRecord(root, name.c_str(), O_RDONLY));
@@ -614,8 +646,8 @@ bool Acknowledge(int root, std::string_view root_id, std::string_view run_id) {
   }
   RetirementRecord record;
   struct stat metadata;
-  return ReadRetirement(root, name.c_str(), file.get(), root_id, run_id,
-                        record) &&
+  return ReadRetirement(root, name.c_str(), file.get(), root_id, run_id, record,
+                        unstarted) &&
          fstat(file.get(), &metadata) == 0 &&
          SameEntry(root, name.c_str(), metadata) &&
          unlinkat(root, name.c_str(), 0) == 0 && fsync(root) == 0;
@@ -630,10 +662,7 @@ bool Run(int root,
   const bool create = action == "create-run";
   const std::string name(run_id);
   if (create) {
-    const std::string retired = "retired-" + name;
-    const std::string pending = retired + ".pending";
-    if (!AbsentEntry(root, retired.c_str()) ||
-        !AbsentEntry(root, pending.c_str()) ||
+    if (!ProofAbsent(root, run_id, false) || !ProofAbsent(root, run_id, true) ||
         !CreateDirectory(root, name.c_str())) {
       return false;
     }
@@ -655,11 +684,12 @@ bool Run(int root,
            fsync(run.get()) == 0 && fsync(root) == 0;
   }
   Descriptor identity(OpenRecord(run.get(), "identity", O_RDONLY));
-  Descriptor lease(OpenRecord(run.get(), "owner",
-                              (action == "check-completed-run" ||
-                               action == "remove-run" || action == "begin-run")
-                                  ? O_RDWR
-                                  : O_RDONLY));
+  Descriptor lease(
+      OpenRecord(run.get(), "owner",
+                 (action == "check-completed-run" || action == "remove-run" ||
+                  action == "begin-run" || action == "discard-run")
+                     ? O_RDWR
+                     : O_RDONLY));
   Descriptor profile(OpenDirectory(run.get(), "profile", true));
   struct stat lease_metadata;
   struct stat profile_metadata;
@@ -674,22 +704,28 @@ bool Run(int root,
            (action != "remove-run" ||
             Retire(root, run.get(), root_id, run_id, metadata, browser_status));
   }
+  if (action == "discard-run") {
+    // The empty lease is positive unstarted authority only while independently
+    // locked under the same Root locks that serialize complete launch
+    // admission.
+    return flock(lease.get(), LOCK_EX | LOCK_NB) == 0 &&
+           ReadRecord(run.get(), "owner", lease.get(), "") &&
+           AbsentEntry(run.get(), "writers-stopped") &&
+           AbsentEntry(run.get(), "writers-stopped.pending") &&
+           Retire(root, run.get(), root_id, run_id, metadata, 0, true);
+  }
   if (action == "begin-run") {
-    const std::string retired = "retired-" + name;
-    const std::string pending = retired + ".pending";
     if (receipt_descriptors == nullptr) {
       return Reject(EINVAL);
     }
-    if (!AbsentEntry(root, retired.c_str()) ||
-        !AbsentEntry(root, pending.c_str()) ||
+    if (!ProofAbsent(root, run_id, false) || !ProofAbsent(root, run_id, true) ||
         !ReadRecord(run.get(), "owner", lease.get(), "") ||
         !AbsentEntry(run.get(), "writers-stopped") ||
         !AbsentEntry(run.get(), "writers-stopped.pending")) {
       return false;
     }
-    // Keep opened capabilities above the fixed pipe/receipt slots until root
-    // admission's descriptors have closed. An unstarted run has no completion
-    // receipt, so cooperating removal cannot unlink it during this handoff.
+    // Fixed receipt slots cannot replace any live admission capability. Root
+    // retains its locks until these capabilities have completed lease Begin.
     return receipt_descriptors->lease.Duplicate(lease.get()) &&
            receipt_descriptors->directory.Duplicate(run.get());
   }
@@ -705,7 +741,7 @@ bool Root(std::string_view action,
           std::string_view path,
           std::string_view run_id,
           int& browser_status,
-          ReceiptDescriptors* receipt_descriptors = nullptr) {
+          CompletionReceipt* receipt = nullptr) {
   const size_t separator = path.rfind('/');
   const std::string parent_path(path.substr(0, separator == 0 ? 1 : separator));
   const std::string name(path.substr(separator + 1));
@@ -745,21 +781,47 @@ bool Root(std::string_view action,
       !ReadRecord(root.get(), "root", record.get(), expected)) {
     return false;
   }
-  if (action == "remove-run") {
+  if (action == "remove-run" || action == "discard-run") {
+    const bool unstarted = action == "discard-run";
     bool recovered = false;
-    if (!RecoverRemoved(root.get(), identity, run_id, browser_status,
-                        recovered)) {
+    if (!ProofAbsent(root.get(), run_id, !unstarted) ||
+        !RecoverRemoved(root.get(), identity, run_id, browser_status, recovered,
+                        unstarted)) {
       return false;
     }
     if (recovered) {
       return true;
     }
   }
-  if (action == "acknowledge-run") {
-    return Acknowledge(root.get(), identity, run_id);
+  if (action == "acknowledge-run" || action == "acknowledge-discard") {
+    return Acknowledge(root.get(), identity, run_id,
+                       action == "acknowledge-discard");
   }
-  return run_id.empty() || Run(root.get(), identity, run_id, action,
-                               browser_status, receipt_descriptors);
+  if (run_id.empty()) {
+    return true;
+  }
+  ReceiptDescriptors descriptors;
+  if (action == "begin-run" &&
+      (receipt == nullptr || !parent.Duplicate(parent.get()) ||
+       !root.Duplicate(root.get()) || !record.Duplicate(record.get()))) {
+    return receipt == nullptr ? Reject(EINVAL) : false;
+  }
+  if (!Run(root.get(), identity, run_id, action, browser_status,
+           receipt == nullptr ? nullptr : &descriptors)) {
+    return false;
+  }
+  if (action != "begin-run") {
+    return true;
+  }
+  // Duplicating the Root admission descriptions above fixed receipt slots keeps
+  // their flock authority alive while lease Begin writes and syncs its
+  // identity. Run's temporary descriptors have closed before the fixed slots
+  // are assigned.
+  return dup3(descriptors.lease.get(), CompletionReceipt::kLeaseDescriptor,
+              O_CLOEXEC) >= 0 &&
+         dup3(descriptors.directory.get(),
+              CompletionReceipt::kDirectoryDescriptor, O_CLOEXEC) >= 0 &&
+         receipt->Begin(run_id);
 }
 
 }  // namespace
@@ -771,20 +833,8 @@ bool StorageOwnership::BeginReceipt(std::string_view root_id,
   if (!Identity(root_id) || !RootPath(path) || !Identity(run_id)) {
     return Reject(EINVAL);
   }
-  ReceiptDescriptors descriptors;
   int browser_status = 0;
-  if (!Root("begin-run", root_id, path, run_id, browser_status, &descriptors)) {
-    return false;
-  }
-  // Begin independently reopens/locks the admitted lease and repeats freshness
-  // before writing its synchronized identity or permitting any browser birth.
-  if (dup3(descriptors.lease.get(), CompletionReceipt::kLeaseDescriptor,
-           O_CLOEXEC) < 0 ||
-      dup3(descriptors.directory.get(), CompletionReceipt::kDirectoryDescriptor,
-           O_CLOEXEC) < 0) {
-    return false;
-  }
-  return receipt.Begin(run_id);
+  return Root("begin-run", root_id, path, run_id, browser_status, &receipt);
 }
 
 int StorageOwnership::Command(std::span<char*> arguments) {
@@ -809,7 +859,8 @@ int StorageOwnership::Command(std::span<char*> arguments) {
         arguments.size() == 4 &&
         (action == "create-run" || action == "check-run" ||
          action == "check-completed-run" || action == "remove-run" ||
-         action == "acknowledge-run") &&
+         action == "acknowledge-run" || action == "discard-run" ||
+         action == "acknowledge-discard") &&
         Identity(arguments[3]);
     success = (root_command || run_command)
                   ? Root(action, arguments[1], arguments[2],
@@ -822,6 +873,8 @@ int StorageOwnership::Command(std::span<char*> arguments) {
                 : action == "check-completed-run" ? "completed"
                 : action == "remove-run"          ? "removed"
                 : action == "acknowledge-run"     ? "acknowledged"
+                : action == "discard-run"         ? "discarded"
+                : action == "acknowledge-discard" ? "discard-acknowledged"
                                                   : "owned";
     }
   } else {

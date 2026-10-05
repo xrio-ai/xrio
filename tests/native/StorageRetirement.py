@@ -273,7 +273,7 @@ def record_corpus(owner, root, proof):
     print(json.dumps({"case": "generated-retirement-records", "invalid": 64}), flush=True)
 
 
-def interrupt_removal(owner, root, run):
+def interrupt_removal(owner, root, run, action="remove-run", proof_prefix="retired-"):
     directory = run / "profile/nested"
     count = 32768
     for number in range(count):
@@ -291,7 +291,7 @@ def interrupt_removal(owner, root, run):
     try:
         require(library.inotify_add_watch(changes, os.fsencode(directory), 0x00000200) >= 0,
                 "Private IN_DELETE watch could not be installed")
-        process = subprocess.Popen([owner, "--storage-root", "remove-run", ROOT_ID, str(root), RUN_ID],
+        process = subprocess.Popen([owner, "--storage-root", action, ROOT_ID, str(root), RUN_ID],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         identity = os.pidfd_open(process.pid)
         ready = select.select([changes, identity], [], [], 10)[0]
@@ -309,7 +309,7 @@ def interrupt_removal(owner, root, run):
         require(stopped is not None and os.WIFSTOPPED(stopped) and os.WSTOPSIG(stopped) == signal.SIGSTOP,
                 "Deletion helper did not reach a confirmed stopped state")
         remaining = len(list(directory.iterdir()))
-        require(0 < remaining < count + 1 and (root / ("retired-" + RUN_ID)).is_file(),
+        require(0 < remaining < count + 1 and (root / (proof_prefix + RUN_ID)).is_file(),
                 "Interruption did not preserve genuine partial deletion and durable proof")
         signal.pidfd_send_signal(identity, signal.SIGKILL)
         process.communicate(timeout=5)

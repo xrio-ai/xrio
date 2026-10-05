@@ -5,7 +5,7 @@ import { mkdtemp, readFile, stat } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import * as NodeBrowserOwner from "../src/NodeBrowserOwner.ts"
 import * as NodeStorageOwnership from "../src/NodeStorageOwnership.ts"
-import { recordRemoval } from "./StorageRemovalFixture.ts"
+import { recordDiscard, recordRemoval } from "./StorageRemovalFixture.ts"
 
 const ownerPath = process.env["XRIO_BROWSER_OWNER_PATH"]
 const writerPath = process.env["XRIO_OWNER_WRITER_PATH"]
@@ -160,4 +160,36 @@ it.live.skipIf(!available)(
       })
       assert.strictEqual(gone, "ENOENT")
     }))
+)
+
+it.live.skipIf(!available)(
+  "real native commands discard an unstarted Run without browser status",
+  () =>
+    Effect.gen(function*() {
+      const home = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/storage-discard-`))
+      const root = { rootId: "0123456789abcdef0123456789abcdef", rootPath: `${home}/storage` }
+      const run = { ...root, runId: "b".repeat(32) }
+      const command = Effect.fn("NodeStorageOwnershipTest.discardCommand")((
+        request: typeof NodeStorageOwnership.CommandOptions.Type["request"]
+      ) => NodeStorageOwnership.execute({ ownerPath: ownerPath ?? "", request }))
+      yield* command({ ...root, action: "initialize" })
+      yield* command({ ...run, action: "create-run" })
+      assert.deepStrictEqual(yield* command({ ...run, action: "discard-run" }), { outcome: "discarded" })
+      const recorded = yield* recordDiscard(home, run)
+      assert.deepStrictEqual(yield* command({ ...run, action: "discard-run" }), { outcome: "discarded" })
+      assert.deepStrictEqual(yield* command({ ...run, action: "acknowledge-discard" }), {
+        outcome: "discard-acknowledged"
+      })
+      assert.deepStrictEqual(yield* command({ ...run, action: "acknowledge-discard" }), {
+        outcome: "discard-acknowledged"
+      })
+      assert.strictEqual(
+        yield* Effect.promise(() => readFile(`${home}/discard-observed-${run.runId}`, "utf8")),
+        recorded
+      )
+      const gone = yield* Effect.promise(() =>
+        stat(`${root.rootPath}/discarded-${run.runId}`).then(() => false, () => true)
+      )
+      assert.isTrue(gone)
+    })
 )

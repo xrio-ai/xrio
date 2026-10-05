@@ -145,3 +145,18 @@ jobs:
             --owner "$build/xrio_browser_owner" \
             --writer "$build/xrio_browser_owner_fixture" \
             --browser "$XRIO_BROWSER_PATH" --version "$version"
+      - name: Check unstarted storage discard
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 120s python3 tests/native/StorageDiscard.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture" --case suite
+          leak_log="$RUNNER_TEMP/xrio-discard-leak.log"
+          if timeout --foreground -k 10s 30s python3 tests/native/StorageDiscard.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture" --case leaked-child > "$leak_log" 2>&1; then
+            cat "$leak_log"
+            exit 1
+          fi
+          grep -F -- 'LEAK_CONTROL_READY' "$leak_log"
+          grep -F -- 'RuntimeError: A fixture descendant survived or remained unreaped' "$leak_log"

@@ -122,3 +122,19 @@ it.live("retains a valid command when the native helper cannot be executed", () 
         : "The native storage commands require Linux"
     )
   }))
+
+it.effect.each(["discard-run", "acknowledge-discard"])(
+  "validates exact unstarted command configuration for %s",
+  (action) =>
+    Effect.gen(function*() {
+      const input = { ...options, request: { ...options.request, action } }
+      const decoded = yield* Schema.decodeUnknownEffect(NodeStorageOwnership.CommandOptions)(input)
+      assert.strictEqual(decoded.request.action, action)
+      for (const request of [{ ...root, action }, { ...input.request, browserStatus: 0 }]) {
+        const error = yield* Schema.decodeUnknownEffect(NodeStorageOwnership.CommandOptions, {
+          onExcessProperty: "error"
+        })({ ...input, request }).pipe(Effect.flip)
+        assert.strictEqual(error._tag, "SchemaError")
+      }
+    })
+)

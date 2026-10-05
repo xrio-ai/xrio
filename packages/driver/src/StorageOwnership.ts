@@ -15,7 +15,9 @@ export const Action = Schema.Literals([
   "check-run",
   "check-completed-run",
   "remove-run",
-  "acknowledge-run"
+  "acknowledge-run",
+  "discard-run",
+  "acknowledge-discard"
 ])
 
 /** Canonical persisted Linux terminal wait status; it is not live writer authority. */
@@ -24,17 +26,19 @@ export const TerminalStatus = Schema.Int.check(
   Schema.makeFilter((value) => value % 256 === 0 || (value < 256 && value % 128 >= 1 && value % 128 <= 64))
 )
 const Success = Schema.Union([
-  Schema.Struct({ outcome: Schema.Literals(["initialized", "owned", "created", "acknowledged"]) }),
+  Schema.Struct({
+    outcome: Schema.Literals(["initialized", "owned", "created", "acknowledged", "discarded", "discard-acknowledged"])
+  }),
   Schema.Struct({ outcome: Schema.Literals(["completed", "removed"]), browserStatus: TerminalStatus })
 ])
 
-/** A confirmed native result. Acknowledgment carries no prior completion evidence. */
+/** A confirmed native result. Discard and acknowledgment carry no browser status. */
 export type Result = typeof Success.Type
 
 const Report = Schema.Union([
   Schema.Struct({
     event: Schema.Literal("storageOwnership"),
-    outcome: Schema.Literals(["initialized", "owned", "created", "acknowledged"]),
+    outcome: Schema.Literals(["initialized", "owned", "created", "acknowledged", "discarded", "discard-acknowledged"]),
     errno: Schema.Literal(0)
   }),
   Schema.Struct({
@@ -57,7 +61,9 @@ const expectedOutcome = {
   "check-run": "owned",
   "check-completed-run": "completed",
   "remove-run": "removed",
-  "acknowledge-run": "acknowledged"
+  "acknowledge-run": "acknowledged",
+  "discard-run": "discarded",
+  "acknowledge-discard": "discard-acknowledged"
 } as const
 
 /** Admit the bounded native command report together with its terminal helper status. */
