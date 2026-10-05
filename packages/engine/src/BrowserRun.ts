@@ -65,8 +65,10 @@ export type BrowserRunError =
 
 /**
  * Allocate and use one real Browser under durable ownership. The callback's
- * scope closes before retirement. Only native checked removal can delete its
- * profile; cancellation and combined work/cleanup failures remain observable.
+ * scope closes before retirement. Profile deletion requires native checked
+ * completed-browser removal or positive unstarted discard. Cleanup after failed
+ * creation attempts durably recorded, status-free discard; cancellation and
+ * combined work/cleanup failures remain observable.
  */
 export const use: <A, E, R>(
   input: typeof Options.Type,
@@ -121,6 +123,23 @@ export const use: <A, E, R>(
         browser = { connection, version }
         return yield* Effect.scoped(operation(browser))
       })))
+      if (Exit.isFailure(work) && !launchRequested) {
+        const discarded = yield* Effect.exit(
+          state.discard(run.runId, options.ownerPath).pipe(
+            Effect.mapError((error) =>
+              new BrowserRunRetainedError({
+                run,
+                phase: "unstarted",
+                reason: "The unstarted storage obligation remains unresolved",
+                errorTag: error._tag
+              })
+            )
+          )
+        )
+        return yield* Effect.failCause(
+          Exit.isFailure(discarded) ? Cause.combine(work.cause, discarded.cause) : work.cause
+        )
+      }
       const cleanup = yield* Effect.exit(Effect.gen(function*() {
         if (!launchRequested) {
           return yield* new BrowserRunRetainedError({

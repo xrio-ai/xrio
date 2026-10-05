@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, it } from "@effect/vitest"
+import * as NodeBrowserOwner from "@xrio/driver/NodeBrowserOwner"
 import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
 import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import * as BrowserRun from "../src/BrowserRun.ts"
+import * as StorageRecovery from "../src/StorageRecovery.ts"
 import * as StorageState from "../src/StorageState.ts"
 
 const ownerPath = process.env["XRIO_BROWSER_OWNER_PATH"] ?? ""
+const recover = StorageRecovery.run({ ownerPath })
 const browserPath = process.env["XRIO_BROWSER_PATH"] ?? ""
 const browserVersion = process.env["XRIO_BROWSER_VERSION"] ?? ""
 const fixtureRoot = process.env["XRIO_OWNER_FIXTURE_ROOT"]
@@ -23,6 +26,21 @@ const options = {
 } satisfies typeof BrowserRun.Options.Type
 
 class OperationFailed extends Schema.TaggedError<OperationFailed>()("OperationFailed", { reason: Schema.String }) {}
+
+const observedCreation = Effect.fn("BrowserRun.test.observedCreation")(function*(directory: string) {
+  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(NodeBrowserOwner.OwnedRun), {
+    onExcessProperty: "error"
+  })(yield* Effect.promise(() => readFile(`${directory}/observed-creation`, "utf8")))
+})
+
+const missing = Effect.fn("BrowserRun.test.missing")((path: string) =>
+  Effect.promise(() =>
+    stat(path).then(
+      () => false,
+      (failure: unknown) => failure instanceof Error && "code" in failure && failure.code === "ENOENT"
+    )
+  )
+)
 
 it.live.skipIf(!available)(
   "runs actual Chromium through durable ownership and resolves its profile after completion",
@@ -259,7 +277,7 @@ it.live.skipIf(!available)(
 )
 
 it.live.skipIf(!available)(
-  "retains unstarted allocation after loss of a real native creation report",
+  "discards unstarted allocation after loss of a real native creation report",
   () =>
     Effect.scoped(Effect.gen(function*() {
       const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-unstarted-`))
@@ -280,19 +298,189 @@ it.live.skipIf(!available)(
       assert.isFalse(invoked)
       if (Exit.isFailure(result)) {
         const failures = result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
-        assert.deepStrictEqual(failures.map((error) => error._tag), [
+        assert.deepStrictEqual(failures.map((error) => error._tag), ["StorageOwnershipRetainedError"])
+      }
+      const run = yield* observedCreation(directory)
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.strictEqual(yield* state.get(run.runId), undefined)
+      assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+    }))
+)
+
+it.live.skipIf(!available)(
+  "preserves interruption while discarding creation whose real report is pending",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-created-interrupt-`))
+      const state = yield* StorageState.make({ directory })
+      yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+      yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, "created-held", { mode: 0o600 }))
+      let invoked = false
+      const operation = yield* BrowserRun.use({
+        ...options,
+        ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+      }, () =>
+        Effect.sync(() => {
+          invoked = true
+        })).pipe(
+          Effect.provideService(StorageState.StorageState, state),
+          Effect.forkChild
+        )
+      let ready = false
+      for (let attempt = 0; attempt < 200 && !ready; attempt++) {
+        ready = !(yield* missing(`${directory}/observed-creation`))
+        if (!ready) yield* Effect.sleep("10 millis")
+      }
+      assert.isTrue(ready)
+      const run = yield* observedCreation(directory)
+      assert.strictEqual((yield* state.get(run.runId))?.phase, "Reserved")
+      assert.isTrue((yield* Effect.promise(() => stat(`${run.rootPath}/${run.runId}/profile`))).isDirectory())
+      yield* Fiber.interrupt(operation)
+      const result = yield* Fiber.await(operation)
+      assert.isTrue(Exit.isFailure(result))
+      if (Exit.isFailure(result)) assert.isTrue(Cause.hasInterruptsOnly(result.cause))
+      assert.isFalse(invoked)
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+    }))
+)
+
+for (const mode of ["created-discarded", "created-before", "created-after"] as const) {
+  it.live.skipIf(!available)(
+    `retains and recovers failed creation with ${mode} report loss`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-created-loss-`))
+        const state = yield* StorageState.make({ directory })
+        yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+        yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, mode, { mode: 0o600 }))
+        let invoked = false
+        const result = yield* Effect.exit(
+          BrowserRun.use({
+            ...options,
+            ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+          }, () =>
+            Effect.sync(() => {
+              invoked = true
+            })).pipe(
+              Effect.provideService(StorageState.StorageState, state)
+            )
+        )
+        assert.isTrue(Exit.isFailure(result))
+        assert.isFalse(invoked)
+        if (Exit.isFailure(result)) {
+          const failures = result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
+          assert.deepStrictEqual(failures.map((error) => error._tag), [
+            "StorageOwnershipRetainedError",
+            "BrowserRunRetainedError"
+          ])
+          const retained = failures.find((error) => error._tag === "BrowserRunRetainedError")
+          assert.strictEqual(retained?._tag === "BrowserRunRetainedError" ? retained.phase : undefined, "unstarted")
+        }
+        const run = yield* observedCreation(directory)
+        const record = yield* state.get(run.runId)
+        assert.strictEqual(record?.phase, mode === "created-discarded" ? "Reserved" : "DiscardRecorded")
+        assert.isFalse(record !== undefined && "browserStatus" in record)
+        assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+        assert.strictEqual(yield* missing(`${run.rootPath}/discarded-${run.runId}`), mode === "created-after")
+        assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+        const recovered = yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+        assert.deepStrictEqual(recovered, [{ _tag: "Discarded", run }])
+        assert.deepStrictEqual(yield* state.list(), [])
+        assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+      }))
+  )
+}
+
+it.live.skipIf(!available)(
+  "retains incomplete real construction and its original creation failure",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-created-partial-`))
+      const state = yield* StorageState.make({ directory })
+      yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+      yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, "created-partial", { mode: 0o600 }))
+      let invoked = false
+      const result = yield* Effect.exit(
+        BrowserRun.use({
+          ...options,
+          ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+        }, () =>
+          Effect.sync(() => {
+            invoked = true
+          })).pipe(
+            Effect.provideService(StorageState.StorageState, state)
+          )
+      )
+      assert.isTrue(Exit.isFailure(result))
+      assert.isFalse(invoked)
+      if (Exit.isFailure(result)) {
+        assert.deepStrictEqual(result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag), [
           "StorageOwnershipRetainedError",
           "BrowserRunRetainedError"
         ])
-        const retained = failures.find((error) => error._tag === "BrowserRunRetainedError")
-        if (retained?._tag === "BrowserRunRetainedError") assert.strictEqual(retained.phase, "unstarted")
-        else assert.fail("unstarted allocation was not reported")
       }
-      const records = yield* state.list()
-      assert.strictEqual(records.length, 1)
-      assert.strictEqual(records[0]?.phase, "Reserved")
-      const runId = records[0]?.runId ?? ""
-      assert.isTrue((yield* Effect.promise(() => stat(`${state.root.rootPath}/${runId}/profile`))).isDirectory())
-      assert.strictEqual((yield* Effect.flip(state.retire(runId, ownerPath)))._tag, "StorageStateUnavailable")
+      const run = yield* observedCreation(directory)
+      assert.strictEqual((yield* state.get(run.runId))?.phase, "Reserved")
+      assert.strictEqual(
+        yield* Effect.promise(() => readFile(`${run.rootPath}/${run.runId}/profile/payload`, "utf8")),
+        "protected incomplete construction"
+      )
+      assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+      const recovered = yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.strictEqual(recovered[0]?._tag, "Retained")
+      assert.strictEqual((yield* state.get(run.runId))?.phase, "Reserved")
+      assert.strictEqual(
+        yield* Effect.promise(() => readFile(`${run.rootPath}/${run.runId}/profile/payload`, "utf8")),
+        "protected incomplete construction"
+      )
+    }))
+)
+
+it.live.skipIf(!available)(
+  "refuses unsafe unstarted permissions until explicit repair and recovery",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-created-denied-`))
+      const state = yield* StorageState.make({ directory })
+      yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+      yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, "created-denied", { mode: 0o600 }))
+      let invoked = false
+      const result = yield* Effect.exit(
+        BrowserRun.use({
+          ...options,
+          ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url))
+        }, () =>
+          Effect.sync(() => {
+            invoked = true
+          })).pipe(
+            Effect.provideService(StorageState.StorageState, state)
+          )
+      )
+      assert.isTrue(Exit.isFailure(result))
+      assert.isFalse(invoked)
+      if (Exit.isFailure(result)) {
+        assert.deepStrictEqual(result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag), [
+          "StorageOwnershipRetainedError",
+          "BrowserRunRetainedError"
+        ])
+      }
+      const run = yield* observedCreation(directory)
+      yield* Effect.gen(function*() {
+        assert.strictEqual((yield* state.get(run.runId))?.phase, "Reserved")
+        assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+        assert.strictEqual(
+          yield* Effect.promise(() => readFile(`${run.rootPath}/${run.runId}/profile/payload`, "utf8")),
+          "protected pending discard"
+        )
+      }).pipe(Effect.ensuring(Effect.promise(() => chmod(`${run.rootPath}/${run.runId}/profile`, 0o700))))
+      const recovered = yield* recover.pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.deepStrictEqual(recovered, [{ _tag: "Discarded", run }])
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
     }))
 )
