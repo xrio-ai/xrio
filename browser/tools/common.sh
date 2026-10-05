@@ -123,3 +123,31 @@ copy_xrio() {
   fi
   (( status == 0 )) || die "rsync could not copy browser/xrio into $src (exit status $status)"
 }
+
+# The shared input identity used by build records and CI. A variant changes
+# settings, but the release identity remains byte-for-byte compatible with CI.
+browser_input_hash() (
+  local variant=${1:-release} patch file
+  cd "$browser_dir" || exit
+  local files=(chromium_version.txt args/common.gn "args/$variant.gn")
+  while IFS= read -r patch; do
+    [[ $patch == "" || $patch == \#* ]] || files+=("patches/$patch")
+  done <patches/series
+  if [[ -d xrio ]]; then
+    while IFS= read -r -d '' file; do files+=("$file"); done < <(find xrio -type f -print0 | LC_ALL=C sort -z)
+  fi
+  for file in "${files[@]}"; do
+    printf '%s %s\n' "$(sha256sum <"$file" | cut -d' ' -f1)" "$file"
+  done | sha256sum | cut -c1-16
+)
+
+# Describes completed standalone targets before stripping. Only build.sh writes
+# this record after both explicit targets finish with unchanged source inputs.
+browser_owner_build_record() {
+  local src=$1 out=$2 variant=$3
+  echo "inputs $(browser_input_hash "$variant")"
+  echo "variant $variant"
+  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "unstripped_owner_sha256 $(sha256sum <"$out/xrio_browser_owner" | cut -d' ' -f1)"
+  echo "unstripped_fixture_sha256 $(sha256sum <"$out/xrio_browser_owner_fixture" | cut -d' ' -f1)"
+}

@@ -40,7 +40,17 @@ for tool in gn autoninja; do
   command -v "$tool" >/dev/null || die "$tool not found: put depot_tools on PATH"
 done
 
+inputs_before=$(browser_input_hash "$variant")
+source_before=$(git -C "$src" rev-parse HEAD)
 copy_xrio "$src"
+owner_requested=false
+fixture_requested=false
+for target in "${targets[@]}"; do
+  case $target in
+    xrio_browser_owner|xrio/process:xrio_browser_owner|//xrio/process:xrio_browser_owner) owner_requested=true ;;
+    xrio_browser_owner_fixture|xrio/process:xrio_browser_owner_fixture|//xrio/process:xrio_browser_owner_fixture) fixture_requested=true ;;
+  esac
+done
 
 out="out/xrio-$variant"
 mkdir -p "$src/$out"
@@ -74,6 +84,15 @@ fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
 (cd "$src" && "${priority[@]}" autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
+if $owner_requested && $fixture_requested; then
+  [[ $inputs_before == "$(browser_input_hash "$variant")" ]] || die "browser inputs changed during the build: build again"
+  [[ $source_before == "$(git -C "$src" rev-parse HEAD)" ]] || die "Chromium revision changed during the build: build again"
+  require_clean "$src"
+  require_unchanged_xrio_copy "$src"
+  diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "the copied source differs from the repository: build again"
+  browser_owner_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_BROWSER_OWNER_BUILD.txt.new"
+  mv "$src/$out/XRIO_BROWSER_OWNER_BUILD.txt.new" "$src/$out/XRIO_BROWSER_OWNER_BUILD.txt"
+fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))
 echo "== $(date -u +%FT%TZ) built ${targets[*]} in $out in $minutes minutes"
 if [[ -x $src/$out/chrome ]]; then

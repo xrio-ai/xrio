@@ -17,7 +17,9 @@
 # what it is made from (browser-inputs.sh), which CI looks for. Only the files
 # Chromium's own Linux installer ships are copied
 # (chrome/installer/linux/common/installer.py), with libffmpeg.so, which our
-# build keeps apart, and the binaries are stripped. A build goes
+# build keeps apart. Our native owner and its test-only writer
+# fixture are also copied when the repository includes their source. Binaries
+# are stripped. A build goes
 # under a new name, never over one a job may be using; the newest five stay.
 set -euo pipefail
 
@@ -50,6 +52,14 @@ fi
   die "$out/chrome is older than the last commit of the xrio branch: build again"
 
 inputs=$(bash "$here/browser-inputs.sh" "$repo")
+if [[ -f $browser_dir/xrio/process/browser_owner.cc ]]; then
+  for file in xrio_browser_owner xrio_browser_owner_fixture; do
+    [[ -x $out/$file ]] || die "$out has no executable $file: build both owner targets"
+  done
+  record=$out/XRIO_BROWSER_OWNER_BUILD.txt
+  [[ -f $record && $(<"$record") == "$(browser_owner_build_record "$src" "$out" release)" ]] ||
+    die "the standalone owner build record is missing or stale: build both owner targets with build.sh"
+fi
 builds=$ci/builds
 mkdir -p "$builds"
 chmod 755 "$ci" "$builds"
@@ -70,7 +80,7 @@ copy() {
   mkdir -p "$(dirname "$next/$file")"
   if [[ -d $out/$file ]]; then
     cp -R "$out/$file" "$next/$file"
-  elif [[ $file == chrome || $file == chrome_crashpad_handler || $file == *.so || $file == *.so.* ]]; then
+  elif [[ $file == chrome || $file == chrome_crashpad_handler || $file == xrio_browser_owner || $file == xrio_browser_owner_fixture || $file == *.so || $file == *.so.* ]]; then
     strip --strip-unneeded -o "$next/$file" "$out/$file"
   else
     cp "$out/$file" "$next/$file"
@@ -81,6 +91,13 @@ copy() {
 # ships when the build has it. chrome_management_service is required by the
 # installer, which builds it for itself, not by the browser.
 for file in chrome chrome_crashpad_handler resources.pak icudtl.dat; do copy "$file"; done
+# The record was checked before even the cached-build path. It identifies
+# both completed standalone targets and their original, unstripped checksums.
+if [[ -f $browser_dir/xrio/process/browser_owner.cc ]]; then
+  copy xrio_browser_owner
+  copy xrio_browser_owner_fixture
+  copy XRIO_BROWSER_OWNER_BUILD.txt
+fi
 if [[ -e $out/chrome_100_percent.pak ]]; then
   copy chrome_100_percent.pak
   copy chrome_200_percent.pak

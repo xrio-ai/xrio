@@ -54,3 +54,7 @@ chrome_pgo_phase = 0
 # Lists every bundled component's license at chrome://credits, which a
 # release must ship.
 generate_about_credits = true
+
+# Discover our standalone Linux lifetime owner and its test fixture without
+# linking either into Chromium. The group is empty on other platforms.
+root_extra_deps = [ "//xrio/process:owner_targets" ]

@@ -10,14 +10,7 @@
 #   browser-inputs.sh <repo-dir>
 set -euo pipefail
 
-cd "${1:?usage: browser-inputs.sh <repo-dir>}/browser"
-files=(chromium_version.txt args/common.gn args/release.gn)
-while IFS= read -r patch; do
-  [[ $patch == "" || $patch == \#* ]] || files+=("patches/$patch")
-done <patches/series
-if [[ -d xrio ]]; then
-  while IFS= read -r -d '' file; do files+=("$file"); done < <(find xrio -type f -print0 | LC_ALL=C sort -z)
-fi
-for file in "${files[@]}"; do
-  printf '%s %s\n' "$(sha256sum <"$file" | cut -d' ' -f1)" "$file"
-done | sha256sum | cut -c1-16
+# shellcheck source-path=SCRIPTDIR/../..
+# shellcheck source=browser/tools/common.sh
+source "${1:?usage: browser-inputs.sh <repo-dir>}/browser/tools/common.sh"
+browser_input_hash release
