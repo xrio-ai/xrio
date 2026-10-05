@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+export * as BrowserRun from "./BrowserRun.ts"
 export * as Diagnostic from "./Diagnostic.ts"
 export * as Engine from "./Engine.ts"
 export * as ExitIp from "./ExitIp.ts"

@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Forward real native commands and lose acknowledgment before or after mutation."""
+"""Forward real native commands and lose creation or acknowledgment reports."""
 
 from pathlib import Path
 import errno
@@ -15,6 +15,8 @@ if sys.argv[2] == "acknowledge-run" and mode == "before":
     print('{"event":"storageOwnership","outcome":"retained","errno":5}')
     sys.exit(2)
 result = subprocess.run([owner, *sys.argv[1:]], capture_output=True, check=False)
+if sys.argv[2] == "create-run" and mode == "created" and result.returncode == 0:
+    sys.exit(2)
 if sys.argv[2] == "acknowledge-run" and mode == "after" and result.returncode == 0:
     sys.exit(2)
 if sys.argv[2] == "remove-run" and mode == "space" and result.returncode == 0:
