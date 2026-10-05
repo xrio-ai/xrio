@@ -9,6 +9,20 @@ import * as BrowserOwner from "./BrowserOwner.ts"
 
 const argument = Schema.String.check(Schema.makeFilter((value) => !value.includes("\0")))
 const absolutePath = argument.check(Schema.makeFilter((value) => value.startsWith("/")))
+const storageIdentity = Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/))
+const storageRootPath = absolutePath.check(
+  Schema.makeFilter((value) =>
+    value.slice(1).split("/").every((component) => component !== "" && component !== "." && component !== "..")
+  )
+)
+
+/** A preallocated native Run. The allocator supplies fresh identities and a private root. */
+export const OwnedRun = Schema.Struct({
+  rootId: storageIdentity,
+  rootPath: storageRootPath,
+  runId: storageIdentity
+})
+
 const milliseconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3_600_000 }))
 
 /** Internal Node launch configuration for the unprivileged Linux owner. */
@@ -20,7 +34,8 @@ export const LaunchOptions = Schema.Struct({
     argument.check(Schema.makeFilter((value) => value.length > 0 && !value.includes("="))),
     argument
   ),
-  readyTimeoutMillis: Schema.optionalKey(milliseconds)
+  readyTimeoutMillis: Schema.optionalKey(milliseconds),
+  ownedRun: Schema.optionalKey(OwnedRun)
 })
 
 /** A launch failed before a native owner was successfully spawned. */
@@ -76,7 +91,9 @@ const maximumStderrBytes = 32_768
 /**
  * Launch the real native owner with private descriptors and a filtered browser
  * environment. Its report/terminal monitor outlives the caller's scope. This
- * owns no directory, provides no recovery record and never authorizes deletion.
+ * allocates or removes no directory. With `ownedRun`, native admission opens
+ * authority capabilities and publishes the matching durable completion receipt.
+ * Live completion alone never authorizes deletion; checked removal is separate.
  */
 export const launch = Effect.fn("NodeBrowserOwner.launch")(function*(input: typeof LaunchOptions.Type) {
   const options = yield* decodeOptions(input).pipe(
@@ -94,7 +111,10 @@ export const launch = Effect.fn("NodeBrowserOwner.launch")(function*(input: type
       const recentStderr = yield* Ref.make(new Uint8Array())
       const child = yield* Effect.try({
         try: () => {
-          const helper = spawn(options.ownerPath, [options.executablePath, ...options.arguments], {
+          const ownership = options.ownedRun === undefined
+            ? []
+            : ["--owned-run", options.ownedRun.rootId, options.ownedRun.rootPath, options.ownedRun.runId]
+          const helper = spawn(options.ownerPath, [...ownership, options.executablePath, ...options.arguments], {
             env: environmentFrom(options.environment),
             detached: true,
             stdio: ["ignore", "ignore", "pipe", "pipe", "pipe", "pipe", "pipe"]

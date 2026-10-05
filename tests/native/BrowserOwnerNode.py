@@ -15,6 +15,8 @@ import time
 
 from BrowserOwnerChromium import FixtureHandler
 from FixtureOwner import assert_no_children, own_children, require
+from StorageOwnership import command, ROOT_ID
+from StorageRetirement import retire
 
 
 def parent_frame(pipe):
@@ -81,28 +83,56 @@ if __name__ == "__main__":
     arguments = parser.parse_args()
     owner = str(Path(arguments.owner).resolve(strict=True))
     writer = str(Path(arguments.writer).resolve(strict=True))
-    with own_children() as root:
-        environment = {
-            **os.environ,
-            "XRIO_BROWSER_OWNER_PATH": owner,
-            "XRIO_OWNER_WRITER_PATH": writer,
-            "XRIO_OWNER_FIXTURE_ROOT": str(root),
-            "XRIO_OWNER_BROWSER_PATH": str(Path(arguments.browser).resolve(strict=True)),
-            "XRIO_OWNER_BROWSER_VERSION": arguments.version,
-        }
-        server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            environment["XRIO_OWNER_STORAGE_URL"] = f"http://127.0.0.1:{server.server_port}/"
-            subprocess.run([
-                "node", "node_modules/vitest/vitest.mjs", "run", "--project", "integration",
-                "packages/driver/test/NodeBrowserOwner.integration.test.ts",
-            ], env=environment, check=True)
-        finally:
-            server.shutdown()
-            thread.join()
-            server.server_close()
+    for owned_run in (False, True):
+        # The owner-death negative deliberately leaves a writer for outer
+        # containment. Fresh ancestry isolates the checked-removal positives.
+        with own_children(prefix="xn-") as root:
+            environment = {
+                **os.environ,
+                "XRIO_BROWSER_OWNER_PATH": owner,
+                "XRIO_OWNER_WRITER_PATH": writer,
+                "XRIO_OWNER_FIXTURE_ROOT": str(root),
+                "XRIO_OWNER_BROWSER_PATH": str(Path(arguments.browser).resolve(strict=True)),
+                "XRIO_OWNER_BROWSER_VERSION": arguments.version,
+            }
+            for key in ("XRIO_OWNER_STORAGE_ROOT", "XRIO_OWNER_STORAGE_ROOT_ID"):
+                environment.pop(key, None)
+            storage = root / "storage"
+            preserved = {}
+            if owned_run:
+                command(owner, storage, "initialize", "initialized")
+                for identity in ("1" * 32, "2" * 32, "0" * 32):
+                    command(owner, storage, "create-run", "created", run_id=identity)
+                preserved = {storage / "root": (storage / "root").read_bytes(),
+                             storage / ("0" * 32) / "profile/data": b"keep neighboring Run"}
+                (storage / ("0" * 32) / "profile/data").write_bytes(preserved[storage / ("0" * 32) / "profile/data"])
+                environment.update({"XRIO_OWNER_STORAGE_ROOT": str(storage), "XRIO_OWNER_STORAGE_ROOT_ID": ROOT_ID})
+            server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                environment["XRIO_OWNER_STORAGE_URL"] = f"http://127.0.0.1:{server.server_port}/"
+                subprocess.run([
+                    "node", "node_modules/vitest/vitest.mjs", "run", "--project", "integration",
+                    "packages/driver/test/NodeBrowserOwner.integration.test.ts",
+                    *(["-t", " in an owned Run"] if owned_run else []),
+                ], env=environment, check=True)
+                if owned_run:
+                    assert_no_children()
+                    for identity, status in (("1" * 32, 0), ("2" * 32, signal.SIGKILL)):
+                        run = storage / identity
+                        require((run / "writers-stopped").read_text() == f"XRIO_WRITERS_STOPPED 1 {identity} {status}\n",
+                                "Real Node/Chromium completion lacks its matching durable receipt")
+                        report = retire(owner, storage, "removed", status, run_id=identity)
+                        require(report["browserStatus"] == status and not run.exists(),
+                                "Real Node/Chromium Run did not reach checked removal")
+                    require(all(path.read_bytes() == value for path, value in preserved.items()),
+                            "Real Node/Chromium removal changed unrelated storage")
+                    print(json.dumps({"case": "node-owned-chromium", "runsRemoved": 2, "outerBarrier": "ECHILD"}), flush=True)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
     for mode in ("wait", "kill"):
         with own_children() as root:
             parent_control(owner, writer, root, mode)

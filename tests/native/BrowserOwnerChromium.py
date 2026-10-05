@@ -135,7 +135,8 @@ def signal_descriptor(descriptor):
         signal.pidfd_send_signal(descriptor, signal.SIGKILL)
 
 
-def execute(case, browser, owner, expected_version, home, completion_receipt=False, checked_removal=False):
+def execute(case, browser, owner, expected_version, home, completion_receipt=False, checked_removal=False, owned_run=False):
+    require(not owned_run or (checked_removal and completion_receipt), "Owned Run controls require allocated completion/removal")
     receipt_root = home / "run"
     receipt_identity = RUN_ID
     if checked_removal:
@@ -146,7 +147,7 @@ def execute(case, browser, owner, expected_version, home, completion_receipt=Fal
         receipt_root = root / RUN_ID
         (receipt_root / "tmp").mkdir(mode=0o700)
     receipt_descriptors = ()
-    if completion_receipt:
+    if completion_receipt and not owned_run:
         if not checked_removal:
             receipt_root.mkdir(mode=0o700)
         lease = os.open(receipt_root / "owner", os.O_RDWR | (0 if checked_removal else os.O_CREAT | os.O_EXCL), 0o600)
@@ -169,8 +170,8 @@ def execute(case, browser, owner, expected_version, home, completion_receipt=Fal
                        for descriptor in (commands_r, events_w, control_r, reports_w, *receipt_descriptors)]
             for destination, source in zip((3, 4, 5, 6, 7, 8), sources):
                 os.dup2(source, destination, inheritable=True)
-            os.closerange(9 if completion_receipt else 7, 65536)
-            owner_arguments = [str(owner), "--completion-receipt", receipt_identity] if completion_receipt else [str(owner)]
+            os.closerange(9 if receipt_descriptors else 7, 65536)
+            owner_arguments = [str(owner), "--owned-run", ROOT_ID, str(root), receipt_identity] if owned_run else [str(owner), "--completion-receipt", receipt_identity] if completion_receipt else [str(owner)]
             arguments = [*owner_arguments, str(browser), "--remote-debugging-pipe",
                          f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
                          "--disable-background-networking", "--disable-component-update",
@@ -336,6 +337,7 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     parser.add_argument("--completion-receipt", action="store_true")
     parser.add_argument("--checked-removal", action="store_true")
+    parser.add_argument("--owned-run", action="store_true")
     arguments = parser.parse_args()
     with own_children(prefix="xr-" if arguments.checked_removal else "xrio-native-fixture-") as home:
-        execute(arguments.case, arguments.browser.resolve(strict=True), arguments.owner.resolve(strict=True), arguments.version, home, arguments.completion_receipt, arguments.checked_removal)
+        execute(arguments.case, arguments.browser.resolve(strict=True), arguments.owner.resolve(strict=True), arguments.version, home, arguments.completion_receipt, arguments.checked_removal, arguments.owned_run)

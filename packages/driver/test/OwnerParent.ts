@@ -8,12 +8,16 @@ const run = Effect.fn("OwnerParent.run")(function*() {
   const mode = yield* Schema.decodeUnknownEffect(Schema.Literals(["kill", "wait"]))(process.argv[5] ?? "kill")
   const scope = yield* Scope.make()
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-  const owner = yield* NodeBrowserOwner.launch({
+  const options = {
     ownerPath: process.argv[2] ?? "",
     executablePath: process.argv[3] ?? "",
     arguments: [marker, "hold"],
-    environment: { PATH: "/usr/bin:/bin", LANG: "C" }
-  }).pipe(Scope.provide(scope))
+    environment: { PATH: "/usr/bin:/bin", LANG: "C" },
+    ...(process.argv[6] === undefined ? {} : {
+      ownedRun: { rootId: process.argv[6], rootPath: process.argv[7] ?? "", runId: process.argv[8] ?? "" }
+    })
+  }
+  const owner = yield* NodeBrowserOwner.launch(options).pipe(Scope.provide(scope))
   const acknowledgement = yield* owner.events.pipe(Stream.take(1), Stream.runCollect)
   yield* Schema.decodeUnknownEffect(Schema.Literal("R"))(new TextDecoder().decode(acknowledgement[0]))
   const bytes = yield* Effect.promise(() => readFile(marker))

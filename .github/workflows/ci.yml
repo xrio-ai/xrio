@@ -104,5 +104,11 @@ jobs:
           for control in orderly browser-kill engine-kill owner-kill pipe-loss; do
             timeout --foreground -k 10s 30s python3 tests/native/BrowserOwnerChromium.py \
               --browser "$XRIO_BROWSER_PATH" --owner "$build/xrio_browser_owner" \
-              --version "$version" --case "$control" --completion-receipt --checked-removal
+              --version "$version" --case "$control" --completion-receipt --checked-removal --owned-run
           done
+      - name: Check native owned-Run launch
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 120s python3 tests/native/StorageOwnerLaunch.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture" --case suite

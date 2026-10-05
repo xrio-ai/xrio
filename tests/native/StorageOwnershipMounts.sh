@@ -64,6 +64,10 @@ case ${XRIO_STORAGE_MOUNT_SUITE:-ownership} in
   records+=(writers-stopped)
   test -x "$build/xrio_browser_owner_fixture"
   ;;
+ launch)
+  program=StorageOwnerLaunch.py
+  test -x "$build/xrio_browser_owner_fixture"
+  ;;
  retirement)
   program=StorageRetirement.py
   records=(retirement pending browser-data)
@@ -86,7 +90,7 @@ run_fixture() {
   -e XRIO_MOUNT_PROGRAM="$program" -e XRIO_MOUNT_CASE="$fixture_case" -e XRIO_STORAGE_MOUNT_HOLD="${XRIO_STORAGE_MOUNT_HOLD:-0}" -v "$repo:/work:ro" -v "$build:/build:ro" \
   -v "$fixture/home:/fixture" "$@" -w /work --entrypoint /bin/bash \
   "$image" \
-  -c 'if [[ $XRIO_STORAGE_MOUNT_HOLD == 1 ]]; then sleep 30s; fi; arguments=(--owner /build/xrio_browser_owner --case "$XRIO_MOUNT_CASE" --mounted-home /fixture); if [[ $XRIO_MOUNT_PROGRAM == StorageCompletion.py || $XRIO_MOUNT_PROGRAM == StorageRetirement.py ]]; then arguments+=(--writer /build/xrio_browser_owner_fixture); fi; timeout --foreground -k 10s 30s python3 "tests/native/$XRIO_MOUNT_PROGRAM" "${arguments[@]}"; result=$?; cat /sys/fs/cgroup/pids.events /sys/fs/cgroup/memory.events; exit "$result"' > "$fixture/$name.id" || return 2
+  -c 'if [[ $XRIO_STORAGE_MOUNT_HOLD == 1 ]]; then sleep 30s; fi; arguments=(--owner /build/xrio_browser_owner --case "$XRIO_MOUNT_CASE" --mounted-home /fixture); if [[ $XRIO_MOUNT_PROGRAM == StorageCompletion.py || $XRIO_MOUNT_PROGRAM == StorageRetirement.py || $XRIO_MOUNT_PROGRAM == StorageOwnerLaunch.py ]]; then arguments+=(--writer /build/xrio_browser_owner_fixture); fi; timeout --foreground -k 10s 30s python3 "tests/native/$XRIO_MOUNT_PROGRAM" "${arguments[@]}"; result=$?; cat /sys/fs/cgroup/pids.events /sys/fs/cgroup/memory.events; exit "$result"' > "$fixture/$name.id" || return 2
  if timeout --foreground -k 5s 45s docker start --attach "$name"; then
   client_status=0
  else

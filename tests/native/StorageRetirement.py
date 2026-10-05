@@ -36,7 +36,7 @@ RETENTION_CASES = ("copied-retired-run", "locked-retired-lease", "changed-retire
                    "wrong-retirement-inode", "wrong-retirement-status", "pending-with-retirement")
 
 
-def retire(owner, root, expected, browser_status=0, write_limit=None, deny_sync=False):
+def retire(owner, root, expected, browser_status=0, write_limit=None, deny_sync=False, run_id=RUN_ID):
     def prepare():
         if write_limit is not None:
             resource.setrlimit(resource.RLIMIT_FSIZE, (write_limit, write_limit))
@@ -55,7 +55,7 @@ def retire(owner, root, expected, browser_status=0, write_limit=None, deny_sync=
             library = ctypes.CDLL(None, use_errno=True)
             require(library.prctl(38, 1, 0, 0, 0) == 0 and library.prctl(22, 2, ctypes.byref(program), 0, 0) == 0,
                     "Could not restrict fresh remover synchronization")
-    result = subprocess.run([owner, "--storage-root", "remove-run", ROOT_ID, str(root), RUN_ID],
+    result = subprocess.run([owner, "--storage-root", "remove-run", ROOT_ID, str(root), run_id],
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, preexec_fn=prepare)
     require(result.returncode == (2 if expected == "retained" else 0),
             "Wrong retirement status: " + result.stdout + result.stderr)

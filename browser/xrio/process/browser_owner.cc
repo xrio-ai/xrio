@@ -253,8 +253,18 @@ int Start(std::span<char*> arguments) {
   CompletionReceipt completion_receipt;
   CompletionReceipt* receipt = nullptr;
   std::string_view receipt_run_id;
-  if (arguments.size() >= 4 &&
-      std::string_view(arguments[1]) == "--completion-receipt") {
+  std::string_view owned_root_id;
+  std::string_view owned_root_path;
+  const bool owned_run =
+      arguments.size() >= 6 && std::string_view(arguments[1]) == "--owned-run";
+  if (owned_run) {
+    receipt = &completion_receipt;
+    owned_root_id = arguments[2];
+    owned_root_path = arguments[3];
+    receipt_run_id = arguments[4];
+    arguments = arguments.subspan(4);
+  } else if (arguments.size() >= 4 &&
+             std::string_view(arguments[1]) == "--completion-receipt") {
     receipt = &completion_receipt;
     receipt_run_id = arguments[2];
     arguments = arguments.subspan(2);
@@ -304,9 +314,16 @@ int Start(std::span<char*> arguments) {
     return 2;
   }
   children.close();
-  if (receipt != nullptr && !receipt->Begin(receipt_run_id)) {
-    reporter.Error("beginCompletionReceipt", errno);
-    return 2;
+  if (receipt != nullptr) {
+    const bool begun = owned_run ? StorageOwnership::BeginReceipt(
+                                       owned_root_id, owned_root_path,
+                                       receipt_run_id, *receipt)
+                                 : receipt->Begin(receipt_run_id);
+    if (!begun) {
+      reporter.Error(owned_run ? "beginOwnedRun" : "beginCompletionReceipt",
+                     errno);
+      return 2;
+    }
   }
   const pid_t browser = fork();
   if (browser < 0) {

@@ -2,6 +2,8 @@
 
 #include "xrio/process/storage_ownership.h"
 
+#include "xrio/process/completion_receipt.h"
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/fcntl.h>
@@ -44,6 +46,17 @@ class Descriptor {
     return descriptor;
   }
   bool Close() { return close(Release()) == 0; }
+  bool Duplicate(int source) {
+    const int copy = fcntl(source, F_DUPFD_CLOEXEC, 20);
+    if (copy < 0) {
+      return false;
+    }
+    if (descriptor_ >= 0) {
+      close(descriptor_);
+    }
+    descriptor_ = copy;
+    return true;
+  }
 
  private:
   int descriptor_;
@@ -581,11 +594,17 @@ bool RecoverRemoved(int root,
   return true;
 }
 
+struct ReceiptDescriptors {
+  Descriptor lease{-1};
+  Descriptor directory{-1};
+};
+
 bool Run(int root,
          std::string_view root_id,
          std::string_view run_id,
          std::string_view action,
-         int& browser_status) {
+         int& browser_status,
+         ReceiptDescriptors* receipt_descriptors) {
   const bool create = action == "create-run";
   const std::string name(run_id);
   if (create) {
@@ -614,10 +633,11 @@ bool Run(int root,
            fsync(run.get()) == 0 && fsync(root) == 0;
   }
   Descriptor identity(OpenRecord(run.get(), "identity", O_RDONLY));
-  Descriptor lease(OpenRecord(
-      run.get(), "owner",
-      (action == "check-completed-run" || action == "remove-run") ? O_RDWR
-                                                                  : O_RDONLY));
+  Descriptor lease(OpenRecord(run.get(), "owner",
+                              (action == "check-completed-run" ||
+                               action == "remove-run" || action == "begin-run")
+                                  ? O_RDWR
+                                  : O_RDONLY));
   Descriptor profile(OpenDirectory(run.get(), "profile", true));
   struct stat lease_metadata;
   struct stat profile_metadata;
@@ -632,6 +652,25 @@ bool Run(int root,
            (action != "remove-run" ||
             Retire(root, run.get(), root_id, run_id, metadata, browser_status));
   }
+  if (action == "begin-run") {
+    const std::string retired = "retired-" + name;
+    const std::string pending = retired + ".pending";
+    if (receipt_descriptors == nullptr) {
+      return Reject(EINVAL);
+    }
+    if (!AbsentEntry(root, retired.c_str()) ||
+        !AbsentEntry(root, pending.c_str()) ||
+        !ReadRecord(run.get(), "owner", lease.get(), "") ||
+        !AbsentEntry(run.get(), "writers-stopped") ||
+        !AbsentEntry(run.get(), "writers-stopped.pending")) {
+      return false;
+    }
+    // Keep opened capabilities above the fixed pipe/receipt slots until root
+    // admission's descriptors have closed. An unstarted run has no completion
+    // receipt, so cooperating removal cannot unlink it during this handoff.
+    return receipt_descriptors->lease.Duplicate(lease.get()) &&
+           receipt_descriptors->directory.Duplicate(run.get());
+  }
   const std::string owner = "XRIO_BROWSER_OWNER 1 " + name + "\n";
   // This is ownership admission only. A valid active lease is allowed; its
   // contents and directory alone never prove writer completion or deletion.
@@ -643,7 +682,8 @@ bool Root(std::string_view action,
           std::string_view identity,
           std::string_view path,
           std::string_view run_id,
-          int& browser_status) {
+          int& browser_status,
+          ReceiptDescriptors* receipt_descriptors = nullptr) {
   const size_t separator = path.rfind('/');
   const std::string parent_path(path.substr(0, separator == 0 ? 1 : separator));
   const std::string name(path.substr(separator + 1));
@@ -693,11 +733,34 @@ bool Root(std::string_view action,
       return true;
     }
   }
-  return run_id.empty() ||
-         Run(root.get(), identity, run_id, action, browser_status);
+  return run_id.empty() || Run(root.get(), identity, run_id, action,
+                               browser_status, receipt_descriptors);
 }
 
 }  // namespace
+
+bool StorageOwnership::BeginReceipt(std::string_view root_id,
+                                    std::string_view path,
+                                    std::string_view run_id,
+                                    CompletionReceipt& receipt) {
+  if (!Identity(root_id) || !RootPath(path) || !Identity(run_id)) {
+    return Reject(EINVAL);
+  }
+  ReceiptDescriptors descriptors;
+  int browser_status = 0;
+  if (!Root("begin-run", root_id, path, run_id, browser_status, &descriptors)) {
+    return false;
+  }
+  // Begin independently reopens/locks the admitted lease and repeats freshness
+  // before writing its synchronized identity or permitting any browser birth.
+  if (dup3(descriptors.lease.get(), CompletionReceipt::kLeaseDescriptor,
+           O_CLOEXEC) < 0 ||
+      dup3(descriptors.directory.get(), CompletionReceipt::kDirectoryDescriptor,
+           O_CLOEXEC) < 0) {
+    return false;
+  }
+  return receipt.Begin(run_id);
+}
 
 int StorageOwnership::Command(std::span<char*> arguments) {
   bool success = false;

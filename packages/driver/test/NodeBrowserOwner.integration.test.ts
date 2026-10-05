@@ -16,6 +16,8 @@ const fixtureRoot = process.env["XRIO_OWNER_FIXTURE_ROOT"]
 const browserPath = process.env["XRIO_OWNER_BROWSER_PATH"]
 const browserVersion = process.env["XRIO_OWNER_BROWSER_VERSION"]
 const storageUrl = process.env["XRIO_OWNER_STORAGE_URL"]
+const storageRoot = process.env["XRIO_OWNER_STORAGE_ROOT"]
+const storageRootId = process.env["XRIO_OWNER_STORAGE_ROOT_ID"]
 const available = process.platform === "linux" && ownerPath !== undefined && writerPath !== undefined
   && fixtureRoot !== undefined
 
@@ -122,25 +124,52 @@ it.live.skipIf(!available)(
     })
 )
 
-for (const mode of ["orderly", "browser-kill"] as const) {
-  it.live.skipIf(!available || browserPath === undefined || browserVersion === undefined || storageUrl === undefined)(
-    `actual Chromium CDP and acknowledged storage reach completion after ${mode}`,
+for (
+  const { mode, runId } of [
+    { mode: "orderly", runId: undefined },
+    { mode: "browser-kill", runId: undefined },
+    { mode: "orderly", runId: "1".repeat(32) },
+    { mode: "browser-kill", runId: "2".repeat(32) }
+  ] as const
+) {
+  it.live.skipIf(
+    !available || browserPath === undefined || browserVersion === undefined || storageUrl === undefined
+      || (runId !== undefined && (storageRoot === undefined || storageRootId === undefined))
+  )(
+    `actual Chromium CDP and acknowledged storage reach completion after ${mode}${
+      runId === undefined ? "" : " in an owned Run"
+    }`,
     () =>
       Effect.gen(function*() {
-        const userDataDir = `${fixtureRoot}/chrome-${mode}`
-        yield* Effect.promise(() => mkdir(userDataDir, { mode: 0o700 }))
+        const runPath = runId === undefined ? undefined : `${storageRoot}/${runId}`
+        const userDataDir = runPath === undefined ? `${fixtureRoot}/chrome-${mode}` : `${runPath}/profile`
+        const home = runPath ?? fixtureRoot ?? ""
+        const temporary = runPath === undefined ? home : `${runPath}/tmp`
+        if (runPath === undefined) yield* Effect.promise(() => mkdir(userDataDir, { mode: 0o700 }))
+        else yield* Effect.promise(() => mkdir(temporary, { mode: 0o700 }))
         const options: Browser.LaunchOptions = {
           executablePath: browserPath ?? "",
           headless: true,
           screen: { width: 1920, height: 1080 },
           webRtcPolicy: "disable_non_proxied_udp",
-          environment: { HOME: fixtureRoot ?? "", PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" }
+          environment: {
+            HOME: home,
+            TMPDIR: temporary,
+            XDG_CONFIG_HOME: `${home}/config`,
+            XDG_CACHE_HOME: `${home}/cache`,
+            XDG_RUNTIME_DIR: temporary,
+            PATH: "/usr/bin:/bin",
+            LANG: "en_US.UTF-8"
+          }
         }
         const owner = yield* NodeBrowserOwner.launch({
           ownerPath: ownerPath ?? "",
           executablePath: options.executablePath,
           arguments: Browser.switches(options, userDataDir),
-          environment: options.environment
+          environment: options.environment,
+          ...(runId === undefined ? {} : {
+            ownedRun: { rootId: storageRootId ?? "", rootPath: storageRoot ?? "", runId }
+          })
         })
         const connection = yield* Connection.make(yield* PipeTransport.make(owner))
         const version = yield* connection.send("Browser.getVersion", {})
