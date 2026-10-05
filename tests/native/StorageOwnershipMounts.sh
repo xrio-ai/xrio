@@ -55,7 +55,18 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
 mkdir -m 700 "$fixture/home" "$fixture/sources"
-sha256sum "$0" "$repo/tests/native/StorageOwnership.py" "$repo/browser/xrio/process/storage_ownership.cc" "$build/xrio_browser_owner"
+program=StorageOwnership.py
+records=(root identity owner)
+case ${XRIO_STORAGE_MOUNT_SUITE:-ownership} in
+ ownership) ;;
+ completion)
+  program=StorageCompletion.py
+  records+=(writers-stopped)
+  test -x "$build/xrio_browser_owner_fixture"
+  ;;
+ *) printf 'Unknown storage mount suite\n' >&2; exit 2 ;;
+esac
+sha256sum "$0" "$repo/tests/native/$program" "$repo/browser/xrio/process/storage_ownership.cc" "$build/xrio_browser_owner"
 run_fixture() {
  local fixture_case=$1 name client_status state running process status exit_code
  shift
@@ -67,10 +78,10 @@ run_fixture() {
   --network none --user "$fixture_user" --cap-drop ALL \
   --security-opt no-new-privileges --security-opt seccomp="$repo/infra/ci-runner/seccomp.json" \
   --memory 1g --pids-limit 512 --tmpfs /tmp:rw,nosuid,nodev,size=64m \
-  -e XRIO_MOUNT_CASE="$fixture_case" -e XRIO_STORAGE_MOUNT_HOLD="${XRIO_STORAGE_MOUNT_HOLD:-0}" -v "$repo:/work:ro" -v "$build:/build:ro" \
+  -e XRIO_MOUNT_PROGRAM="$program" -e XRIO_MOUNT_CASE="$fixture_case" -e XRIO_STORAGE_MOUNT_HOLD="${XRIO_STORAGE_MOUNT_HOLD:-0}" -v "$repo:/work:ro" -v "$build:/build:ro" \
   -v "$fixture/home:/fixture" "$@" -w /work --entrypoint /bin/bash \
   "$image" \
-  -c 'if [[ $XRIO_STORAGE_MOUNT_HOLD == 1 ]]; then sleep 30s; fi; timeout --foreground -k 10s 30s python3 tests/native/StorageOwnership.py --owner /build/xrio_browser_owner --case "$XRIO_MOUNT_CASE" --mounted-home /fixture; result=$?; cat /sys/fs/cgroup/pids.events /sys/fs/cgroup/memory.events; exit "$result"' > "$fixture/$name.id" || return 2
+  -c 'if [[ $XRIO_STORAGE_MOUNT_HOLD == 1 ]]; then sleep 30s; fi; arguments=(--owner /build/xrio_browser_owner --case "$XRIO_MOUNT_CASE" --mounted-home /fixture); if [[ $XRIO_MOUNT_PROGRAM == StorageCompletion.py ]]; then arguments+=(--writer /build/xrio_browser_owner_fixture); fi; timeout --foreground -k 10s 30s python3 "tests/native/$XRIO_MOUNT_PROGRAM" "${arguments[@]}"; result=$?; cat /sys/fs/cgroup/pids.events /sys/fs/cgroup/memory.events; exit "$result"' > "$fixture/$name.id" || return 2
  if timeout --foreground -k 5s 45s docker start --attach "$name"; then
   client_status=0
  else
@@ -86,17 +97,18 @@ run_fixture() {
 }
 run_fixture prepare-record-mount
 run_id=abcdef0123456789abcdef0123456789
-for name in root identity owner; do
+for name in "${records[@]}"; do
  if [[ $name == root ]]; then source=$fixture/home/storage/root; else source=$fixture/home/storage/$run_id/$name; fi
  cp -p "$source" "$fixture/sources/$name"
 done
 find "$fixture/home" "$fixture/sources" -type f -print0 | sort -z | xargs -0 sha256sum > "$fixture/before.txt"
 result=0
-for name in root identity owner; do
+for name in "${records[@]}"; do
  case "$name" in
   root) fixture_case=mounted-root-record; target=/fixture/storage/root ;;
   identity) fixture_case=mounted-run-record; target=/fixture/storage/$run_id/identity ;;
   owner) fixture_case=mounted-owner-lease; target=/fixture/storage/$run_id/owner ;;
+  writers-stopped) fixture_case=mounted-completion-receipt; target=/fixture/storage/$run_id/writers-stopped ;;
  esac
  set +e
  run_fixture "$fixture_case" --mount "type=bind,src=$fixture/sources/$name,dst=$target"

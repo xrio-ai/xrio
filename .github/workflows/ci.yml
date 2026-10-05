@@ -88,3 +88,9 @@ jobs:
           build=$(dirname "$XRIO_BROWSER_PATH")
           timeout --foreground -k 10s 120s python3 tests/native/StorageOwnership.py \
             --owner "$build/xrio_browser_owner" --case suite
+      - name: Check protected storage completion
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 120s python3 tests/native/StorageCompletion.py \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture" --case suite

@@ -8,6 +8,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -154,14 +155,15 @@ bool WriteRecord(int directory, const char* name, std::string_view contents) {
          fsync(file.get()) == 0 && file.Close();
 }
 
-bool ReadRecord(int directory,
-                const char* name,
-                int descriptor,
-                std::string_view expected) {
-  if (!PrivateRecord(directory, name, descriptor, expected.size())) {
+bool ReadContents(int directory,
+                  const char* name,
+                  int descriptor,
+                  size_t length,
+                  std::string& contents) {
+  if (!PrivateRecord(directory, name, descriptor, length)) {
     return false;
   }
-  std::string contents(expected.size(), '\0');
+  contents.assign(length, '\0');
   size_t offset = 0;
   while (offset < contents.size()) {
     const std::span<char> remaining = std::span(contents).subspan(offset);
@@ -175,7 +177,72 @@ bool ReadRecord(int directory,
     }
     offset += static_cast<size_t>(count);
   }
-  return contents == expected || Reject(EINVAL);
+  return PrivateRecord(directory, name, descriptor, length);
+}
+
+bool ReadRecord(int directory,
+                const char* name,
+                int descriptor,
+                std::string_view expected) {
+  std::string contents;
+  return ReadContents(directory, name, descriptor, expected.size(), contents) &&
+         (contents == expected || Reject(EINVAL));
+}
+
+bool Completion(int run,
+                int lease,
+                std::string_view run_id,
+                int& browser_status) {
+  // An independently opened description must acquire the lease before reading
+  // completion. A dead owner or a free lock alone says nothing about writers.
+  if (flock(lease, LOCK_EX | LOCK_NB) != 0 ||
+      !ReadRecord(run, "owner", lease,
+                  "XRIO_BROWSER_OWNER 1 " + std::string(run_id) + "\n")) {
+    return false;
+  }
+  struct stat pending;
+  if (fstatat(run, "writers-stopped.pending", &pending, AT_SYMLINK_NOFOLLOW) ==
+      0) {
+    return Reject(EINVAL);
+  }
+  if (errno != ENOENT) {
+    return false;
+  }
+  Descriptor receipt(OpenRecord(run, "writers-stopped", O_RDONLY));
+  struct stat metadata;
+  if (receipt.get() < 0 || fstat(receipt.get(), &metadata) != 0) {
+    return false;
+  }
+  const std::string prefix =
+      "XRIO_WRITERS_STOPPED 1 " + std::string(run_id) + " ";
+  if (metadata.st_size < static_cast<off_t>(prefix.size() + 2) ||
+      metadata.st_size > static_cast<off_t>(prefix.size() + 6)) {
+    return Reject(EINVAL);
+  }
+  std::string contents;
+  if (!ReadContents(run, "writers-stopped", receipt.get(),
+                    static_cast<size_t>(metadata.st_size), contents)) {
+    return false;
+  }
+  if (!contents.starts_with(prefix) || contents.back() != '\n') {
+    return Reject(EINVAL);
+  }
+  std::string_view status = std::string_view(contents).substr(prefix.size());
+  status.remove_suffix(1);
+  int value = 0;
+  for (const char digit : status) {
+    if (digit < '0' || digit > '9') {
+      return Reject(EINVAL);
+    }
+    value = value * 10 + digit - '0';
+  }
+  if (value > 65535 || std::to_string(value) != status ||
+      !((value & 0xff) == 0 || ((value & 0xff00) == 0 && WIFSIGNALED(value) &&
+                                WTERMSIG(value) <= 64))) {
+    return Reject(EINVAL);
+  }
+  browser_status = value;
+  return true;
 }
 
 bool CreateDirectory(int parent, const char* name) {
@@ -192,7 +259,9 @@ bool CreateDirectory(int parent, const char* name) {
 bool Run(int root,
          std::string_view root_id,
          std::string_view run_id,
-         bool create) {
+         std::string_view action,
+         int& browser_status) {
+  const bool create = action == "create-run";
   const std::string name(run_id);
   if (create && !CreateDirectory(root, name.c_str())) {
     return false;
@@ -217,7 +286,8 @@ bool Run(int root,
            fsync(run.get()) == 0 && fsync(root) == 0;
   }
   Descriptor identity(OpenRecord(run.get(), "identity", O_RDONLY));
-  Descriptor lease(OpenRecord(run.get(), "owner", O_RDONLY));
+  Descriptor lease(OpenRecord(
+      run.get(), "owner", action == "check-completed-run" ? O_RDWR : O_RDONLY));
   Descriptor profile(OpenDirectory(run.get(), "profile", true));
   struct stat lease_metadata;
   struct stat profile_metadata;
@@ -226,6 +296,9 @@ bool Run(int root,
       !PrivateDirectory(profile.get(), profile_metadata) ||
       fstat(lease.get(), &lease_metadata) != 0) {
     return false;
+  }
+  if (action == "check-completed-run") {
+    return Completion(run.get(), lease.get(), run_id, browser_status);
   }
   const std::string owner = "XRIO_BROWSER_OWNER 1 " + name + "\n";
   // This is ownership admission only. A valid active lease is allowed; its
@@ -237,7 +310,8 @@ bool Run(int root,
 bool Root(std::string_view action,
           std::string_view identity,
           std::string_view path,
-          std::string_view run_id) {
+          std::string_view run_id,
+          int& browser_status) {
   const size_t separator = path.rfind('/');
   const std::string parent_path(path.substr(0, separator == 0 ? 1 : separator));
   const std::string name(path.substr(separator + 1));
@@ -278,13 +352,14 @@ bool Root(std::string_view action,
     return false;
   }
   return run_id.empty() ||
-         Run(root.get(), identity, run_id, action == "create-run");
+         Run(root.get(), identity, run_id, action, browser_status);
 }
 
 }  // namespace
 
 int StorageOwnership::Command(std::span<char*> arguments) {
   bool success = false;
+  int browser_status = 0;
   std::string outcome = "retained";
   sigset_t blocked;
   sigemptyset(&blocked);
@@ -300,26 +375,32 @@ int StorageOwnership::Command(std::span<char*> arguments) {
     const bool root_command =
         arguments.size() == 3 &&
         (action == "initialize" || action == "check-root");
-    const bool run_command =
-        arguments.size() == 4 &&
-        (action == "create-run" || action == "check-run") &&
-        Identity(arguments[3]);
+    const bool run_command = arguments.size() == 4 &&
+                             (action == "create-run" || action == "check-run" ||
+                              action == "check-completed-run") &&
+                             Identity(arguments[3]);
     success = (root_command || run_command)
                   ? Root(action, arguments[1], arguments[2],
-                         run_command ? arguments[3] : std::string_view())
+                         run_command ? arguments[3] : std::string_view(),
+                         browser_status)
                   : Reject(EINVAL);
     if (success) {
-      outcome = action == "initialize"   ? "initialized"
-                : action == "create-run" ? "created"
-                                         : "owned";
+      outcome = action == "initialize"            ? "initialized"
+                : action == "create-run"          ? "created"
+                : action == "check-completed-run" ? "completed"
+                                                  : "owned";
     }
   } else {
     errno = EINVAL;
   }
   const int error = success ? 0 : errno;
+  const std::string completion =
+      outcome == "completed"
+          ? ",\"browserStatus\":" + std::to_string(browser_status)
+          : "";
   const std::string report = "{\"event\":\"storageOwnership\",\"outcome\":\"" +
                              outcome + "\",\"errno\":" + std::to_string(error) +
-                             "}\n";
+                             completion + "}\n";
   std::string_view remaining(report);
   while (!remaining.empty()) {
     const ssize_t count =

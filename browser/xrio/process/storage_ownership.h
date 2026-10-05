@@ -7,8 +7,8 @@
 
 namespace xrio {
 
-// Private directory admission is separate from proof that writers stopped.
-// This command interface creates/checks ownership and never removes data.
+// This command interface constructs private ownership and checks completion
+// under an inactive lease. Its observation never transfers removal authority.
 class StorageOwnership {
  public:
   // Execute a bounded native storage command and report a retained errno on
