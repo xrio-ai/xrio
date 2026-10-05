@@ -43,6 +43,10 @@ int Write(void* argument) {
   }
 }
 int Start(int argc, char** argv) {
+  // The browser must never inherit the owner's durable identity capability.
+  if (fcntl(7, F_GETFD) >= 0 || fcntl(8, F_GETFD) >= 0) {
+    return 1;
+  }
   if (argc != 2 && argc != 3) {
     return 1;
   }

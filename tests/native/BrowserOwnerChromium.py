@@ -8,7 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import select
+import stat
 import signal
 import threading
 import time
@@ -130,8 +132,16 @@ def signal_descriptor(descriptor):
         signal.pidfd_send_signal(descriptor, signal.SIGKILL)
 
 
-def execute(case, browser, owner, expected_version, home):
-    profile = home / "profile"
+def execute(case, browser, owner, expected_version, home, completion_receipt=False):
+    receipt_root = home / "run"
+    receipt_identity = "abcdef0123456789abcdef0123456789"
+    receipt_descriptors = ()
+    if completion_receipt:
+        receipt_root.mkdir(mode=0o700)
+        lease = os.open(receipt_root / "owner", os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        directory = os.open(receipt_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        receipt_descriptors = (lease, directory)
+    profile = (receipt_root if completion_receipt else home) / "profile"
     profile.mkdir(mode=0o700)
     commands_r, commands_w = os.pipe()
     events_r, events_w = os.pipe()
@@ -144,11 +154,12 @@ def execute(case, browser, owner, expected_version, home):
         helper = os.fork()
         if helper == 0:
             sources = [fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, 20)
-                       for descriptor in (commands_r, events_w, control_r, reports_w)]
-            for destination, source in zip((3, 4, 5, 6), sources):
+                       for descriptor in (commands_r, events_w, control_r, reports_w, *receipt_descriptors)]
+            for destination, source in zip((3, 4, 5, 6, 7, 8), sources):
                 os.dup2(source, destination, inheritable=True)
-            os.closerange(7, 65536)
-            arguments = [str(owner), str(browser), "--remote-debugging-pipe",
+            os.closerange(9 if completion_receipt else 7, 65536)
+            owner_arguments = [str(owner), "--completion-receipt", receipt_identity] if completion_receipt else [str(owner)]
+            arguments = [*owner_arguments, str(browser), "--remote-debugging-pipe",
                          f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
                          "--disable-background-networking", "--disable-component-update",
                          "--password-store=basic", "--use-mock-keychain", "--headless", "about:blank"]
@@ -157,13 +168,13 @@ def execute(case, browser, owner, expected_version, home):
             os.execve(str(owner), arguments, environment)
         write_all(identity_w, (str(helper) + "\n").encode())
         for descriptor in (commands_r, commands_w, events_r, events_w, control_r,
-                           reports_r, reports_w, identity_r, identity_w, engine_commands_w):
+                           reports_r, reports_w, identity_r, identity_w, engine_commands_w, *receipt_descriptors):
             os.close(descriptor)
         os.read(engine_commands_r, 1)
         os.close(control_w)
         _, status = os.waitpid(helper, 0)
         os._exit(0 if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else 2)
-    for descriptor in (commands_r, events_w, control_r, control_w, reports_w, identity_w, engine_commands_r):
+    for descriptor in (commands_r, events_w, control_r, control_w, reports_w, identity_w, engine_commands_r, *receipt_descriptors):
         os.close(descriptor)
     engine_descriptor = os.pidfd_open(engine)
     helper_descriptor = None
@@ -259,11 +270,29 @@ def execute(case, browser, owner, expected_version, home):
             # Assert the result before containment can hide a surviving writer.
             # ECHILD, not a process listing or a delay, is this outer barrier.
             assert_no_children()
+        if completion_receipt:
+            require((receipt_root / "owner").read_text() == "XRIO_BROWSER_OWNER 1 " + receipt_identity + "\n",
+                    "Wrong durable Chromium ownership identity")
+            receipt = receipt_root / "writers-stopped"
+            if case == "owner-kill":
+                require(not receipt.exists(), "Killed Chromium owner published a barrier receipt")
+            else:
+                match = re.fullmatch("XRIO_WRITERS_STOPPED 1 " + receipt_identity + r" (0|[1-9][0-9]*)\n", receipt.read_text())
+                require(match is not None, "Malformed Chromium completion receipt")
+                receipt_status = int(match.group(1))
+                require(0 <= receipt_status <= 65535 and (os.WIFEXITED(receipt_status) or os.WIFSIGNALED(receipt_status)),
+                        "Invalid Chromium root wait status")
+                completed = [frame for frame in reports if frame.get("event") == "writersStopped"]
+                if completed:
+                    require(receipt_status == completed[-1]["browserStatus"], "Receipt disagrees with the live barrier")
+                require(stat.S_IMODE(receipt.stat().st_mode) == 0o600 and receipt.stat().st_nlink == 1,
+                        "Chromium completion receipt has unsafe permissions or links")
+                require(not (receipt_root / "writers-stopped.pending").exists(), "Chromium receipt is incomplete")
         # The owner removes no storage. The outer fixture removes its private
         # home only after its separate all-child barrier in failure cleanup.
         result = {"case": case, "version": version, "fixture": reading, "reports": reports,
                   "positive_barrier": case != "owner-kill", "storage_removed": False, "report_reader_lost": case == "pipe-loss",
-                  "owner_loss_browser_survived": case == "owner-kill"}
+                  "owner_loss_browser_survived": case == "owner-kill", "completion_receipt": completion_receipt and case != "owner-kill"}
     finally:
         if server is not None:
             server.shutdown()
@@ -281,6 +310,7 @@ if __name__ == "__main__":
     parser.add_argument("--browser", required=True, type=Path)
     parser.add_argument("--owner", required=True, type=Path)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--completion-receipt", action="store_true")
     arguments = parser.parse_args()
     with own_children() as home:
-        execute(arguments.case, arguments.browser.resolve(strict=True), arguments.owner.resolve(strict=True), arguments.version, home)
+        execute(arguments.case, arguments.browser.resolve(strict=True), arguments.owner.resolve(strict=True), arguments.version, home, arguments.completion_receipt)

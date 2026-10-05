@@ -19,6 +19,7 @@
 #include <string_view>
 
 #include "base/compiler_specific.h"
+#include "xrio/process/completion_receipt.h"
 
 namespace xrio {
 namespace {
@@ -134,7 +135,7 @@ class Owner {
     return true;
   }
 
-  int Run(pid_t browser, int browser_descriptor) {
+  int Run(pid_t browser, int browser_descriptor, CompletionReceipt* receipt) {
     children_.emplace(browser, Child{browser_descriptor});
     reporter_.Write("{\"event\":\"ready\",\"browserPid\":" +
                     std::to_string(browser) + "}\n");
@@ -174,6 +175,10 @@ class Owner {
         }
         // Launches have retired and the browser is terminal. ECHILD with
         // __WALL, not a group probe or elapsed grace, is the writer barrier.
+        if (!faulted_ && receipt != nullptr &&
+            !receipt->Commit(browser_status)) {
+          Fault("commitCompletionReceipt", errno);
+        }
         reporter_.Write("{\"event\":\"writersStopped\",\"browserStatus\":" +
                         std::to_string(browser_status) + ",\"faulted\":" +
                         (faulted_ ? "true" : "false") + "}\n");
@@ -240,6 +245,15 @@ class Owner {
 
 int Start(std::span<char*> arguments) {
   Reporter reporter;
+  CompletionReceipt completion_receipt;
+  CompletionReceipt* receipt = nullptr;
+  std::string_view receipt_run_id;
+  if (arguments.size() >= 4 &&
+      std::string_view(arguments[1]) == "--completion-receipt") {
+    receipt = &completion_receipt;
+    receipt_run_id = arguments[2];
+    arguments = arguments.subspan(2);
+  }
   if (arguments.size() < 2 || arguments[1][0] != '/') {
     reporter.Error("absoluteExecutable", EINVAL);
     return 2;
@@ -285,6 +299,10 @@ int Start(std::span<char*> arguments) {
     return 2;
   }
   children.close();
+  if (receipt != nullptr && !receipt->Begin(receipt_run_id)) {
+    reporter.Error("beginCompletionReceipt", errno);
+    return 2;
+  }
   const pid_t browser = fork();
   if (browser < 0) {
     reporter.Error("forkBrowser", errno);
@@ -293,6 +311,8 @@ int Start(std::span<char*> arguments) {
   if (browser == 0) {
     close(kControlDescriptor);
     close(kReportDescriptor);
+    close(CompletionReceipt::kLeaseDescriptor);
+    close(CompletionReceipt::kDirectoryDescriptor);
     sigset_t unblocked;
     sigemptyset(&unblocked);
     if (sigprocmask(SIG_SETMASK, &unblocked, nullptr) != 0 ||
@@ -314,7 +334,7 @@ int Start(std::span<char*> arguments) {
     kill(browser, SIGKILL);
     owner.Fault("openBrowserIdentity", error);
   }
-  return owner.Run(browser, descriptor);
+  return owner.Run(browser, descriptor, receipt);
 }
 
 }  // namespace

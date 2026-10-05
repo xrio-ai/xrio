@@ -12,7 +12,11 @@ group("owner_targets") {
 
 if (is_linux) {
   executable("xrio_browser_owner") {
-    sources = [ "browser_owner.cc" ]
+    sources = [
+      "browser_owner.cc",
+      "completion_receipt.cc",
+      "completion_receipt.h",
+    ]
     deps = [ "//base:compiler_specific" ]
   }
 
