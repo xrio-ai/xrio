@@ -100,11 +100,14 @@ export const readReports = Effect.fn("BrowserOwner.readReports")(function*<A, E1
 /**
  * Admit the native ancestry barrier from its private report stream and the
  * matching helper's terminal result. Browser failure remains a separate result.
- * This does not launch an owner, retire writers or authorize storage deletion.
+ * `onReady` observes the validated initial PID; it does not establish CDP
+ * readiness or completion. This does not launch an owner, retire writers or
+ * authorize storage deletion.
  */
 export const confirmCompletion = Effect.fn("BrowserOwner.confirmCompletion")(function*<E1, R1, E2, R2>(
   bytes: Stream.Stream<Uint8Array, E1, R1>,
-  terminal: Effect.Effect<number, E2, R2>
+  terminal: Effect.Effect<number, E2, R2>,
+  onReady: (browserPid: number) => Effect.Effect<void> = () => Effect.void
 ) {
   const completion: {
     phase: "waiting" | "ready" | "retiring" | "complete"
@@ -119,6 +122,7 @@ export const confirmCompletion = Effect.fn("BrowserOwner.confirmCompletion")(fun
           if (completion.phase !== "waiting") return yield* invalidSequence()
           completion.browserPid = report.browserPid
           completion.phase = "ready"
+          yield* onReady(report.browserPid)
           break
         case "retiring":
           if (completion.phase !== "ready") return yield* invalidSequence()

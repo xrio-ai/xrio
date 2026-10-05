@@ -58,7 +58,12 @@ export const launch = Effect.fn("Launch.launch")(function*(extraSwitches: Readon
       }
     })
   )
-  const connection = yield* Connection.make(yield* PipeTransport.make(handle))
+  const connection = yield* Connection.make(
+    yield* PipeTransport.make({
+      commands: handle.getInputFd(PipeTransport.commandFd),
+      events: handle.getOutputFd(PipeTransport.eventFd)
+    })
+  )
   // Added last, so it runs first: the browser closes itself while the
   // connection is still open, and is waited for before it would be killed.
   yield* Effect.addFinalizer(() =>

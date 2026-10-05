@@ -46,6 +46,14 @@ jobs:
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
       - run: pnpm test:stealth
+      - name: Check Node browser ownership
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          version=$(cat browser/chromium_version.txt)
+          timeout --foreground -k 10s 90s python3 tests/native/BrowserOwnerNode.py \
+            --browser "$XRIO_BROWSER_PATH" --version "$version" \
+            --owner "$build/xrio_browser_owner" \
+            --writer "$build/xrio_browser_owner_fixture"
       - name: Check native browser ownership
         run: |
           build=$(dirname "$XRIO_BROWSER_PATH")
