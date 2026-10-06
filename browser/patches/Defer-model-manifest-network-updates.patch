@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Tue, 6 Oct 2026 23:17:08 +0000
+Subject: Defer model manifest network updates
+
+Discover installed manifest files normally, and register for update checks
+only when a model consumer requests initialization or availability. Empty
+profiles otherwise initiate model downloads before any feature needs them.
+The unchanged build requested the manifest after 148 ms and 60,126 ms in
+the local HTTPS regression; the demand control confirms the real updater
+can reach that fixture with CUP signing enabled.
+
+Local discovery stays eager because synchronous speech, configured
+Enhanced Protection and explicit validation consumers can use cached
+eligibility. Asynchronous broker initialization and synchronous
+eligibility enable the normal network update path. The existing synchronous eligibility guard
+returns kFeatureNotEnabled before the trace and new hook; asynchronous
+initialization also checks this setting. Construction and cached solution
+publication do not invoke these demand points.
+
+Configured speech without an assigned language reaches synchronous
+eligibility directly. Removing only that hook makes its local regression
+fail after ten seconds with no manifest request. The full patch passes.
+The production availability observer caller first requests StartSession,
+so that existing synchronous path covers it without another hook.
+
+The broker owns the delegate and its helper. In desktop shutdown,
+BrowserProcessImpl::StartTearDown releases the global feature reference,
+then destroys ProfileManager, before stopping ComponentUpdateService.
+The service remains owned until browser-process destruction; the global
+model singleton holds only a weak reference. This ordering was checked in
+browser_process_impl.cc, global_features.cc and the global model state.
+Weak helper callbacks cancel pending discovery on destruction. Tests
+require clean exit before demand and during pending initialization.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/ComponentUpdate.test.ts
+---
+ ...ization_guide_on_device_model_installer.cc | 24 ++++++++++++++-----
+ chrome/browser/optimization_guide/BUILD.gn    |  1 +
+ .../manifest_broker/manifest_broker_state.cc  |  4 ++++
+ .../manifest_broker/manifest_monitor.h        |  3 +++
+ 4 files changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+index 4e8915c318bece3c1d7c20a339b0561a401095d1..75083bc720054fe04e1190a5d416d01cca19db6a 100644
+--- a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
++++ b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+@@ -45,6 +45,7 @@
+ #include "components/update_client/update_client_errors.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "crypto/sha2.h"
++#include "xrio/browser/model_manifest_update.h"
+ 
+ namespace component_updater {
+ namespace {
+@@ -286,6 +287,15 @@ class ManifestAssetManagerDelegateImpl final
+     return subscription;
+   }
+ 
++  void RequestManifestUpdate() override {
++    // The broker constructs its monitor, which calls ListenForManifestReady
++    // synchronously, before exposing either demand path. No helper here means
++    // the update service was unavailable, not that discovery is still pending.
++    if (manifest_update_) {
++      manifest_update_->Request();
++    }
++  }
++
+   void GetFreeDiskSpace(base::OnceCallback<void(std::optional<base::ByteSize>)>
+                             callback) const override {
+     GetComponentFreeDiskSpace(GetComponentInstallDirectory(),
+@@ -381,12 +391,13 @@ class ManifestAssetManagerDelegateImpl final
+         std::make_unique<ManifestMonitorInstallerPolicy>(base::BindRepeating(
+             &ManifestAssetManagerDelegateImpl::OnManifestReady,
+             weak_ptr_factory_.GetWeakPtr())));
+-    installer->Register(
+-        cus, base::BindOnce([] {
+-          OptimizationGuideOnDeviceModelInstallerPolicy::UpdateOnDemand(
+-              crx_file::id_util::GenerateIdFromHash(kManifestPublicKeySHA256),
+-              OnDemandUpdater::Priority::FOREGROUND);
+-        }));
++    const std::string identifier =
++        crx_file::id_util::GenerateIdFromHash(kManifestPublicKeySHA256);
++    manifest_update_ = std::make_unique<xrio::ModelManifestUpdate>(
++        *cus, installer, identifier,
++        base::BindOnce(
++            &OptimizationGuideOnDeviceModelInstallerPolicy::UpdateOnDemand,
++            identifier, OnDemandUpdater::Priority::FOREGROUND));
+   }
+ 
+   void OnManifestReady(base::FilePath install_dir) {
+@@ -396,6 +407,7 @@ class ManifestAssetManagerDelegateImpl final
+ 
+   base::FilePath manifest_dir_;
+   bool manifest_registered_ = false;
++  std::unique_ptr<xrio::ModelManifestUpdate> manifest_update_;
+   base::RepeatingCallbackList<void(base::FilePath)> manifest_ready_callbacks_;
+   base::WeakPtrFactory<ManifestAssetManagerDelegateImpl> weak_ptr_factory_{
+       this};
+diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
+index 6c17948b84844cdd6c255674c1d66db5848b99f6..c3fa2d631a45f519c53db71aa0b8674ade3f387b 100644
+--- a/chrome/browser/optimization_guide/BUILD.gn
++++ b/chrome/browser/optimization_guide/BUILD.gn
+@@ -122,6 +122,7 @@ source_set("optimization_guide_on_device_model_installer") {
+     "//components/update_client",
+     "//content/public/browser",
+     "//crypto",
++    "//xrio/browser:model_manifest_update",
+   ]
+ }
+ 
+diff --git a/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc b/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
+index 6c348e1aa47c33979c63db833e2248c337fd7240..585b0ccadc9016a70f5c552749f32640af487152 100644
+--- a/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
++++ b/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
+@@ -165,6 +165,7 @@ OnDeviceModelEligibilityReason ManifestBrokerState::GetOnDeviceModelEligibility(
+   TRACE_EVENT("optimization_guide",
+               "ManifestBrokerState::GetOnDeviceModelEligibility", "feature",
+               base::ToString(feature));
++  delegate_->RequestManifestUpdate();
+   // TODO(holte): We many want to flush factory to avoid kUnknown responses,
+   // but we might not actually need to.  Things should be moving away from
+   // this interface already.
+@@ -192,6 +193,9 @@ void ManifestBrokerState::GetOnDeviceModelEligibilityAsync(
+ 
+ void ManifestBrokerState::EnsureInitialization(
+     ModelBrokerImpl::InitCallback callback) {
++  if (features::IsOnDeviceExecutionEnabled()) {
++    delegate_->RequestManifestUpdate();
++  }
+   // Hurry the performance classifier.
+   performance_classifier_.EnsurePerformanceClassAvailable(base::DoNothing());
+   if (manifest_monitor_.manifest().has_value()) {
+diff --git a/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h b/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h
+index 1b468199d97783c8723cfde8da9974f04dbeac81..b0d5744d5d37ff4d307c7f4071dfa2a7991541a8 100644
+--- a/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h
++++ b/components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h
+@@ -39,6 +39,9 @@ class ManifestMonitor {
+     virtual base::CallbackListSubscription ListenForManifestReady(
+         base::RepeatingCallback<void(base::FilePath)> on_ready) = 0;
+ 
++    // Requests manifest updates when a model consumer needs them.
++    virtual void RequestManifestUpdate() {}
++
+     // Gets the available free disk space in the install directory on a
+     // background thread.
+     virtual void GetFreeDiskSpace(

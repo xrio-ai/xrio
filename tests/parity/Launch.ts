@@ -20,12 +20,19 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
  * Returns the connection and an `exitCode` effect so a regression can check
  * clean shutdown before leaving its scope.
  *
- * Closing the scope asks the browser to close, kills it if it has not exited
- * after five seconds, and removes its profile. The driver's own launch also
- * reports the browser's last lines of output when it fails to start; this one
- * does not, so run the browser by hand to see why it fails.
+ * `existingUserDataDir` lets a regression prepare installed components before
+ * launch. Its caller owns that directory; otherwise this creates and removes
+ * a temporary user data directory.
+ *
+ * Closing the scope asks the browser to close and kills it if it has not exited
+ * after five seconds. The driver's own launch also reports the browser's last
+ * lines of output when it fails to start; this one does not, so run the browser
+ * by hand to see why it fails.
  */
-export const launch = Effect.fn("Launch.launch")(function*(extraSwitches: ReadonlyArray<string> = []) {
+export const launch = Effect.fn("Launch.launch")(function*(
+  extraSwitches: ReadonlyArray<string> = [],
+  existingUserDataDir?: string
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
@@ -42,7 +49,7 @@ export const launch = Effect.fn("Launch.launch")(function*(extraSwitches: Readon
     webRtcPolicy: "default",
     environment: Browser.environmentFrom(process.env)
   }
-  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" })
+  const userDataDir = existingUserDataDir ?? (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" }))
   const driverSwitches = Browser.switches(options, userDataDir)
   const switches = [...extraSwitches, ...driverSwitches]
 

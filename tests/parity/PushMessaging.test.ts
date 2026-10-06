@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { type Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { createServer as createTcpServer } from "node:net"
 import { launch } from "./Launch.ts"
+import { openRegularPage } from "./RegularPage.ts"
 
 // Chromium's endpoint overrides let the real GCM client reach a local service.
 // A valid AndroidCheckinResponse needs stats_ok (field 1), android_id (field 7)
@@ -96,24 +96,6 @@ const serve = Effect.fn("PushMessaging.serve")(function*() {
     registrations,
     connections: () => connections
   }
-})
-
-// Off-the-record profiles already reject push. A regular profile is needed
-// to detect removal of the working page-requested subscription path.
-const openRegularPage = Effect.fn("PushMessaging.openRegularPage")(function*(
-  connection: Connection.Connection,
-  url: string
-) {
-  const { targetId } = yield* Effect.acquireRelease(
-    connection.send("Target.createTarget", { url: "about:blank" }),
-    (created) => connection.send("Target.closeTarget", { targetId: created.targetId }).pipe(Effect.ignore)
-  )
-  const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
-  const page: Page.Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
-  yield* page.send("Page.enable")
-  yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
-  yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
-  return page
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Push messaging", (it) => {

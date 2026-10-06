@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { type Connection, Page } from "@xrio/driver"
+import { Effect } from "effect"
+
+/**
+ * Opens a page in the default regular profile and closes its target with the
+ * scope. This keeps page-requested capabilities available when off-the-record
+ * profiles would reject them.
+ */
+export const openRegularPage = Effect.fn("RegularPage.openRegularPage")(function*(
+  connection: Connection.Connection,
+  url: string
+) {
+  const { targetId } = yield* Effect.acquireRelease(
+    connection.send("Target.createTarget", { url: "about:blank" }),
+    (created) => connection.send("Target.closeTarget", { targetId: created.targetId }).pipe(Effect.ignore)
+  )
+  const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
+  const page: Page.Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
+  yield* page.send("Page.enable")
+  yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
+  yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
+  return page
+})

@@ -17,3 +17,14 @@ source_set("policy_invalidation_startup") {
     "//components/policy/core/common",
   ]
 }
+
+source_set("model_manifest_update") {
+  sources = [
+    "model_manifest_update.cc",
+    "model_manifest_update.h",
+  ]
+  public_deps = [
+    "//base",
+    "//components/component_updater",
+  ]
+}
