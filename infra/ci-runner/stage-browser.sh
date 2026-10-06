@@ -19,7 +19,8 @@
 # (chrome/installer/linux/common/installer.py), with libffmpeg.so, which our
 # build keeps apart, and the test-only native Persona fixture when
 # the repository includes its source. Binaries are stripped. A build goes
-# under a new name, never over one a job may be using; the newest five stay.
+# under a new name, never over one a job may be using; the newest twenty stay,
+# enough for the branches of two people working on the browser at once.
 set -euo pipefail
 
 repo=$(cd "${1:?usage: stage-browser.sh <repo-dir> <out-dir> [<ci-dir>]}" && pwd)
@@ -134,7 +135,7 @@ chmod -R a+rX "$next"
 # the build or none of it.
 mv -T "$next" "$builds/$inputs"
 trap - EXIT
-# The oldest builds go, beyond the newest five.
-find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n' | sort -rn | tail -n +6 |
+# The oldest builds go, beyond the newest twenty.
+find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n' | sort -rn | tail -n +21 |
   cut -d' ' -f2- | while read -r old; do rm -rf "$old"; done
 cat "$builds/$inputs/STAGED.txt"
