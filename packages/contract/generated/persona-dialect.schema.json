@@ -1,0 +1,48 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT. Generated Persona validation dialect.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xrio.com/schemas/persona-core-dialect/1",
+  "$dynamicAnchor": "meta",
+  "$vocabulary": {
+    "https://json-schema.org/draft/2020-12/vocab/core": true,
+    "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+    "https://json-schema.org/draft/2020-12/vocab/validation": true,
+    "https://xrio.com/schemas/vocabularies/property-relations/1": true
+  },
+  "allOf": [
+    {
+      "$ref": "https://json-schema.org/draft/2020-12/schema"
+    },
+    {
+      "properties": {
+        "xrioPropertyRelations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "string"
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "atMost",
+                  "equal"
+                ]
+              },
+              "right": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "left",
+              "operator",
+              "right"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ]
+}

@@ -238,11 +238,11 @@ describe("Persona JSON Schema generation", () => {
     Effect.gen(function*() {
       const document = yield* generatePersonaJsonSchema(Persona)
       assert.strictEqual(
-        readFileSync(new URL("../../../docs/generated/persona.schema.json", import.meta.url), "utf8"),
+        readFileSync(new URL("../generated/persona.schema.json", import.meta.url), "utf8"),
         JSON.stringify(document.schema, null, 2) + "\n"
       )
       assert.strictEqual(
-        readFileSync(new URL("../../../docs/generated/persona-dialect.schema.json", import.meta.url), "utf8"),
+        readFileSync(new URL("../generated/persona-dialect.schema.json", import.meta.url), "utf8"),
         JSON.stringify(document.dialect, null, 2) + "\n"
       )
     }))

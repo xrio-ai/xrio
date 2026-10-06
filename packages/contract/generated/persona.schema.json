@@ -1,0 +1,482 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT. Generated from the input Effect Schema.",
+  "$schema": "https://xrio.com/schemas/persona-core-dialect/1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "allOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        }
+      ]
+    },
+    "browserVersion": {
+      "type": "string",
+      "allOf": [
+        {
+          "pattern": "^[1-9][0-9]{0,3}\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$"
+        }
+      ]
+    },
+    "operatingSystem": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "const": "windows"
+            },
+            "platformVersion": {
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$"
+                }
+              ]
+            },
+            "architecture": {
+              "const": "x86"
+            },
+            "bitness": {
+              "const": "64"
+            },
+            "wow64": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name",
+            "platformVersion",
+            "architecture",
+            "bitness",
+            "wow64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "const": "windows"
+            },
+            "platformVersion": {
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$"
+                }
+              ]
+            },
+            "architecture": {
+              "const": "x86"
+            },
+            "bitness": {
+              "const": "32"
+            },
+            "wow64": {
+              "const": false
+            }
+          },
+          "required": [
+            "name",
+            "platformVersion",
+            "architecture",
+            "bitness",
+            "wow64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "const": "windows"
+            },
+            "platformVersion": {
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$"
+                }
+              ]
+            },
+            "architecture": {
+              "const": "arm"
+            },
+            "bitness": {
+              "const": "64"
+            },
+            "wow64": {
+              "const": false
+            }
+          },
+          "required": [
+            "name",
+            "platformVersion",
+            "architecture",
+            "bitness",
+            "wow64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "const": "macos"
+            },
+            "platformVersion": {
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$"
+                }
+              ]
+            },
+            "architecture": {
+              "anyOf": [
+                {
+                  "const": "x86"
+                },
+                {
+                  "const": "arm"
+                }
+              ]
+            },
+            "bitness": {
+              "const": "64"
+            },
+            "wow64": {
+              "const": false
+            }
+          },
+          "required": [
+            "name",
+            "platformVersion",
+            "architecture",
+            "bitness",
+            "wow64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "const": "linux"
+            },
+            "platformVersion": {
+              "const": ""
+            },
+            "architecture": {
+              "anyOf": [
+                {
+                  "const": "x86"
+                },
+                {
+                  "const": "arm"
+                }
+              ]
+            },
+            "bitness": {
+              "const": "64"
+            },
+            "wow64": {
+              "const": false
+            }
+          },
+          "required": [
+            "name",
+            "platformVersion",
+            "architecture",
+            "bitness",
+            "wow64"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "hardware": {
+      "type": "object",
+      "properties": {
+        "concurrency": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1,
+              "maximum": 4096
+            }
+          ]
+        },
+        "deviceMemoryGiB": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "const": 2
+                },
+                {
+                  "const": 4
+                },
+                {
+                  "const": 8
+                },
+                {
+                  "const": 16
+                },
+                {
+                  "const": 32
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cpuPerformance": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "const": 0
+                },
+                {
+                  "const": 1
+                },
+                {
+                  "const": 2
+                },
+                {
+                  "const": 3
+                },
+                {
+                  "const": 4
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "concurrency",
+        "deviceMemoryGiB"
+      ],
+      "additionalProperties": false
+    },
+    "display": {
+      "$ref": "#/$defs/xrio~1PersonaDisplay~1coherence"
+    },
+    "input": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "maxTouchPoints": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 0,
+                  "maximum": 256
+                }
+              ]
+            },
+            "pointer": {
+              "const": "none"
+            },
+            "hover": {
+              "const": false
+            }
+          },
+          "required": [
+            "maxTouchPoints",
+            "pointer",
+            "hover"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "maxTouchPoints": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 0,
+                  "maximum": 256
+                }
+              ]
+            },
+            "pointer": {
+              "anyOf": [
+                {
+                  "const": "coarse"
+                },
+                {
+                  "const": "fine"
+                }
+              ]
+            },
+            "hover": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "maxTouchPoints",
+            "pointer",
+            "hover"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "id",
+    "browserVersion",
+    "operatingSystem",
+    "hardware",
+    "display",
+    "input"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "xrio/PersonaDisplay/coherence": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1,
+              "maximum": 32768
+            }
+          ]
+        },
+        "height": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1,
+              "maximum": 32768
+            }
+          ]
+        },
+        "availableWidth": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1,
+              "maximum": 32768
+            }
+          ]
+        },
+        "availableHeight": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1,
+              "maximum": 32768
+            }
+          ]
+        },
+        "colorDepth": {
+          "anyOf": [
+            {
+              "const": 24
+            },
+            {
+              "const": 30
+            },
+            {
+              "const": 32
+            }
+          ]
+        },
+        "pixelDepth": {
+          "anyOf": [
+            {
+              "const": 24
+            },
+            {
+              "const": 30
+            },
+            {
+              "const": 32
+            }
+          ]
+        },
+        "devicePixelRatio": {
+          "type": "number",
+          "allOf": [
+            {},
+            {
+              "minimum": 0.25,
+              "maximum": 8
+            }
+          ]
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "availableWidth",
+        "availableHeight",
+        "colorDepth",
+        "pixelDepth",
+        "devicePixelRatio"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "xrioPropertyRelations": [
+            {
+              "left": "availableWidth",
+              "operator": "atMost",
+              "right": "width"
+            },
+            {
+              "left": "availableHeight",
+              "operator": "atMost",
+              "right": "height"
+            },
+            {
+              "left": "pixelDepth",
+              "operator": "equal",
+              "right": "colorDepth"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
