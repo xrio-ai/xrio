@@ -66,6 +66,12 @@ if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
   [[ -f $record && $(<"$record") == "$(persona_validator_build_record "$src" "$out" release)" ]] ||
     die "the native Persona build record is missing or stale: build its explicit target with build.sh"
 fi
+if [[ -f $browser_dir/xrio/browser/session_storage_directory.cc ]]; then
+  [[ -x $out/xrio_session_storage_directory_fixture ]] || die "$out has no executable xrio_session_storage_directory_fixture: build the native Session directory target"
+  record=$out/XRIO_SESSION_STORAGE_DIRECTORY_BUILD.txt
+  [[ -f $record && $(<"$record") == "$(session_storage_directory_build_record "$src" "$out" release)" ]] ||
+    die "the native Session directory build record is missing or stale: build its explicit target with build.sh"
+fi
 builds=$ci/builds
 mkdir -p "$builds"
 chmod 755 "$ci" "$builds"
@@ -86,7 +92,7 @@ copy() {
   mkdir -p "$(dirname "$next/$file")"
   if [[ -d $out/$file ]]; then
     cp -R "$out/$file" "$next/$file"
-  elif [[ $file == chrome || $file == chrome_crashpad_handler || $file == xrio_browser_owner || $file == xrio_browser_owner_fixture || $file == xrio_persona_validator_fixture || $file == *.so || $file == *.so.* ]]; then
+  elif [[ $file == chrome || $file == chrome_crashpad_handler || $file == xrio_browser_owner || $file == xrio_browser_owner_fixture || $file == xrio_persona_validator_fixture || $file == xrio_session_storage_directory_fixture || $file == *.so || $file == *.so.* ]]; then
     strip --strip-unneeded -o "$next/$file" "$out/$file"
   else
     cp "$out/$file" "$next/$file"
@@ -107,6 +113,10 @@ fi
 if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
   copy xrio_persona_validator_fixture
   copy XRIO_PERSONA_VALIDATOR_BUILD.txt
+fi
+if [[ -f $browser_dir/xrio/browser/session_storage_directory.cc ]]; then
+  copy xrio_session_storage_directory_fixture
+  copy XRIO_SESSION_STORAGE_DIRECTORY_BUILD.txt
 fi
 if [[ -e $out/chrome_100_percent.pak ]]; then
   copy chrome_100_percent.pak

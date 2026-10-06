@@ -46,6 +46,11 @@ jobs:
           echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
       - name: Check generated native Persona artifacts
         run: pnpm --filter @xrio/driver generate:persona --check
+      - name: Check native private Session directory allocation
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          python3 tests/native/SessionStorageDirectory.py \
+            --fixture "$build/xrio_session_storage_directory_fixture"
       - run: pnpm test:integration
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb

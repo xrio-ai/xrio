@@ -46,11 +46,13 @@ copy_xrio "$src"
 owner_requested=false
 fixture_requested=false
 persona_requested=false
+session_directory_requested=false
 for target in "${targets[@]}"; do
   case $target in
     xrio_browser_owner|xrio/process:xrio_browser_owner|//xrio/process:xrio_browser_owner) owner_requested=true ;;
     xrio_browser_owner_fixture|xrio/process:xrio_browser_owner_fixture|//xrio/process:xrio_browser_owner_fixture) fixture_requested=true ;;
     xrio_persona_validator_fixture|xrio/common:xrio_persona_validator_fixture|//xrio/common:xrio_persona_validator_fixture) persona_requested=true ;;
+    xrio_session_storage_directory_fixture|xrio/browser:xrio_session_storage_directory_fixture|//xrio/browser:xrio_session_storage_directory_fixture) session_directory_requested=true ;;
   esac
 done
 
@@ -86,7 +88,7 @@ fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
 (cd "$src" && "${priority[@]}" autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
-if { $owner_requested && $fixture_requested; } || $persona_requested; then
+if { $owner_requested && $fixture_requested; } || $persona_requested || $session_directory_requested; then
   [[ $inputs_before == "$(browser_input_hash "$variant")" ]] || die "browser inputs changed during the build: build again"
   [[ $source_before == "$(git -C "$src" rev-parse HEAD)" ]] || die "Chromium revision changed during the build: build again"
   require_clean "$src"
@@ -99,6 +101,10 @@ if { $owner_requested && $fixture_requested; } || $persona_requested; then
   if $persona_requested; then
     persona_validator_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new"
     mv "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new" "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+  fi
+  if $session_directory_requested; then
+    session_storage_directory_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_SESSION_STORAGE_DIRECTORY_BUILD.txt.new"
+    mv "$src/$out/XRIO_SESSION_STORAGE_DIRECTORY_BUILD.txt.new" "$src/$out/XRIO_SESSION_STORAGE_DIRECTORY_BUILD.txt"
   fi
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))

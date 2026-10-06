@@ -160,3 +160,12 @@ persona_validator_build_record() {
   echo "source $(git -C "$src" rev-parse HEAD)"
   echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture" | cut -d' ' -f1)"
 }
+
+# Binds the allocator fixture to its completed target and admitted build inputs.
+session_storage_directory_build_record() {
+  local src=$1 out=$2 variant=$3
+  echo "inputs $(browser_input_hash "$variant")"
+  echo "variant $variant"
+  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "unstripped_directory_fixture_sha256 $(sha256sum <"$out/xrio_session_storage_directory_fixture" | cut -d' ' -f1)"
+}
