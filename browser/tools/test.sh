@@ -96,6 +96,9 @@ echo "first" >"$copy/xrio/browser/untouched.txt"
 same_as_copy() { diff -r "$copy/xrio" "$src/xrio"; }
 ignored() { git -C "$src" check-ignore -q xrio/; }
 
+echo "== Import backup names"
+check "imports in one second keep every previous tip" "$tools/test-import-backups.sh"
+
 echo "== Bad input"
 check "sync.sh without arguments fails" refuses "$tools/sync.sh"
 check "build.sh with an unknown variant fails" refuses "$tools/build.sh" "$src" nightly

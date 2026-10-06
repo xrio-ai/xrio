@@ -55,7 +55,14 @@ copy_xrio "$src"
 
 if git -C "$src" rev-parse --verify --quiet refs/heads/xrio >/dev/null &&
   [[ -n $(git -C "$src" rev-list "$tag..xrio") ]]; then
-  backup="xrio-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+  backup_prefix="xrio-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+  backup=$backup_prefix
+  backup_index=0
+  # A reused timestamp must not stop the next import.
+  while git -C "$src" show-ref --verify --quiet "refs/heads/$backup"; do
+    backup_index=$((backup_index + 1))
+    backup="$backup_prefix-$backup_index"
+  done
   git -C "$src" branch "$backup" xrio
   echo "Kept the previous xrio branch as $backup"
 fi
