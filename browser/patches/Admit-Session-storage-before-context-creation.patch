@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 6 Oct 2026 06:29:52 +0000
+Subject: Admit Session storage before context creation
+
+Allocate and bind private Linux Session storage before profile services start.
+Propagate native admission failure without exposing a BrowserContext or
+inserting a partially initialized profile.
+
+License: AGPL-3.0-only
+Verified-By: tests/native/SessionStorageFactory.py, unsafe-profile
+---
+ .../devtools_browser_context_manager.cc       |  3 ++
+ chrome/browser/profiles/BUILD.gn              |  7 ++++
+ .../profiles/off_the_record_profile_impl.cc   | 36 +++++++++++++++++--
+ .../profiles/off_the_record_profile_impl.h    |  4 ++-
+ chrome/browser/profiles/profile.h             |  2 ++
+ chrome/browser/profiles/profile_impl.cc       |  3 ++
+ 6 files changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/browser/devtools/devtools_browser_context_manager.cc b/chrome/browser/devtools/devtools_browser_context_manager.cc
+index 8137e5f95157d4fcb045f325d6d4b0bde11b2b37..a08853714c56ab0f6badf438cf791606f495d6c6 100644
+--- a/chrome/browser/devtools/devtools_browser_context_manager.cc
++++ b/chrome/browser/devtools/devtools_browser_context_manager.cc
+@@ -83,6 +83,9 @@ content::BrowserContext* DevToolsBrowserContextManager::CreateBrowserContext() {
+   Profile* otr_profile = original_profile->GetOffTheRecordProfile(
+       Profile::OTRProfileID::CreateUniqueForDevTools(),
+       /*create_if_needed=*/true);
++  if (!otr_profile) {
++    return nullptr;
++  }
+   const std::string& context_id = otr_profile->UniqueId();
+ 
+   // The two lines are matched in `StopObservingProfileIfAny()`.
+diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
+index 648db49247b853eb76e182f6026a132491e859f8..1a36c235067ab8ab779b8a808f391b644c47c17a 100644
+--- a/chrome/browser/profiles/BUILD.gn
++++ b/chrome/browser/profiles/BUILD.gn
+@@ -217,6 +217,13 @@ source_set("misc") {
+     sources += [ "profile_shortcut_manager_stub.cc" ]
+   }
+ 
++  if (is_linux) {
++    deps += [
++      "//xrio/browser:session_storage",
++      "//xrio/browser:session_storage_directory",
++    ]
++  }
++
+   if (is_linux || is_mac) {
+     deps += [
+       "//chrome/browser/gapis",
+diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
+index daebfe4ff9025c3f128a3bc56a93912a3fb2549f..57dbed4889cae06bb1f0fbb7c165834ca27ac9ed 100644
+--- a/chrome/browser/profiles/off_the_record_profile_impl.cc
++++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
+@@ -11,6 +11,7 @@
+ #include "base/compiler_specific.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
+@@ -122,6 +123,11 @@
+ #include "chrome/browser/plugins/plugin_prefs.h"
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "xrio/browser/session_storage.h"
++#include "xrio/browser/session_storage_directory.h"
++#endif
++
+ using content::BrowserThread;
+ using content::DownloadManagerDelegate;
+ using content::HostZoomMap;
+@@ -162,7 +168,8 @@ profile_metrics::BrowserProfileType ComputeOffTheRecordProfileType(
+ 
+ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+     Profile* real_profile,
+-    const OTRProfileID& otr_profile_id)
++    const OTRProfileID& otr_profile_id,
++    const base::FilePath& session_storage_directory)
+     : Profile(&otr_profile_id),
+       profile_(real_profile),
+       start_time_(base::Time::Now()),
+@@ -176,6 +183,9 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+   }
+ 
+   if (otr_profile_id.IsDevTools()) {
++#if BUILDFLAG(IS_LINUX)
++    xrio::BindSessionStorageDirectory(this, session_storage_directory);
++#endif
+     prefs_ =
+         CreateAutomationPrefService(PrefServiceSyncableFromProfile(profile_),
+                                     CreateExtensionPrefStore(profile_, true));
+@@ -282,6 +292,9 @@ OffTheRecordProfileImpl::~OffTheRecordProfileImpl() {
+   // This must be called before ProfileIOData::ShutdownOnUIThread but after
+   // other profile-related destroy notifications are dispatched.
+   ShutdownStoragePartitions();
++#if BUILDFLAG(IS_LINUX)
++  xrio::RetireSessionStorageDirectory(this);
++#endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Bypass profile lifetime recording for ChromeOS helper profiles (sign-in,
+@@ -634,13 +647,32 @@ class GuestSessionProfile : public OffTheRecordProfileImpl {
+ std::unique_ptr<Profile> Profile::CreateOffTheRecordProfile(
+     Profile* parent,
+     const OTRProfileID& otr_profile_id) {
++  base::FilePath session_storage_directory;
++#if BUILDFLAG(IS_LINUX)
++  if (otr_profile_id.IsDevTools()) {
++    // Admit storage before constructing services or a usable BrowserContext.
++    auto allocation = xrio::CreateSessionStorageDirectory(
++        parent->GetPath().DirName().value());
++    if (const auto* error =
++            std::get_if<xrio::SessionStorageDirectoryError>(&allocation)) {
++      // Retain precise native diagnostics without credentials or file paths.
++      LOG(ERROR) << "Session storage allocation failed: operation="
++                 << static_cast<int>(error->operation)
++                 << " errno=" << error->error;
++      return nullptr;
++    }
++    session_storage_directory =
++        base::FilePath(std::get<std::string>(std::move(allocation)));
++  }
++#endif
+   std::unique_ptr<OffTheRecordProfileImpl> profile;
+ #if BUILDFLAG(IS_CHROMEOS)
+   if (parent->IsGuestSession() && otr_profile_id == OTRProfileID::PrimaryID())
+     profile = std::make_unique<GuestSessionProfile>(parent);
+ #endif
+   if (!profile)
+-    profile = std::make_unique<OffTheRecordProfileImpl>(parent, otr_profile_id);
++    profile = std::make_unique<OffTheRecordProfileImpl>(
++        parent, otr_profile_id, session_storage_directory);
+   profile->Init();
+   return std::move(profile);
+ }
+diff --git a/chrome/browser/profiles/off_the_record_profile_impl.h b/chrome/browser/profiles/off_the_record_profile_impl.h
+index dfde0be19259e1233cc7639f6c68f4d708083978..1b53daa2e8b9f9f81af8ee1e6ab5148059ac4b5e 100644
+--- a/chrome/browser/profiles/off_the_record_profile_impl.h
++++ b/chrome/browser/profiles/off_the_record_profile_impl.h
+@@ -9,6 +9,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/files/file_path.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+@@ -37,7 +38,8 @@ class ScopedProfileKeepAlive;
+ class OffTheRecordProfileImpl : public Profile {
+  public:
+   OffTheRecordProfileImpl(Profile* real_profile,
+-                          const OTRProfileID& otr_profile_id);
++                          const OTRProfileID& otr_profile_id,
++                          const base::FilePath& session_storage_directory = {});
+   OffTheRecordProfileImpl(const OffTheRecordProfileImpl&) = delete;
+   OffTheRecordProfileImpl& operator=(const OffTheRecordProfileImpl&) = delete;
+   ~OffTheRecordProfileImpl() override;
+diff --git a/chrome/browser/profiles/profile.h b/chrome/browser/profiles/profile.h
+index 2390e4e112237527a8136fd969ec392d7e19e001..0ebaf4d84e5ce3372b050866974ea547899f7414 100644
+--- a/chrome/browser/profiles/profile.h
++++ b/chrome/browser/profiles/profile.h
+@@ -525,6 +525,8 @@ class Profile : public content::BrowserContext {
+ 
+  protected:
+   // Creates an OffTheRecordProfile which points to this Profile.
++  // Returns null when native Session storage admission fails before
++  // construction.
+   static std::unique_ptr<Profile> CreateOffTheRecordProfile(
+       Profile* parent,
+       const OTRProfileID& otr_profile_id);
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index 5a70cea01adcd71e8d29c5ba5c4190dfbf48db2b..2d5fc73af94b63d513e922971722db282c0d300c 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -1076,6 +1076,9 @@ Profile* ProfileImpl::GetOffTheRecordProfile(const OTRProfileID& otr_profile_id,
+   // Create a new OffTheRecordProfile
+   std::unique_ptr<Profile> otr_profile =
+       Profile::CreateOffTheRecordProfile(this, otr_profile_id);
++  if (!otr_profile) {
++    return nullptr;
++  }
+   Profile* raw_otr_profile = otr_profile.get();
+ 
+   otr_profiles_[otr_profile_id] = std::move(otr_profile);

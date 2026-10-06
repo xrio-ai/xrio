@@ -56,7 +56,7 @@ class Protocol:
         self.events = Frames(events, b"\0")
         self.identifier = 0
 
-    def send(self, method, parameters, session=None):
+    def send(self, method, parameters, session=None, *, expected_error=False):
         self.identifier += 1
         request = {"id": self.identifier, "method": method, "params": parameters}
         if session is not None:
@@ -67,6 +67,12 @@ class Protocol:
             response = self.events.read(deadline)
             if response.get("id") != self.identifier:
                 continue
+            if expected_error:
+                error = response.get("error")
+                require("result" not in response and isinstance(error, dict)
+                        and type(error.get("code")) is int and isinstance(error.get("message"), str),
+                        "Unsafe creation exposed a usable BrowserContext: " + json.dumps(response))
+                return error
             require("error" not in response, "CDP operation failed: " + json.dumps(response))
             result = response.get("result")
             require(isinstance(result, dict), "CDP result must be an object")

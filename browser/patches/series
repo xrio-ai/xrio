@@ -5,3 +5,4 @@ Set-navigator.webdriver-only-on-enable-automation.patch
 Leave-Headless-out-of-the-User-Agent.patch
 Keep-service-workers-registered-during-teardown.patch
 Give-headless-desktops-a-mouse-capability.patch
+Admit-Session-storage-before-context-creation.patch

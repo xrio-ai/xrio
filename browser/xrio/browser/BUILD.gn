@@ -8,6 +8,14 @@ source_set("input_preferences") {
 }
 
 if (is_linux) {
+  source_set("session_storage") {
+    sources = [
+      "session_storage.cc",
+      "session_storage.h",
+    ]
+    deps = [ "//base" ]
+  }
+
   source_set("session_storage_directory") {
     sources = [
       "session_storage_directory.cc",

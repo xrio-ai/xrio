@@ -51,6 +51,13 @@ jobs:
           build=$(dirname "$XRIO_BROWSER_PATH")
           python3 tests/native/SessionStorageDirectory.py \
             --fixture "$build/xrio_session_storage_directory_fixture"
+      - name: Check native Session factory storage admission
+        run: |
+          version=$(cat browser/chromium_version.txt)
+          for control in failed-exec allocation-retention unsafe-profile; do
+            timeout --foreground -k 10s 90s python3 tests/native/SessionStorageFactory.py \
+              --browser "$XRIO_BROWSER_PATH" --version "$version" --case "$control"
+          done
       - run: pnpm test:integration
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
