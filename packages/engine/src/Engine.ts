@@ -114,6 +114,19 @@ export const use: <A, E, R>(
   input: typeof OwnedOptions.Type,
   operation: (fetcher: Fetcher.Fetcher["Service"]) => Effect.Effect<A, E, R>
 ) {
+  const { options, poolOptions, services } = yield* prepareOwned(input)
+  return yield* Effect.gen(function*() {
+    const recovery = yield* recover(options.ownerPath)
+    const result = yield* SessionPool.use(poolOptions, (pool) =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.make().pipe(Effect.provideService(SessionPool.SessionPool, pool))
+        return yield* operation(fetcher)
+      }))
+    return { ...result, recovery } satisfies OwnedResult<A>
+  }).pipe(Effect.provide(services))
+})
+
+const prepareOwned = Effect.fn("Engine.prepareOwned")(function*(input: typeof OwnedOptions.Type) {
   const options = yield* Schema.decodeUnknownEffect(OwnedOptions, { onExcessProperty: "error" })(input).pipe(
     Effect.mapError(() => new EngineConfigurationError({ reason: "Invalid owned Engine configuration" }))
   )
@@ -126,17 +139,50 @@ export const use: <A, E, R>(
     LocationDatabase.layer(locationDatabase),
     Content.layer
   )
-  return yield* Effect.gen(function*() {
-    const recovery = yield* StorageRecovery.run({ ownerPath: options.ownerPath })
-    // Uncertain prior ownership is a startup failure, not permission for a fresh allocation.
-    if (recovery.some((outcome) => outcome._tag === "Retained")) {
-      return yield* new EngineRecoveryRetainedError({ outcomes: recovery })
-    }
-    const result = yield* SessionPool.use(poolOptions, (pool) =>
-      Effect.gen(function*() {
-        const fetcher = yield* Fetcher.make().pipe(Effect.provideService(SessionPool.SessionPool, pool))
-        return yield* operation(fetcher)
-      }))
-    return { ...result, recovery } satisfies OwnedResult<A>
-  }).pipe(Effect.provide(services))
+  return { options, poolOptions, services }
+})
+
+const recover = Effect.fn("Engine.recover")(function*(ownerPath: string) {
+  const recovery = yield* StorageRecovery.run({ ownerPath: ownerPath })
+  // Uncertain prior ownership is a startup failure, not permission for a fresh allocation.
+  if (recovery.some((outcome) => outcome._tag === "Retained")) {
+    return yield* new EngineRecoveryRetainedError({ outcomes: recovery })
+  }
+  return recovery
+})
+
+/** Engine callback result with startup observations; each Fetch carries its own native completion. */
+export interface FreshResult<A> {
+  /** Value after all callback work and its scope have joined. */
+  readonly value: A
+  /** Known State/Root recovery observations before the callback was admitted. */
+  readonly recovery: ReadonlyArray<typeof StorageRecovery.Outcome.Type>
+}
+
+/**
+ * Run actual Fetches with one owned Browser process per Fresh Session. Supporting
+ * services and retained startup recovery are admitted before the callback. Each
+ * Fetch and diagnostic returns its own joined native completion; no shared Browser
+ * is allocated for the Engine callback. All operations must join before callback
+ * return, and its Fetcher cannot escape the supplied State and services' lifetime.
+ * The optional work timeout bounds each operation independently, not this callback.
+ */
+export const useFresh: <A, E, R>(
+  input: typeof OwnedOptions.Type,
+  operation: (fetcher: Fetcher.OwnedFetcher["Service"]) => Effect.Effect<A, E, R>
+) => Effect.Effect<
+  FreshResult<A>,
+  OwnedEngineError | E,
+  FileSystem.FileSystem | StorageState.StorageState | Exclude<R, Scope.Scope>
+> = Effect.fn("Engine.useFresh")(function*<A, E, R>(
+  input: typeof OwnedOptions.Type,
+  operation: (fetcher: Fetcher.OwnedFetcher["Service"]) => Effect.Effect<A, E, R>
+) {
+  const { options, poolOptions, services } = yield* prepareOwned(input)
+  return yield* Effect.scoped(Effect.gen(function*() {
+    const recovery = yield* recover(options.ownerPath)
+    const fetcher = yield* Fetcher.makeOwned(poolOptions)
+    const value = yield* operation(fetcher)
+    return { value, recovery } satisfies FreshResult<A>
+  })).pipe(Effect.provide(services))
 })

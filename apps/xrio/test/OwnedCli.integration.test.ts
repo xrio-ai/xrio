@@ -87,6 +87,65 @@ const flags = (directory: string, origin: string) => [
 const records = (directory: string) =>
   Effect.scoped(StorageState.make({ directory }).pipe(Effect.flatMap((state) => state.list())))
 
+for (const retained of [false, true]) {
+  it.live.skipIf(!available)(
+    `reports CLI timeout ${retained ? "with retained cleanup at code 3" : "after joined cleanup at code 10"}`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const { directory, root } = yield* fixture("cli-timeout")
+        let locked = ""
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => locked === "" ? Promise.resolve() : chmod(locked, 0o700).catch(() => undefined))
+        )
+        const { origin } = yield* site((request, response) => {
+          if (request.url === "/trace") {
+            response.writeHead(200, { "content-type": "text/plain" })
+            response.end("ip=93.184.216.34\nloc=de\n")
+          } else if (request.url === "/held") {
+            if (retained) {
+              void readdir(root.rootPath).then(async (entries) => {
+                const runId = entries.find((name) => /^[0-9a-f]{32}$/.test(name))
+                if (runId === undefined) {
+                  response.destroy()
+                  return
+                }
+                locked = `${root.rootPath}/${runId}/profile/locked`
+                await mkdir(locked, { mode: 0o700 })
+                await writeFile(`${locked}/keep`, "retained timeout payload", { mode: 0o600 })
+                await chmod(locked, 0o500)
+              }).catch(() => response.destroy())
+            }
+          } else {
+            response.writeHead(200, { "content-type": "text/html" })
+            response.end(`<!DOCTYPE html><h1>Repaired timeout</h1><p>${paragraph}</p>`)
+          }
+        })
+        const ran = yield* xrio(["fetch", `${origin}/held`, "--timeout", "5", "--json", ...flags(directory, origin)])
+        assert.strictEqual(ran.code, retained ? engineUnavailable : exitCodes.timeout, ran.stderr)
+        const error = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
+        assert.strictEqual(error.error.type, retained ? "internal" : "timeout")
+        const observations = yield* records(directory)
+        if (retained) {
+          assert.include(error.error.message, "Timeout:")
+          assert.include(error.error.message, "Browser cleanup retained Run")
+          assert.notStrictEqual(locked, "")
+          assert.strictEqual(observations.length, 1)
+          assert.strictEqual(
+            yield* Effect.promise(() => readFile(`${locked}/keep`, "utf8")),
+            "retained timeout payload"
+          )
+          yield* Effect.promise(() => chmod(locked, 0o700))
+          const repaired = yield* xrio(["fetch", `${origin}/article`, "--json", ...flags(directory, origin)])
+          assert.strictEqual(repaired.code, 0, repaired.stderr)
+          yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchResponse))(repaired.stdout.trim())
+        } else assert.deepStrictEqual(observations, [])
+        assert.deepStrictEqual(yield* records(directory), [])
+        const entries = yield* Effect.promise(() => readdir(root.rootPath))
+        assert.deepStrictEqual(entries.filter((name) => /^[0-9a-f]{32}$/.test(name) || name.startsWith("retired-")), [])
+      })).pipe(Effect.provide(NodeServices.layer))
+  )
+}
+
 it.live.skipIf(!available)(
   "preserves the actual native acquisition failure explanation at the CLI boundary",
   () =>

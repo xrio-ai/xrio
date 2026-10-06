@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { FetchRequest, Format, InvalidRequest, Mode, XrioError } from "@xrio/contract"
 import { Engine, Fetcher, Guard, SessionPool, StorageState } from "@xrio/engine"
-import { Cause, Effect, Option, Schema, type Stdio } from "effect"
+import { Cause, Effect, type FileSystem, Option, Schema, type Stdio } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { engineUnavailable, type Exit } from "./ExitCode.ts"
@@ -28,7 +28,7 @@ const fetchFlags = {
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300 }))),
     Flag.withDefault(60),
     Flag.withDescription(
-      "How many seconds the fetch may take once the browser runs, from 1 to 300; 60 by default"
+      "Browser work budget in seconds, including launch and Session preparation, from 1 to 300; 60 by default"
     )
   ),
   mode: Flag.Literals("mode", Mode.literals).pipe(
@@ -47,7 +47,7 @@ type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
 const isXrioError = Schema.is(XrioError)
 
 /** Why the Engine did not start, in words for the person who set it up. */
-const startProblem = (error: Engine.OwnedEngineError, input: FetchInput): string => {
+const startProblem = (error: Engine.OwnedEngineError | Fetcher.OwnedFetchError, input: FetchInput): string => {
   if (error._tag === "LocationDatabaseUnavailable") {
     return `No location database at ${error.path} (${error.reason}); `
       + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
@@ -71,7 +71,11 @@ const startProblem = (error: Engine.OwnedEngineError, input: FetchInput): string
   return `The browser ownership operation failed (${error._tag}): ${error.message}`
 }
 
-const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
+const run: (input: FetchInput) => Effect.Effect<
+  void,
+  Exit | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
+  FileSystem.FileSystem | Stdio.Stdio
+> = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   const requestId = randomUUID()
   const refuse = (error: XrioError) => failWith(error, requestId, input.json)
   const request = yield* Schema.decodeUnknownEffect(FetchRequest)({
@@ -107,11 +111,14 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   )
 
   // The State connection owns startup admission until work and native cleanup join.
-  const completed = yield* Engine.use(engineOptions(input, source), (fetcher) => fetcher.fetch(request, { requestId }))
+  const completed = yield* Engine.useFresh(
+    engineOptions(input, source),
+    (fetcher) => fetcher.fetch(request, { requestId })
+  )
     .pipe(
       Effect.provide(StorageState.layer({ directory: input.stateDirectory })),
       Effect.catchCause(
-        (cause): Effect.Effect<never, Exit | Engine.OwnedEngineError | Fetcher.FetchError, Stdio.Stdio> => {
+        (cause): Effect.Effect<never, Exit | Engine.OwnedEngineError | Fetcher.OwnedFetchError, Stdio.Stdio> => {
           if (Cause.hasInterrupts(cause) || Cause.hasDies(cause)) return Effect.failCause(cause)
           const failures = cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
           const error = failures[0]
@@ -126,15 +133,21 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
       )
     )
   yield* Effect.logDebug("Owned Engine operation completed", {
-    browserStatus: completed.browserStatus,
-    close: completed.close,
+    browserStatus: completed.value.browserStatus,
+    close: completed.value.close,
     recovery: completed.recovery
   })
   // A consumer must never receive a successful response before storage retirement.
-  return yield* writeFetched(completed.value, format, input.json)
+  return yield* writeFetched(completed.value.value, format, input.json)
 })
 
 /** `xrio fetch <url>`: fetches one page and writes its content to standard output. */
-export const fetchCommand = Command.make("fetch", fetchFlags, run).pipe(
+export const fetchCommand: Command.Command<
+  "fetch",
+  FetchInput,
+  {},
+  Exit | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
+  FileSystem.FileSystem | Stdio.Stdio
+> = Command.make("fetch", fetchFlags, run).pipe(
   Command.withDescription("Fetch one page and write its content to standard output")
 )

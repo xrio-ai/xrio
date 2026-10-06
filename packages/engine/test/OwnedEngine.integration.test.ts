@@ -4,13 +4,15 @@ import { assert, it } from "@effect/vitest"
 import { FetchRequest, FetchResponse } from "@xrio/contract"
 import * as NodeStorageOwnership from "@xrio/driver/NodeStorageOwnership"
 import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
-import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { Socket } from "node:net"
 import * as BrowserRun from "../src/BrowserRun.ts"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as StorageState from "../src/StorageState.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { makeTextSite } from "./Servers.ts"
+import { listen, makeTextSite } from "./Servers.ts"
 
 const ownerPath = process.env["XRIO_BROWSER_OWNER_PATH"] ?? ""
 const browserPath = process.env["XRIO_BROWSER_PATH"] ?? ""
@@ -57,7 +59,8 @@ const fixture = Effect.fn("OwnedEngine.test.fixture")(function*(prefix: string) 
   const locationDatabase = yield* database()
   const configuration = { ...options, locationDatabase, echoEndpoint: `${origin}/trace` }
   const request = yield* Schema.decodeUnknownEffect(FetchRequest)({ url: `${origin}/article`, formats: ["text"] })
-  return { state, configuration, request }
+  const requestFields = yield* Schema.encodeEffect(FetchRequest)(request)
+  return { state, configuration, request, requestFields }
 })
 const allocate = Effect.fn("OwnedEngine.test.allocate")(function*(state: StorageState.StorageState["Service"]) {
   yield* NodeStorageOwnership.execute({ ownerPath, request: { ...state.root, action: "initialize" } })
@@ -68,6 +71,71 @@ const allocate = Effect.fn("OwnedEngine.test.allocate")(function*(state: Storage
   )
   return run
 })
+
+const observedSite = Effect.fn("OwnedEngine.test.observedSite")(function*(
+  rootPath: string,
+  onPage?: (request: IncomingMessage, response: ServerResponse) => void
+) {
+  const runs: Array<ReadonlyArray<string>> = []
+  const connections = new Set<Socket>()
+  const server = createServer((request, response) => {
+    if (request.url === "/trace") {
+      void readdir(rootPath).then((entries) => {
+        runs.push(entries.filter((name) => /^[0-9a-f]{32}$/.test(name)))
+        response.writeHead(200, { "content-type": "text/plain" })
+        response.end("ip=93.184.216.34\nloc=de\n")
+      }).catch(() => response.destroy())
+    } else if (onPage !== undefined && (request.url === "/held" || request.url === "/fault")) {
+      onPage(request, response)
+    } else {
+      response.writeHead(request.url === "/blocked" ? 403 : 200, { "content-type": "text/html" })
+      response.end(
+        request.url === "/blocked"
+          ? "<!DOCTYPE html><h1>Access denied</h1>"
+          : `<!DOCTYPE html><h1>Fresh Engine</h1><p>${paragraph}</p>`
+      )
+    }
+  })
+  const port = yield* listen(server, connections)
+  return { origin: `http://127.0.0.1:${port}`, runs }
+})
+const noRuns = Effect.fn("OwnedEngine.test.noRuns")(function*(state: StorageState.StorageState["Service"]) {
+  assert.deepStrictEqual(yield* state.list(), [])
+  const entries = yield* Effect.promise(() => readdir(state.root.rootPath))
+  assert.deepStrictEqual(entries.filter((name) => /^[0-9a-f]{32}$/.test(name) || name.startsWith("retired-")), [])
+})
+
+it.live.skipIf(!available)(
+  "retires each actual Fetch before the Engine callback continues",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const { state, configuration, request } = yield* fixture("engine-fresh-fetch")
+      const { origin, runs } = yield* observedSite(state.root.rootPath)
+      const result = yield* Engine.useFresh({ ...configuration, echoEndpoint: `${origin}/trace` }, (fetcher) =>
+        Effect.gen(function*() {
+          const first = yield* fetcher.fetch(request)
+          yield* noRuns(state)
+          yield* Schema.decodeUnknownEffect(FetchResponse)(first.value)
+          assert.strictEqual(first.browserStatus, 0)
+          assert.deepStrictEqual(first.close, { _tag: "Requested" })
+          const second = yield* fetcher.fetch(request)
+          yield* noRuns(state)
+          assert.notStrictEqual(first.value.meta.session.id, second.value.meta.session.id)
+          assert.strictEqual(second.browserStatus, 0)
+          assert.strictEqual(runs.length, 2)
+          assert.deepStrictEqual(
+            runs.map((snapshot) =>
+              snapshot.length
+            ),
+            [1, 1]
+          )
+          assert.notStrictEqual(runs[0]?.[0], runs[1]?.[0])
+          return "each Fetch retired"
+        })).pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.strictEqual(result.value, "each Fetch retired")
+      yield* noRuns(state)
+    })).pipe(Effect.provide(NodeServices.layer))
+)
 
 it.live.skipIf(!available)(
   "joins owned Engine cleanup before exposing a configured Browser work timeout",
@@ -411,5 +479,256 @@ it.live.skipIf(!available)(
       assert.strictEqual(result.value._tag, "Failure")
       if (result.value._tag === "Failure") assert.strictEqual(result.value.failure._tag, "ForbiddenTarget")
       assert.deepStrictEqual(yield* state.list(), [])
+    })).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live.skipIf(!available)(
+  "admits a Fresh Engine callback without allocating a Browser",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const { state, configuration } = yield* fixture("engine-fresh-empty")
+      const prior = yield* allocate(state)
+      const result = yield* Engine.useFresh(configuration, () => Effect.succeed("no Fetch")).pipe(
+        Effect.provideService(StorageState.StorageState, state)
+      )
+      assert.strictEqual(result.value, "no Fetch")
+      assert.deepStrictEqual(result.recovery, [{ _tag: "Discarded", run: prior }])
+      yield* noRuns(state)
+    })).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live.skipIf(!available)(
+  "retires a refused Fetch and a separate retained diagnostic page",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const { state, configuration, requestFields } = yield* fixture("engine-fresh-diagnostic")
+      const { origin, runs } = yield* observedSite(state.root.rootPath)
+      const blocked = yield* Schema.decodeUnknownEffect(FetchRequest)({ ...requestFields, url: `${origin}/blocked` })
+      const result = yield* Engine.useFresh({ ...configuration, echoEndpoint: `${origin}/trace` }, (fetcher) =>
+        Effect.gen(function*() {
+          const fetched = yield* fetcher.fetch(blocked).pipe(Effect.result)
+          assert.strictEqual(fetched._tag, "Failure")
+          if (fetched._tag === "Failure") {
+            assert.strictEqual(fetched.failure._tag, "Blocked")
+          }
+          yield* noRuns(state)
+          const diagnosed = yield* fetcher.diagnose(
+            blocked,
+            new DiagnosticOptions({
+              loadTimeoutMs: 3_000,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: 0
+            })
+          )
+          yield* Schema.decodeUnknownEffect(DiagnosticResult)(diagnosed.value)
+          assert.strictEqual(diagnosed.value.verdict, "blocked")
+          assert.strictEqual(diagnosed.value.status, 403)
+          assert.include(diagnosed.value.html, "Access denied")
+          assert.isAbove(Buffer.from(diagnosed.value.screenshotBase64 ?? "", "base64").length, 0)
+          assert.strictEqual(diagnosed.browserStatus, 0)
+          yield* noRuns(state)
+          return diagnosed.value
+        })).pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.strictEqual(result.value.verdict, "blocked")
+      assert.strictEqual(runs.length, 2)
+      assert.notStrictEqual(runs[0]?.[0], runs[1]?.[0])
+    })).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live.skipIf(!available)(
+  "runs concurrent actual Fetches in distinct owned Runs",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const { state, configuration, requestFields } = yield* fixture("engine-fresh-concurrent")
+      const entered = yield* Deferred.make<void>()
+      const replies: Array<ServerResponse> = []
+      const { origin } = yield* observedSite(state.root.rootPath, (_request, response) => {
+        replies.push(response)
+        if (replies.length === 2) Deferred.doneUnsafe(entered, Exit.succeed(undefined))
+      })
+      const result = yield* Engine.useFresh({ ...configuration, echoEndpoint: `${origin}/trace` }, (fetcher) =>
+        Effect.gen(function*() {
+          const held = yield* Schema.decodeUnknownEffect(FetchRequest)({ ...requestFields, url: `${origin}/held` })
+          const first = yield* fetcher.fetch(held).pipe(Effect.forkChild)
+          const second = yield* fetcher.fetch(held).pipe(Effect.forkChild)
+          yield* Deferred.await(entered).pipe(Effect.timeout("10 seconds"))
+          const records = yield* state.list()
+          assert.strictEqual(records.length, 2)
+          assert.isTrue(records.every((record) =>
+            record.phase === "LaunchRequested"
+          ))
+          assert.notStrictEqual(records[0]?.runId, records[1]?.runId)
+          for (const reply of replies) {
+            reply.writeHead(200, { "content-type": "text/html" })
+            reply.end(`<!DOCTYPE html><h1>Concurrent Fresh Engine</h1><p>${paragraph}</p>`)
+          }
+          const fetched = [yield* Fiber.join(first), yield* Fiber.join(second)]
+          assert.isTrue(fetched.every((fetch) => fetch.browserStatus === 0 && fetch.value.meta.verdict === "ok"))
+          assert.notStrictEqual(fetched[0]?.value.meta.session.id, fetched[1]?.value.meta.session.id)
+          yield* noRuns(state)
+          return records.map((record) => record.runId)
+        })).pipe(Effect.provideService(StorageState.StorageState, state))
+      for (const runId of result.value) assert.isTrue(yield* missing(`${state.root.rootPath}/${runId}`))
+    })).pipe(Effect.provide(NodeServices.layer))
+)
+
+for (const failure of ["success", "blocked", "timeout"] as const) {
+  it.live.skipIf(!available)(
+    `preserves ${failure} and native cleanup failure for an actual Fresh Fetch`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const { state, configuration, request, requestFields } = yield* fixture("engine-fresh-retained")
+        let locked = ""
+        yield* Effect.addFinalizer(() =>
+          locked === "" ?
+            Effect.void :
+            missing(locked).pipe(
+              Effect.flatMap((absent) => absent ? Effect.void : Effect.promise(() => chmod(locked, 0o700)))
+            )
+        )
+        const { origin } = yield* observedSite(state.root.rootPath, (_request, response) => {
+          void readdir(state.root.rootPath).then(async (entries) => {
+            const runId = entries.find((name) => /^[0-9a-f]{32}$/.test(name))
+            if (runId === undefined) {
+              response.destroy()
+              return
+            }
+            locked = `${state.root.rootPath}/${runId}/profile/locked`
+            await mkdir(locked, { mode: 0o700 })
+            await writeFile(`${locked}/record`, "recoverable Fresh Fetch payload", { mode: 0o600 })
+            await chmod(locked, 0o500)
+            if (failure !== "timeout") {
+              response.writeHead(failure === "blocked" ? 403 : 200, { "content-type": "text/html" })
+              response.end(
+                failure === "blocked" ?
+                  "<!DOCTYPE html><h1>Access denied</h1>" :
+                  `<!DOCTYPE html><h1>Withheld Fresh Engine</h1><p>${paragraph}</p>`
+              )
+            }
+          }).catch(() => response.destroy())
+        })
+        const result = yield* Engine.useFresh(
+          { ...configuration, echoEndpoint: `${origin}/trace`, workTimeoutMillis: 5_000 },
+          (fetcher) =>
+            Effect.flatMap(
+              Schema.decodeUnknownEffect(FetchRequest)({ ...requestFields, url: `${origin}/fault` }),
+              (faultRequest) => fetcher.fetch(faultRequest)
+            )
+        ).pipe(
+          Effect.provideService(StorageState.StorageState, state),
+          Effect.exit
+        )
+        assert.isTrue(Exit.isFailure(result))
+        if (Exit.isFailure(result)) {
+          assert.deepStrictEqual(
+            result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag),
+            failure === "success" ?
+              ["BrowserRunRetainedError"] :
+              [failure === "blocked" ? "Blocked" : "Timeout", "BrowserRunRetainedError"]
+          )
+        }
+        assert.notStrictEqual(locked, "")
+        assert.strictEqual(
+          yield* Effect.promise(() => readFile(`${locked}/record`, "utf8")),
+          "recoverable Fresh Fetch payload"
+        )
+        const runId = (yield* state.list())[0]?.runId
+        assert.isDefined(runId)
+        assert.strictEqual((yield* state.list())[0]?.phase, "LaunchRequested")
+        yield* Effect.promise(() => chmod(locked, 0o700))
+        const retry = yield* Engine.useFresh(configuration, (fetcher) => fetcher.fetch(request)).pipe(
+          Effect.provideService(StorageState.StorageState, state)
+        )
+        assert.deepStrictEqual(retry.recovery, [{ _tag: "Resolved", run: { ...state.root, runId }, browserStatus: 0 }])
+        assert.strictEqual(retry.value.value.meta.status, 200)
+        yield* noRuns(state)
+        assert.isTrue(yield* missing(locked))
+      })).pipe(Effect.provide(NodeServices.layer))
+  )
+}
+
+for (const cancel of [false, true]) {
+  it.live.skipIf(!available)(
+    `joins a Fresh Fetch ${cancel ? "interruption" : "work timeout"} before returning`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const { state, configuration, requestFields } = yield* fixture("engine-fresh-stop")
+        const entered = yield* Deferred.make<void>()
+        const { origin } = yield* observedSite(
+          state.root.rootPath,
+          () => Deferred.doneUnsafe(entered, Exit.succeed(undefined))
+        )
+        const operation = yield* Engine.useFresh(
+          { ...configuration, echoEndpoint: `${origin}/trace`, workTimeoutMillis: 5_000 },
+          (fetcher) =>
+            Effect.flatMap(
+              Schema.decodeUnknownEffect(FetchRequest)({ ...requestFields, url: `${origin}/held` }),
+              (heldRequest) => fetcher.fetch(heldRequest)
+            )
+        ).pipe(
+          Effect.provideService(StorageState.StorageState, state),
+          Effect.forkChild
+        )
+        yield* Deferred.await(entered).pipe(Effect.timeout("10 seconds"))
+        const records = yield* state.list()
+        assert.strictEqual(records.length, 1)
+        if (cancel) yield* Fiber.interrupt(operation)
+        const result = yield* Fiber.await(operation)
+        assert.isTrue(Exit.isFailure(result))
+        if (Exit.isFailure(result)) {
+          if (cancel) assert.isTrue(Cause.hasInterruptsOnly(result.cause))
+          else {
+            assert.deepStrictEqual(
+              result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag),
+              ["Timeout"]
+            )
+            const failure = result.cause.reasons.find(Cause.isFailReason)?.error
+            if (failure?._tag === "Timeout") assert.include(failure.message, "Browser work exceeded 5000 ms")
+          }
+        }
+        yield* noRuns(state)
+      })).pipe(Effect.provide(NodeServices.layer))
+  )
+}
+
+it.live.skipIf(!available)(
+  "refuses Fresh Fetch request boundaries before any Run allocation",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const { state, configuration, request } = yield* fixture("engine-fresh-refused")
+      const { origin, runs } = yield* observedSite(state.root.rootPath)
+      yield* Engine.useFresh({ ...configuration, echoEndpoint: `${origin}/trace` }, (fetcher) =>
+        Effect.gen(function*() {
+          const countryRequest = yield* Schema.decodeUnknownEffect(FetchRequest)({ url: request.url, country: "US" })
+          for (
+            const input of [
+              Object.assign(new FetchRequest(request), { url: "invalid URL" }),
+              Object.assign(new FetchRequest(request), { timeoutMs: 1 }),
+              countryRequest,
+              new FetchRequest({ url: request.url, mode: "http" })
+            ]
+          ) {
+            const result = yield* fetcher.fetch(input).pipe(Effect.result)
+            assert.strictEqual(result._tag, "Failure")
+            if (result._tag === "Failure") assert.strictEqual(result.failure._tag, "InvalidRequest")
+            yield* noRuns(state)
+          }
+          const diagnostic = yield* fetcher.diagnose(
+            request,
+            new DiagnosticOptions({
+              loadTimeoutMs: -1,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: 0
+            }, { disableChecks: true })
+          ).pipe(Effect.result)
+          assert.strictEqual(diagnostic._tag, "Failure")
+          if (diagnostic._tag === "Failure") assert.strictEqual(diagnostic.failure._tag, "InvalidRequest")
+          const invalidOptions = { requestId: "fixture", userDataDirectory: "/unowned" }
+          const optionsResult = yield* fetcher.fetch(request, invalidOptions).pipe(Effect.result)
+          assert.strictEqual(optionsResult._tag, "Failure")
+          if (optionsResult._tag === "Failure") assert.strictEqual(optionsResult.failure._tag, "InvalidRequest")
+          yield* noRuns(state)
+        })).pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.deepStrictEqual(runs, [])
     })).pipe(Effect.provide(NodeServices.layer))
 )

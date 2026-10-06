@@ -3,7 +3,7 @@ import { Content } from "@xrio/content"
 import {
   Blocked,
   BlockVerdict,
-  type FetchRequest,
+  FetchRequest,
   type FetchResponse,
   ForbiddenTarget,
   Internal,
@@ -12,13 +12,24 @@ import {
   NavigationFailed,
   Timeout
 } from "@xrio/contract"
-import { type CdpConnectionClosed, type CdpProtocolError, type CdpTimeout, Page, type Protocol } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Layer, Option, Schema } from "effect"
+import {
+  type CdpConnectionClosed,
+  type CdpError,
+  type CdpProtocolError,
+  type CdpTimeout,
+  Page,
+  type Protocol
+} from "@xrio/driver"
+import { Cause, Clock, Context, Duration, Effect, Layer, Option, Schema, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
-import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
+import type * as BrowserRun from "./BrowserRun.ts"
+import { DiagnosticOptions, type DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
-import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
+import { LocationDatabase } from "./LocationDatabase.ts"
+import { type InvalidProxySource, Relay, type RelayUnavailable } from "./Relay.ts"
+import * as OwnedSessionPool from "./SessionPool.ts"
 import { type CountryUnavailable, type Session, SessionPool } from "./SessionPool.ts"
+import { StorageState } from "./StorageState.ts"
 import * as Verdict from "./Verdict.ts"
 
 /** The errors a Fetch can end with. */
@@ -110,6 +121,10 @@ const failures = () => ({
   InvalidProxySource: (error: InvalidProxySource) =>
     Effect.fail(new Internal({ message: `The Proxy Source: ${error.reason}` })),
   RelayUnavailable: (error: RelayUnavailable) => Effect.fail(new Internal({ message: `The Relay: ${error.reason}` })),
+  ...cdpFailures()
+})
+
+const cdpFailures = () => ({
   CdpProtocolError: (error: CdpProtocolError) =>
     Effect.fail(new Internal({ message: `The browser: ${error.message}` })),
   CdpConnectionClosed: (error: CdpConnectionClosed) =>
@@ -130,11 +145,8 @@ const diagnosticError = (error: { readonly _tag: string }) => ({
     : error._tag
 })
 
-/** Builds the Fetcher. */
-export const make = Effect.fn("Fetcher.make")(function*() {
-  const pool = yield* SessionPool
+const makeCaptures = Effect.fn("Fetcher.makeCaptures")(function*() {
   const content = yield* Content.Content
-  const guard = yield* Guard
 
   const inspect = Effect.fn("Fetcher.inspect")(function*(source: Content.Source, response: Protocol.Network.Response) {
     const refreshHeader = headerOf(response.headers, "refresh")
@@ -176,18 +188,14 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     return { navigation, response, source, verdict }
   })
 
-  const run = Effect.fn("Fetcher.fetch")(function*(request: FetchRequest, requestId: string) {
-    const startedAt = yield* Clock.currentTimeMillis
+  const fetch = Effect.fn("Fetcher.captureFetch")(function*(
+    request: FetchRequest,
+    session: Session,
+    startedAt: number,
+    requestId: string
+  ) {
     const { formats, fullPage, timeoutMs, url } = request
-    yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
-
-    yield* checkRequest(request, guard)
-
-    const fetched = Effect.scoped(Effect.gen(function*() {
-      const session = yield* pool.fresh({
-        ...(request.country === undefined ? {} : { country: request.country }),
-        checkMaxWait: Duration.millis(timeoutMs * checkShare)
-      })
+    return yield* Effect.gen(function*() {
       const maxWait = timeoutMs * (1 - renderShare) - ((yield* Clock.currentTimeMillis) - startedAt)
       if (maxWait <= 0) {
         return yield* new Timeout({
@@ -213,13 +221,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       }
       const result: FetchResponse = { data: { url: navigation.url, ...rendered }, meta }
       return result
-    }))
-
-    return yield* fetched.pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(timeoutMs),
-        orElse: () => Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
-      }),
+    }).pipe(
       Effect.catchTag("NavigationError", (error) =>
         Effect.fail(
           error.download
@@ -243,25 +245,18 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         "UnreadableContent",
         (error) => Effect.fail(new Internal({ message: `The page could not be read: ${error.reason}` }))
       ),
-      Effect.catchTags(failures())
+      Effect.catchTags(cdpFailures())
     )
   })
 
-  const fetch = (request: FetchRequest, options: FetchOptions = {}) =>
-    Effect.suspend(() => {
-      const requestId = options.requestId ?? randomUUID()
-      return run(request, requestId).pipe(Effect.annotateLogs({ requestId }))
-    })
-
-  const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
-    const startedAt = yield* Clock.currentTimeMillis
-    yield* checkRequest(request, guard)
-    return yield* Effect.scoped(Effect.gen(function*() {
+  const diagnose = Effect.fn("Fetcher.captureDiagnosticAttempt")(function*(
+    request: FetchRequest,
+    options: DiagnosticOptions,
+    session: Session,
+    startedAt: number
+  ) {
+    return yield* Effect.gen(function*() {
       const notes: Array<string> = []
-      const session = yield* pool.fresh({
-        ...(request.country === undefined ? {} : { country: request.country }),
-        checkMaxWait: Duration.millis(request.timeoutMs * checkShare)
-      })
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
       const waitForNetwork = yield* Page.observeNetwork(page)
@@ -386,20 +381,187 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         ...(operationError === undefined ? {} : { error: operationError })
       }
       return result
+    }).pipe(Effect.catchTags(cdpFailures()))
+  })
+
+  return { fetch, diagnose }
+})
+
+/** Builds the legacy Fetcher over the supplied shared Session Pool. */
+export const make = Effect.fn("Fetcher.make")(function*() {
+  const pool = yield* SessionPool
+  const guard = yield* Guard
+  const captures = yield* makeCaptures()
+  const fetch = Effect.fn("Fetcher.fetch")(function*(request: FetchRequest, options: FetchOptions = {}) {
+    const startedAt = yield* Clock.currentTimeMillis
+    const requestId = options.requestId ?? randomUUID()
+    yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(request.url).hostname })
+    yield* checkRequest(request, guard)
+    return yield* Effect.scoped(Effect.gen(function*() {
+      const session = yield* pool.fresh({
+        ...(request.country === undefined ? {} : { country: request.country }),
+        checkMaxWait: Duration.millis(request.timeoutMs * checkShare)
+      })
+      return yield* captures.fetch(request, session, startedAt, requestId)
+    })).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(request.timeoutMs),
+        orElse: () =>
+          Effect.fail(
+            new Timeout({
+              message: `The fetch took longer than ${request.timeoutMs} ms`,
+              timeoutMs: request.timeoutMs
+            })
+          )
+      }),
+      Effect.catchTags(failures()),
+      Effect.annotateLogs({ requestId })
+    )
+  })
+  const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
+    const startedAt = yield* Clock.currentTimeMillis
+    yield* checkRequest(request, guard)
+    return yield* Effect.scoped(Effect.gen(function*() {
+      const session = yield* pool.fresh({
+        ...(request.country === undefined ? {} : { country: request.country }),
+        checkMaxWait: Duration.millis(request.timeoutMs * checkShare)
+      })
+      return yield* captures.diagnose(request, options, session, startedAt)
     })).pipe(
       Effect.timeoutOrElse({
         duration: Duration.millis(request.timeoutMs + 10_000),
         orElse: () =>
           Effect.fail(
-            new Timeout({ message: "Diagnostic capture exceeded its time budget", timeoutMs: request.timeoutMs })
+            new Timeout({
+              message: "Diagnostic capture exceeded its time budget",
+              timeoutMs: request.timeoutMs
+            })
           )
       }),
       Effect.catchTags(failures())
     )
   })
-
   return Fetcher.of({ fetch, diagnose })
 })
+
+/** Fetch failures plus admitted owned Browser startup and retained cleanup failures. */
+export type OwnedFetchError =
+  | FetchError
+  | Exclude<OwnedSessionPool.OwnedSessionPoolError, CountryUnavailable | BrowserRun.BrowserRunWorkTimeoutError>
+  | RelayUnavailable
+  | CdpError
+
+/** Actual Fetch and diagnostic operations with one owned Browser lifetime per Fresh Session. */
+export class OwnedFetcher extends Context.Service<OwnedFetcher, {
+  /** Returns content and native completion only after this Fresh Session's Browser cleanup joins. */
+  readonly fetch: (
+    request: FetchRequest,
+    options?: FetchOptions
+  ) => Effect.Effect<BrowserRun.Result<FetchResponse>, OwnedFetchError>
+  /** Retains one diagnostic attempt, then joins its separate Fresh Session's Browser cleanup. */
+  readonly diagnose: (
+    request: FetchRequest,
+    options: DiagnosticOptions
+  ) => Effect.Effect<BrowserRun.Result<DiagnosticResult>, OwnedFetchError>
+}>()("xrio/engine/OwnedFetcher") {}
+
+/**
+ * Build the owned Fetcher with actual supporting services and State supplied at
+ * the edge. No Browser starts until an admitted operation uses its Fresh Session.
+ * Each operation bounds Browser work independently; scope release and native
+ * cleanup stay outside that clock. Combined causes retain every cleanup reason.
+ * Operations must finish inside the lifetime of the supplied services and State.
+ */
+export const makeOwned = Effect.fn("OwnedFetcher.make")(
+  function*(configuration: typeof OwnedSessionPool.OwnedOptions.Type) {
+    const poolOptions = yield* Schema.decodeUnknownEffect(OwnedSessionPool.OwnedOptions, { onExcessProperty: "error" })(
+      configuration
+    )
+      .pipe(Effect.mapError(() =>
+        new OwnedSessionPool.SessionPoolConfigurationError({
+          reason: "Invalid owned Fetcher configuration"
+        })
+      ))
+    const guard = yield* Guard
+    const content = yield* Content.Content
+    const relay = yield* Relay
+    const location = yield* LocationDatabase
+    const state = yield* StorageState
+    const captures = yield* makeCaptures()
+    const decodeRequest = Schema.decodeUnknownEffect(Schema.Struct(FetchRequest.fields), { onExcessProperty: "error" })
+    const useSession = Effect.fn("OwnedFetcher.useSession")(function*<A>(
+      requestInput: FetchRequest,
+      extraCaptureMillis: number,
+      operation: (
+        request: FetchRequest,
+        session: Session,
+        startedAt: number
+      ) => Effect.Effect<A, FetchError, Scope.Scope>
+    ) {
+      const request = yield* decodeRequest(requestInput).pipe(
+        Effect.mapError(() => new InvalidRequest({ message: "Invalid Fetch request" }))
+      )
+      const startedAt = yield* Clock.currentTimeMillis
+      yield* checkRequest(request, guard)
+      return yield* OwnedSessionPool.useFresh({
+        ...poolOptions,
+        ...(request.country === undefined ? {} : { country: request.country }),
+        checkMaxWaitMillis: Math.floor(request.timeoutMs * checkShare),
+        workTimeoutMillis: Math.min(request.timeoutMs + extraCaptureMillis, poolOptions.workTimeoutMillis ?? 300_000)
+      }, (session) => operation(request, session, startedAt)).pipe(
+        Effect.provideService(Content.Content, content),
+        Effect.provideService(Relay, relay),
+        Effect.provideService(LocationDatabase, location),
+        Effect.provideService(StorageState, state),
+        // Error-level catch/map can collapse a multi-reason cause, so map its reasons directly.
+        Effect.catchCause((cause) =>
+          Effect.failCause(Cause.map(cause, (error): OwnedFetchError => {
+            if (error._tag === "CountryUnavailable") return countryRefused(error)
+            if (error._tag === "BrowserRunWorkTimeoutError") {
+              return new Timeout({
+                message: `Browser work exceeded ${error.timeoutMillis} ms`,
+                timeoutMs: request.timeoutMs
+              })
+            }
+            return error
+          }))
+        )
+      )
+    })
+    const fetch = Effect.fn("OwnedFetcher.fetch")(function*(requestInput: FetchRequest, input: FetchOptions = {}) {
+      const fetchOptions = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ requestId: Schema.optionalKey(Schema.String) }),
+        {
+          onExcessProperty: "error"
+        }
+      )(input).pipe(Effect.mapError(() => new InvalidRequest({ message: "Invalid Fetch options" })))
+      const requestId = fetchOptions.requestId ?? randomUUID()
+      return yield* useSession(requestInput, 0, (request, session, startedAt) =>
+        Effect.gen(function*() {
+          yield* Effect.annotateCurrentSpan({
+            "fetch.requestId": requestId,
+            "fetch.host": new URL(request.url).hostname
+          })
+          return yield* captures.fetch(request, session, startedAt, requestId)
+        })).pipe(Effect.annotateLogs({ requestId }))
+    })
+    const diagnose = Effect.fn("OwnedFetcher.diagnose")(
+      function*(requestInput: FetchRequest, input: DiagnosticOptions) {
+        const diagnosticOptions = yield* Schema.decodeUnknownEffect(Schema.Struct(DiagnosticOptions.fields), {
+          onExcessProperty: "error"
+        })(input).pipe(
+          Effect.mapError(() => new InvalidRequest({ message: "Invalid diagnostic options" }))
+        )
+        return yield* useSession(
+          requestInput,
+          10_000,
+          (request, session, startedAt) => captures.diagnose(request, diagnosticOptions, session, startedAt)
+        )
+      }
+    )
+    return OwnedFetcher.of({ fetch, diagnose })
+  }
+)
 
 /** The Fetcher as a Layer, for the Engine to provide. */
 export const layer = Layer.effect(Fetcher, make())

@@ -35,7 +35,7 @@ const asksForOutput = (args: ReadonlyArray<string>) =>
  */
 const running = <A, R>(
   args: ReadonlyArray<string>,
-  program: Effect.Effect<A, Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.FetchError, R>
+  program: Effect.Effect<A, Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.OwnedFetchError, R>
 ) =>
   Effect.gen(function*() {
     const console = yield* Console.Console
@@ -57,9 +57,17 @@ const running = <A, R>(
   )
 
 /** Runs `xrio` with the command line it was started with. */
-export const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
+export const run: Effect.Effect<
+  void,
+  Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
+  Command.Environment
+> = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
   Effect.flatMap((args) => running(args, Command.run(xrio, { version })))
 )
 
 /** Runs `xrio` with `args`, the command line without the program's name, as tests do. */
-export const runWith = (args: ReadonlyArray<string>) => running(args, Command.runWith(xrio, { version })(args))
+export const runWith: (args: ReadonlyArray<string>) => Effect.Effect<
+  void,
+  Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
+  Command.Environment
+> = (args) => running(args, Command.runWith(xrio, { version })(args))
