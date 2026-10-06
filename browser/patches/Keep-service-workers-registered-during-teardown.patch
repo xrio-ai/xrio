@@ -12,8 +12,11 @@ Disconnect clients while the node is still registered, then transfer its
 ownership to deletion. Keep every consistency check enabled.
 
 License: AGPL-3.0-only
-Verified-By: tests/stealth/WorkerLifecycle.test.ts, run against the DCHECK build
+Verified-By: tests/parity/WorkerLifecycle.test.ts, run against the DCHECK build
 ---
+ components/performance_manager/worker_watcher.cc | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
 diff --git a/components/performance_manager/worker_watcher.cc b/components/performance_manager/worker_watcher.cc
 index 9bfdd5a709dbf0dec70cee8b12ffa399276c3454..2aaba3b2298411c7ff0150ef12a22b545c31ada3 100644
 --- a/components/performance_manager/worker_watcher.cc

@@ -11,7 +11,7 @@ ARG PNPM_VERSION=11.22.0
 USER root
 
 # Tools for the jobs, then what Xrio Browser needs to run for the integration
-# and stealth tests: the libraries Chromium links against that the base image
+# and parity tests: the libraries Chromium links against that the base image
 # lacks, and one font family. The browser itself is mounted from the build
 # server (stage-browser.sh).
 RUN apt-get update \

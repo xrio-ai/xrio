@@ -6,7 +6,7 @@ Subject: Give headless desktops a mouse capability
 Delegate missing headless desktop input defaults to Xrio. Preserve configured touch and pointer capabilities.
 
 License: AGPL-3.0-only
-Verified-By: tests/stealth/DesktopInput.test.ts
+Verified-By: tests/parity/DesktopInput.test.ts
 ---
  chrome/browser/BUILD.gn                         | 1 +
  chrome/browser/chrome_content_browser_client.cc | 5 +++++

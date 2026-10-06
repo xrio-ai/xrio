@@ -18,7 +18,7 @@ The include of base/strings/string_number_conversions.h, now unused,
 stays, to keep the patch small.
 
 License: AGPL-3.0-only
-Verified-By: tests/stealth/Automation.test.ts, the three navigator.webdriver tests
+Verified-By: tests/parity/Automation.test.ts, the three navigator.webdriver tests
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 ---
  content/child/runtime_features.cc | 19 -------------------

@@ -2,9 +2,9 @@
 import { defineConfig } from "vitest/config"
 
 // Unit tests run anywhere. Integration tests use what the machine has: a real
-// browser named by XRIO_BROWSER_PATH (browser/README.md says which browsers
-// work), or the location database named by XRIO_LOCATION_DATABASE; each is
-// skipped without its variable. Stealth tests check Xrio Browser's patches, so
+// browser named by XRIO_BROWSER_PATH (a build of Xrio Browser, or Google
+// Chrome of the same milestone), or the location database named by
+// XRIO_LOCATION_DATABASE; each is skipped without its variable. Parity tests check Xrio Browser's patches, so
 // they need a build of Xrio Browser in XRIO_BROWSER_PATH: they fail without
 // it, and other browsers fail them. CI runs all three, against the build of
 // Xrio Browser staged on the build server.
@@ -29,8 +29,8 @@ export default defineConfig({
       },
       {
         test: {
-          name: "stealth",
-          include: ["tests/stealth/**/*.test.ts"],
+          name: "parity",
+          include: ["tests/parity/**/*.test.ts"],
           testTimeout: 120_000,
           hookTimeout: 120_000
         }

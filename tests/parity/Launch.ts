@@ -4,9 +4,9 @@ import { Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
 /**
- * The stealth tests cannot run because no build of Xrio Browser is named.
+ * The parity tests cannot run because no build of Xrio Browser is named.
  */
-class StealthSetupError extends Schema.TaggedError<StealthSetupError>()("StealthSetupError", {
+class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySetupError", {
   message: Schema.String
 }) {}
 
@@ -14,8 +14,8 @@ class StealthSetupError extends Schema.TaggedError<StealthSetupError>()("Stealth
  * Starts the browser headless, as the Engine does: with the driver's
  * switches plus `extraSwitches`, and
  * controlled over the pipe. The browser is the build of Xrio Browser named by
- * `XRIO_BROWSER_PATH` (see browser/README.md); without it the tests fail
- * rather than skip, since a stealth run that checked nothing must not pass.
+ * `XRIO_BROWSER_PATH`; without it the tests fail
+ * rather than skip, since a parity run that checked nothing must not pass.
  *
  * Closing the scope asks the browser to close, kills it if it has not exited
  * after five seconds, and removes its profile. The driver's own launch also
@@ -28,8 +28,8 @@ export const launch = Effect.fn("Launch.launch")(function*(extraSwitches: Readon
 
   const executablePath = process.env["XRIO_BROWSER_PATH"]
   if (executablePath === undefined) {
-    return yield* new StealthSetupError({
-      message: "Name a build of Xrio Browser in XRIO_BROWSER_PATH: the stealth tests check its patches"
+    return yield* new ParitySetupError({
+      message: "Name a build of Xrio Browser in XRIO_BROWSER_PATH: the parity tests check its patches"
     })
   }
   const options: Browser.LaunchOptions = {
@@ -39,7 +39,7 @@ export const launch = Effect.fn("Launch.launch")(function*(extraSwitches: Readon
     webRtcPolicy: "default",
     environment: Browser.environmentFrom(process.env)
   }
-  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-stealth-" })
+  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" })
   const driverSwitches = Browser.switches(options, userDataDir)
   const switches = [...extraSwitches, ...driverSwitches]
 

@@ -16,7 +16,7 @@ build them, so they stay as they are, as does
 embedder_support::kHeadless, now unused.
 
 License: AGPL-3.0-only
-Verified-By: tests/stealth/Automation.test.ts, "the User-Agent of a headless browser does not say Headless"
+Verified-By: tests/parity/Automation.test.ts, "the User-Agent of a headless browser does not say Headless"
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 ---
  components/embedder_support/user_agent_utils.cc | 3 ---

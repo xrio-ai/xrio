@@ -6,6 +6,6 @@
     "emitDeclarationOnly": true,
     "types": ["node"]
   },
-  "include": ["stealth"],
+  "include": ["parity"],
   "references": [{ "path": "../packages/driver/tsconfig.src.json" }]
 }
