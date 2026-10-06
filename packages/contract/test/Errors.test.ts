@@ -42,4 +42,15 @@ describe("Blocked", () => {
     assert.isTrue(Exit.isSuccess(decode({ ...blocked, verdict: "captcha" })))
     assert.isTrue(Exit.isFailure(decode({ ...blocked, verdict: "ok" })))
   })
+
+  it("never names who made the block page", () => {
+    const blocked = Schema.decodeUnknownSync(Blocked)({
+      _tag: "Blocked",
+      message: "m",
+      verdict: "challenge",
+      attempts: 1,
+      vendor: "Example Shield"
+    })
+    assert.deepStrictEqual(toErrorBody(blocked).error.details, { verdict: "challenge", attempts: 1 })
+  })
 })

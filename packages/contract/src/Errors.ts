@@ -32,9 +32,7 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited"
 export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   message: Schema.String,
   verdict: BlockVerdict,
-  attempts: Schema.Int,
-  /** The anti-bot vendor the block page appears to come from, when recognized. */
-  vendor: Schema.optionalKey(Schema.String)
+  attempts: Schema.Int
 }) {}
 
 /** The page could not be loaded: DNS, TLS, connection or proxy failure, or its renderer crashed. */
