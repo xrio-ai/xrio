@@ -36,6 +36,12 @@ const invalid: ReadonlyArray<readonly [string, typeof BrowserRun.Options.Type]> 
   ["fractional width", { ...options, browser: { ...options.browser, screen: { width: 1.5, height: 1080 } } }],
   ["infinite height", { ...options, browser: { ...options.browser, screen: { width: 1920, height: Infinity } } }],
   ["NaN width", { ...options, browser: { ...options.browser, screen: { width: NaN, height: 1080 } } }],
+  ["zero work timeout", { ...options, workTimeoutMillis: 0 }],
+  ["negative work timeout", { ...options, workTimeoutMillis: -1 }],
+  ["large work timeout", { ...options, workTimeoutMillis: 300_001 }],
+  ["fractional work timeout", { ...options, workTimeoutMillis: 1.5 }],
+  ["infinite work timeout", { ...options, workTimeoutMillis: Infinity }],
+  ["NaN work timeout", { ...options, workTimeoutMillis: NaN }],
   ["zero start timeout", { ...options, startTimeoutMillis: 0 }],
   ["large start timeout", { ...options, startTimeoutMillis: 60_001 }],
   ["fractional close timeout", { ...options, closeTimeoutMillis: 1.5 }],
@@ -92,6 +98,22 @@ it.effect.prop(
       assert.strictEqual(result._tag, timeout >= 1 && timeout <= 60_000 ? "Success" : "Failure")
     })
 )
+it.effect.prop(
+  "admits only bounded integer work budgets at the configuration boundary",
+  [Schema.Int],
+  ([timeout]) =>
+    Effect.gen(function*() {
+      const result = yield* decodeOptions({ ...options, workTimeoutMillis: timeout }).pipe(Effect.result)
+      assert.strictEqual(result._tag, timeout >= 1 && timeout <= 300_000 ? "Success" : "Failure")
+    })
+)
+it.effect("accepts both work budget bounds and omission", () =>
+  Effect.gen(function*() {
+    for (const workTimeoutMillis of [1, 300_000]) {
+      assert.strictEqual((yield* decodeOptions({ ...options, workTimeoutMillis })).workTimeoutMillis, workTimeoutMillis)
+    }
+    assert.isUndefined((yield* decodeOptions(options)).workTimeoutMillis)
+  }))
 it.effect.prop("admits only positive integer screen dimensions", [Schema.Int], ([width]) =>
   Effect.gen(function*() {
     const result = yield* decodeOptions({

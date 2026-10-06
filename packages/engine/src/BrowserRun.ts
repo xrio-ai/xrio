@@ -2,10 +2,11 @@
 import { Browser, type CdpError, Connection, PipeTransport, StorageOwnership } from "@xrio/driver"
 import * as NodeBrowserOwner from "@xrio/driver/NodeBrowserOwner"
 import * as NodeStorageOwnership from "@xrio/driver/NodeStorageOwnership"
-import { Cause, Effect, Exit, Schema, type Scope } from "effect"
+import { Cause, Effect, Exit, Fiber, Schema, Scope } from "effect"
 import * as StorageState from "./StorageState.ts"
 
 const milliseconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60_000 }))
+const workMilliseconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 }))
 const screenSize = Schema.Int.check(Schema.isGreaterThan(0))
 
 /** Internal Linux Browser configuration. Payload paths are constructed by its owner. */
@@ -18,6 +19,8 @@ export const Options = Schema.Struct({
     webRtcPolicy: Schema.Literals(["default", "disable_non_proxied_udp"]),
     environment: NodeBrowserOwner.LaunchOptions.fields.environment
   }),
+  /** Native Run creation, launch, CDP readiness and callback budget; cleanup is joined afterward. */
+  workTimeoutMillis: Schema.optionalKey(workMilliseconds),
   startTimeoutMillis: Schema.optionalKey(milliseconds),
   closeTimeoutMillis: Schema.optionalKey(milliseconds),
   retirementTimeoutMillis: Schema.optionalKey(milliseconds)
@@ -27,6 +30,12 @@ export const Options = Schema.Struct({
 export class BrowserRunConfigurationError extends Schema.TaggedError<BrowserRunConfigurationError>()(
   "BrowserRunConfigurationError",
   { reason: Schema.String }
+) {}
+
+/** The reserved Run's work exceeded its budget. Cleanup is joined before this failure returns. */
+export class BrowserRunWorkTimeoutError extends Schema.TaggedError<BrowserRunWorkTimeoutError>()(
+  "BrowserRunWorkTimeoutError",
+  { run: NodeBrowserOwner.OwnedRun, timeoutMillis: workMilliseconds }
 ) {}
 
 /** Cleanup is incomplete. The durable Run obligation remains the recovery entry. */
@@ -55,6 +64,7 @@ export interface Result<A> {
 /** Configuration, allocation, connection and retained lifetime failures. */
 export type BrowserRunError =
   | BrowserRunConfigurationError
+  | BrowserRunWorkTimeoutError
   | BrowserRunRetainedError
   | StorageState.StorageStateUnavailable
   | StorageOwnership.StorageOwnershipRetainedError
@@ -63,13 +73,47 @@ export type BrowserRunError =
   | NodeBrowserOwner.BrowserOwnerRetainedError
   | CdpError
 
+const withinWorkBudget = Effect.fn("BrowserRun.withinWorkBudget")(function*<A, E, R>(
+  operation: Effect.Effect<A, E, R>,
+  run: typeof NodeBrowserOwner.OwnedRun.Type,
+  timeoutMillis: number
+) {
+  return yield* Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function*() {
+      const running = yield* Effect.forkChild(restore(operation))
+      const deadline = yield* Effect.forkChild(restore(Effect.sleep(timeoutMillis)))
+      // Race only the wait. Joining the owned work separately preserves release
+      // defects that the generic timeout helper drops when interrupting its loser.
+      const waited = yield* Effect.exit(restore(Effect.raceFirst(
+        Fiber.await(running),
+        Fiber.await(deadline).pipe(Effect.andThen(new BrowserRunWorkTimeoutError({ run, timeoutMillis })))
+      )))
+      yield* Fiber.interrupt(deadline)
+      if (Exit.isSuccess(waited)) return yield* waited.value
+      yield* Fiber.interrupt(running)
+      const stopped = yield* Fiber.await(running)
+      return yield* Effect.failCause(
+        Exit.isFailure(stopped)
+          ? Cause.combine(
+            waited.cause,
+            Cause.fromReasons(stopped.cause.reasons.filter((reason) => !Cause.isInterruptReason(reason)))
+          )
+          : waited.cause
+      )
+    })
+  )
+})
+
 /**
  * Allocate and use one real Browser under durable ownership. The callback's
  * scope closes before retirement. Profile deletion requires native checked
  * completed-browser removal or positive unstarted discard. Failed creation uses
  * recorded discard; failed owner acquisition tries removal, then discard only
  * for a still-pending launch refused by native removal. Cancellation and combined
- * work/cleanup failures remain observable.
+ * work/cleanup failures remain observable. An optional work budget starts after
+ * native Root initialization and durable reservation. It bounds Run creation,
+ * launch, CDP readiness and the callback, excluding joined scoped release and
+ * native cleanup. It is not an end-to-end wall-clock limit.
  */
 export const use: <A, E, R>(
   input: typeof Options.Type,
@@ -98,7 +142,8 @@ export const use: <A, E, R>(
       let launchRequested = false
       let owner: NodeBrowserOwner.BrowserOwnerProcess | undefined
       let browser: Browser.Browser | undefined
-      const work = yield* Effect.exit(restore(Effect.gen(function*() {
+      const callbackScope = yield* Scope.make()
+      const perform = Effect.gen(function*() {
         yield* NodeStorageOwnership.execute({ ownerPath: options.ownerPath, request: { ...run, action: "create-run" } })
         // Reservation and launch intent commit before their respective native
         // mutations. No scoped filesystem finalizer can delete this payload.
@@ -122,8 +167,18 @@ export const use: <A, E, R>(
         const connection = yield* Connection.make(yield* PipeTransport.make(owner))
         const version = yield* connection.send("Browser.getVersion", {}, { timeout: startTimeoutMillis })
         browser = { connection, version }
-        return yield* Effect.scoped(operation(browser))
-      })))
+        return yield* operation(browser).pipe(Effect.provideService(Scope.Scope, callbackScope))
+      })
+      const workTimeoutMillis = options.workTimeoutMillis
+      const worked = yield* Effect.exit(restore(
+        workTimeoutMillis === undefined
+          ? perform
+          : withinWorkBudget(perform, run, workTimeoutMillis)
+      ))
+      const released = yield* Effect.exit(Scope.close(callbackScope, worked))
+      const work = Exit.isFailure(released)
+        ? Exit.failCause(Exit.isFailure(worked) ? Cause.combine(worked.cause, released.cause) : released.cause)
+        : worked
       if (Exit.isFailure(work) && owner === undefined) {
         const resolve = !launchRequested
           ? state.discard(run.runId, options.ownerPath)

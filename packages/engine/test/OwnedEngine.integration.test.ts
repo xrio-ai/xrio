@@ -70,6 +70,34 @@ const allocate = Effect.fn("OwnedEngine.test.allocate")(function*(state: Storage
 })
 
 it.live.skipIf(!available)(
+  "joins owned Engine cleanup before exposing a configured Browser work timeout",
+  () =>
+    Effect.scoped(
+      Effect.gen(function*() {
+        const { state, configuration } = yield* fixture("engine-work-timeout")
+        let runId = ""
+        const result = yield* Effect.exit(
+          Engine.use({ ...configuration, workTimeoutMillis: 2_000 }, () =>
+            Effect.gen(function*() {
+              runId = (yield* state.list())[0]?.runId ?? ""
+              return yield* Effect.never
+            })).pipe(Effect.provideService(StorageState.StorageState, state))
+        )
+        assert.isTrue(Exit.isFailure(result))
+        if (Exit.isFailure(result)) {
+          assert.deepStrictEqual(result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag), [
+            "BrowserRunWorkTimeoutError"
+          ])
+        }
+        assert.notStrictEqual(runId, "")
+        assert.deepStrictEqual(yield* state.list(), [])
+        assert.isTrue(yield* missing(`${state.root.rootPath}/${runId}`))
+        assert.isTrue(yield* missing(`${state.root.rootPath}/retired-${runId}`))
+      }).pipe(Effect.provide(NodeServices.layer))
+    )
+)
+
+it.live.skipIf(!available)(
   "runs actual Engine Fetch and diagnostic operations before joined native cleanup",
   () =>
     Effect.scoped(Effect.gen(function*() {

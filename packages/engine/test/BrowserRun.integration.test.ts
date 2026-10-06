@@ -94,6 +94,264 @@ it.live.skipIf(!available)(
 )
 
 it.live.skipIf(!available)(
+  "reports a work timeout only after releasing callback resources and actual Browser storage",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-work-timeout-`))
+      const state = yield* StorageState.make({ directory })
+      let runId = ""
+      let released = false
+      const timedOptions = { ...options, workTimeoutMillis: 2_000 }
+      const result = yield* Effect.exit(
+        BrowserRun.use(timedOptions, () =>
+          Effect.gen(function*() {
+            runId = (yield* state.list())[0]?.runId ?? ""
+            const locked = `${state.root.rootPath}/${runId}/profile/locked`
+            yield* Effect.promise(() => mkdir(locked, { mode: 0o700 }))
+            yield* Effect.promise(() => writeFile(`${locked}/record`, "callback resource", { mode: 0o600 }))
+            yield* Effect.promise(() => chmod(locked, 0o500))
+            yield* Effect.addFinalizer(() =>
+              Effect.promise(() => chmod(locked, 0o700)).pipe(Effect.andThen(Effect.sync(() => {
+                released = true
+              })))
+            )
+            return yield* Effect.never
+          })).pipe(Effect.provideService(StorageState.StorageState, state))
+      )
+      assert.isTrue(Exit.isFailure(result))
+      if (Exit.isFailure(result)) {
+        const failures = result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
+        assert.deepStrictEqual(failures.map((error) => error._tag), ["BrowserRunWorkTimeoutError"])
+      }
+      assert.notStrictEqual(runId, "")
+      assert.isTrue(released)
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${state.root.rootPath}/${runId}`))
+      assert.isTrue(yield* missing(`${state.root.rootPath}/retired-${runId}`))
+    }))
+)
+
+it.live.skipIf(!available)(
+  "returns successful work within its budget after actual Browser retirement",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-work-budget-`))
+      const state = yield* StorageState.make({ directory })
+      const result = yield* BrowserRun.use({ ...options, workTimeoutMillis: 20_000 }, (browser) =>
+        browser.connection.send("Browser.getVersion", {}).pipe(Effect.map((version) => version.product)))
+        .pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.strictEqual(result.value, `Chrome/${browserVersion}`)
+      assert.strictEqual(result.browserStatus, 0)
+      assert.deepStrictEqual(yield* state.list(), [])
+    }))
+)
+
+it.live.skipIf(!available)(
+  "preserves a work timeout and actual deletion failure for subsequent recovery",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-timeout-retained-`))
+      const state = yield* StorageState.make({ directory })
+      let runId = ""
+      let locked = ""
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function*() {
+          if (locked !== "" && !(yield* missing(locked))) yield* Effect.promise(() => chmod(locked, 0o700))
+        })
+      )
+      const result = yield* Effect.exit(
+        BrowserRun.use({ ...options, workTimeoutMillis: 2_000 }, () =>
+          Effect.gen(function*() {
+            runId = (yield* state.list())[0]?.runId ?? ""
+            locked = `${state.root.rootPath}/${runId}/profile/locked`
+            yield* Effect.promise(() => mkdir(locked, { mode: 0o700 }))
+            yield* Effect.promise(() => writeFile(`${locked}/record`, "recoverable timed-out work", { mode: 0o600 }))
+            yield* Effect.promise(() => chmod(locked, 0o500))
+            return yield* Effect.never
+          })).pipe(Effect.provideService(StorageState.StorageState, state))
+      )
+      assert.isTrue(Exit.isFailure(result))
+      if (Exit.isFailure(result)) {
+        const failures = result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
+        assert.deepStrictEqual(failures.map((error) => error._tag), [
+          "BrowserRunWorkTimeoutError",
+          "BrowserRunRetainedError"
+        ])
+        const timeout = failures.find((error) => error._tag === "BrowserRunWorkTimeoutError")
+        assert.strictEqual(timeout?._tag === "BrowserRunWorkTimeoutError" ? timeout.run.runId : undefined, runId)
+        assert.strictEqual(timeout?._tag === "BrowserRunWorkTimeoutError" ? timeout.timeoutMillis : undefined, 2_000)
+        const retained = failures.find((error) => error._tag === "BrowserRunRetainedError")
+        assert.strictEqual(retained?._tag === "BrowserRunRetainedError" ? retained.phase : undefined, "removal")
+      }
+      assert.notStrictEqual(runId, "")
+      assert.strictEqual((yield* state.get(runId))?.phase, "LaunchRequested")
+      yield* Effect.gen(function*() {
+        assert.strictEqual(
+          yield* Effect.promise(() => readFile(`${locked}/record`, "utf8")),
+          "recoverable timed-out work"
+        )
+      }).pipe(Effect.ensuring(Effect.promise(() => chmod(locked, 0o700))))
+      assert.deepStrictEqual(
+        yield* recover.pipe(Effect.provideService(StorageState.StorageState, state)),
+        [{ _tag: "Resolved", run: { ...state.root, runId }, browserStatus: 0 }]
+      )
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${state.root.rootPath}/${runId}`))
+      assert.isTrue(yield* missing(`${state.root.rootPath}/retired-${runId}`))
+    }))
+)
+
+for (const mode of ["created-held", "launch-held"] as const) {
+  it.live.skipIf(!available)(
+    `joins positive native discard after a work timeout during ${mode}`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-work-acquisition-`))
+        const state = yield* StorageState.make({ directory })
+        yield* Effect.promise(() => writeFile(`${directory}/native-owner`, ownerPath, { mode: 0o600 }))
+        yield* Effect.promise(() => writeFile(`${directory}/acknowledgment-fault`, mode, { mode: 0o600 }))
+        let invoked = false
+        const result = yield* Effect.exit(
+          BrowserRun.use({
+            ...options,
+            ownerPath: fileURLToPath(new URL("./StorageStateFaultPeer.py", import.meta.url)),
+            workTimeoutMillis: 2_000
+          }, () =>
+            Effect.sync(() => {
+              invoked = true
+            })).pipe(Effect.provideService(StorageState.StorageState, state))
+        )
+        assert.isTrue(Exit.isFailure(result))
+        assert.isFalse(invoked)
+        if (Exit.isFailure(result)) {
+          assert.deepStrictEqual(result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag), [
+            "BrowserRunWorkTimeoutError"
+          ])
+        }
+        const run = yield* observedCreation(directory)
+        if (mode === "launch-held") assert.isFalse(yield* missing(`${directory}/observed-launch`))
+        assert.deepStrictEqual(yield* state.list(), [])
+        assert.strictEqual(yield* state.get(run.runId), undefined)
+        assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+        assert.isTrue(yield* missing(`${run.rootPath}/discarded-${run.runId}`))
+        assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
+      }))
+  )
+}
+
+it.live.skipIf(!available)(
+  "preserves caller interruption before an active work budget expires",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-budget-interrupt-`))
+      const state = yield* StorageState.make({ directory })
+      const ready = yield* Deferred.make<void>()
+      const operation = yield* BrowserRun.use(
+        { ...options, workTimeoutMillis: 20_000 },
+        () => Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.never))
+      ).pipe(Effect.provideService(StorageState.StorageState, state), Effect.forkChild)
+      yield* Deferred.await(ready)
+      const runId = (yield* state.list())[0]?.runId ?? ""
+      assert.notStrictEqual(runId, "")
+      yield* Fiber.interrupt(operation)
+      const result = yield* Fiber.await(operation)
+      assert.isTrue(Exit.isFailure(result))
+      if (Exit.isFailure(result)) assert.isTrue(Cause.hasInterruptsOnly(result.cause))
+      assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${state.root.rootPath}/${runId}`))
+    }))
+)
+
+it.live.skipIf(!available)(
+  "joins deadline and work fibers when successful Browser work finishes early",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-budget-children-`))
+      const state = yield* StorageState.make({ directory })
+      const result = yield* Effect.awaitAllChildren(
+        BrowserRun.use({ ...options, workTimeoutMillis: 20_000 }, () => Effect.succeed("joined work"))
+          .pipe(Effect.provideService(StorageState.StorageState, state))
+      ).pipe(Effect.timeoutOrElse({
+        duration: "6 seconds",
+        orElse: () => Effect.fail(new OperationFailed({ reason: "Deadline child remains active after work" }))
+      }))
+      assert.strictEqual(result.value, "joined work")
+      assert.deepStrictEqual(yield* state.list(), [])
+    }))
+)
+
+it.live.skipIf(!available)(
+  "keeps successful callback work when scoped release exceeds the work budget",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-slow-release-`))
+      const state = yield* StorageState.make({ directory })
+      let released = false
+      const result = yield* BrowserRun.use({ ...options, workTimeoutMillis: 2_000 }, () =>
+        Effect.gen(function*() {
+          yield* Effect.addFinalizer(() =>
+            Effect.sleep("2500 millis").pipe(Effect.andThen(Effect.sync(() => {
+              released = true
+            })))
+          )
+          return "successful work before release"
+        })).pipe(Effect.provideService(StorageState.StorageState, state))
+      assert.strictEqual(result.value, "successful work before release")
+      assert.isTrue(released)
+      assert.strictEqual(result.browserStatus, 0)
+      assert.deepStrictEqual(yield* state.list(), [])
+    }))
+)
+
+for (const mode of ["timeout", "interruption"] as const) {
+  it.live.skipIf(!available)(
+    `preserves callback release defects alongside ${mode} and joined native cleanup`,
+    () =>
+      Effect.scoped(Effect.gen(function*() {
+        const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/browser-release-defect-`))
+        const state = yield* StorageState.make({ directory })
+        const ready = yield* Deferred.make<void>()
+        let released = false
+        let runId = ""
+        const operation = yield* BrowserRun.use(
+          { ...options, workTimeoutMillis: mode === "timeout" ? 2_000 : 20_000 },
+          () =>
+            Effect.gen(function*() {
+              runId = (yield* state.list())[0]?.runId ?? ""
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  released = true
+                }).pipe(Effect.andThen(Effect.die("FixtureCallbackReleaseFailed")))
+              )
+              yield* Deferred.succeed(ready, undefined)
+              return yield* Effect.never
+            }).pipe(Effect.onExit(() => Effect.die("FixtureWorkReleaseFailed")))
+        ).pipe(Effect.provideService(StorageState.StorageState, state), Effect.forkChild)
+        yield* Deferred.await(ready)
+        if (mode === "interruption") yield* Fiber.interrupt(operation)
+        const result = yield* Fiber.await(operation)
+        assert.isTrue(Exit.isFailure(result))
+        if (Exit.isFailure(result)) {
+          assert.deepStrictEqual(result.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect), [
+            "FixtureWorkReleaseFailed",
+            "FixtureCallbackReleaseFailed"
+          ])
+          assert.deepStrictEqual(
+            result.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error._tag),
+            mode === "timeout" ? ["BrowserRunWorkTimeoutError"] : []
+          )
+          assert.strictEqual(Cause.hasInterrupts(result.cause), mode === "interruption")
+        }
+        assert.isTrue(released)
+        assert.notStrictEqual(runId, "")
+        assert.deepStrictEqual(yield* state.list(), [])
+        assert.isTrue(yield* missing(`${state.root.rootPath}/${runId}`))
+        assert.isTrue(yield* missing(`${state.root.rootPath}/retired-${runId}`))
+      }))
+  )
+}
+
+it.live.skipIf(!available)(
   "preserves a typed callback failure after actual Browser retirement",
   () =>
     Effect.scoped(Effect.gen(function*() {
@@ -185,6 +443,11 @@ for (const outcome of ["success", "failure"]) {
         const state = yield* StorageState.make({ directory })
         let runId = ""
         let locked = ""
+        yield* Effect.addFinalizer(() =>
+          Effect.gen(function*() {
+            if (locked !== "" && !(yield* missing(locked))) yield* Effect.promise(() => chmod(locked, 0o700))
+          })
+        )
         const result = yield* Effect.exit(
           BrowserRun.use(options, () =>
             Effect.gen(function*() {
