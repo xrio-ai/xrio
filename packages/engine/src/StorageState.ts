@@ -2,7 +2,7 @@
 import { Scopes, StorageOwnership } from "@xrio/driver"
 import * as NodeBrowserOwner from "@xrio/driver/NodeBrowserOwner"
 import * as NodeStorageOwnership from "@xrio/driver/NodeStorageOwnership"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import {
   closeSync,
@@ -90,6 +90,11 @@ export type StorageStateError =
 export class StorageState extends Context.Service<StorageState, {
   /** Stable Root identity and location, recorded before native initialization. */
   readonly root: typeof Root.Type
+  /**
+   * Serialize cooperating native admission through this State owner. This is
+   * not native ownership proof. Do not nest it or call retire/discard inside it.
+   */
+  readonly withNativeAdmission: <A, E, R>(operation: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /** Commit a fresh Run obligation before native allocation or browser birth. */
   readonly reserve: () => Effect.Effect<typeof NodeBrowserOwner.OwnedRun.Type, StorageStateUnavailable>
   /** Read retained obligations, including after caller restart. */
@@ -306,6 +311,10 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
   }
   yield* sql(() => database.exec("COMMIT"))
   yield* checkIdentity()
+  const nativeAdmission = yield* Semaphore.make(1)
+  const withNativeAdmission = Effect.fn("StorageState.withNativeAdmission")(<A, E, R>(
+    operation: Effect.Effect<A, E, R>
+  ) => nativeAdmission.withPermit(operation))
   const reserve = Effect.fn("StorageState.reserve")(function*() {
     yield* checkIdentity()
     const runId = yield* sql(() => randomBytes(16).toString("hex"))
@@ -410,7 +419,7 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
       return yield* unavailable("The acknowledged ownership obligation was not durably resolved")
     }
     return browserStatus
-  })
+  }, (effect) => withNativeAdmission(effect))
   const discard = Effect.fn("StorageState.discard")(function*(runIdInput: string, ownerPath: string) {
     const record = yield* get(runIdInput)
     if (record === undefined || record.phase === "RemovalRecorded") {
@@ -444,8 +453,8 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
       return yield* unavailable("The acknowledged discard obligation was not durably resolved")
     }
     return yield* Effect.void
-  })
-  return StorageState.of({ root, reserve, list, get, requestLaunch, retire, discard })
+  }, (effect) => withNativeAdmission(effect))
+  return StorageState.of({ root, withNativeAdmission, reserve, list, get, requestLaunch, retire, discard })
 }, (effect) => Scopes.releaseOnFailure(effect))
 
 /** Private ownership state Layer; the Linux CLI holds it through owned Engine work and cleanup. */

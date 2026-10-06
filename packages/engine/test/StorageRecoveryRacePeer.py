@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Delay real removal until a concurrent operation resolves the same obligation."""
+"""Hold real Root admission while another caller queues snapshot resolution."""
 
 from pathlib import Path
 import os
@@ -10,11 +10,11 @@ import time
 
 parent = Path(sys.argv[4]).parent
 owner = (parent / "native-owner").read_text()
-if sys.argv[2] == "remove-run":
-    descriptor = os.open(parent / "removal-started", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+if sys.argv[2] == "check-root":
+    descriptor = os.open(parent / "admission-started", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(descriptor)
     deadline = time.monotonic() + 10
-    while not (parent / "removal-resume").exists():
+    while not (parent / "admission-resume").exists():
         if time.monotonic() >= deadline:
             sys.exit(2)
         time.sleep(0.01)

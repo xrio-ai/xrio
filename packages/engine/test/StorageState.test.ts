@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Deferred, Effect, Fiber, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import {
   chmod,
@@ -47,6 +47,35 @@ const probe = Effect.fn("StorageStateTest.probe")(function*(directory: string) {
 })
 
 describe.skipIf(process.getuid === undefined)("durable storage ownership state", () => {
+  it.effect("releases native admission after holder and queued caller interruption", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const state = yield* StorageState.make({ directory: yield* temporaryState() })
+      const entered = yield* Deferred.make<void>()
+      const holder = yield* state.withNativeAdmission(
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
+      ).pipe(Effect.forkChild)
+      yield* Deferred.await(entered)
+      let invoked = false
+      const waiting = yield* Deferred.make<void>()
+      const queued = yield* Deferred.succeed(waiting, undefined).pipe(
+        Effect.andThen(state.withNativeAdmission(Effect.sync(() => {
+          invoked = true
+        }))),
+        Effect.forkChild
+      )
+      yield* Deferred.await(waiting)
+      yield* Effect.yieldNow
+      assert.isFalse(invoked)
+      yield* Fiber.interrupt(queued)
+      yield* Fiber.interrupt(holder)
+      assert.isFalse(invoked)
+      assert.strictEqual(yield* state.withNativeAdmission(Effect.succeed("admitted")), "admitted")
+      const failure = yield* state.withNativeAdmission(
+        new StorageState.StorageStateUnavailable({ reason: "fixture admission failure" })
+      ).pipe(Effect.result)
+      assert.strictEqual(failure._tag, "Failure")
+      assert.strictEqual(yield* state.withNativeAdmission(Effect.succeed("admitted again")), "admitted again")
+    })))
   it.effect("admits recorded discard without any fabricated browser status", () =>
     Effect.gen(function*() {
       const record = {

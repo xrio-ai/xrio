@@ -134,36 +134,43 @@ export const use: <A, E, R>(
   const { closeTimeoutMillis = 5_000, retirementTimeoutMillis = 10_000, startTimeoutMillis = 30_000 } = options
   return yield* Effect.scoped(Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
-      yield* restore(NodeStorageOwnership.execute({
-        ownerPath: options.ownerPath,
-        request: { ...state.root, action: "initialize" }
-      }))
+      yield* restore(
+        NodeStorageOwnership.execute({
+          ownerPath: options.ownerPath,
+          request: { ...state.root, action: "initialize" }
+        }).pipe(state.withNativeAdmission)
+      )
       const run = yield* state.reserve()
       let launchRequested = false
       let owner: NodeBrowserOwner.BrowserOwnerProcess | undefined
       let browser: Browser.Browser | undefined
       const callbackScope = yield* Scope.make()
       const perform = Effect.gen(function*() {
-        yield* NodeStorageOwnership.execute({ ownerPath: options.ownerPath, request: { ...run, action: "create-run" } })
-        // Reservation and launch intent commit before their respective native
-        // mutations. No scoped filesystem finalizer can delete this payload.
-        yield* Effect.uninterruptible(
-          state.requestLaunch(run.runId).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                launchRequested = true
-              })
+        owner = yield* state.withNativeAdmission(Effect.gen(function*() {
+          yield* NodeStorageOwnership.execute({
+            ownerPath: options.ownerPath,
+            request: { ...run, action: "create-run" }
+          })
+          // Reservation and launch intent commit before their respective native
+          // mutations. No scoped filesystem finalizer can delete this payload.
+          yield* Effect.uninterruptible(
+            state.requestLaunch(run.runId).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  launchRequested = true
+                })
+              )
             )
           )
-        )
-        owner = yield* NodeBrowserOwner.launch({
-          ownerPath: options.ownerPath,
-          executablePath: options.browser.executablePath,
-          arguments: Browser.switches(options.browser, `${run.rootPath}/${run.runId}/profile`),
-          environment: options.browser.environment,
-          readyTimeoutMillis: startTimeoutMillis,
-          ownedRun: run
-        })
+          return yield* NodeBrowserOwner.launch({
+            ownerPath: options.ownerPath,
+            executablePath: options.browser.executablePath,
+            arguments: Browser.switches(options.browser, `${run.rootPath}/${run.runId}/profile`),
+            environment: options.browser.environment,
+            readyTimeoutMillis: startTimeoutMillis,
+            ownedRun: run
+          })
+        }))
         const connection = yield* Connection.make(yield* PipeTransport.make(owner))
         const version = yield* connection.send("Browser.getVersion", {}, { timeout: startTimeoutMillis })
         browser = { connection, version }

@@ -65,7 +65,7 @@ export const run: (
   yield* NodeStorageOwnership.execute({
     ownerPath: options.ownerPath,
     request: { ...state.root, action: records.length === 0 ? "initialize" : "check-root" }
-  })
+  }).pipe(state.withNativeAdmission)
   const outcomes: Array<typeof Outcome.Type> = []
   for (const record of records) {
     const ownedRun = { rootId: record.rootId, rootPath: record.rootPath, runId: record.runId }

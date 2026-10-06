@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import * as NodeBrowserOwner from "@xrio/driver/NodeBrowserOwner"
 import * as NodeStorageOwnership from "@xrio/driver/NodeStorageOwnership"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Exit, Fiber, Schema, Stream } from "effect"
 import { execFile, spawn } from "node:child_process"
 import { mkdtemp, readFile, stat, unlink, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
@@ -17,6 +17,61 @@ const ownerPath = process.env["XRIO_BROWSER_OWNER_PATH"] ?? ""
 const writerPath = process.env["XRIO_OWNER_WRITER_PATH"] ?? ""
 const fixtureRoot = process.env["XRIO_OWNER_FIXTURE_ROOT"]
 const available = process.platform === "linux" && ownerPath !== "" && writerPath !== "" && fixtureRoot !== undefined
+
+it.live.skipIf(!available)(
+  "joins overlapping real native removals through the same State service",
+  () =>
+    Effect.scoped(Effect.gen(function*() {
+      const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/state-concurrent-`))
+      const state = yield* StorageState.make({ directory })
+      yield* NodeStorageOwnership.execute({ ownerPath, request: { ...state.root, action: "initialize" } })
+      const runs = []
+      for (let index = 0; index < 2; index++) {
+        const run = yield* state.reserve()
+        yield* NodeStorageOwnership.execute({ ownerPath, request: { ...run, action: "create-run" } })
+        yield* state.requestLaunch(run.runId)
+        const owner = yield* NodeBrowserOwner.launch({
+          ownerPath,
+          executablePath: writerPath,
+          arguments: [`${run.rootPath}/${run.runId}/profile/marker`],
+          environment: {},
+          ownedRun: run
+        })
+        yield* owner.events.pipe(Stream.take(1), Stream.runCollect)
+        assert.strictEqual((yield* owner.completion).browserStatus, 0)
+        runs.push(run)
+      }
+      const first = runs[0]
+      const second = runs[1]
+      if (first === undefined || second === undefined) return yield* Effect.die("Two completed Runs were required")
+      // A real payload keeps the first native Root lock held after retirement
+      // proof publication, so the second removal reaches that same authority.
+      yield* Effect.forEach(Array.from({ length: 20_000 }, (_, index) => index), (index) =>
+        Effect.promise(() =>
+          writeFile(`${first.rootPath}/${first.runId}/profile/item-${index}`, "", { mode: 0o600 })
+        ), { concurrency: 64 })
+      const firstRemoval = yield* state.retire(first.runId, ownerPath).pipe(Effect.exit, Effect.forkChild)
+      yield* Effect.gen(function*() {
+        while (true) {
+          const published = yield* Effect.promise(() =>
+            stat(`${first.rootPath}/retired-${first.runId}`).then(() =>
+              true, () => false)
+          )
+          if (published) return
+          yield* Effect.sleep("1 millis")
+        }
+      }).pipe(Effect.timeout("5 seconds"))
+      const secondRemoval = yield* Effect.exit(state.retire(second.runId, ownerPath))
+      const firstResult = yield* Fiber.join(firstRemoval)
+      // Resolve a failed overlap before reporting its captured outcome, so a
+      // regression failure still joins native work and leaves no fixture debt.
+      if (Exit.isFailure(secondRemoval)) yield* state.retire(second.runId, ownerPath)
+      assert.isTrue(Exit.isSuccess(firstResult))
+      assert.isTrue(Exit.isSuccess(secondRemoval), JSON.stringify(secondRemoval))
+      assert.deepStrictEqual(yield* state.list(), [])
+      return undefined
+    }))
+)
 
 it.live.skipIf(!available)(
   "persists ownership and resolves real native removal before forgetting the Run",

@@ -396,7 +396,7 @@ it.live.skipIf(!available)(
 )
 
 it.live.skipIf(!available)(
-  "reports state-only resolution when another operation resolves a recovery snapshot",
+  "preserves the actual winner when recovery and retirement share a snapshot",
   () =>
     Effect.scoped(Effect.gen(function*() {
       const directory = yield* Effect.promise(() => mkdtemp(`${fixtureRoot}/recovery-race-`))
@@ -409,13 +409,24 @@ it.live.skipIf(!available)(
         Effect.provideService(StorageState.StorageState, state),
         Effect.forkChild
       )
-      for (let attempt = 0; attempt < 200 && (yield* missing(`${directory}/removal-started`)); attempt++) {
+      for (let attempt = 0; attempt < 200 && (yield* missing(`${directory}/admission-started`)); attempt++) {
         yield* Effect.sleep("25 millis")
       }
-      assert.isFalse(yield* missing(`${directory}/removal-started`))
-      assert.strictEqual(yield* state.retire(run.runId, ownerPath), 0)
-      yield* Effect.promise(() => writeFile(`${directory}/removal-resume`, "resume", { mode: 0o600 }))
-      assert.deepStrictEqual(yield* Fiber.join(recovery), [{ _tag: "ResolvedElsewhere", run }])
+      assert.isFalse(yield* missing(`${directory}/admission-started`))
+      const resolution = yield* state.retire(run.runId, ownerPath).pipe(Effect.result, Effect.forkChild)
+      yield* Effect.yieldNow
+      yield* Effect.promise(() => writeFile(`${directory}/admission-resume`, "resume", { mode: 0o600 }))
+      const resolved = yield* Fiber.join(resolution)
+      const outcomes = yield* Fiber.join(recovery)
+      if (resolved._tag === "Success") {
+        assert.strictEqual(resolved.success, 0)
+        assert.deepStrictEqual(outcomes, [{ _tag: "ResolvedElsewhere", run }])
+      } else {
+        assert.strictEqual(resolved.failure._tag, "StorageStateUnavailable")
+        assert.deepStrictEqual(outcomes, [{ _tag: "Resolved", run, browserStatus: 0 }])
+      }
       assert.deepStrictEqual(yield* state.list(), [])
+      assert.isTrue(yield* missing(`${run.rootPath}/${run.runId}`))
+      assert.isTrue(yield* missing(`${run.rootPath}/retired-${run.runId}`))
     }))
 )

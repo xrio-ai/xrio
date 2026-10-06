@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
-import type { CountryCode, PersonaOs } from "@xrio/contract"
+import { CountryCode, type PersonaOs } from "@xrio/contract"
 import { Browser, BrowserContext, type CdpError, Page, Scopes } from "@xrio/driver"
 import { Context, type Duration, Effect, Layer, Schema, type Scope } from "effect"
 import { randomBytes } from "node:crypto"
@@ -48,6 +48,15 @@ export const OwnedOptions = Schema.Struct({
   }),
   proxySource: Schema.optionalKey(Schema.Struct({ url: Schema.String })),
   echoEndpoint: Schema.optionalKey(Schema.String)
+})
+
+/** Complete configuration for one Fresh Session in its own owned Browser process. */
+export const OwnedFreshOptions = Schema.Struct({
+  ...OwnedOptions.fields,
+  /** Requested Exit IP country, admitted before native Browser allocation. */
+  country: Schema.optionalKey(CountryCode),
+  /** Exit IP check wait, from 1 through 300,000 milliseconds; 20,000 if omitted. */
+  checkMaxWaitMillis: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 })))
 })
 
 /** Invalid owned Session Pool configuration was refused before Browser allocation. */
@@ -359,6 +368,44 @@ export const use: <A, E, R>(
       browser,
       resources
     )))
+})
+
+/**
+ * Use one Fresh Session in its own durably owned Browser process. The callback
+ * receives no shared Session Pool. Its scope and the whole Browser's native
+ * retirement/removal finish before a value returns; failures and interruption
+ * retain the BrowserRun contract. The Session must remain inside the callback.
+ * This retains current off-the-record preparation, not the disk-storage candidate.
+ * Complete configuration and country routing are admitted before allocation.
+ * Optional Browser work budgeting includes preparation and the caller's work.
+ */
+export const useFresh: <A, E, R>(
+  input: typeof OwnedFreshOptions.Type,
+  operation: (session: Session) => Effect.Effect<A, E, R>
+) => Effect.Effect<
+  BrowserRun.Result<A>,
+  OwnedSessionPoolError | RelayUnavailable | CdpError | E,
+  Relay | LocationDatabase | Content.Content | StorageState.StorageState | Exclude<R, Scope.Scope>
+> = Effect.fn("SessionPool.useFresh")(function*<A, E, R>(
+  input: typeof OwnedFreshOptions.Type,
+  operation: (session: Session) => Effect.Effect<A, E, R>
+) {
+  const options = yield* Schema.decodeUnknownEffect(OwnedFreshOptions, { onExcessProperty: "error" })(input).pipe(
+    Effect.mapError(() => new SessionPoolConfigurationError({ reason: "Invalid owned Fresh Session configuration" }))
+  )
+  const { country, checkMaxWaitMillis, ...poolOptions } = options
+  if (country !== undefined) yield* routeFor(options.proxySource, "check", country)
+  return yield* use(
+    poolOptions,
+    (pool) =>
+      Effect.flatMap(
+        pool.fresh({
+          ...(country === undefined ? {} : { country }),
+          ...(checkMaxWaitMillis === undefined ? {} : { checkMaxWait: checkMaxWaitMillis })
+        }),
+        operation
+      )
+  )
 })
 
 /** The Session Pool as a Layer, for the Engine to provide. */
