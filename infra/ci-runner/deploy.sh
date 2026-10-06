@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Builds and (re)starts the CI runner container on a build server.
 #
-#   infra/ci-runner/deploy.sh [--register] [ssh-host]
+#   infra/ci-runner/deploy.sh [--register] <ssh-host>
 #
 # Run from the repository root on a machine where `gh` is logged in with admin
 # access to the repository. The runner is registered only when no
@@ -16,7 +16,7 @@ if [[ "${1:-}" == "--register" ]]; then
   register=true
   shift
 fi
-readonly host="${1:-bench-vm}"
+readonly host="${1:?usage: deploy.sh [--register] <ssh-host>}"
 readonly repo="xrio-dev/xrio"
 readonly remote_dir="xrio/infra/ci-runner"
 

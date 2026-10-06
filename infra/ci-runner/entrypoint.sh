@@ -7,7 +7,7 @@ readonly state_dir=/state
 readonly runner_dir=/home/runner
 
 if [[ ! -f "$state_dir/.runner" ]]; then
-  echo "The runner is not registered; run infra/ci-runner/deploy.sh --register" >&2
+  echo "The runner is not registered; run infra/ci-runner/deploy.sh --register <ssh-host>" >&2
   exit 1
 fi
 

@@ -50,9 +50,9 @@ describe("Content.inspect", () => {
       for (
         const marker of [
           `<div id="captcha-box"></div>`,
-          `<div class="g-recaptcha"></div>`,
+          `<div class="g-xcaptcha"></div>`,
           `<input name="captcha_answer">`,
-          `<iframe src="https://challenges.example/hcaptcha/frame"></iframe>`,
+          `<iframe src="https://challenges.example/xcaptcha/frame"></iframe>`,
           `<div><span><iframe src="/captcha/frame"></iframe></span></div>`
         ]
       ) {
