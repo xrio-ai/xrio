@@ -6,33 +6,3 @@ source_set("input_preferences") {
   ]
   deps = [ "//third_party/blink/public/common" ]
 }
-
-if (is_linux) {
-  source_set("session_storage") {
-    sources = [
-      "session_storage.cc",
-      "session_storage.h",
-    ]
-    deps = [ "//base" ]
-  }
-
-  source_set("session_storage_directory") {
-    sources = [
-      "session_storage_directory.cc",
-      "session_storage_directory.h",
-    ]
-    deps = [
-      "//base:compiler_specific",
-      "//sandbox/linux:sandbox_services_headers",
-    ]
-  }
-
-  executable("xrio_session_storage_directory_fixture") {
-    testonly = true
-    sources = [ "test/session_storage_directory_fixture.cc" ]
-    deps = [
-      ":session_storage_directory",
-      "//base:compiler_specific",
-    ]
-  }
-}

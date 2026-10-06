@@ -23,10 +23,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
     Effect.gen(function*() {
       // Echoes each command back as an answer.
       const handle = yield* spawnWithPipes(`cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`)
-      const transport = yield* PipeTransport.make({
-        commands: handle.getInputFd(PipeTransport.commandFd),
-        events: handle.getOutputFd(PipeTransport.eventFd)
-      })
+      const transport = yield* PipeTransport.make(handle)
       yield* transport.send("{\"id\":1}")
       yield* transport.send("{\"id\":2}")
       const received = yield* transport.incoming.pipe(Stream.take(2), Stream.runCollect)
@@ -36,10 +33,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
   it.effect("fails to send once its scope has closed", () =>
     Effect.gen(function*() {
       const handle = yield* spawnWithPipes(`cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`)
-      const transport = yield* Effect.scoped(PipeTransport.make({
-        commands: handle.getInputFd(PipeTransport.commandFd),
-        events: handle.getOutputFd(PipeTransport.eventFd)
-      }))
+      const transport = yield* Effect.scoped(PipeTransport.make(handle))
       const error = yield* Effect.flip(transport.send("{}"))
       assert.strictEqual(error._tag, "CdpConnectionClosed")
     }))
@@ -50,10 +44,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
     Effect.gen(function*() {
       const handle = yield* spawnWithPipes("exec sleep 30")
       yield* Effect.scoped(Effect.gen(function*() {
-        const transport = yield* PipeTransport.make({
-          commands: handle.getInputFd(PipeTransport.commandFd),
-          events: handle.getOutputFd(PipeTransport.eventFd)
-        })
+        const transport = yield* PipeTransport.make(handle)
         yield* transport.send("{\"id\":1}")
         yield* Effect.sleep("50 millis")
       }))

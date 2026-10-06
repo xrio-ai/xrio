@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Engine, Fetcher } from "@xrio/engine"
 import { Console, Effect, Logger, Option, References, Schema, Stdio } from "effect"
 import { type CliError, Command } from "effect/cli"
 import { createRequire } from "node:module"
@@ -33,10 +32,7 @@ const asksForOutput = (args: ReadonlyArray<string>) =>
  * completions. A command line that cannot be read exits with the code of an
  * invalid request.
  */
-const running = <A, R>(
-  args: ReadonlyArray<string>,
-  program: Effect.Effect<A, Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.OwnedFetchError, R>
-) =>
+const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effect<A, Exit | CliError.CliError, R>) =>
   Effect.gen(function*() {
     const console = yield* Console.Console
     // The same console, writing what it would log to standard error.
@@ -57,17 +53,9 @@ const running = <A, R>(
   )
 
 /** Runs `xrio` with the command line it was started with. */
-export const run: Effect.Effect<
-  void,
-  Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
-  Command.Environment
-> = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
+export const run = Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args).pipe(
   Effect.flatMap((args) => running(args, Command.run(xrio, { version })))
 )
 
 /** Runs `xrio` with `args`, the command line without the program's name, as tests do. */
-export const runWith: (args: ReadonlyArray<string>) => Effect.Effect<
-  void,
-  Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
-  Command.Environment
-> = (args) => running(args, Command.runWith(xrio, { version })(args))
+export const runWith = (args: ReadonlyArray<string>) => running(args, Command.runWith(xrio, { version })(args))

@@ -150,12 +150,7 @@ const connect = Effect.fn("Browser.connect")(function*(
   handle: ChildProcessSpawner.ChildProcessHandle,
   startTimeout: Duration.Input
 ) {
-  const connection = yield* Connection.make(
-    yield* PipeTransport.make({
-      commands: handle.getInputFd(PipeTransport.commandFd),
-      events: handle.getOutputFd(PipeTransport.eventFd)
-    })
-  )
+  const connection = yield* Connection.make(yield* PipeTransport.make(handle))
   const version = yield* connection.send("Browser.getVersion", {}, { timeout: startTimeout })
   const browser: Browser = { connection, version }
   return browser

@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
-import { CountryCode, type PersonaOs } from "@xrio/contract"
+import type { CountryCode, PersonaOs } from "@xrio/contract"
 import { Browser, BrowserContext, type CdpError, Page, Scopes } from "@xrio/driver"
 import { Context, type Duration, Effect, Layer, Schema, type Scope } from "effect"
 import { randomBytes } from "node:crypto"
-import * as BrowserRun from "./BrowserRun.ts"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayUnavailable, type Route } from "./Relay.ts"
-import type * as StorageState from "./StorageState.ts"
 
 /**
  * A Proxy Source: one proxy, of any kind, whose user name
@@ -36,41 +34,6 @@ export interface SessionPoolOptions {
   /** The IP echo endpoint; the default one if not given. */
   readonly echoEndpoint?: string
 }
-
-/** Internal Linux configuration for a Session Pool whose Browser is durably owned. */
-export const OwnedOptions = Schema.Struct({
-  ...BrowserRun.Options.fields,
-  browser: Schema.Struct({
-    executablePath: BrowserRun.Options.fields.browser.fields.executablePath,
-    headless: BrowserRun.Options.fields.browser.fields.headless,
-    screen: BrowserRun.Options.fields.browser.fields.screen,
-    environment: BrowserRun.Options.fields.browser.fields.environment
-  }),
-  proxySource: Schema.optionalKey(Schema.Struct({ url: Schema.String })),
-  echoEndpoint: Schema.optionalKey(Schema.String)
-})
-
-/** Complete configuration for one Fresh Session in its own owned Browser process. */
-export const OwnedFreshOptions = Schema.Struct({
-  ...OwnedOptions.fields,
-  /** Requested Exit IP country, admitted before native Browser allocation. */
-  country: Schema.optionalKey(CountryCode),
-  /** Exit IP check wait, from 1 through 300,000 milliseconds; 20,000 if omitted. */
-  checkMaxWaitMillis: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 })))
-})
-
-/** Invalid owned Session Pool configuration was refused before Browser allocation. */
-export class SessionPoolConfigurationError extends Schema.TaggedError<SessionPoolConfigurationError>()(
-  "SessionPoolConfigurationError",
-  { reason: Schema.String }
-) {}
-
-/** Owned Session Pool configuration, route or Browser lifetime failure. */
-export type OwnedSessionPoolError =
-  | SessionPoolConfigurationError
-  | CountryUnavailable
-  | InvalidProxySource
-  | BrowserRun.BrowserRunError
 
 /** What a Fresh Session must be. */
 export interface FreshOptions {
@@ -203,28 +166,20 @@ const machineOs: PersonaOs = process.platform === "win32"
 
 const nowhere: Location = { country: undefined, city: undefined, timezone: undefined }
 
-type SourceOptions = Pick<SessionPoolOptions, "proxySource" | "echoEndpoint">
-interface Resources {
-  readonly relay: Relay["Service"]
-  readonly locations: LocationDatabase["Service"]
-  readonly content: Content.Content["Service"]
-}
-
-const prepare = Effect.fn("SessionPool.prepare")(function*(options: SourceOptions) {
+/** Builds the Session Pool and starts its browser, which stops when the scope closes. */
+export const make = Effect.fn("SessionPool.make")(function*(options: SessionPoolOptions) {
   const relay = yield* Relay
   const locations = yield* LocationDatabase
   const content = yield* Content.Content
-  if (options.proxySource !== undefined) {
-    // Invalid routes must fail before either Browser lifetime can allocate.
-    yield* routeFor(options.proxySource, "check", undefined)
-  }
-  return { relay, locations, content } satisfies Resources
-})
-
-const forBrowser = (options: SourceOptions, browser: Browser.Browser, resources: Resources) => {
-  const { relay, locations, content } = resources
   const { proxySource } = options
-  const { connection } = browser
+
+  if (proxySource !== undefined) {
+    // Now, so that a mistake shows before the browser starts, not with the first Session.
+    yield* routeFor(proxySource, "check", undefined)
+  }
+
+  const { connection } = yield* Browser.launch({ ...options.browser, webRtcPolicy: "disable_non_proxied_udp" })
+
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
       // Random, so that each Session leaves from an exit of its own.
@@ -321,91 +276,6 @@ const forBrowser = (options: SourceOptions, browser: Browser.Browser, resources:
   )
 
   return SessionPool.of({ fresh })
-}
-
-/** Builds the Session Pool and starts its browser, which stops when the scope closes. */
-export const make = Effect.fn("SessionPool.make")(function*(options: SessionPoolOptions) {
-  const resources = yield* prepare(options)
-  const browser = yield* Browser.launch({ ...options.browser, webRtcPolicy: "disable_non_proxied_udp" })
-  return forBrowser(options, browser, resources)
-})
-
-/**
- * Use a real Session Pool under durable Browser ownership. The operation's Session
- * scopes close before native writer retirement and checked profile removal. The
- * WebRTC policy that protects Relay routing is mandatory; callers cannot relax it.
- * Session BrowserContexts retain the current storage behavior; individual scoped disposal
- * does not establish disk cleanup. The Session Pool and its Sessions are valid
- * only within this callback and must not escape its scope. A value returns only
- * after joined Browser cleanup; failures and interruption retain the BrowserRun
- * contract's observable causes.
- */
-export const use: <A, E, R>(
-  input: typeof OwnedOptions.Type,
-  operation: (pool: SessionPool["Service"]) => Effect.Effect<A, E, R>
-) => Effect.Effect<
-  BrowserRun.Result<A>,
-  OwnedSessionPoolError | E,
-  Relay | LocationDatabase | Content.Content | StorageState.StorageState | Exclude<R, Scope.Scope>
-> = Effect.fn("SessionPool.use")(function*<A, E, R>(
-  input: typeof OwnedOptions.Type,
-  operation: (pool: SessionPool["Service"]) => Effect.Effect<A, E, R>
-) {
-  const options = yield* Schema.decodeUnknownEffect(OwnedOptions, { onExcessProperty: "error" })(input).pipe(
-    Effect.mapError(() => new SessionPoolConfigurationError({ reason: "Invalid owned Session Pool configuration" }))
-  )
-  const resources = yield* prepare(options)
-  const { proxySource, echoEndpoint, ...lifetime } = options
-  return yield* BrowserRun.use({
-    ...lifetime,
-    browser: { ...lifetime.browser, webRtcPolicy: "disable_non_proxied_udp" }
-  }, (browser) =>
-    operation(forBrowser(
-      {
-        ...(proxySource === undefined ? {} : { proxySource }),
-        ...(echoEndpoint === undefined ? {} : { echoEndpoint })
-      },
-      browser,
-      resources
-    )))
-})
-
-/**
- * Use one Fresh Session in its own durably owned Browser process. The callback
- * receives no shared Session Pool. Its scope and the whole Browser's native
- * retirement/removal finish before a value returns; failures and interruption
- * retain the BrowserRun contract. The Session must remain inside the callback.
- * This retains current off-the-record preparation, not the disk-storage candidate.
- * Complete configuration and country routing are admitted before allocation.
- * Optional Browser work budgeting includes preparation and the caller's work.
- */
-export const useFresh: <A, E, R>(
-  input: typeof OwnedFreshOptions.Type,
-  operation: (session: Session) => Effect.Effect<A, E, R>
-) => Effect.Effect<
-  BrowserRun.Result<A>,
-  OwnedSessionPoolError | RelayUnavailable | CdpError | E,
-  Relay | LocationDatabase | Content.Content | StorageState.StorageState | Exclude<R, Scope.Scope>
-> = Effect.fn("SessionPool.useFresh")(function*<A, E, R>(
-  input: typeof OwnedFreshOptions.Type,
-  operation: (session: Session) => Effect.Effect<A, E, R>
-) {
-  const options = yield* Schema.decodeUnknownEffect(OwnedFreshOptions, { onExcessProperty: "error" })(input).pipe(
-    Effect.mapError(() => new SessionPoolConfigurationError({ reason: "Invalid owned Fresh Session configuration" }))
-  )
-  const { country, checkMaxWaitMillis, ...poolOptions } = options
-  if (country !== undefined) yield* routeFor(options.proxySource, "check", country)
-  return yield* use(
-    poolOptions,
-    (pool) =>
-      Effect.flatMap(
-        pool.fresh({
-          ...(country === undefined ? {} : { country }),
-          ...(checkMaxWaitMillis === undefined ? {} : { checkMaxWait: checkMaxWaitMillis })
-        }),
-        operation
-      )
-  )
 })
 
 /** The Session Pool as a Layer, for the Engine to provide. */

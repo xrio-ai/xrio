@@ -22,7 +22,7 @@ export const exitCodes: { readonly [Type in ErrorType]: number } = {
 /** The command line could not be read: the same code as an invalid request. */
 export const usageError = 2
 
-/** The Engine could not start or complete owned Browser cleanup, including State admission and recovery. */
+/** The Engine could not start: its settings, the browser, the location database or the Proxy Source. */
 export const engineUnavailable = 3
 
 /**

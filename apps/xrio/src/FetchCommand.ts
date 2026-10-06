@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { FetchRequest, Format, InvalidRequest, Mode, XrioError } from "@xrio/contract"
-import { Engine, Fetcher, Guard, SessionPool, StorageState } from "@xrio/engine"
-import { Cause, Effect, type FileSystem, Option, Schema, type Stdio } from "effect"
+import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
+import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
-import { engineUnavailable, type Exit } from "./ExitCode.ts"
+import { engineUnavailable } from "./ExitCode.ts"
 import { failToStart, failWith, writeFetched } from "./Output.ts"
 import { engineOptions, proxySource, settingsFlags } from "./Settings.ts"
 
@@ -28,7 +28,7 @@ const fetchFlags = {
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300 }))),
     Flag.withDefault(60),
     Flag.withDescription(
-      "Browser work budget in seconds, including launch and Session preparation, from 1 to 300; 60 by default"
+      "How many seconds the fetch may take once the browser runs, from 1 to 300; 60 by default"
     )
   ),
   mode: Flag.Literals("mode", Mode.literals).pipe(
@@ -47,7 +47,8 @@ type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
 const isXrioError = Schema.is(XrioError)
 
 /** Why the Engine did not start, in words for the person who set it up. */
-const startProblem = (error: Engine.OwnedEngineError | Fetcher.OwnedFetchError, input: FetchInput): string => {
+const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): string => {
+  if (error._tag === "BrowserLaunchError") return `${error.message}${error.stderr === "" ? "" : `\n${error.stderr}`}`
   if (error._tag === "LocationDatabaseUnavailable") {
     return `No location database at ${error.path} (${error.reason}); `
       + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
@@ -55,27 +56,10 @@ const startProblem = (error: Engine.OwnedEngineError | Fetcher.OwnedFetchError, 
   if (error._tag === "InvalidAllowEntry") {
     return `--allow ${error.entry} is not a host name, an IP address or a CIDR range (${input.allow.join(", ")})`
   }
-  if (error._tag === "InvalidProxySource" || error._tag === "CountryUnavailable") {
-    return `XRIO_PROXY cannot be used: ${error.reason}`
-  }
-  if (error._tag === "EngineRecoveryRetainedError") {
-    return `Browser startup retained prior ownership: ${
-      error.outcomes.filter((outcome) => outcome._tag === "Retained")
-        .map((outcome) => `${outcome.record.runId} (${outcome.errorTag})`).join(", ")
-    }`
-  }
-  if (error._tag === "BrowserRunRetainedError") {
-    return `Browser cleanup retained Run ${error.run.runId} (${error.phase}, ${error.errorTag}): ${error.reason}`
-  }
-  if ("reason" in error) return `The browser ownership operation failed: ${error.reason}`
-  return `The browser ownership operation failed (${error._tag}): ${error.message}`
+  return `XRIO_PROXY cannot be used: ${error.reason}`
 }
 
-const run: (input: FetchInput) => Effect.Effect<
-  void,
-  Exit | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
-  FileSystem.FileSystem | Stdio.Stdio
-> = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
+const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   const requestId = randomUUID()
   const refuse = (error: XrioError) => failWith(error, requestId, input.json)
   const request = yield* Schema.decodeUnknownEffect(FetchRequest)({
@@ -110,44 +94,22 @@ const run: (input: FetchInput) => Effect.Effect<
     })
   )
 
-  // The State connection owns startup admission until work and native cleanup join.
-  const completed = yield* Engine.useFresh(
-    engineOptions(input, source),
-    (fetcher) => fetcher.fetch(request, { requestId })
+  // Written while the Engine still runs: stopping the browser takes a moment.
+  return yield* Effect.gen(function*() {
+    const fetcher = yield* Fetcher.Fetcher
+    const response = yield* fetcher.fetch(request, { requestId })
+    return yield* writeFetched(response, format, input.json)
+  }).pipe(
+    Effect.provide(Engine.layer(engineOptions(input, source))),
+    Effect.catch((error) => {
+      if (error._tag === "Exit") return Effect.fail(error)
+      if (isXrioError(error)) return refuse(error)
+      return failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)
+    })
   )
-    .pipe(
-      Effect.provide(StorageState.layer({ directory: input.stateDirectory })),
-      Effect.catchCause(
-        (cause): Effect.Effect<never, Exit | Engine.OwnedEngineError | Fetcher.OwnedFetchError, Stdio.Stdio> => {
-          if (Cause.hasInterrupts(cause) || Cause.hasDies(cause)) return Effect.failCause(cause)
-          const failures = cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
-          const error = failures[0]
-          if (failures.length === 1 && error !== undefined && isXrioError(error)) return refuse(error)
-          const message = failures.map((failure) =>
-            isXrioError(failure)
-              ? `${failure._tag}: ${failure.message}`
-              : startProblem(failure, input)
-          ).join("; ")
-          return failToStart(message, requestId, input.json, engineUnavailable)
-        }
-      )
-    )
-  yield* Effect.logDebug("Owned Engine operation completed", {
-    browserStatus: completed.value.browserStatus,
-    close: completed.value.close,
-    recovery: completed.recovery
-  })
-  // A consumer must never receive a successful response before storage retirement.
-  return yield* writeFetched(completed.value.value, format, input.json)
 })
 
 /** `xrio fetch <url>`: fetches one page and writes its content to standard output. */
-export const fetchCommand: Command.Command<
-  "fetch",
-  FetchInput,
-  {},
-  Exit | Engine.OwnedEngineError | Fetcher.OwnedFetchError,
-  FileSystem.FileSystem | Stdio.Stdio
-> = Command.make("fetch", fetchFlags, run).pipe(
+export const fetchCommand = Command.make("fetch", fetchFlags, run).pipe(
   Command.withDescription("Fetch one page and write its content to standard output")
 )
