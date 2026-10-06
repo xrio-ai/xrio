@@ -17,6 +17,9 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
  * `XRIO_BROWSER_PATH`; without it the tests fail
  * rather than skip, since a parity run that checked nothing must not pass.
  *
+ * Returns the connection and an `exitCode` effect so a regression can check
+ * clean shutdown before leaving its scope.
+ *
  * Closing the scope asks the browser to close, kills it if it has not exited
  * after five seconds, and removes its profile. The driver's own launch also
  * reports the browser's last lines of output when it fails to start; this one
@@ -71,5 +74,5 @@ export const launch = Effect.fn("Launch.launch")(function*(extraSwitches: Readon
   )
   // As the driver does, a browser that started is one that answers.
   yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
-  return connection
+  return { ...connection, exitCode: handle.exitCode }
 })

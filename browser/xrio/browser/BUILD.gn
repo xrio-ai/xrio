@@ -6,3 +6,14 @@ source_set("input_preferences") {
   ]
   deps = [ "//third_party/blink/public/common" ]
 }
+
+source_set("policy_invalidation_startup") {
+  sources = [
+    "policy_invalidation_startup.cc",
+    "policy_invalidation_startup.h",
+  ]
+  public_deps = [
+    "//base",
+    "//components/policy/core/common",
+  ]
+}
