@@ -448,5 +448,5 @@ export const make = Effect.fn("StorageState.make")(function*(input: typeof Optio
   return StorageState.of({ root, reserve, list, get, requestLaunch, retire, discard })
 }, (effect) => Scopes.releaseOnFailure(effect))
 
-/** The opt-in ownership state Layer; the production Engine does not provide it yet. */
+/** Private ownership state Layer; the Linux CLI holds it through owned Engine work and cleanup. */
 export const layer = (options: typeof Options.Type) => Layer.effect(StorageState, make(options))

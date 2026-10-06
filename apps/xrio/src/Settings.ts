@@ -5,7 +5,7 @@ import type { Engine, SessionPool } from "@xrio/engine"
 import { Config, Effect, Option, Redacted, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 // Where packages/engine/tools/fetch-location-database.sh saves DB-IP Lite City.
 const defaultLocationDatabase = Config.String("XDG_CACHE_HOME").pipe(
@@ -22,6 +22,17 @@ export const settingsFlags = {
   browser: Flag.String("browser").pipe(
     Flag.withFallbackConfig(Config.String("XRIO_BROWSER_PATH")),
     Flag.withDescription("The browser to run, a build of Xrio Browser (or XRIO_BROWSER_PATH)")
+  ),
+  browserOwner: Flag.String("browser-owner").pipe(
+    Flag.withFallbackConfig(Config.String("XRIO_BROWSER_OWNER_PATH")),
+    Flag.optional,
+    Flag.withDescription(
+      "The native Browser owner (or XRIO_BROWSER_OWNER_PATH); xrio_browser_owner beside --browser by default"
+    )
+  ),
+  stateDirectory: Flag.String("state-directory").pipe(
+    Flag.withFallbackConfig(Config.String("XRIO_STORAGE_STATE_DIRECTORY")),
+    Flag.withDescription("An existing private Browser ownership state directory (or XRIO_STORAGE_STATE_DIRECTORY)")
   ),
   locationDatabase: Flag.String("location-database").pipe(
     Flag.withFallbackConfig(Config.String("XRIO_LOCATION_DATABASE").pipe(Config.orElse(() => defaultLocationDatabase))),
@@ -70,13 +81,16 @@ export const proxySource = Effect.gen(function*() {
   )
 }).pipe(Effect.mapError((error) => new SettingProblem({ message: `XRIO_PROXY cannot be read: ${error.message}` })))
 
-/** How to run the Engine, from the settings and the Proxy Source. */
+/** How to run the owned Linux Engine, from the settings and the Proxy Source. */
 export const engineOptions = (
   settings: Settings,
   source: Option.Option<SessionPool.ProxySource>
-): Engine.EngineOptions => ({
+): typeof Engine.OwnedOptions.Type => ({
+  ownerPath: resolve(
+    Option.getOrElse(settings.browserOwner, () => join(dirname(resolve(settings.browser)), "xrio_browser_owner"))
+  ),
   browser: {
-    executablePath: settings.browser,
+    executablePath: resolve(settings.browser),
     headless: true,
     screen: { width: 1920, height: 1080 },
     environment: Browser.environmentFrom(process.env)

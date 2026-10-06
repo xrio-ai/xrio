@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { FetchRequest, Format, InvalidRequest, Mode, XrioError } from "@xrio/contract"
-import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
-import { Effect, Option, Schema } from "effect"
+import { Engine, Fetcher, Guard, SessionPool, StorageState } from "@xrio/engine"
+import { Cause, Effect, Option, Schema, type Stdio } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
-import { engineUnavailable } from "./ExitCode.ts"
+import { engineUnavailable, type Exit } from "./ExitCode.ts"
 import { failToStart, failWith, writeFetched } from "./Output.ts"
 import { engineOptions, proxySource, settingsFlags } from "./Settings.ts"
 
@@ -47,8 +47,7 @@ type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
 const isXrioError = Schema.is(XrioError)
 
 /** Why the Engine did not start, in words for the person who set it up. */
-const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): string => {
-  if (error._tag === "BrowserLaunchError") return `${error.message}${error.stderr === "" ? "" : `\n${error.stderr}`}`
+const startProblem = (error: Engine.OwnedEngineError, input: FetchInput): string => {
   if (error._tag === "LocationDatabaseUnavailable") {
     return `No location database at ${error.path} (${error.reason}); `
       + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
@@ -56,7 +55,20 @@ const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): strin
   if (error._tag === "InvalidAllowEntry") {
     return `--allow ${error.entry} is not a host name, an IP address or a CIDR range (${input.allow.join(", ")})`
   }
-  return `XRIO_PROXY cannot be used: ${error.reason}`
+  if (error._tag === "InvalidProxySource" || error._tag === "CountryUnavailable") {
+    return `XRIO_PROXY cannot be used: ${error.reason}`
+  }
+  if (error._tag === "EngineRecoveryRetainedError") {
+    return `Browser startup retained prior ownership: ${
+      error.outcomes.filter((outcome) => outcome._tag === "Retained")
+        .map((outcome) => `${outcome.record.runId} (${outcome.errorTag})`).join(", ")
+    }`
+  }
+  if (error._tag === "BrowserRunRetainedError") {
+    return `Browser cleanup retained Run ${error.run.runId} (${error.phase}, ${error.errorTag}): ${error.reason}`
+  }
+  if ("reason" in error) return `The browser ownership operation failed: ${error.reason}`
+  return `The browser ownership operation failed (${error._tag}): ${error.message}`
 }
 
 const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
@@ -94,19 +106,32 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     })
   )
 
-  // Written while the Engine still runs: stopping the browser takes a moment.
-  return yield* Effect.gen(function*() {
-    const fetcher = yield* Fetcher.Fetcher
-    const response = yield* fetcher.fetch(request, { requestId })
-    return yield* writeFetched(response, format, input.json)
-  }).pipe(
-    Effect.provide(Engine.layer(engineOptions(input, source))),
-    Effect.catch((error) => {
-      if (error._tag === "Exit") return Effect.fail(error)
-      if (isXrioError(error)) return refuse(error)
-      return failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)
-    })
-  )
+  // The State connection owns startup admission until work and native cleanup join.
+  const completed = yield* Engine.use(engineOptions(input, source), (fetcher) => fetcher.fetch(request, { requestId }))
+    .pipe(
+      Effect.provide(StorageState.layer({ directory: input.stateDirectory })),
+      Effect.catchCause(
+        (cause): Effect.Effect<never, Exit | Engine.OwnedEngineError | Fetcher.FetchError, Stdio.Stdio> => {
+          if (Cause.hasInterrupts(cause) || Cause.hasDies(cause)) return Effect.failCause(cause)
+          const failures = cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)
+          const error = failures[0]
+          if (failures.length === 1 && error !== undefined && isXrioError(error)) return refuse(error)
+          const message = failures.map((failure) =>
+            isXrioError(failure)
+              ? `${failure._tag}: ${failure.message}`
+              : startProblem(failure, input)
+          ).join("; ")
+          return failToStart(message, requestId, input.json, engineUnavailable)
+        }
+      )
+    )
+  yield* Effect.logDebug("Owned Engine operation completed", {
+    browserStatus: completed.browserStatus,
+    close: completed.close,
+    recovery: completed.recovery
+  })
+  // A consumer must never receive a successful response before storage retirement.
+  return yield* writeFetched(completed.value, format, input.json)
 })
 
 /** `xrio fetch <url>`: fetches one page and writes its content to standard output. */

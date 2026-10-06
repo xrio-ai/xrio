@@ -6,7 +6,7 @@ import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
 import { xrio } from "./Xrio.ts"
 
 // A browser that does not exist: nothing in these tests gets as far as starting one.
-const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
+const noBrowser = ["--browser", "/nonexistent/xrio-browser", "--state-directory", "/nonexistent/xrio-state"]
 
 describe("xrio fetch, before any page is fetched", () => {
   it.effect("calls a URL that is not one an invalid request, and says why on standard error", () =>

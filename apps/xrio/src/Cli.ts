@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { Engine, Fetcher } from "@xrio/engine"
 import { Console, Effect, Logger, Option, References, Schema, Stdio } from "effect"
 import { type CliError, Command } from "effect/cli"
 import { createRequire } from "node:module"
@@ -32,7 +33,10 @@ const asksForOutput = (args: ReadonlyArray<string>) =>
  * completions. A command line that cannot be read exits with the code of an
  * invalid request.
  */
-const running = <A, R>(args: ReadonlyArray<string>, program: Effect.Effect<A, Exit | CliError.CliError, R>) =>
+const running = <A, R>(
+  args: ReadonlyArray<string>,
+  program: Effect.Effect<A, Exit | CliError.CliError | Engine.OwnedEngineError | Fetcher.FetchError, R>
+) =>
   Effect.gen(function*() {
     const console = yield* Console.Console
     // The same console, writing what it would log to standard error.

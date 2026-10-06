@@ -151,6 +151,13 @@ jobs:
           timeout --foreground -k 10s 120s python3 tests/native/OwnedEngine.py \
             --owner "$build/xrio_browser_owner" \
             --browser "$XRIO_BROWSER_PATH" --version "$version"
+      - name: Check owned CLI lifetime and startup recovery
+        env:
+          XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
+        run: |
+          build=$(dirname "$XRIO_BROWSER_PATH")
+          timeout --foreground -k 10s 120s python3 tests/native/OwnedCli.py \
+            --owner "$build/xrio_browser_owner" --browser "$XRIO_BROWSER_PATH"
       - name: Check owned storage recovery
         run: |
           build=$(dirname "$XRIO_BROWSER_PATH")
