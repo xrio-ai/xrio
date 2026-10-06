@@ -55,6 +55,9 @@ chrome_pgo_phase = 0
 # release must ship.
 generate_about_credits = true
 
-# Discover our standalone Linux lifetime owner and its test fixture without
-# linking either into Chromium. The group is empty on other platforms.
-root_extra_deps = [ "//xrio/process:owner_targets" ]
+# Discover standalone lifetime and Persona codec fixtures without linking them
+# into Chromium. The lifetime group is empty on other platforms.
+root_extra_deps = [
+  "//xrio/process:owner_targets",
+  "//xrio/common:persona_targets",
+]

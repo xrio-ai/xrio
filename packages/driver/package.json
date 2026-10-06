@@ -11,7 +11,8 @@
     "./NodeStorageOwnership": "./src/NodeStorageOwnership.ts"
   },
   "scripts": {
-    "generate:protocol": "node scripts/generate-protocol.ts"
+    "generate:protocol": "node scripts/generate-protocol.ts",
+    "generate:persona": "node scripts/generate-persona.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
@@ -20,6 +21,8 @@
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "@xrio/contract": "workspace:^",
+    "ajv": "catalog:",
     "vitest": "catalog:"
   }
 }

@@ -4,7 +4,16 @@
     "rootDir": "scripts",
     "outDir": ".tsbuild/scripts",
     "emitDeclarationOnly": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["scripts"]
+  "include": [
+    "scripts"
+  ],
+  "references": [
+    {
+      "path": "../contract/tsconfig.src.json"
+    }
+  ]
 }

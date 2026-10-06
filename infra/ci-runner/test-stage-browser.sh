@@ -30,7 +30,7 @@ git -C "$fixture_src" format-patch --stdout -1 >"$work/repo/browser/patches/fixt
 printf 'fixture.patch\n' >"$work/repo/browser/patches/series"
 cp -R "$work/repo/browser/xrio" "$fixture_src/xrio"
 mkdir -p "$fixture_out/locales"
-for file in chrome chrome_crashpad_handler xrio_browser_owner xrio_browser_owner_fixture; do
+for file in chrome chrome_crashpad_handler xrio_browser_owner xrio_browser_owner_fixture xrio_persona_validator_fixture; do
   cp /bin/true "$fixture_out/$file"
 done
 for file in resources.pak icudtl.dat chrome_100_percent.pak chrome_200_percent.pak snapshot_blob.bin locales/en-US.pak; do
@@ -43,6 +43,12 @@ record() (
   source "$work/repo/browser/tools/common.sh"
   browser_owner_build_record "$fixture_src" "$fixture_out" "$1"
 )
+persona_record() (
+  # shellcheck source-path=SCRIPTDIR/../..
+  # shellcheck source=browser/tools/common.sh
+  source "$work/repo/browser/tools/common.sh"
+  persona_validator_build_record "$fixture_src" "$fixture_out" "$1"
+)
 reject() {
   if stage >"$work/rejection.log" 2>&1; then
     echo "Unexpected staging success: $1" >&2
@@ -54,6 +60,9 @@ reject "missing provenance" "standalone owner build record is missing or stale"
 # A completed external build supplies this boundary record. Actual GN builds
 # separately verify build.sh writes it only after both targets complete.
 record release >"$fixture_out/XRIO_BROWSER_OWNER_BUILD.txt"
+reject "missing native Persona provenance" "native Persona build record is missing or stale"
+persona_record release >"$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+cp "$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$work/persona-release-record.txt"
 inputs=$(bash "$here/browser-inputs.sh" "$work/repo")
 mkdir -p "$work/ci/builds/$inputs"
 printf 'External cached-build fixture\n' >"$work/ci/builds/$inputs/STAGED.txt"
@@ -118,4 +127,40 @@ cp "$work/original-owner.cc" "$fixture_src/xrio/process/browser_owner.cc"
 cp "$work/release-record.txt" "$fixture_out/XRIO_BROWSER_OWNER_BUILD.txt"
 rm "$fixture_out/xrio_browser_owner_fixture"
 reject "missing fixture binary before cached return" "no executable xrio_browser_owner_fixture"
-echo "Provenance controls passed: valid cache, seven stale/missing rejections and one concurrent source rejection"
+cp /bin/true "$fixture_out/xrio_browser_owner_fixture"
+rm "$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+reject "missing native provenance before cached return" "native Persona build record is missing or stale"
+cp "$work/persona-release-record.txt" "$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+cp /bin/false "$fixture_out/xrio_persona_validator_fixture"
+reject "changed native Persona binary before cached return" "native Persona build record is missing or stale"
+cp /bin/true "$fixture_out/xrio_persona_validator_fixture"
+cp "$work/repo/browser/xrio/common/persona.cc" "$work/original-persona.cc"
+printf '\n// Changed native Persona input.\n' >>"$work/repo/browser/xrio/common/persona.cc"
+cp "$work/repo/browser/xrio/common/persona.cc" "$fixture_src/xrio/common/persona.cc"
+record release >"$fixture_out/XRIO_BROWSER_OWNER_BUILD.txt"
+reject "changed native Persona source" "native Persona build record is missing or stale"
+cp "$work/original-persona.cc" "$work/repo/browser/xrio/common/persona.cc"
+cp "$work/original-persona.cc" "$fixture_src/xrio/common/persona.cc"
+cp "$work/release-record.txt" "$fixture_out/XRIO_BROWSER_OWNER_BUILD.txt"
+persona_record dcheck >"$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+reject "DCHECK native record for release" "native Persona build record is missing or stale"
+cp "$work/persona-release-record.txt" "$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+rm "$fixture_out/xrio_persona_validator_fixture"
+reject "missing native binary before cached return" "no executable xrio_persona_validator_fixture"
+cp /bin/true "$fixture_out/xrio_persona_validator_fixture"
+(
+  # shellcheck source-path=SCRIPTDIR/../..
+  # shellcheck source=browser/tools/common.sh
+  source "$work/repo/browser/tools/common.sh"
+  directory_checksums "$fixture_src/xrio" >"$(xrio_copy_record "$fixture_src")"
+)
+rm "$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+if XRIO_FIXTURE_OWNER_SOURCE="$work/repo/browser/xrio/common/persona.cc" PATH="$work/tools:$PATH" \
+  bash "$work/repo/browser/tools/build.sh" "$fixture_src" release \
+    xrio/common:xrio_persona_validator_fixture >"$work/native-build-race.log" 2>&1; then
+  echo "A concurrent source-only change acquired a completed native Persona record" >&2
+  exit 1
+fi
+grep -qF "browser inputs changed during the build" "$work/native-build-race.log"
+[[ ! -e $fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt ]]
+echo "Provenance controls passed: cached staging, 13 stale/missing rejections and two concurrent source rejections"

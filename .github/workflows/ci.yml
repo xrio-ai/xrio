@@ -42,6 +42,10 @@ jobs:
           fi
           cat "$build/STAGED.txt"
           echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
+          test -x "$build/xrio_persona_validator_fixture"
+          echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
+      - name: Check generated native Persona artifacts
+        run: pnpm --filter @xrio/driver generate:persona --check
       - run: pnpm test:integration
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb

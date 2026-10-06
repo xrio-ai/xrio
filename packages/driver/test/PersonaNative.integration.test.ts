@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, it } from "@effect/vitest"
+import {
+  BrowserVersion,
+  generatePersonaJsonSchema,
+  Persona,
+  PersonaHardware,
+  PersonaId,
+  PersonaOperatingSystem,
+  propertyRelationsKeyword
+} from "@xrio/contract"
+import { Ajv2020 } from "ajv/dist/2020.js"
+import { Effect, Schema } from "effect"
+import { execFile } from "node:child_process"
+import { generatePersonaNative } from "../scripts/PersonaNativeGeneration.ts"
+
+const validatorPath = process.env["XRIO_PERSONA_VALIDATOR_PATH"] ?? ""
+const response = Schema.Struct({
+  schemaIdentity: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  runtimeVersion: BrowserVersion,
+  accepted: Schema.Boolean,
+  encoded: Schema.optionalKey(Schema.Unknown),
+  path: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+  compiled: Schema.optionalKey(Schema.Boolean)
+})
+class NativeFixtureError
+  extends Schema.TaggedError<NativeFixtureError>()("NativeFixtureError", { reason: Schema.String })
+{}
+const native = Effect.fn("PersonaNativeTest.native")(function*(inputs: ReadonlyArray<unknown>, pattern = false) {
+  const output = yield* Effect.tryPromise({
+    try: (signal) =>
+      new Promise<string>((resolve, reject) => {
+        const child = execFile(validatorPath, pattern ? ["--pattern"] : [], {
+          encoding: "utf8",
+          signal,
+          timeout: 10_000,
+          maxBuffer: 16 * 1024 * 1024
+        }, (error, stdout) => error === null ? resolve(stdout) : reject(error))
+        child.stdin?.on("error", reject)
+        child.stdin?.end(inputs.map((input) => JSON.stringify(input)).join("\n") + "\n")
+      }),
+    catch: (error) => new NativeFixtureError({ reason: String(error) })
+  })
+  const values = yield* Effect.forEach(
+    output.trimEnd().split("\n"),
+    (line) => Schema.decodeUnknownEffect(Schema.fromJsonString(response), { onExcessProperty: "error" })(line)
+  )
+  assert.lengthOf(values, inputs.length)
+  const artifacts = yield* generatePersonaNative(Persona)
+  for (const value of values) assert.strictEqual(value.schemaIdentity, artifacts.schemaIdentity)
+  return values
+})
+// Authored transport input, not an eligible Persona library record.
+const fixture: Persona = {
+  schemaVersion: 1,
+  id: "native-control",
+  browserVersion: "154.0.8037.97",
+  operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
+  hardware: { concurrency: 8, deviceMemoryGiB: 8 },
+  display: {
+    width: 1920,
+    height: 1080,
+    availableWidth: 1920,
+    availableHeight: 1040,
+    colorDepth: 24,
+    pixelDepth: 24,
+    devicePixelRatio: 1
+  },
+  input: { maxTouchPoints: 0, pointer: "fine", hover: true }
+}
+const verify = Effect.fn("PersonaNativeTest.verify")(function*(inputs: ReadonlyArray<unknown>) {
+  const document = yield* generatePersonaJsonSchema(Persona)
+  const validator = new Ajv2020({ strict: true })
+  validator.addKeyword(propertyRelationsKeyword)
+  validator.addMetaSchema(document.dialect)
+  const validate = validator.compile(document.schema)
+  const outputs = yield* native(inputs)
+  for (const [index, input] of inputs.entries()) {
+    const accepted = Schema.decodeUnknownOption(Persona, { onExcessProperty: "error" })(input)._tag === "Some"
+    assert.strictEqual(validate(input), accepted)
+    const output = outputs[index]
+    assert.isDefined(output)
+    assert.strictEqual(output?.accepted, accepted)
+    if (accepted) assert.deepStrictEqual(output?.encoded, input)
+    else {
+      assert.isFalse(Object.hasOwn(output ?? {}, "encoded"))
+      assert.isString(output?.path)
+      assert.isString(output?.reason)
+    }
+  }
+})
+
+it.live.skipIf(validatorPath === "")(
+  "round trips every OS branch and preserves absent, null, zero and false values",
+  () =>
+    Effect.gen(function*() {
+      const systems: ReadonlyArray<PersonaOperatingSystem> = [
+        { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: true },
+        { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "32", wow64: false },
+        { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false },
+        { name: "macos", platformVersion: "15.0.0", architecture: "arm", bitness: "64", wow64: false },
+        { name: "macos", platformVersion: "15.0.0", architecture: "x86", bitness: "64", wow64: false },
+        { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false },
+        { name: "linux", platformVersion: "", architecture: "arm", bitness: "64", wow64: false }
+      ]
+      const inputs = systems.flatMap((operatingSystem) => [
+        { ...fixture, operatingSystem },
+        {
+          ...fixture,
+          operatingSystem,
+          hardware: { concurrency: 1, deviceMemoryGiB: null, cpuPerformance: null },
+          input: { maxTouchPoints: 0, pointer: "none", hover: false }
+        },
+        {
+          ...fixture,
+          operatingSystem,
+          hardware: { concurrency: 4096, deviceMemoryGiB: 32, cpuPerformance: 0 },
+          display: { ...fixture.display, colorDepth: 32, pixelDepth: 32, devicePixelRatio: 0.25 }
+        }
+      ])
+      yield* verify(inputs)
+    })
+)
+
+it.live.skipIf(validatorPath === "")(
+  "rejects missing, unknown, mistyped, out-of-bounds and contradictory core values",
+  () =>
+    verify([
+      null,
+      [],
+      true,
+      {},
+      { ...fixture, schemaVersion: 2 },
+      { ...fixture, timezone: "UTC" },
+      ...Object.keys(fixture).map((field) =>
+        Object.fromEntries(Object.entries(fixture).filter(([key]) => key !== field))
+      ),
+      ...["id", "browserVersion", "operatingSystem", "hardware", "display", "input"].map((field) => ({
+        ...fixture,
+        [field]: null
+      })),
+      ...["", "../outside", "A", "a".repeat(65), "valid\n", "\u00e9", "a\u0000"].map((id) => ({ ...fixture, id })),
+      ...["154", "154.00.8037.97", "154.0.8037.97\n"].map((browserVersion) => ({ ...fixture, browserVersion })),
+      ...[0, 1.5, 4097, "8"].map((concurrency) => ({ ...fixture, hardware: { ...fixture.hardware, concurrency } })),
+      { ...fixture, hardware: { ...fixture.hardware, cpuPerformance: 5 } },
+      { ...fixture, hardware: { ...fixture.hardware, deviceMemoryGiB: 3 } },
+      { ...fixture, hardware: { ...fixture.hardware, undeclared: true } },
+      { ...fixture, display: { ...fixture.display, availableWidth: 1921 } },
+      { ...fixture, display: { ...fixture.display, availableHeight: 1081 } },
+      { ...fixture, display: { ...fixture.display, pixelDepth: 30 } },
+      ...[0, 8.01, "1"].map((devicePixelRatio) => ({ ...fixture, display: { ...fixture.display, devicePixelRatio } })),
+      { ...fixture, display: { ...fixture.display, undeclared: true } },
+      { ...fixture, operatingSystem: { ...fixture.operatingSystem, architecture: "arm", wow64: true } },
+      { ...fixture, operatingSystem: { ...fixture.operatingSystem, bitness: "32", wow64: true } },
+      { ...fixture, operatingSystem: { ...fixture.operatingSystem, undeclared: true } },
+      { ...fixture, input: { maxTouchPoints: 0, pointer: "none", hover: true } },
+      { ...fixture, input: { ...fixture.input, maxTouchPoints: 257 } },
+      { ...fixture, input: { ...fixture.input, undeclared: true } }
+    ])
+)
+
+it.live.prop(
+  "agrees across Effect, JSON Schema and native decoding for generated cores and contradictions",
+  [
+    PersonaId,
+    BrowserVersion,
+    PersonaOperatingSystem,
+    PersonaHardware,
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 }))
+  ],
+  ([id, browserVersion, operatingSystem, hardware, width, height]) =>
+    Effect.gen(function*() {
+      const value = {
+        ...fixture,
+        id,
+        browserVersion,
+        operatingSystem,
+        hardware,
+        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height }
+      }
+      const key = `unknown-${id}`
+      yield* verify([
+        value,
+        { ...value, display: { ...value.display, availableWidth: width + 1 } },
+        { ...value, hardware: { ...hardware, concurrency: Math.min(hardware.concurrency, 4095) + 0.5 } },
+        { ...value, [key]: true },
+        { ...value, operatingSystem: { ...operatingSystem, [key]: true } },
+        { ...value, hardware: { ...hardware, [key]: true } },
+        { ...value, display: { ...value.display, [key]: true } },
+        { ...value, input: { ...value.input, [key]: true } }
+      ])
+    }),
+  { skip: validatorPath === "", arbitrary: { runs: 100, seed: 2601006 } }
+)
+
+it.live.prop("preserves finite ASCII grammar semantics in the pinned native matcher", [
+  Schema.String.check(Schema.isPattern(/^[a-z0-9]{1,16}$/)),
+  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 20 }))
+], ([literal, count]) =>
+  Effect.gen(function*() {
+    const patterns = [
+      `^${literal}$`,
+      `^(?:${literal}|[a-z]){0,${count}}$`,
+      "^(a?b){0,3}$",
+      "^[a-z._-]{1,16}$",
+      "^a{0}$",
+      "^[-a]{0,4}$",
+      "^[a-]{0,4}$",
+      "^(?:a|b){0,3}?$",
+      "^[a$^]{1,3}$",
+      "^(?:a|)$"
+    ]
+    for (const pattern of patterns) {
+      const definition = Schema.String.check(Schema.isPattern(new RegExp(pattern)))
+      yield* generatePersonaNative(definition)
+      const inputs = [
+        literal,
+        "",
+        "a",
+        "b",
+        "ab",
+        "bb",
+        "-._",
+        "a".repeat(count),
+        `${literal}\n`,
+        `${literal}\r\n`,
+        `\u00e9${literal}`,
+        `${literal}\u0000`
+      ]
+      const outputs = yield* native(inputs.map((value) => ({ pattern, value })), true)
+      for (const [index, value] of inputs.entries()) {
+        assert.isTrue(outputs[index]?.compiled)
+        assert.strictEqual(outputs[index]?.accepted, Schema.is(definition)(value), JSON.stringify({ pattern, value }))
+      }
+    }
+  }), { skip: validatorPath === "", arbitrary: { runs: 100, seed: 2601007 } })
+
+it.live.skipIf(validatorPath === "")(
+  "enforces RE2's nested repetition limit at generation",
+  () =>
+    Effect.gen(function*() {
+      for (const pattern of ["^(a{600}){2}$", "^(?:a{400}){3}$", "^(?:a{20}){60}$"]) {
+        const definition = Schema.String.check(Schema.isPattern(new RegExp(pattern)))
+        const value = "a".repeat(1200)
+        assert.isTrue(Schema.is(definition)(value))
+        const output = yield* native([{ pattern, value }], true)
+        assert.isFalse(output[0]?.compiled)
+        const error = yield* generatePersonaNative(definition).pipe(Effect.flip)
+        assert.strictEqual(error._tag, "UnsupportedPersonaSchema")
+        assert.include(error.construct, "nested repetition")
+      }
+      for (const pattern of ["^(a{499}){2}$", "^(a{500}){2}$", "^(?:a{20}){50}$", "^(?:a{1000}){0}$"]) {
+        const definition = Schema.String.check(Schema.isPattern(new RegExp(pattern)))
+        yield* generatePersonaNative(definition)
+        const inputs = ["", "a".repeat(998), "a".repeat(999), "a".repeat(1000), "a".repeat(1001)]
+        const outputs = yield* native(inputs.map((value) => ({ pattern, value })), true)
+        for (const [index, value] of inputs.entries()) {
+          assert.isTrue(outputs[index]?.compiled)
+          assert.strictEqual(outputs[index]?.accepted, Schema.is(definition)(value))
+        }
+      }
+    })
+)

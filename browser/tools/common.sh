@@ -151,3 +151,12 @@ browser_owner_build_record() {
   echo "unstripped_owner_sha256 $(sha256sum <"$out/xrio_browser_owner" | cut -d' ' -f1)"
   echo "unstripped_fixture_sha256 $(sha256sum <"$out/xrio_browser_owner_fixture" | cut -d' ' -f1)"
 }
+
+# Identifies the completed generated codec fixture, separately from the owner.
+persona_validator_build_record() {
+  local src=$1 out=$2 variant=$3
+  echo "inputs $(browser_input_hash "$variant")"
+  echo "variant $variant"
+  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture" | cut -d' ' -f1)"
+}

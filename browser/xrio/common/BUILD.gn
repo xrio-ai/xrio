@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+source_set("persona") {
+  sources = [
+    "persona.cc",
+    "persona.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//third_party/re2" ]
+}
+
+group("persona_targets") {
+  testonly = true
+  deps = [ ":xrio_persona_validator_fixture" ]
+}
+
+executable("xrio_persona_validator_fixture") {
+  testonly = true
+  sources = [ "test/persona_validator_fixture.cc" ]
+  deps = [
+    ":persona",
+    "//components/version_info",
+    "//third_party/re2",
+  ]
+}
