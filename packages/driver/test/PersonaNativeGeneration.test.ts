@@ -74,6 +74,37 @@ it.effect("gives a declared union of different types a name of its own", () =>
     assert.include(header, "std::variant<bool, std::monostate> other{};")
   }))
 
+it.effect("generates a vector for a bounded list and names its struct items after the list", () =>
+  Effect.gen(function*() {
+    const text = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9 ()-]{1,64}$/))
+    const { header, source } = yield* generatePersonaNative(Schema.Struct({
+      families: Schema.Array(text).check(Schema.isMaxLength(512), Schema.isUnique()),
+      voices: Schema.Array(Schema.Struct({ name: text, local: Schema.Boolean })).check(Schema.isMaxLength(64))
+    }))
+    assert.include(header, "#include <vector>")
+    assert.include(header, "std::vector<std::string> families{};")
+    assert.include(header, "struct PersonaVoicesItem {")
+    assert.include(header, "std::vector<PersonaVoicesItem> voices{};")
+    assert.include(source, "Expected a list")
+    assert.include(source, "list.size() < 0 || list.size() > 512")
+    assert.include(source, "The list repeats an item")
+  }))
+
+it.effect("reads a list's bounds from a group of checks", () =>
+  Effect.gen(function*() {
+    const { source } = yield* generatePersonaNative(
+      Schema.Struct({ flags: Schema.Array(Schema.Boolean).check(Schema.isMaxLength(3).and(Schema.isMinLength(1))) })
+    )
+    assert.include(source, "list.size() < 1 || list.size() > 3")
+  }))
+
+it.effect("adds list support to the generated code only when a list is declared", () =>
+  Effect.gen(function*() {
+    const { header, source } = yield* generatePersonaNative(Persona)
+    assert.notInclude(header, "<vector>")
+    assert.notInclude(source, "string_number_conversions")
+  }))
+
 it.effect("refuses union branches that hold different fields under one name", () =>
   Effect.gen(function*() {
     const definition = Schema.Struct({

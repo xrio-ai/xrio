@@ -18,12 +18,16 @@ const unsupported = (path: string, construct: string) => Effect.fail(new Unsuppo
 const pointer = (value: string) => value.replaceAll("~", "~0").replaceAll("/", "~1")
 const betweenPayload = Schema.Struct({ minimum: Schema.Finite, maximum: Schema.Finite })
 const patternPayload = Schema.Struct({ source: Schema.String, flags: Schema.Literal("") })
+// Lists are bounded like strings and numbers, so native decoding can bound them too.
+const listLength = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }))
+const maxLengthPayload = Schema.Struct({ maxLength: listLength })
+const minLengthPayload = Schema.Struct({ minLength: listLength })
 
 const supportsAsciiPattern = (source: string): boolean => {
   let inClass = false
   for (let index = 0; index < source.length; index++) {
     const character = source[index]
-    if (character === undefined || !/[A-Za-z0-9_[\](){}?:|+*^$.,\\-]/.test(character)) return false
+    if (character === undefined || !/[A-Za-z0-9_[\](){}?:|+*^$., \\-]/.test(character)) return false
     if (character === "\\") {
       if (source[++index] !== ".") return false
     } else if (character === "[") {
@@ -48,6 +52,8 @@ const inspectAst: (ast: SchemaAST.AST, path: string) => Effect.Effect<void, Unsu
     for (const property of ast.propertySignatures) {
       yield* inspectAst(property.type, `${path}/${pointer(String(property.name))}`)
     }
+  } else if (ast._tag === "Arrays") {
+    for (const item of ast.rest) yield* inspectAst(item, `${path}/items`)
   } else if (ast._tag === "Union") {
     for (const [index, branch] of ast.types.entries()) yield* inspectAst(branch, `${path}/anyOf/${index}`)
   } else if (ast._tag === "Suspend") {
@@ -70,6 +76,25 @@ const numericProperty = (
   if (node._tag === "Literal") return typeof node.literal === "number" && Number.isFinite(node.literal)
   return node._tag === "Union" && node.types.length > 0 &&
     node.types.every((branch) => numericProperty(branch, references, visited))
+}
+
+// A maximum length, given alone or inside a group of checks.
+const boundsLength = (check: SchemaRepresentation.Check): boolean =>
+  check._tag === "FilterGroup"
+    ? check.checks.some(boundsLength)
+    : check.representation?.id === "effect/schema/isMaxLength"
+
+// A list of strings, numbers, booleans or literals of them.
+const scalarItems = (node: SchemaRepresentation.Arrays, references: SchemaRepresentation.References): boolean => {
+  const scalar = (item: SchemaRepresentation.Representation, visited: ReadonlySet<string>): boolean => {
+    if (item._tag === "Reference") {
+      const target = references[item.$ref]
+      return target !== undefined && !visited.has(item.$ref) && scalar(target, new Set([...visited, item.$ref]))
+    }
+    if (item._tag === "Union") return item.types.every((branch) => scalar(branch, visited))
+    return item._tag === "String" || item._tag === "Number" || item._tag === "Boolean" || item._tag === "Literal"
+  }
+  return node.rest.every((item) => scalar(item, new Set()))
 }
 
 const compileCheck: (
@@ -127,6 +152,21 @@ const compileCheck: (
         })
         return { pattern: pattern.source }
       }
+      case "effect/schema/isMaxLength": {
+        if (node._tag !== "Arrays") return yield* unsupported(path, "length bound on a non-list")
+        return { maxItems: (yield* decodePayload(maxLengthPayload)).maxLength }
+      }
+      case "effect/schema/isMinLength": {
+        if (node._tag !== "Arrays") return yield* unsupported(path, "length bound on a non-list")
+        return { minItems: (yield* decodePayload(minLengthPayload)).minLength }
+      }
+      case "effect/schema/isUnique":
+        // Effect compares items with its own equality, and JSON Schema compares
+        // them structurally. The two agree only on plain values.
+        if (node._tag !== "Arrays" || representation.payload !== null || !scalarItems(node, references)) {
+          return yield* unsupported(path, "uniqueness of a list whose items are not plain values")
+        }
+        return { uniqueItems: true }
       case propertyRelationsIdentity: {
         if (node._tag !== "Objects") return yield* unsupported(path, "property relations on a non-object")
         const relations = yield* decodePayload(PropertyRelations)
@@ -182,6 +222,17 @@ const compileNode: (
           (branch, index) => compileNode(branch, references, `${path}/anyOf/${index}`)
         )
         schema = node.options?.mode === "oneOf" ? { oneOf: branches } : { anyOf: branches }
+        break
+      }
+      case "Arrays": {
+        const [item, ...more] = node.rest
+        if (node.elements.length > 0 || item === undefined || more.length > 0) {
+          return yield* unsupported(path, "tuple: a list must have one item type")
+        }
+        if (!node.checks.some(boundsLength)) {
+          return yield* unsupported(path, "unbounded list: bound it with Schema.isMaxLength")
+        }
+        schema = { type: "array", items: yield* compileNode(item, references, `${path}/items`) }
         break
       }
       case "Objects": {

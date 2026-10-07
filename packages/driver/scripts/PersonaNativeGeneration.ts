@@ -20,6 +20,9 @@ interface Checks {
   readonly relations: ReadonlyArray<
     { readonly left: string; readonly operator: "atMost" | "equal"; readonly right: string }
   >
+  readonly minItems?: number
+  readonly maxItems?: number
+  readonly uniqueItems: boolean
 }
 interface Property {
   readonly name: string
@@ -31,6 +34,7 @@ type Shape =
   | { readonly kind: Scalar; readonly literal?: string | number | boolean }
   | { readonly kind: "object"; readonly properties: ReadonlyArray<Property> }
   | { readonly kind: "union"; readonly branches: ReadonlyArray<NativeNode>; readonly exclusive: boolean }
+  | { readonly kind: "array"; readonly item: NativeNode }
 interface NativeNode {
   readonly index: number
   readonly type: string
@@ -42,6 +46,7 @@ const fail = (path: string, construct: string) => Effect.fail(new UnsupportedPer
 const record = (value: unknown): value is Readonly<Record<string, unknown>> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
 const stringArray = Schema.Array(Schema.String)
+const listLength = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }))
 const relations = Schema.Array(
   Schema.Struct({ left: Schema.String, operator: Schema.Literals(["atMost", "equal"]), right: Schema.String })
 )
@@ -77,6 +82,7 @@ const decodeName = (node: NativeNode) => `Decode${node.index}`
 const encodeName = (node: NativeNode) => `Encode${node.index}`
 const encoderChildren = (node: NativeNode): ReadonlyArray<NativeNode> => {
   if (node.shape.kind === "object") return node.shape.properties.map((property) => property.node)
+  if (node.shape.kind === "array") return [node.shape.item]
   if (node.shape.kind !== "union") return []
   return node.shape.branches.filter((branch, index, all) =>
     all.findIndex((candidate) => candidate.type === branch.type) === index
@@ -93,6 +99,9 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
     function*(input: Readonly<Record<string, unknown>>, path: string) {
       let integer = false
       let minimum: number | undefined
+      let minItems: number | undefined
+      let maxItems: number | undefined
+      let uniqueItems = false
       let maximum: number | undefined
       const patterns: Array<NativePattern> = []
       const comparisons: Array<typeof relations.Type[number]> = []
@@ -128,6 +137,19 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
               }
               patterns.push(yield* nativePattern(payload, location))
               break
+            case "minItems":
+            case "maxItems": {
+              const count = yield* Schema.decodeUnknownEffect(listLength)(payload).pipe(
+                Effect.mapError(() => new UnsupportedPersonaSchema({ path: location, construct: "invalid list bound" }))
+              )
+              if (key === "minItems") minItems = Math.max(minItems ?? count, count)
+              else maxItems = Math.min(maxItems ?? count, count)
+              break
+            }
+            case "uniqueItems":
+              if (payload !== true) return yield* fail(location, "invalid list uniqueness")
+              uniqueItems = true
+              break
             case "xrioPropertyRelations":
               comparisons.push(
                 ...yield* Schema.decodeUnknownEffect(relations, { onExcessProperty: "error" })(payload).pipe(
@@ -147,6 +169,9 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
       return {
         integer,
         ...(minimum === undefined ? {} : { minimum }),
+        ...(minItems === undefined ? {} : { minItems }),
+        ...(maxItems === undefined ? {} : { maxItems }),
+        uniqueItems,
         ...(maximum === undefined ? {} : { maximum }),
         patterns,
         relations: comparisons
@@ -255,6 +280,16 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
           type = typeName
         }
         shape = { kind: "union", branches, exclusive: input["oneOf"] !== undefined }
+      } else if (input["type"] === "array") {
+        // A list holds items of one type and is bounded, so decoding is too.
+        if (checks.maxItems === undefined) return yield* fail(path, "native list requires a maximum length")
+        if ((checks.minItems ?? 0) > checks.maxItems) return yield* fail(path, "reversed native list bounds")
+        const item = yield* node(input["items"], `${path}/items`, depth + 1, `${typeName}Item`, false)
+        if (checks.uniqueItems && !["std::string", "double", "bool"].includes(item.type)) {
+          return yield* fail(path, "native list uniqueness requires plain items")
+        }
+        shape = { kind: "array", item }
+        type = `std::vector<${item.type}>`
       } else if (input["type"] === "object") {
         const fields = input["properties"]
         if (!record(fields) || input["additionalProperties"] !== false) {
@@ -308,6 +343,8 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
         ? shape.properties.map((property) => property.node)
         : shape.kind === "union"
         ? shape.branches
+        : shape.kind === "array"
+        ? [shape.item]
         : []
       const height = children.reduce((maximum, child) => Math.max(maximum, child.height + 1), 0)
       const result: NativeNode = { index, shape, type, checks, height }
@@ -450,6 +487,30 @@ const decoder = (node: NativeNode): string => {
       }
       append("return value;")
       break
+    case "array": {
+      const { maxItems = 0, minItems = 0 } = node.checks
+      append(`if (!input.is_list()) ${error("Expected a list")}`)
+      append("const auto& list = input.GetList();")
+      append(
+        `if (list.size() < ${minItems} || list.size() > ${maxItems}) ${error("The list has too few or too many items")}`
+      )
+      append(`${sourceType(node)} value;`)
+      append("value.reserve(list.size());")
+      append("for (std::size_t index = 0; index < list.size(); ++index) {")
+      append(`  auto decoded = ${decodeName(node.shape.item)}(list[index], path + "/" + base::NumberToString(index));`)
+      append("  if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));")
+      append("  value.push_back(std::move(*decoded));")
+      append("}")
+      if (node.checks.uniqueItems) {
+        append("for (std::size_t first = 0; first < value.size(); ++first) {")
+        append("  for (std::size_t second = first + 1; second < value.size(); ++second) {")
+        append(`    if (value[first] == value[second]) ${error("The list repeats an item")}`)
+        append("  }")
+        append("}")
+      }
+      append("return value;")
+      break
+    }
     case "union": {
       const types = [...new Set(node.shape.branches.map((branch) => branch.type))]
       if (node.shape.exclusive) {
@@ -496,6 +557,10 @@ const encoder = (node: NativeNode): string => {
         )}
     }
     lines.push("  return base::Value(std::move(object));")
+  } else if (node.shape.kind === "array") {
+    lines.push("  base::ListValue list;")
+    lines.push(`  for (const auto& item : value) list.Append(${encodeName(node.shape.item)}(item));`)
+    lines.push("  return base::Value(std::move(list));")
   } else if (node.shape.kind === "union") {
     const branches = encoderChildren(node)
     const first = branches[0]
@@ -541,7 +606,7 @@ export const generatePersonaNative = Effect.fn("PersonaNativeGeneration.generate
 #include <string>
 #include <string_view>
 #include <variant>
-#include "base/types/expected.h"
+${nodes.some((node) => node.shape.kind === "array") ? "#include <vector>\n" : ""}#include "base/types/expected.h"
 #include "base/values.h"
 namespace xrio {
 // Decoding retains the failing location without copying untrusted values.
@@ -566,7 +631,11 @@ std::string_view PersonaSchemaIdentity();
 #include <type_traits>
 #include <utility>
 #include "base/no_destructor.h"
-#include "third_party/re2/src/re2/re2.h"
+${
+    nodes.some((node) => node.shape.kind === "array")
+      ? "#include \"base/strings/string_number_conversions.h\"\n"
+      : ""
+  }#include "third_party/re2/src/re2/re2.h"
 namespace xrio {
 namespace {
 static_assert(std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53);

@@ -110,7 +110,28 @@ describe("Persona JSON Schema generation", () => {
   it.effect.each<readonly [Schema.Top, string, string]>([
     [Schema.Struct({}), "$", "empty object semantics"],
     [Schema.Struct({ nested: Schema.Struct({}) }), "$/nested", "empty object semantics"],
-    [Schema.Struct({ nested: Schema.Array(Schema.String) }), "$/nested", "Arrays"],
+    [
+      Schema.Struct({ nested: Schema.Array(Schema.String) }),
+      "$/nested",
+      "unbounded list: bound it with Schema.isMaxLength"
+    ],
+    [
+      Schema.Struct({ nested: Schema.Tuple([Schema.String]).check(Schema.isMaxLength(1)) }),
+      "$/nested",
+      "tuple: a list must have one item type"
+    ],
+    [
+      Schema.Struct({
+        nested: Schema.Array(Schema.Struct({ a: Schema.Boolean })).check(Schema.isMaxLength(2), Schema.isUnique())
+      }),
+      "$/nested/checks/1",
+      "uniqueness of a list whose items are not plain values"
+    ],
+    [
+      Schema.Struct({ nested: Schema.String.check(Schema.isMaxLength(2)) }),
+      "$/nested/checks/0",
+      "length bound on a non-list"
+    ],
     [Schema.Struct({ nested: Schema.Unknown }), "$/nested", "Unknown"],
     [
       Schema.Struct({ nested: Schema.String.check(Schema.isPattern(/^.$/)) }),
@@ -232,6 +253,46 @@ describe("Persona JSON Schema generation", () => {
         assert.isFalse(validate(value))
         assert.isFalse(Schema.is(definition)(value))
       }
+    }))
+
+  it.effect("compiles a bounded list of one item type that validates as Effect decodes", () =>
+    Effect.gen(function*() {
+      const family = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9 ]{1,64}$/))
+      const definition = Schema.Struct({
+        families: Schema.Array(family).check(Schema.isMaxLength(3), Schema.isMinLength(1), Schema.isUnique())
+      })
+      const document = yield* generatePersonaJsonSchema(definition)
+      assert.deepPropertyVal(document.schema, "properties", {
+        families: {
+          type: "array",
+          items: { type: "string", allOf: [{ pattern: "^[A-Za-z0-9 ]{1,64}$" }] },
+          allOf: [{ maxItems: 3 }, { minItems: 1 }, { uniqueItems: true }]
+        }
+      })
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      const validate = validator.compile(document.schema)
+      for (
+        const value of [
+          { families: ["Segoe UI"] },
+          { families: ["Arial", "Segoe UI Emoji", "Times New Roman"] },
+          { families: [] },
+          { families: ["Arial", "Arial"] },
+          { families: ["A", "B", "C", "D"] },
+          { families: ["Segoe-UI"] }
+        ]
+      ) assert.strictEqual(validate(value), Schema.is(definition)(value), JSON.stringify(value))
+    }))
+
+  it.effect("finds a list's maximum length inside a group of checks", () =>
+    Effect.gen(function*() {
+      const document = yield* generatePersonaJsonSchema(
+        Schema.Struct({ flags: Schema.Array(Schema.Boolean).check(Schema.isMaxLength(3).and(Schema.isMinLength(1))) })
+      )
+      assert.deepPropertyVal(document.schema, "properties", {
+        flags: { type: "array", items: { type: "boolean" }, allOf: [{ allOf: [{ maxItems: 3 }, { minItems: 1 }] }] }
+      })
     }))
 
   it.effect("keeps the committed schema and dialect synchronized with the definition", () =>
