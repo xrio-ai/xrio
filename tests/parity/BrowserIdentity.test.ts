@@ -4,6 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { fileURLToPath } from "node:url"
+import { assertUnmarked } from "./IdentityMarker.ts"
 import { launch } from "./Launch.ts"
 import { openRegularPage } from "./RegularPage.ts"
 import { headerValue, serve } from "./Server.ts"
@@ -65,11 +66,6 @@ const probe = Effect.fn("BrowserIdentity.probe")(function*(
   assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
   return { report, hintHeaders }
 })
-
-const assertUnmarked = (value: string, where: string): void => {
-  assert.notMatch(value, /xrio/i, where)
-  assert.notMatch(value, /\b[a-f0-9]{7,40}\b|@\{#\d+\}/i, `${where}: no source revision`)
-}
 
 // No patch changes branding today; guard the executable against one that does.
 // Cover the Engine's Sessions and standalone pages in the default profile.
