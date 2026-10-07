@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Wed, 7 Oct 2026 02:11:13 +0000
+Subject: Scope WebGL shader cache reads to the renderer
+
+Shared ANGLE shader and program keys let a fresh browser context reuse
+another context's blobs. Use existing per-context callbacks for WebGL
+and give each renderer stable in-memory keys. A renderer belongs to one
+browser context, so fresh contexts cannot find those entries.
+
+ReadShaderCache uses PassthroughProgramCache::Get's size_t types. The
+GLsizeiptr boundary conversions are the same as the original call.
+
+Only clients with a real shader disk-cache handle may fall back to
+original keys. Persist the original keys so a regular profile can reuse
+its programs after restarting the browser. Cache registration is separate
+from channel creation. Query the current handle to allow disk reuse once
+registration completes; freezing an initial absence could lose it. Live
+context callback keys always stay prefixed. Off-the-record renderers
+never receive a handle.
+
+The raw fallback is gated by having a handle, not scoped to that handle:
+it reads the shared store, including display and non-WebGL entries.
+This preserves regular-profile sharing. Future persistent browser
+contexts need another boundary check before using this fallback.
+
+On isolated WebGL teardown with a current context, replace decoder
+callbacks with stateless misses and discarded writes. Deferred program
+destruction cannot fall back to the display cache or retain the decoder's
+raw pointer on this path. Keep the same reset policy at the existing
+MarkContextLost site and retain its current-context guards; native context
+loss is not measured. Regular teardown keeps the display callbacks so
+releasing a bound program preserves cache reuse. Other GPU clients keep
+their existing callback selection and cache keys.
+
+This reduces sharing between renderers even within one browser context.
+A native cross-site comparison confirms frontend reuse in Chrome and
+a cache miss here, with the same rendered output; it is not a timing
+benchmark. The renderer ID already reaches this decoder; a browser
+context ID would require new transport. Duplicate entries also use the
+shared memory budget. Backend pipeline caches and shared capacity and
+eviction remain unchanged.
+
+Compile the DecoderClient default query from our source in the service
+target. Chromium requires nonempty virtual defaults out of line; placing
+it in the service target avoids a dependency cycle with the GPU helper.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/ShaderCache.test.ts
+---
+ gpu/command_buffer/service/BUILD.gn            |  2 ++
+ gpu/command_buffer/service/decoder_client.h    |  3 +++
+ gpu/command_buffer/service/feature_info.cc     |  5 ++++-
+ .../service/gles2_cmd_decoder_passthrough.cc   | 18 ++++++++++++++----
+ gpu/ipc/service/command_buffer_stub.cc         |  5 +++++
+ gpu/ipc/service/command_buffer_stub.h          |  1 +
+ 6 files changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index 09245d2dddb74a8a3817f8490146e42617e6ec44..bb100551a746e401db4b3bc263c5620ed9a0abbc 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -37,6 +37,7 @@ source_set("service_sources") {
+   visibility = [ ":service" ]
+ 
+   sources = [
++    "//xrio/gpu/decoder_client.cc",
+     "async_api_interface.h",
+     "blocking_sequence_runner.cc",
+     "blocking_sequence_runner.h",
+@@ -412,6 +413,7 @@ target(link_target_type, "gles2_sources") {
+     "//ui/gl:buildflags",
+     "//ui/gl:gl_headers",
+     "//ui/gl/init",
++    "//xrio/gpu:shader_cache",
+   ]
+ 
+   if (use_ozone) {
+diff --git a/gpu/command_buffer/service/decoder_client.h b/gpu/command_buffer/service/decoder_client.h
+index 5245dce4e9bb70ed5aece1683be83385b4c8d686..b1fab0626e9d54ed46c55833cfcdd4987326c694 100644
+--- a/gpu/command_buffer/service/decoder_client.h
++++ b/gpu/command_buffer/service/decoder_client.h
+@@ -33,6 +33,9 @@ class GPU_COMMAND_BUFFER_SERVICE_EXPORT DecoderClient {
+                          const std::string& key,
+                          const std::string& blob) = 0;
+ 
++  // Only clients with persistent storage may read unpartitioned disk entries.
++  virtual bool HasGlShaderDiskCache() const;
++
+   // Called when the decoder releases a fence sync. Allows the client to
+   // reschedule waiting decoders.
+   virtual void OnFenceSyncRelease(uint64_t release) = 0;
+diff --git a/gpu/command_buffer/service/feature_info.cc b/gpu/command_buffer/service/feature_info.cc
+index d140fcd5dcd86239cb8e6fc14cc977a82dfad2be..7e8bac52b78ade0de7e36834dc295192736f77b5 100644
+--- a/gpu/command_buffer/service/feature_info.cc
++++ b/gpu/command_buffer/service/feature_info.cc
+@@ -27,6 +27,7 @@
+ #include "ui/gl/gl_implementation.h"
+ #include "ui/gl/gl_switches.h"
+ #include "ui/gl/gl_version_info.h"
++#include "xrio/gpu/shader_cache.h"
+ 
+ #if !BUILDFLAG(IS_MAC)
+ #include "ui/gl/gl_fence_egl.h"
+@@ -1666,7 +1667,9 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
+ 
+   if (is_passthrough_cmd_decoder_ &&
+       gfx::HasExtension(extensions, "GL_ANGLE_blob_cache")) {
+-    if (base::FeatureList::IsEnabled(features::kANGLEPerContextBlobCache)) {
++    if (xrio::UseContextBlobCache(
++            IsWebGLContext(),
++            base::FeatureList::IsEnabled(features::kANGLEPerContextBlobCache))) {
+       feature_flags_.angle_blob_cache = true;
+     }
+   }
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index 50d8f61b905243fe21b9d095657711782386c04b..f61eef4de7205a06f71c481851b541631d1414f5 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -43,6 +43,7 @@
+ #include "ui/gl/init/gl_factory.h"
+ #include "ui/gl/progress_reporter.h"
+ #include "ui/gl/scoped_make_current.h"
++#include "xrio/gpu/shader_cache.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h"
+@@ -1217,7 +1218,9 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
+ 
+ void GLES2DecoderPassthroughImpl::Destroy(bool have_context) {
+   if (have_context && feature_info_->feature_flags().angle_blob_cache) {
+-    api()->glBlobCacheCallbacksANGLEFn(nullptr, nullptr, nullptr);
++    xrio::ClearShaderCacheCallbacks(
++        feature_info_->IsWebGLContext(), client()->HasGlShaderDiskCache(),
++        api());
+   }
+ 
+   if (have_context) {
+@@ -1708,7 +1711,9 @@ void GLES2DecoderPassthroughImpl::MarkContextLost(
+     if (api()) {
+       api()->glDebugMessageCallbackKHRFn(nullptr, nullptr);
+       if (feature_info_ && feature_info_->feature_flags().angle_blob_cache) {
+-        api()->glBlobCacheCallbacksANGLEFn(nullptr, nullptr, nullptr);
++        xrio::ClearShaderCacheCallbacks(
++            feature_info_->IsWebGLContext(), client()->HasGlShaderDiskCache(),
++            api());
+       }
+     }
+   }
+@@ -1809,7 +1814,10 @@ GLsizeiptr GLES2DecoderPassthroughImpl::BlobCacheGet(const void* key,
+   const uint8_t* key_begin = reinterpret_cast<const uint8_t*>(key);
+   PassthroughProgramCache::Key entry_key(key_begin,
+                                          UNSAFE_TODO(key_begin + key_size));
+-  return cache->Get(entry_key, value, value_size);
++  return xrio::ReadShaderCache(
++      cache, feature_info_->IsWebGLContext(),
++      group_->memory_tracker() ? group_->memory_tracker()->ClientId() : 0,
++      client()->HasGlShaderDiskCache(), entry_key, value, value_size);
+ }
+ 
+ void GLES2DecoderPassthroughImpl::BlobCacheSet(const void* key,
+@@ -1833,7 +1841,9 @@ void GLES2DecoderPassthroughImpl::BlobCacheSet(const void* key,
+   PassthroughProgramCache::Value entry_value(
+       value_begin, UNSAFE_TODO(value_begin + value_size));
+ 
+-  cache->Set(
++  xrio::WriteShaderCache(
++      cache, feature_info_->IsWebGLContext(),
++      group_->memory_tracker() ? group_->memory_tracker()->ClientId() : 0,
+       std::move(entry_key), std::move(entry_value),
+       base::BindRepeating(&DecoderClient::CacheBlob, base::Unretained(client()),
+                           gpu::GpuDiskCacheType::kGlShaders));
+diff --git a/gpu/ipc/service/command_buffer_stub.cc b/gpu/ipc/service/command_buffer_stub.cc
+index a8dc0b43948eaea959627b22698df93f68b0b2ab..0841c7650f3ef27a9a3d2d1678e11cd03024fd3e 100644
+--- a/gpu/ipc/service/command_buffer_stub.cc
++++ b/gpu/ipc/service/command_buffer_stub.cc
+@@ -638,6 +638,11 @@ void CommandBufferStub::CacheBlob(gpu::GpuDiskCacheType type,
+   channel_->CacheBlob(type, key, shader);
+ }
+ 
++bool CommandBufferStub::HasGlShaderDiskCache() const {
++  return channel_->GetCacheHandleForType(gpu::GpuDiskCacheType::kGlShaders)
++      .has_value();
++}
++
+ void CommandBufferStub::AddDestructionObserver(DestructionObserver* observer) {
+   destruction_observers_.AddObserver(observer);
+ }
+diff --git a/gpu/ipc/service/command_buffer_stub.h b/gpu/ipc/service/command_buffer_stub.h
+index 45e713e93aa384d80eff199fa61b908a83229d28..b82f48f8a8e2e858f467d567d77c711a7a799d09 100644
+--- a/gpu/ipc/service/command_buffer_stub.h
++++ b/gpu/ipc/service/command_buffer_stub.h
+@@ -145,6 +145,7 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
+   void CacheBlob(gpu::GpuDiskCacheType type,
+                  const std::string& key,
+                  const std::string& blob) override;
++  bool HasGlShaderDiskCache() const override;
+   void OnFenceSyncRelease(uint64_t release) override;
+   void OnDescheduleUntilFinished() override;
+   void OnRescheduleAfterFinished() override;

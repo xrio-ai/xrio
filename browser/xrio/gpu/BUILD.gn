@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+source_set("shader_cache") {
+  sources = [
+    "shader_cache.cc",
+    "shader_cache.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//ui/gl" ]
+}

@@ -8,3 +8,4 @@ Give-headless-desktops-a-mouse-capability.patch
 Wait-for-user-policy-registration.patch
 Defer-model-manifest-network-updates.patch
 Reject-prefetch-after-proxy-lookup-failure.patch
+Scope-WebGL-shader-cache-reads-to-the-renderer.patch
