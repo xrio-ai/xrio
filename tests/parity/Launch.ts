@@ -11,8 +11,29 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
 }) {}
 
 /**
+ * Selects native eligibility comparison entries while keeping the driver's
+ * time, search and sync settings. Empty lists use Chromium's eligibility defaults.
+ */
+export const eligibilitySettings = (
+  disabledFeatures: ReadonlyArray<string> = [],
+  enabledFeatures: ReadonlyArray<string> = []
+): Browser.RequestSettings => ({
+  ...Browser.requestSettings,
+  disabledFeatures: [
+    ...Browser.requestSettings.disabledFeatures.filter((feature) => feature !== "AimServerRequestOnStartupEnabled"),
+    ...disabledFeatures
+  ],
+  enabledFeatures: [
+    ...Browser.requestSettings.enabledFeatures.filter((feature) =>
+      feature.split(":")[0] !== "AimEligibilityServiceIdentityImprovements"
+    ),
+    ...enabledFeatures
+  ]
+})
+
+/**
  * Starts the browser headless, as the Engine does: with the driver's
- * switches plus `extraSwitches`, and
+ * switches and request settings plus `extraSwitches`, and
  * controlled over the pipe. The browser is the build of Xrio Browser named by
  * `XRIO_BROWSER_PATH`; without it the tests fail
  * rather than skip, since a parity run that checked nothing must not pass.
@@ -26,8 +47,11 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
  * `environmentOverrides` passes scoped fixture paths through the same driver
  * environment filter without changing the environment of other tests.
  * Variables outside that filter's allowlist are still omitted.
- * The driver's switches are last: extras cannot override repeated switches,
- * and feature lists are not merged.
+ * `requestSettings` defaults to the driver's production settings. Native
+ * control may change the setting it measures and keep the others.
+ * Supply feature lists and sync through this argument, not `extraSwitches`:
+ * Chromium keeps only the last feature list and cannot undo `--disable-sync`.
+ * The driver's switches remain last, so extras cannot override them.
  *
  * Closing the scope asks the browser to close and kills it if it has not exited
  * after five seconds. The driver's own launch also reports the browser's last
@@ -37,7 +61,8 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
 export const launch = Effect.fn("Launch.launch")(function*(
   extraSwitches: ReadonlyArray<string> = [],
   existingUserDataDir?: string,
-  environmentOverrides: Readonly<Record<string, string>> = {}
+  environmentOverrides: Readonly<Record<string, string>> = {},
+  requestSettings: Browser.RequestSettings = Browser.requestSettings
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -57,7 +82,7 @@ export const launch = Effect.fn("Launch.launch")(function*(
   }
   const userDataDir = existingUserDataDir ?? (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" }))
   const driverSwitches = Browser.switches(options, userDataDir)
-  const switches = [...extraSwitches, ...driverSwitches]
+  const switches = [...extraSwitches, ...Browser.requestSwitches(requestSettings), ...driverSwitches]
 
   const handle = yield* spawner.spawn(
     ChildProcess.make(executablePath, switches, {

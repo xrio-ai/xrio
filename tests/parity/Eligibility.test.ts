@@ -5,7 +5,7 @@ import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, FileSystem } from "effect"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:https"
-import { launch } from "./Launch.ts"
+import { eligibilitySettings, launch } from "./Launch.ts"
 import { openRegularPage } from "./RegularPage.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
@@ -210,8 +210,8 @@ const requestEligibility = Effect.fn("Eligibility.requestEligibility")(function*
 // Quiet blank launches have no browser primary account;
 // configured primary-account and token callbacks can still make requests.
 //
-// Launch.ts appends driver switches last. Chromium keeps only the last
-// instance of each feature list. Coordinate both lists before adoption.
+// Native comparison settings replace only eligibility entries in the driver's
+// request settings, retaining the time, search and sync settings.
 const identityParameters = "AimEligibilityServiceIdentityImprovements:"
   + "refresh_on_cookie_changes/false"
 const featureSettings = {
@@ -255,13 +255,12 @@ const start = Effect.fn("Eligibility.start")(function*(
     `--gaia-url=${site.url}/`,
     `--google-url=${site.url}/`,
     "--ignore-google-port-numbers",
-    ...(features.length > 0 ? [`--disable-features=${features.join(",")}`] : []),
-    ...(selected.enabled.length > 0 ? [`--enable-features=${selected.enabled.join(",")}`] : []),
     ...(options.disableBrowserSignin ? ["--allow-browser-signin=false"] : [])
   ]
-  const connection = yield* launch(switches, userData, environment)
+  const requestSettings = eligibilitySettings(features, selected.enabled)
+  const connection = yield* launch(switches, userData, environment, requestSettings)
   yield* awaitParsed(connection, 0)
-  return { connection, switches, userData, environment }
+  return { connection, switches, userData, environment, requestSettings }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Eligibility", (it) => {
@@ -403,7 +402,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Eligibility", (it) => 
       Effect.gen(function*() {
         // A parsed eligible rule is required to reach matching-navigation demand.
         const site = yield* fixture(true)
-        const { connection, switches, userData, environment } = yield* start(
+        const { connection, switches, userData, environment, requestSettings } = yield* start(
           site,
           "refresh-off",
           {
@@ -424,7 +423,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Eligibility", (it) => 
         )
         yield* connection.send("Browser.close").pipe(Effect.ignore)
         assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
-        const restarted = yield* launch(switches, userData, environment)
+        const restarted = yield* launch(switches, userData, environment, requestSettings)
         yield* awaitParsed(restarted, 0)
         const cachedPage = yield* openRegularPage(restarted, `${site.url}/ordinary`)
         // This is a two-second cached-response restart control, not another

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { createServer } from "node:http"
 import { launch } from "./Launch.ts"
@@ -210,7 +210,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         const base = yield* serve()
         const url = `${base}?mode=${mode}&marker=fresh-${Date.now()}`
         // Cover the hook even if Chromium later enables its callback feature.
-        const connection = yield* launch(["--disable-features=ANGLEPerContextBlobCache"])
+        const connection = yield* launch([], undefined, {}, {
+          ...Browser.requestSettings,
+          disabledFeatures: [...Browser.requestSettings.disabledFeatures, "ANGLEPerContextBlobCache"]
+        })
         const contextA = yield* BrowserContext.make(connection)
         const a = yield* Page.open(contextA)
         const b = yield* Page.open(yield* BrowserContext.make(connection))

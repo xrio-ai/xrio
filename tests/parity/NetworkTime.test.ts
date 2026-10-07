@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -132,9 +132,20 @@ const dateError = Effect.fn("NetworkTime.dateError")(function*(page: Page.Page, 
   }
 }, Effect.timeout("15 seconds"))
 
+// Positive controls enable only time queries, retaining other request settings.
+const queryingSettings = (onDemand: boolean = false): Browser.RequestSettings => ({
+  ...Browser.requestSettings,
+  disabledFeatures: Browser.requestSettings.disabledFeatures.filter((feature) =>
+    feature !== "NetworkTimeServiceQuerying"
+  ),
+  enabledFeatures: [
+    ...Browser.requestSettings.enabledFeatures,
+    onDemand ? "NetworkTimeServiceQuerying:FetchBehavior/on-demand-only" : "NetworkTimeServiceQuerying"
+  ]
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("Network time", (it) => {
-  // These controls validate the selected setting. The driver's normal-launch
-  // regression accompanies its separate adoption of that setting.
+  // Quiet arms use the production setting; positive arms enable time queries.
   for (const querying of [false, true]) {
     for (const regular of [true, false]) {
       it.effect(`${querying ? "enabled" : "disabled"} queries retain HTTPS and date errors in ${regular ? "the regular profile" : "a Session"}`, () =>
@@ -145,15 +156,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Network time", (it) =>
           const site = yield* fixture()
           const connection = yield* launch(
             [
-              `--host-resolver-rules=MAP clients2.google.com 127.0.0.1:${site.port}`,
-              // On-demand-only makes the date error the first query trigger.
-              querying
-                ? "--enable-features=NetworkTimeServiceQuerying:FetchBehavior/on-demand-only"
-                : "--disable-features=NetworkTimeServiceQuerying"
+              `--host-resolver-rules=MAP clients2.google.com 127.0.0.1:${site.port}`
             ],
             undefined,
             // Real CA trust retains the date error that triggers a time query.
-            { XDG_DATA_HOME: yield* trustDirectory() }
+            { XDG_DATA_HOME: yield* trustDirectory() },
+            // On-demand-only makes the date error the first query trigger.
+            querying ? queryingSettings(true) : undefined
           )
           const before = Date.now()
           const page = yield* openPage(connection, regular, site.validUrl)
@@ -180,10 +189,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Network time", (it) =>
     it.effect(`${querying ? "enabled" : "disabled"} startup queries with native clocks in local pages`, () =>
       Effect.gen(function*() {
         const site = yield* fixture()
-        const connection = yield* launch([
-          `--host-resolver-rules=MAP clients2.google.com 127.0.0.1:${site.port}`,
-          `${querying ? "--enable" : "--disable"}-features=NetworkTimeServiceQuerying`
-        ])
+        const connection = yield* launch(
+          [`--host-resolver-rules=MAP clients2.google.com 127.0.0.1:${site.port}`],
+          undefined,
+          {},
+          querying ? queryingSettings() : undefined
+        )
         // On 2026-10-07, startup reached the fixture at 115 ms in Xrio Browser
         // and 76 ms in same-version Chrome. Each phase retains a fifteen-second
         // window to cover startup and check ordinary local-page behavior.
@@ -213,11 +224,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Network time", (it) =>
       const site = yield* fixture()
       const connection = yield* launch(
         [
-          `--host-resolver-rules=MAP clients2.google.com 127.0.0.1:${site.port}`,
-          "--enable-features=NetworkTimeServiceQuerying:FetchBehavior/on-demand-only"
+          `--host-resolver-rules=MAP clients2.google.com 127.0.0.1:${site.port}`
         ],
         undefined,
-        { XDG_DATA_HOME: yield* trustDirectory(false) }
+        { XDG_DATA_HOME: yield* trustDirectory(false) },
+        queryingSettings(true)
       )
       const page = yield* openRegularPage(connection, `${site.httpUrl}/blank`)
       const navigation = yield* Page.navigate(page, site.validUrl, { until: "load", maxWait: "10 seconds" }).pipe(

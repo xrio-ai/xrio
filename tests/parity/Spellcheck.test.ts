@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio/driver"
+import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, FileSystem, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -154,11 +154,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native spelling", (it)
             const connection = yield* launch(
               [
                 "--lang=en-US",
-                ...(disableSync ? ["--disable-sync"] : []),
                 `--host-resolver-rules=MAP redirector.gvt1.com 127.0.0.1:${site.dictionaryPort}`
               ],
               directory,
-              { XDG_DATA_HOME: yield* trustDirectory() }
+              { XDG_DATA_HOME: yield* trustDirectory() },
+              disableSync ? undefined : { ...Browser.requestSettings, sync: true }
             )
             const beforeTyping = !cached && !disableSync ? [dictionaryPath] : []
             if (beforeTyping.length > 0) {

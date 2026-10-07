@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
+import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -178,10 +179,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Component update", (it
       // Removing only the synchronous hook made this wait fail after 10 seconds
       // without a manifest request; the full patch reaches the fixture.
       const fixture = yield* serve()
-      const connection = yield* launch([
-        ...fixture.switches,
-        "--enable-features=OnDeviceWebSpeechGeminiNano"
-      ])
+      const connection = yield* launch(fixture.switches, undefined, {}, {
+        ...Browser.requestSettings,
+        enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
+      })
       // Observe beyond the unchanged build's 148 ms startup request before
       // invoking speech, so feature enablement alone cannot satisfy demand.
       yield* Effect.sleep("2 seconds")

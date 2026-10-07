@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio/driver"
+import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { launch } from "./Launch.ts"
@@ -101,7 +101,12 @@ const insert = Effect.fn("SyncPages.insert")(function*(page: Page.Page, name: st
 
 const controls = Effect.fn("SyncPages.controls")(function*(regular: boolean, disableSync: boolean) {
   const site = yield* fixture()
-  const connection = yield* launch(disableSync ? ["--disable-sync"] : [])
+  const connection = yield* launch(
+    [],
+    undefined,
+    {},
+    disableSync ? undefined : { ...Browser.requestSettings, sync: true }
+  )
   const regularPage = regular ? yield* openRegularPage(connection, `${site.url}/`) : undefined
   const page = regularPage ?? (yield* Page.open(yield* BrowserContext.make(connection)))
   const initialNavigation = regularPage?.navigation

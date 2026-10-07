@@ -5,7 +5,7 @@ import { Effect, FileSystem, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
-import { launch } from "./Launch.ts"
+import { eligibilitySettings, launch } from "./Launch.ts"
 import { openRegularPage } from "./RegularPage.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
@@ -47,6 +47,8 @@ const capture = Effect.fn("SearchPreconnect.capture")(function*(disabled: boolea
   })
   const port = yield* listen(search)
   const origin = `https://127.0.0.1:${port}`
+  // Retain the independent eligibility loader witness in this fixture.
+  const requestSettings = eligibilitySettings()
   const connection = yield* launch(
     [
       `--log-net-log=${logPath}`,
@@ -58,11 +60,16 @@ const capture = Effect.fn("SearchPreconnect.capture")(function*(disabled: boolea
       // UI-thread base-URL override. Route its native destination locally too.
       // https://chromium.googlesource.com/chromium/src/+/b510e9d7cd3a2fbd78d0ddc42234103206c5f78d/chrome/browser/navigation_predictor/search_engine_preconnector.cc#354
       // https://chromium.googlesource.com/chromium/src/+/b510e9d7cd3a2fbd78d0ddc42234103206c5f78d/components/search_engines/search_terms_data.cc#109
-      `--host-resolver-rules=MAP www.google.com 127.0.0.1:${port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost`,
-      ...(disabled ? ["--disable-features=PreconnectToSearch"] : [])
+      `--host-resolver-rules=MAP www.google.com 127.0.0.1:${port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost`
     ],
     undefined,
-    { XDG_DATA_HOME: yield* trustDirectory() }
+    { XDG_DATA_HOME: yield* trustDirectory() },
+    {
+      ...requestSettings,
+      disabledFeatures: disabled
+        ? requestSettings.disabledFeatures
+        : requestSettings.disabledFeatures.filter((feature) => feature !== "PreconnectToSearch")
+    }
   )
   return {
     connection,
@@ -119,10 +126,8 @@ const requestJobs = Effect.fn("SearchPreconnect.requestJobs")(function*(log: typ
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Search preconnect", (it) => {
-  // Before driver adoption, coordinate merging both feature lists in the
-  // launcher and retaining matched enabled/disabled native controls. Currently
-  // driver lists replace test lists: the default arm would fail and the
-  // disabled arm would no longer prove its explicit switch worked.
+  // These arms check the driver's PreconnectToSearch entry while retaining
+  // the native search and independent eligibility positive controls.
   // The selected resolver stage does not require a successful TLS handshake;
   // the fixture certificate does not cover the mapped native hostname.
   for (const disabled of [false, true]) {
