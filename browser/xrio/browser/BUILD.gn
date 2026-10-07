@@ -36,3 +36,16 @@ source_set("proxy_lookup") {
   ]
   public_deps = [ "//net" ]
 }
+
+source_set("session_permissions") {
+  sources = [
+    "session_permissions.cc",
+    "session_permissions.h",
+  ]
+  deps = [
+    "//base",
+    "//components/content_settings/core/browser",
+    "//components/content_settings/core/common",
+    "//components/prefs",
+  ]
+}

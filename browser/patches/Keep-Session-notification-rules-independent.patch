@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Wed, 7 Oct 2026 09:19:12 +0000
+Subject: Keep Session notification rules independent
+
+Initialize the Session notification preference overlay before its
+content-setting providers read the regular profile. Global defaults and
+other providers keep their existing paths.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionPermissions.test.ts, page-generated and manual per-site inheritance regressions
+---
+ chrome/browser/prefs/BUILD.gn                      | 1 +
+ chrome/browser/prefs/pref_service_syncable_util.cc | 5 ++++-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index 2122b050eddef482f820dc1c8b2fd8ffc2e84aef..35bb2b9ceed26cc4e92907dafe0293504caf8e85 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -532,6 +532,7 @@ source_set("util_impl") {
+     "//components/sync_preferences",
+     "//components/ukm",
+     "//components/url_formatter",
++    "//xrio/browser:session_permissions",
+   ]
+ }
+ 
+diff --git a/chrome/browser/prefs/pref_service_syncable_util.cc b/chrome/browser/prefs/pref_service_syncable_util.cc
+index a8db727c168fbc313ecad49212f57f9f03b69e42..248bfbe23a5f48b51f4e03912eba6939b3c707b9 100644
+--- a/chrome/browser/prefs/pref_service_syncable_util.cc
++++ b/chrome/browser/prefs/pref_service_syncable_util.cc
+@@ -9,6 +9,7 @@
+ #include "chrome/browser/prefs/pref_service_incognito_allowlist.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/sync_preferences/pref_service_syncable.h"
++#include "xrio/browser/session_permissions.h"
+ 
+ 
+ sync_preferences::PrefServiceSyncable* PrefServiceSyncableFromProfile(
+@@ -30,7 +31,9 @@ std::unique_ptr<sync_preferences::PrefServiceSyncable>
+ CreateAutomationPrefService(
+     sync_preferences::PrefServiceSyncable* pref_service,
+     scoped_refptr<PrefStore> incognito_extension_pref_store) {
+-  return pref_service->CreateIncognitoPrefService(
++  auto session_preferences = pref_service->CreateIncognitoPrefService(
+       std::move(incognito_extension_pref_store),
+       /* persistent_pref_names */ {});
++  xrio::InitializeSessionNotificationPreferences(*session_preferences);
++  return session_preferences;
+ }
