@@ -190,9 +190,57 @@ export const PersonaFonts = Schema.Struct({
 })
 export type PersonaFonts = typeof PersonaFonts.Type
 
+const subgroupSize = Schema.Literals([0, 4, 8, 16, 32, 64, 128])
+
 /**
- * Version 1 of the authoritative Persona core. Graphics, audio, media and
- * resource eligibility are not implemented in this initial definition.
+ * The GPU Chrome renders with, and what differs between devices that share
+ * it. Chrome derives every other WebGL and WebGPU value from these, the
+ * operating system and its own version: on Windows, from Direct3D and its
+ * tables of GPUs.
+ */
+export const PersonaGraphics = Schema.Struct({
+  gpu: Schema.Struct({
+    /** The PCI vendor: NVIDIA, AMD, Intel, or Qualcomm as Windows reports it. */
+    vendorId: Schema.Literals([0x10de, 0x1002, 0x8086, 0x4d4f4351]),
+    /** The PCI device id; Qualcomm's fill 32 bits. */
+    deviceId: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffffffff })),
+    /**
+     * The adapter's description as the driver gives it, which WebGL's
+     * renderer string shows. Chrome removes commas and keeps 127 bytes, so a
+     * Persona holds neither.
+     */
+    description: Schema.String.check(Schema.isPattern(/^[!-+.-~-](?:[ -+.-~-]{0,125}[!-+.-~-])?$/))
+  }),
+  webgl: Schema.Struct({
+    /** WebGL 2's `MAX_SAMPLES`; each format's sample counts follow from it. */
+    maxSamples: Schema.Literals([4, 8, 16, 32])
+  }),
+  /** The WebGPU adapter's values that differ between GPUs, or null where there is no adapter. */
+  webgpu: Schema.NullOr(
+    Schema.Struct({
+      /** 0 for an adapter without subgroups. */
+      subgroupMinSize: subgroupSize,
+      subgroupMaxSize: subgroupSize,
+      optionalFeatures: Schema.Array(Schema.Literals([
+        "timestamp-query",
+        "shader-f16",
+        "subgroups",
+        "subgroup-size-control",
+        "bgra8unorm-storage",
+        "texture-formats-tier2"
+      ])).check(Schema.isUnique(), Schema.isMaxLength(6))
+    }).check(
+      propertyRelations([{ left: "subgroupMinSize", operator: "atMost", right: "subgroupMaxSize" }]).annotate({
+        identifier: "xrio/PersonaGraphicsWebgpu/coherence"
+      })
+    )
+  )
+})
+export type PersonaGraphics = typeof PersonaGraphics.Type
+
+/**
+ * Version 1 of the authoritative Persona core. Audio, media and resource
+ * eligibility are not implemented in this initial definition.
  * Decode through decodePersona to reject undeclared fields and version drift.
  * Timezone, language and Route configuration belong to the Session.
  */
@@ -206,7 +254,8 @@ export const Persona = Schema.Struct({
   input: PersonaInput,
   window: PersonaWindow,
   preferences: PersonaPreferences,
-  fonts: PersonaFonts
+  fonts: PersonaFonts,
+  graphics: PersonaGraphics
 })
 export type Persona = typeof Persona.Type
 

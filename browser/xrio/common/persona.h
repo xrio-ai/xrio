@@ -74,6 +74,28 @@ struct PersonaFonts {
   std::vector<std::string> extra_families{};
 };
 
+struct PersonaGraphicsGpu {
+  double vendor_id{};
+  double device_id{};
+  std::string description{};
+};
+
+struct PersonaGraphicsWebgl {
+  double max_samples{};
+};
+
+struct PersonaGraphicsWebgpu {
+  double subgroup_min_size{};
+  double subgroup_max_size{};
+  std::vector<std::string> optional_features{};
+};
+
+struct PersonaGraphics {
+  PersonaGraphicsGpu gpu{};
+  PersonaGraphicsWebgl webgl{};
+  std::variant<PersonaGraphicsWebgpu, std::monostate> webgpu{};
+};
+
 struct Persona {
   double schema_version{};
   std::string id{};
@@ -85,6 +107,7 @@ struct Persona {
   PersonaWindow window{};
   PersonaPreferences preferences{};
   PersonaFonts fonts{};
+  PersonaGraphics graphics{};
 };
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);

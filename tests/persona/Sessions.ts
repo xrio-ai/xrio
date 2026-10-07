@@ -220,7 +220,24 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
     input: { maxTouchPoints: 0, pointer: "fine", hover: true },
     window: { state: "maximized", bookmarksBar: false },
     preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
-    fonts: { packs: [], extraFamilies: [] }
+    fonts: { packs: [], extraFamilies: [] },
+    // The Intel GPU measured on a Windows 11 laptop.
+    graphics: {
+      gpu: { vendorId: 0x8086, deviceId: 0x4688, description: "Intel(R) UHD Graphics" },
+      webgl: { maxSamples: 8 },
+      webgpu: {
+        subgroupMinSize: 8,
+        subgroupMaxSize: 16,
+        optionalFeatures: [
+          "timestamp-query",
+          "shader-f16",
+          "subgroups",
+          "subgroup-size-control",
+          "bgra8unorm-storage",
+          "texture-formats-tier2"
+        ]
+      }
+    }
   },
   timezone: "Europe/Berlin",
   languages: ["de-DE", "de", "en"]
@@ -254,7 +271,13 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
     input: { maxTouchPoints: 5, pointer: "coarse", hover: false },
     window: { state: "normal", bookmarksBar: true, screenX: 120, screenY: 60, outerWidth: 1280, outerHeight: 860 },
     preferences: { colorScheme: "dark", reducedMotion: true, reducedTransparency: true },
-    fonts: { packs: [], extraFamilies: ["Bookman Old Style"] }
+    fonts: { packs: [], extraFamilies: ["Bookman Old Style"] },
+    // An Intel Mac's GPU, without subgroups.
+    graphics: {
+      gpu: { vendorId: 0x8086, deviceId: 0x3ea5, description: "Intel(R) Iris(TM) Plus Graphics 655" },
+      webgl: { maxSamples: 4 },
+      webgpu: { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: ["timestamp-query"] }
+    }
   },
   timezone: "America/New_York",
   languages: ["en-US", "en"]
@@ -414,6 +437,71 @@ export const fontSessionsFor = (version: string): ReadonlyArray<BrowserContext.S
     variant(windows, "acceptance-windows-office", (persona) => ({
       ...persona,
       fonts: { ...persona.fonts, extraFamilies: ["Century Gothic", "Book Antiqua"] }
+    })),
+    macSession(version)
+  ]
+}
+
+/**
+ * GPUs that differ from the Windows Session's Intel in every value the
+ * graphics surface holds: an NVIDIA laptop GPU, an older Intel GPU without
+ * subgroups or the common optional features, an AMD GPU without a WebGPU
+ * adapter, and a Qualcomm GPU on Windows on ARM; and the Mac's Intel GPU.
+ */
+export const graphicsSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
+  const windows = windowsSession(version)
+  return [
+    windows,
+    variant(windows, "acceptance-windows-nvidia", (persona) => ({
+      ...persona,
+      graphics: {
+        gpu: { vendorId: 0x10de, deviceId: 0x2860, description: "NVIDIA GeForce RTX 4070 Laptop GPU" },
+        webgl: { maxSamples: 16 },
+        webgpu: {
+          subgroupMinSize: 32,
+          subgroupMaxSize: 32,
+          optionalFeatures: [
+            "timestamp-query",
+            "shader-f16",
+            "subgroups",
+            "subgroup-size-control",
+            "bgra8unorm-storage"
+          ]
+        }
+      }
+    })),
+    variant(windows, "acceptance-windows-intel-gen-9", (persona) => ({
+      ...persona,
+      graphics: {
+        gpu: { vendorId: 0x8086, deviceId: 0x5917, description: "Intel(R) UHD Graphics 620" },
+        webgl: { maxSamples: 4 },
+        webgpu: {
+          subgroupMinSize: 0,
+          subgroupMaxSize: 0,
+          optionalFeatures: ["bgra8unorm-storage", "texture-formats-tier2"]
+        }
+      }
+    })),
+    variant(windows, "acceptance-windows-amd", (persona) => ({
+      ...persona,
+      graphics: {
+        gpu: { vendorId: 0x1002, deviceId: 0x73ff, description: "AMD  Radeon RX 6600" },
+        webgl: { maxSamples: 8 },
+        webgpu: null
+      }
+    })),
+    variant(windows, "acceptance-windows-qualcomm", (persona) => ({
+      ...persona,
+      operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false },
+      graphics: {
+        gpu: { vendorId: 0x4d4f4351, deviceId: 0x36334330, description: "Qualcomm(R) Adreno(TM) X1-85 GPU" },
+        webgl: { maxSamples: 4 },
+        webgpu: {
+          subgroupMinSize: 64,
+          subgroupMaxSize: 128,
+          optionalFeatures: ["timestamp-query", "shader-f16", "subgroups", "subgroup-size-control"]
+        }
+      }
     })),
     macSession(version)
   ]

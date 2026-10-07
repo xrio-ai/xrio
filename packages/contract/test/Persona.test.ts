@@ -7,6 +7,7 @@ import {
   Persona,
   PersonaCompatibilityError,
   PersonaFonts,
+  PersonaGraphics,
   PersonaHardware,
   PersonaId,
   PersonaOperatingSystem
@@ -35,7 +36,23 @@ const fixture: Persona = {
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: { state: "maximized", bookmarksBar: false },
   preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
-  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] }
+  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] },
+  graphics: {
+    gpu: { vendorId: 0x8086, deviceId: 0x4688, description: "Intel(R) UHD Graphics" },
+    webgl: { maxSamples: 8 },
+    webgpu: {
+      subgroupMinSize: 8,
+      subgroupMaxSize: 16,
+      optionalFeatures: [
+        "timestamp-query",
+        "shader-f16",
+        "subgroups",
+        "subgroup-size-control",
+        "bgra8unorm-storage",
+        "texture-formats-tier2"
+      ]
+    }
+  }
 }
 
 const decode = (input: unknown) => decodePersona(input, "154.0.8037.97")
@@ -55,6 +72,24 @@ describe("Persona core", () => {
   ])("accepts the structural OS branch %s", (operatingSystem) =>
     Effect.gen(function*() {
       assert.deepStrictEqual((yield* decode({ ...fixture, operatingSystem })).operatingSystem, operatingSystem)
+    }))
+
+  it.effect("accepts GPUs as drivers report them, and no WebGPU adapter", () =>
+    Effect.gen(function*() {
+      const gpus = [
+        { vendorId: 0x1002, deviceId: 0x747e, description: "AMD  Radeon RX 7800 XT" },
+        { vendorId: 0x4d4f4351, deviceId: 0x36334330, description: "Qualcomm(R) Adreno(TM) X1-85 GPU" },
+        { vendorId: 0x8086, deviceId: 0x7d51, description: "Intel(R) Arc(TM) 140T GPU (16GB)" }
+      ] as const
+      for (const gpu of gpus) {
+        const value = yield* decode({ ...fixture, graphics: { ...fixture.graphics, gpu } })
+        assert.deepStrictEqual(value.graphics.gpu, gpu)
+      }
+      const withoutAdapter = yield* decode({ ...fixture, graphics: { ...fixture.graphics, webgpu: null } })
+      assert.isNull(withoutAdapter.graphics.webgpu)
+      const withoutSubgroups = { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: [] } as const
+      const value = yield* decode({ ...fixture, graphics: { ...fixture.graphics, webgpu: withoutSubgroups } })
+      assert.deepStrictEqual(value.graphics.webgpu, withoutSubgroups)
     }))
 
   it.effect("accepts font family names as installers write them", () =>
@@ -125,6 +160,59 @@ describe("Persona core", () => {
     ["a negative touch count", { ...fixture, input: { ...fixture.input, maxTouchPoints: -1 } }],
     ["an unknown pointer", { ...fixture, input: { ...fixture.input, pointer: "mouse" } }],
     ["hover without a pointer", { ...fixture, input: { ...fixture.input, pointer: "none", hover: true } }],
+    ["a GPU vendor Windows Chrome does not list", {
+      ...fixture,
+      graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, vendorId: 0x1414 } }
+    }],
+    ["a zero device id", {
+      ...fixture,
+      graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, deviceId: 0 } }
+    }],
+    ["a device id wider than 32 bits", {
+      ...fixture,
+      graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, deviceId: 0x100000000 } }
+    }],
+    ["a GPU description with a comma", {
+      ...fixture,
+      graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, description: "Intel(R) UHD, Graphics" } }
+    }],
+    ["a GPU description with a trailing space", {
+      ...fixture,
+      graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, description: "Intel(R) UHD Graphics " } }
+    }],
+    ["a GPU description longer than Chrome keeps", {
+      ...fixture,
+      graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, description: "A".repeat(128) } }
+    }],
+    ["a sample count WebGL does not report", {
+      ...fixture,
+      graphics: { ...fixture.graphics, webgl: { maxSamples: 2 } }
+    }],
+    ["a subgroup minimum above its maximum", {
+      ...fixture,
+      graphics: {
+        ...fixture.graphics,
+        webgpu: { ...fixture.graphics.webgpu!, subgroupMinSize: 32, subgroupMaxSize: 16 }
+      }
+    }],
+    ["a subgroup size that is not a power of two", {
+      ...fixture,
+      graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu!, subgroupMinSize: 12 } }
+    }],
+    ["a WebGPU feature every adapter has", {
+      ...fixture,
+      graphics: {
+        ...fixture.graphics,
+        webgpu: { ...fixture.graphics.webgpu!, optionalFeatures: ["texture-compression-bc"] }
+      }
+    }],
+    ["a WebGPU feature listed twice", {
+      ...fixture,
+      graphics: {
+        ...fixture.graphics,
+        webgpu: { ...fixture.graphics.webgpu!, optionalFeatures: ["timestamp-query", "timestamp-query"] }
+      }
+    }],
     ["an unknown font pack", { ...fixture, fonts: { ...fixture.fonts, packs: ["klingon"] } }],
     ["a font pack listed twice", { ...fixture, fonts: { ...fixture.fonts, packs: ["japanese", "japanese"] } }],
     ["a font family listed twice", {
@@ -163,8 +251,9 @@ describe("Persona core", () => {
     PersonaHardware,
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
-    PersonaFonts
-  ], ([id, browserVersion, operatingSystem, hardware, width, height, fonts]) =>
+    PersonaFonts,
+    PersonaGraphics
+  ], ([id, browserVersion, operatingSystem, hardware, width, height, fonts, graphics]) =>
     Effect.gen(function*() {
       // Couple geometry deliberately instead of discarding unrelated random
       // dimensions until they happen to satisfy the cross-field rules.
@@ -175,7 +264,8 @@ describe("Persona core", () => {
         operatingSystem,
         hardware,
         display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
-        fonts
+        fonts,
+        graphics
       }
       const encoded = yield* Schema.encodeEffect(Persona)(value)
       assert.deepStrictEqual(yield* decodePersona(encoded, value.browserVersion), value)
@@ -193,7 +283,10 @@ describe("Persona core", () => {
           { ...fixture, hardware: { ...fixture.hardware, [unknownKey]: true } },
           { ...fixture, display: { ...fixture.display, [unknownKey]: true } },
           { ...fixture, input: { ...fixture.input, [unknownKey]: true } },
-          { ...fixture, fonts: { ...fixture.fonts, [unknownKey]: true } }
+          { ...fixture, fonts: { ...fixture.fonts, [unknownKey]: true } },
+          { ...fixture, graphics: { ...fixture.graphics, [unknownKey]: true } },
+          { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, [unknownKey]: true } } },
+          { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, [unknownKey]: true } } }
         ]
         for (const value of variants) assert.isTrue(Exit.isFailure(yield* Effect.exit(decode(value))))
       })

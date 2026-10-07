@@ -1,6 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { windowsGraphics } from "./Measured.ts"
+
+/** What one WebGL context reports. */
+const WebGlReport = Schema.Struct({
+  unmaskedVendor: Schema.String,
+  unmaskedRenderer: Schema.String,
+  parameters: Schema.Record(Schema.String, Schema.Unknown),
+  extensions: Schema.Array(Schema.String),
+  /** Each shader and precision's range and precision. */
+  precision: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
+  /** Each probed renderbuffer format's sample counts, in WebGL 2. */
+  sampleCounts: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
+  /** The probed extensions `getExtension` gives, in the probe's order. */
+  enabledExtensions: Schema.Array(Schema.String),
+  /** Extension limits and compressed formats once those are enabled, null where invalid. */
+  extensionParameters: Schema.Record(Schema.String, Schema.Unknown),
+  /** What `WEBGL_debug_shaders` gives for `vertexShaderSource`, once its program is linked and drawn with. */
+  translatedVertexShader: Schema.NullOr(Schema.String)
+})
+
+/** What WebGPU reports, without a device. */
+const WebGpuAdapterReport = Schema.NullOr(Schema.Struct({
+  info: Schema.Record(Schema.String, Schema.Unknown),
+  features: Schema.Array(Schema.String),
+  limits: Schema.Record(Schema.String, Schema.Number)
+}))
+const WebGpuReport = Schema.Struct({
+  preferredCanvasFormat: Schema.String,
+  wgslLanguageFeatures: Schema.Array(Schema.String),
+  /** The adapter for each power preference a page can ask for. */
+  adapters: Schema.Struct({
+    default: WebGpuAdapterReport,
+    lowPower: WebGpuAdapterReport,
+    highPerformance: WebGpuAdapterReport
+  })
+})
 
 /** What one scope reads about its browser. */
 const ScopeReport = Schema.Struct({
@@ -29,6 +65,12 @@ const ScopeReport = Schema.Struct({
     loaded: Schema.Array(Schema.String),
     /** The width of a test string in each generic family and each measured family alone. */
     widths: Schema.Record(Schema.String, Schema.Number)
+  }),
+  graphics: Schema.Struct({
+    webgl: Schema.NullOr(WebGlReport),
+    webgl2: Schema.NullOr(WebGlReport),
+    /** Null where the scope has no `navigator.gpu`. */
+    webgpu: Schema.NullOr(WebGpuReport)
   }),
   /** Only windows have a screen and pointer input; workers read null. */
   view: Schema.NullOr(Schema.Struct({
@@ -189,6 +231,107 @@ export const loadedFamilies = [
   "Menlo"
 ] as const
 
+/** The WebGL parameters a page reads, in WebGL 1 where they exist and in WebGL 2. */
+const webGlParameters = [
+  "VENDOR",
+  "RENDERER",
+  "VERSION",
+  "SHADING_LANGUAGE_VERSION",
+  "MAX_TEXTURE_SIZE",
+  "MAX_CUBE_MAP_TEXTURE_SIZE",
+  "MAX_RENDERBUFFER_SIZE",
+  "MAX_VIEWPORT_DIMS",
+  "MAX_VERTEX_ATTRIBS",
+  "MAX_VERTEX_UNIFORM_VECTORS",
+  "MAX_FRAGMENT_UNIFORM_VECTORS",
+  "MAX_VARYING_VECTORS",
+  "MAX_TEXTURE_IMAGE_UNITS",
+  "MAX_VERTEX_TEXTURE_IMAGE_UNITS",
+  "MAX_COMBINED_TEXTURE_IMAGE_UNITS",
+  "ALIASED_LINE_WIDTH_RANGE",
+  "ALIASED_POINT_SIZE_RANGE",
+  "SUBPIXEL_BITS",
+  "RED_BITS",
+  "GREEN_BITS",
+  "BLUE_BITS",
+  "ALPHA_BITS",
+  "DEPTH_BITS",
+  "STENCIL_BITS",
+  "SAMPLES",
+  "SAMPLE_BUFFERS",
+  "MAX_3D_TEXTURE_SIZE",
+  "MAX_ARRAY_TEXTURE_LAYERS",
+  "MAX_COLOR_ATTACHMENTS",
+  "MAX_DRAW_BUFFERS",
+  "MAX_ELEMENT_INDEX",
+  "MAX_ELEMENTS_INDICES",
+  "MAX_ELEMENTS_VERTICES",
+  "MAX_FRAGMENT_INPUT_COMPONENTS",
+  "MAX_VERTEX_OUTPUT_COMPONENTS",
+  "MAX_VERTEX_UNIFORM_COMPONENTS",
+  "MAX_FRAGMENT_UNIFORM_COMPONENTS",
+  "MAX_VARYING_COMPONENTS",
+  "MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS",
+  "MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS",
+  "MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS",
+  "MAX_VERTEX_UNIFORM_BLOCKS",
+  "MAX_FRAGMENT_UNIFORM_BLOCKS",
+  "MAX_COMBINED_UNIFORM_BLOCKS",
+  "MAX_UNIFORM_BUFFER_BINDINGS",
+  "MAX_UNIFORM_BLOCK_SIZE",
+  "UNIFORM_BUFFER_OFFSET_ALIGNMENT",
+  "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS",
+  "MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS",
+  "MAX_SAMPLES",
+  "MAX_PROGRAM_TEXEL_OFFSET",
+  "MIN_PROGRAM_TEXEL_OFFSET",
+  "MAX_TEXTURE_LOD_BIAS",
+  "MAX_SERVER_WAIT_TIMEOUT",
+  "MAX_CLIENT_WAIT_TIMEOUT_WEBGL"
+] as const
+
+/**
+ * Renderbuffer formats whose sample counts WebGL 2 reports: an 8-bit and a
+ * float color format, a depth and stencil format, which multisample, and an
+ * integer format, which does not.
+ */
+/**
+ * Extensions a page may ask for: those Chrome offers on Windows, and those
+ * it offers elsewhere, mostly compressed texture formats.
+ */
+const probedExtensions = [
+  ...new Set([
+    ...windowsGraphics.webgl.extensions,
+    ...windowsGraphics.webgl2.extensions,
+    "WEBGL_compressed_texture_astc",
+    "WEBGL_compressed_texture_etc",
+    "WEBGL_compressed_texture_etc1",
+    "WEBGL_compressed_texture_pvrtc",
+    "WEBKIT_WEBGL_compressed_texture_pvrtc",
+    "WEBGL_render_shared_exponent",
+    "WEBGL_shader_pixel_local_storage"
+  ])
+]
+
+/** Extension limits and the compressed formats, read once the extensions are enabled. */
+const extensionParameters = {
+  MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84ff,
+  MAX_DRAW_BUFFERS_WEBGL: 0x8824,
+  MAX_COLOR_ATTACHMENTS_WEBGL: 0x8cdf,
+  MAX_CLIP_DISTANCES_EXT: 0x0d32,
+  MAX_CULL_DISTANCES_EXT: 0x82f9,
+  MAX_COMBINED_CLIP_AND_CULL_DISTANCES_EXT: 0x82fa,
+  MAX_DUAL_SOURCE_DRAW_BUFFERS_WEBGL: 0x88fc,
+  COMPRESSED_TEXTURE_FORMATS: 0x86a3
+} as const
+
+/** A small program, whose vertex shader's translation shows the browser's graphics backend. */
+const vertexShaderSource = "attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}"
+const fragmentShaderSource =
+  "precision highp float;void main(){gl_FragColor=vec4(gl_FragCoord.x/32.,gl_FragCoord.y/32.,0.375,1.);}"
+
+const sampledFormats = { RGBA8: 0x8058, RGBA16F: 0x881a, DEPTH24_STENCIL8: 0x88f0, R8UI: 0x8232 } as const
+
 /** The CSS generic families. */
 const genericFamilies = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math"] as const
 
@@ -244,6 +387,101 @@ function readElementFonts() {
   fonts.widths["ja sans-serif"] = width("sans-serif", "ja")
   element.remove()
   return fonts
+}
+const webGlParameters = ${JSON.stringify(webGlParameters)}
+const sampledFormats = ${JSON.stringify(sampledFormats)}
+const probedExtensions = ${JSON.stringify(probedExtensions)}
+const vertexShaderSource = ${JSON.stringify(vertexShaderSource)}
+const fragmentShaderSource = ${JSON.stringify(fragmentShaderSource)}
+const extensionParameters = ${JSON.stringify(extensionParameters)}
+// What a WebGL context reports, on a canvas in a window or an OffscreenCanvas in a worker.
+function readWebGl(api) {
+  const canvas = typeof document === "undefined" ? new OffscreenCanvas(1, 1) : document.createElement("canvas")
+  const gl = canvas.getContext(api)
+  if (!gl) return null
+  const value = (result) => ArrayBuffer.isView(result) ? Array.from(result) : result
+  const debug = gl.getExtension("WEBGL_debug_renderer_info")
+  const debugShaders = gl.getExtension("WEBGL_debug_shaders")
+  const precision = {}
+  for (const shader of ["VERTEX_SHADER", "FRAGMENT_SHADER"]) {
+    for (const kind of ["LOW_FLOAT", "MEDIUM_FLOAT", "HIGH_FLOAT", "LOW_INT", "MEDIUM_INT", "HIGH_INT"]) {
+      const format = gl.getShaderPrecisionFormat(gl[shader], gl[kind])
+      precision[shader + "/" + kind] = [format.rangeMin, format.rangeMax, format.precision]
+    }
+  }
+  const report = {
+    unmaskedVendor: gl.getParameter(debug.UNMASKED_VENDOR_WEBGL),
+    unmaskedRenderer: gl.getParameter(debug.UNMASKED_RENDERER_WEBGL),
+    parameters: Object.fromEntries(webGlParameters.filter((name) => typeof gl[name] === "number")
+      .map((name) => [name, value(gl.getParameter(gl[name]))])),
+    extensions: gl.getSupportedExtensions(),
+    precision,
+    sampleCounts: {},
+    enabledExtensions: [],
+    extensionParameters: {},
+    translatedVertexShader: null
+  }
+  if (api === "webgl2") {
+    gl.getExtension("EXT_color_buffer_float")
+    for (const [name, format] of Object.entries(sampledFormats)) {
+      report.sampleCounts[name] = Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES))
+    }
+  }
+  report.enabledExtensions = probedExtensions.filter((name) => gl.getExtension(name) !== null)
+  gl.getError()
+  for (const [name, constant] of Object.entries(extensionParameters)) {
+    const result = gl.getParameter(constant)
+    report.extensionParameters[name] = gl.getError() === gl.NO_ERROR ? value(result) : null
+  }
+  // ANGLE completes a shader's translation when its program is linked, so
+  // the program is linked and drawn with, as the extensions stand, before
+  // the translation is read.
+  const compile = (kind, source) => {
+    const shader = gl.createShader(kind)
+    gl.shaderSource(shader, source)
+    gl.compileShader(shader)
+    return shader
+  }
+  const vertex = compile(gl.VERTEX_SHADER, vertexShaderSource)
+  const program = gl.createProgram()
+  gl.attachShader(program, vertex)
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentShaderSource))
+  gl.linkProgram(program)
+  gl.useProgram(program)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW)
+  const attribute = gl.getAttribLocation(program, "p")
+  gl.enableVertexAttribArray(attribute)
+  gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0)
+  gl.drawArrays(gl.TRIANGLES, 0, 6)
+  report.translatedVertexShader = debugShaders?.getTranslatedShaderSource(vertex) ?? null
+  gl.getExtension("WEBGL_lose_context")?.loseContext()
+  return report
+}
+// What WebGPU reports without a device, or null without navigator.gpu.
+async function readWebGpu() {
+  if (!navigator.gpu) return null
+  const describe = async (options) => {
+    const adapter = await navigator.gpu.requestAdapter(options)
+    if (!adapter) return null
+    const limits = {}
+    for (const key in adapter.limits) limits[key] = adapter.limits[key]
+    return {
+      info: Object.fromEntries(["vendor", "architecture", "device", "description", "subgroupMinSize", "subgroupMaxSize", "isFallbackAdapter"]
+        .map((key) => [key, adapter.info[key]])),
+      features: [...adapter.features].sort(),
+      limits
+    }
+  }
+  return {
+    preferredCanvasFormat: navigator.gpu.getPreferredCanvasFormat(),
+    wgslLanguageFeatures: [...navigator.gpu.wgslLanguageFeatures].sort(),
+    adapters: {
+      default: await describe(),
+      lowPower: await describe({ powerPreference: "low-power" }),
+      highPerformance: await describe({ powerPreference: "high-performance" })
+    }
+  }
 }
 function accentColor() {
   const probe = document.createElement("span")
@@ -309,6 +547,7 @@ async function readScope() {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     locale: Intl.NumberFormat().resolvedOptions().locale,
     fonts: await readFonts(),
+    graphics: { webgl: readWebGl("webgl"), webgl2: readWebGl("webgl2"), webgpu: await readWebGpu() },
     view
   }
 }`

@@ -5,6 +5,7 @@ import {
   generatePersonaJsonSchema,
   Persona,
   PersonaFonts,
+  PersonaGraphics,
   PersonaHardware,
   PersonaId,
   PersonaOperatingSystem,
@@ -77,7 +78,23 @@ const fixture: Persona = {
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: { state: "maximized", bookmarksBar: false },
   preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
-  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] }
+  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] },
+  graphics: {
+    gpu: { vendorId: 0x8086, deviceId: 0x4688, description: "Intel(R) UHD Graphics" },
+    webgl: { maxSamples: 8 },
+    webgpu: {
+      subgroupMinSize: 8,
+      subgroupMaxSize: 16,
+      optionalFeatures: [
+        "timestamp-query",
+        "shader-f16",
+        "subgroups",
+        "subgroup-size-control",
+        "bgra8unorm-storage",
+        "texture-formats-tier2"
+      ]
+    }
+  }
 }
 const verify = Effect.fn("PersonaNativeTest.verify")(function*(inputs: ReadonlyArray<unknown>) {
   const document = yield* generatePersonaJsonSchema(Persona)
@@ -172,7 +189,22 @@ it.live.skipIf(validatorPath === "")(
       { ...fixture, fonts: { ...fixture.fonts, extraFamilies: ["Century Gothic", "Century Gothic"] } },
       { ...fixture, fonts: { ...fixture.fonts, extraFamilies: [" Arial", "Arial "] } },
       { ...fixture, fonts: { ...fixture.fonts, extraFamilies: Array.from({ length: 257 }, (_, i) => `Font ${i}`) } },
-      { ...fixture, fonts: { ...fixture.fonts, undeclared: true } }
+      { ...fixture, fonts: { ...fixture.fonts, undeclared: true } },
+      { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, vendorId: 0x1414 } } },
+      { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, deviceId: 0x100000000 } } },
+      { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, description: "UHD, Graphics" } } },
+      { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, description: " UHD" } } },
+      { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, description: "A".repeat(128) } } },
+      { ...fixture, graphics: { ...fixture.graphics, webgl: { maxSamples: 2 } } },
+      { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, subgroupMinSize: 32 } } },
+      {
+        ...fixture,
+        graphics: {
+          ...fixture.graphics,
+          webgpu: { ...fixture.graphics.webgpu, optionalFeatures: ["subgroups", "subgroups"] }
+        }
+      },
+      { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, undeclared: true } } }
     ])
 )
 
@@ -187,9 +219,10 @@ it.live.prop(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
     PersonaWindow,
     PersonaPreferences,
-    PersonaFonts
+    PersonaFonts,
+    PersonaGraphics
   ],
-  ([id, browserVersion, operatingSystem, hardware, width, height, window, preferences, fonts]) =>
+  ([id, browserVersion, operatingSystem, hardware, width, height, window, preferences, fonts, graphics]) =>
     Effect.gen(function*() {
       const value = {
         ...fixture,
@@ -200,7 +233,8 @@ it.live.prop(
         display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
         window,
         preferences,
-        fonts
+        fonts,
+        graphics
       }
       const key = `unknown-${id}`
       yield* verify([
@@ -216,6 +250,11 @@ it.live.prop(
         { ...value, preferences: { ...preferences, [key]: true } },
         { ...value, preferences: { ...preferences, colorScheme: "blue" } },
         { ...value, fonts: { ...fonts, [key]: true } },
+        { ...value, graphics: { ...graphics, gpu: { ...graphics.gpu, [key]: true } } },
+        {
+          ...value,
+          graphics: { ...graphics, webgpu: { subgroupMinSize: 128, subgroupMaxSize: 64, optionalFeatures: [] } }
+        },
         { ...value, fonts: { ...fonts, extraFamilies: [...fonts.extraFamilies.slice(0, 254), "Arial", "Arial"] } }
       ])
     }),

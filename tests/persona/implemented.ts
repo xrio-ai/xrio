@@ -10,6 +10,7 @@ export type Surface =
   | "window"
   | "preferences"
   | "fonts"
+  | "graphics"
   | "timezone"
   | "languages"
 

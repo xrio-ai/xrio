@@ -43,7 +43,23 @@ const fixture: Persona = {
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: { state: "maximized", bookmarksBar: false },
   preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
-  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] }
+  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] },
+  graphics: {
+    gpu: { vendorId: 0x8086, deviceId: 0x4688, description: "Intel(R) UHD Graphics" },
+    webgl: { maxSamples: 8 },
+    webgpu: {
+      subgroupMinSize: 8,
+      subgroupMaxSize: 16,
+      optionalFeatures: [
+        "timestamp-query",
+        "shader-f16",
+        "subgroups",
+        "subgroup-size-control",
+        "bgra8unorm-storage",
+        "texture-formats-tier2"
+      ]
+    }
+  }
 }
 
 describe("Persona JSON Schema generation", () => {

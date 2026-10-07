@@ -491,6 +491,99 @@
         "extraFamilies"
       ],
       "additionalProperties": false
+    },
+    "graphics": {
+      "type": "object",
+      "properties": {
+        "gpu": {
+          "type": "object",
+          "properties": {
+            "vendorId": {
+              "anyOf": [
+                {
+                  "const": 4318
+                },
+                {
+                  "const": 4098
+                },
+                {
+                  "const": 32902
+                },
+                {
+                  "const": 1297040209
+                }
+              ]
+            },
+            "deviceId": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 1,
+                  "maximum": 4294967295
+                }
+              ]
+            },
+            "description": {
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^[!-+.-~-](?:[ -+.-~-]{0,125}[!-+.-~-])?$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "vendorId",
+            "deviceId",
+            "description"
+          ],
+          "additionalProperties": false
+        },
+        "webgl": {
+          "type": "object",
+          "properties": {
+            "maxSamples": {
+              "anyOf": [
+                {
+                  "const": 4
+                },
+                {
+                  "const": 8
+                },
+                {
+                  "const": 16
+                },
+                {
+                  "const": 32
+                }
+              ]
+            }
+          },
+          "required": [
+            "maxSamples"
+          ],
+          "additionalProperties": false
+        },
+        "webgpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/xrio~1PersonaGraphicsWebgpu~1coherence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "gpu",
+        "webgl",
+        "webgpu"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -503,7 +596,8 @@
     "input",
     "window",
     "preferences",
-    "fonts"
+    "fonts",
+    "graphics"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -772,6 +866,111 @@
         },
         {
           "$ref": "#/$defs/PersonaWindowNormal"
+        }
+      ]
+    },
+    "xrio/PersonaGraphicsWebgpu/coherence": {
+      "type": "object",
+      "properties": {
+        "subgroupMinSize": {
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "const": 4
+            },
+            {
+              "const": 8
+            },
+            {
+              "const": 16
+            },
+            {
+              "const": 32
+            },
+            {
+              "const": 64
+            },
+            {
+              "const": 128
+            }
+          ]
+        },
+        "subgroupMaxSize": {
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "const": 4
+            },
+            {
+              "const": 8
+            },
+            {
+              "const": 16
+            },
+            {
+              "const": 32
+            },
+            {
+              "const": 64
+            },
+            {
+              "const": 128
+            }
+          ]
+        },
+        "optionalFeatures": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "timestamp-query"
+              },
+              {
+                "const": "shader-f16"
+              },
+              {
+                "const": "subgroups"
+              },
+              {
+                "const": "subgroup-size-control"
+              },
+              {
+                "const": "bgra8unorm-storage"
+              },
+              {
+                "const": "texture-formats-tier2"
+              }
+            ]
+          },
+          "allOf": [
+            {
+              "uniqueItems": true
+            },
+            {
+              "maxItems": 6
+            }
+          ]
+        }
+      },
+      "required": [
+        "subgroupMinSize",
+        "subgroupMaxSize",
+        "optionalFeatures"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "xrioPropertyRelations": [
+            {
+              "left": "subgroupMinSize",
+              "operator": "atMost",
+              "right": "subgroupMaxSize"
+            }
+          ]
         }
       ]
     }
