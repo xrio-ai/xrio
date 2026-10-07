@@ -4,12 +4,14 @@ import {
   BrowserVersion,
   generatePersonaJsonSchema,
   Persona,
+  PersonaAudio,
   PersonaFonts,
   PersonaGraphics,
   PersonaHardware,
   PersonaId,
   PersonaOperatingSystem,
   PersonaPreferences,
+  PersonaSpeech,
   PersonaWindow,
   propertyRelationsKeyword
 } from "@xrio/contract"
@@ -94,6 +96,19 @@ const fixture: Persona = {
         "texture-formats-tier2"
       ]
     }
+  },
+  audio: {
+    sampleRate: 48000,
+    maxChannelCount: 2,
+    periodFrames: 480,
+    outputLatencyMs: { interactive: 48, balanced: 40, playback: 48 }
+  },
+  speech: {
+    voices: [
+      { name: "Microsoft David - English (United States)", lang: "en-US" },
+      { name: "Microsoft Mark - English (United States)", lang: "en-US" },
+      { name: "Microsoft Zira - English (United States)", lang: "en-US" }
+    ]
   }
 }
 const verify = Effect.fn("PersonaNativeTest.verify")(function*(inputs: ReadonlyArray<unknown>) {
@@ -204,7 +219,18 @@ it.live.skipIf(validatorPath === "")(
           webgpu: { ...fixture.graphics.webgpu, optionalFeatures: ["subgroups", "subgroups"] }
         }
       },
-      { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, undeclared: true } } }
+      { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, undeclared: true } } },
+      { ...fixture, audio: { ...fixture.audio, sampleRate: 22050 } },
+      { ...fixture, audio: { ...fixture.audio, periodFrames: 480.5 } },
+      {
+        ...fixture,
+        audio: { ...fixture.audio, outputLatencyMs: { ...fixture.audio.outputLatencyMs, playback: 1001 } }
+      },
+      { ...fixture, audio: { ...fixture.audio, outputLatencyMs: { interactive: 8, balanced: 8 } } },
+      { ...fixture, speech: { voices: [{ name: "Microsoft David ", lang: "en-US" }] } },
+      { ...fixture, speech: { voices: [{ name: "Microsoft David", lang: "EN-us" }] } },
+      { ...fixture, speech: { voices: [{ name: "Microsoft David" }] } },
+      { ...fixture, speech: { voices: Array.from({ length: 65 }, (_, i) => ({ name: `Voice ${i}`, lang: "en-US" })) } }
     ])
 )
 
@@ -220,9 +246,13 @@ it.live.prop(
     PersonaWindow,
     PersonaPreferences,
     PersonaFonts,
-    PersonaGraphics
+    PersonaGraphics,
+    PersonaAudio,
+    PersonaSpeech
   ],
-  ([id, browserVersion, operatingSystem, hardware, width, height, window, preferences, fonts, graphics]) =>
+  (
+    [id, browserVersion, operatingSystem, hardware, width, height, window, preferences, fonts, graphics, audio, speech]
+  ) =>
     Effect.gen(function*() {
       const value = {
         ...fixture,
@@ -234,7 +264,9 @@ it.live.prop(
         window,
         preferences,
         fonts,
-        graphics
+        graphics,
+        audio,
+        speech
       }
       const key = `unknown-${id}`
       yield* verify([
@@ -251,6 +283,11 @@ it.live.prop(
         { ...value, preferences: { ...preferences, colorScheme: "blue" } },
         { ...value, fonts: { ...fonts, [key]: true } },
         { ...value, graphics: { ...graphics, gpu: { ...graphics.gpu, [key]: true } } },
+        { ...value, audio: { ...audio, outputLatencyMs: { ...audio.outputLatencyMs, [key]: true } } },
+        {
+          ...value,
+          speech: { voices: [...speech.voices.slice(0, 63), { name: "Voice", lang: "en-US", [key]: true }] }
+        },
         {
           ...value,
           graphics: { ...graphics, webgpu: { subgroupMinSize: 128, subgroupMaxSize: 64, optionalFeatures: [] } }

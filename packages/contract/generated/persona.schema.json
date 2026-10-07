@@ -584,6 +584,161 @@
         "webgpu"
       ],
       "additionalProperties": false
+    },
+    "audio": {
+      "type": "object",
+      "properties": {
+        "sampleRate": {
+          "anyOf": [
+            {
+              "const": 44100
+            },
+            {
+              "const": 48000
+            },
+            {
+              "const": 88200
+            },
+            {
+              "const": 96000
+            },
+            {
+              "const": 176400
+            },
+            {
+              "const": 192000
+            }
+          ]
+        },
+        "maxChannelCount": {
+          "anyOf": [
+            {
+              "const": 1
+            },
+            {
+              "const": 2
+            },
+            {
+              "const": 4
+            },
+            {
+              "const": 6
+            },
+            {
+              "const": 8
+            }
+          ]
+        },
+        "periodFrames": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 32,
+              "maximum": 16384
+            }
+          ]
+        },
+        "outputLatencyMs": {
+          "type": "object",
+          "properties": {
+            "interactive": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 0,
+                  "maximum": 1000
+                }
+              ]
+            },
+            "balanced": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 0,
+                  "maximum": 1000
+                }
+              ]
+            },
+            "playback": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 0,
+                  "maximum": 1000
+                }
+              ]
+            }
+          },
+          "required": [
+            "interactive",
+            "balanced",
+            "playback"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sampleRate",
+        "maxChannelCount",
+        "periodFrames",
+        "outputLatencyMs"
+      ],
+      "additionalProperties": false
+    },
+    "speech": {
+      "type": "object",
+      "properties": {
+        "voices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "allOf": [
+                  {
+                    "pattern": "^[!-~](?:[ -~]{0,126}[!-~])?$"
+                  }
+                ]
+              },
+              "lang": {
+                "type": "string",
+                "allOf": [
+                  {
+                    "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?-(?:[A-Z]{2}|[0-9]{3})$"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "lang"
+            ],
+            "additionalProperties": false
+          },
+          "allOf": [
+            {
+              "maxItems": 64
+            }
+          ]
+        }
+      },
+      "required": [
+        "voices"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -597,7 +752,9 @@
     "window",
     "preferences",
     "fonts",
-    "graphics"
+    "graphics",
+    "audio",
+    "speech"
   ],
   "additionalProperties": false,
   "$defs": {

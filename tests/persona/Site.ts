@@ -110,6 +110,44 @@ const ScopeReport = Schema.Struct({
   }))
 })
 
+/** What one window's audio contexts, offline rendering and speech report. */
+const SoundScopeReport = Schema.Struct({
+  /** An audio context for each latency hint: running in the page, which has a gesture, and suspended in the frame. */
+  contexts: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      state: Schema.String,
+      sampleRate: Schema.Number,
+      baseLatency: Schema.Number,
+      outputLatency: Schema.Number,
+      maxChannelCount: Schema.Number
+    })
+  ),
+  offline: Schema.Struct({
+    compressorSum: Schema.Number,
+    compressorHash: Schema.String,
+    analyserSamplesHash: Schema.String,
+    analyserFrequenciesHash: Schema.String
+  }),
+  voices: Schema.Struct({
+    /** What the document's first `getVoices()` returned. */
+    initialCount: Schema.Number,
+    /** How many `voiceschanged` events fired, and how many voices the last one brought. */
+    changes: Schema.Number,
+    countAtLastChange: Schema.Number,
+    list: Schema.Array(Schema.Struct({
+      name: Schema.String,
+      lang: Schema.String,
+      localService: Schema.Boolean,
+      default: Schema.Boolean,
+      voiceURI: Schema.String
+    }))
+  })
+})
+
+/** What the sound page and its cross-site frame report. */
+export const SoundReport = Schema.Struct({ page: SoundScopeReport, frame: SoundScopeReport })
+
 /** What every scope of one page reads: the page, a cross-site frame and three kinds of worker. */
 export const Report = Schema.Struct({
   page: ScopeReport,
@@ -589,6 +627,108 @@ window.report = (async () => {
 })()
 </script>`
 
+// Reads a window's audio and speech. The offline graphs are FingerprintJS's
+// compressor and a sine wave through an analyser, written as the Windows
+// capture wrote them, so their hashes compare. Voices are read once they stop
+// changing for a second, or after eight seconds.
+const readSound = `async function hash(bytes) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (value) => value.toString(16).padStart(2, "0")).join("")
+}
+async function readSound(running) {
+  const contexts = {}
+  for (const latencyHint of ["interactive", "balanced", "playback"]) {
+    const context = new AudioContext({ latencyHint })
+    if (running) {
+      await context.resume()
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    contexts[latencyHint] = {
+      state: context.state,
+      sampleRate: context.sampleRate,
+      baseLatency: context.baseLatency,
+      outputLatency: context.outputLatency,
+      maxChannelCount: context.destination.maxChannelCount
+    }
+    await context.close()
+  }
+  // A page may ask for its own sample rate, which the context keeps.
+  for (const sampleRate of [44100, 96000]) {
+    const context = new AudioContext({ sampleRate })
+    contexts["rate " + sampleRate] = {
+      state: context.state,
+      sampleRate: context.sampleRate,
+      baseLatency: context.baseLatency,
+      outputLatency: context.outputLatency,
+      maxChannelCount: context.destination.maxChannelCount
+    }
+    await context.close()
+  }
+  const compressorContext = new OfflineAudioContext(1, 5000, 44100)
+  const oscillator = compressorContext.createOscillator()
+  oscillator.type = "triangle"
+  oscillator.frequency.value = 10000
+  const compressor = compressorContext.createDynamicsCompressor()
+  compressor.threshold.value = -50
+  compressor.knee.value = 40
+  compressor.ratio.value = 12
+  compressor.attack.value = 0
+  compressor.release.value = 0.25
+  oscillator.connect(compressor)
+  compressor.connect(compressorContext.destination)
+  oscillator.start(0)
+  const compressed = (await compressorContext.startRendering()).getChannelData(0)
+  let compressorSum = 0
+  for (let index = 4500; index < 5000; index++) compressorSum += Math.abs(compressed[index])
+  const analyserContext = new OfflineAudioContext(1, 44100, 44100)
+  const sine = analyserContext.createOscillator()
+  sine.type = "sine"
+  sine.frequency.value = 1000
+  const analyser = analyserContext.createAnalyser()
+  sine.connect(analyser)
+  analyser.connect(analyserContext.destination)
+  sine.start(0)
+  const analysed = (await analyserContext.startRendering()).getChannelData(0)
+  const frequencies = new Float32Array(analyser.frequencyBinCount)
+  analyser.getFloatFrequencyData(frequencies)
+  let changes = 0
+  let countAtLastChange = 0
+  speechSynthesis.addEventListener("voiceschanged", () => {
+    changes++
+    countAtLastChange = speechSynthesis.getVoices().length
+  })
+  const initialCount = speechSynthesis.getVoices().length
+  let count = -1
+  let stableSince = performance.now()
+  const started = performance.now()
+  while (performance.now() - started < 8000) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const current = speechSynthesis.getVoices().length
+    if (current !== count) {
+      count = current
+      stableSince = performance.now()
+    } else if (count > 0 && performance.now() - stableSince >= 1000) {
+      break
+    }
+  }
+  return {
+    contexts,
+    offline: {
+      compressorSum,
+      compressorHash: await hash(new Uint8Array(compressed.buffer)),
+      analyserSamplesHash: await hash(new Uint8Array(analysed.buffer)),
+      analyserFrequenciesHash: await hash(new Uint8Array(frequencies.buffer))
+    },
+    voices: {
+      initialCount,
+      changes,
+      countAtLastChange,
+      list: speechSynthesis.getVoices().map((voice) => ({
+        name: voice.name, lang: voice.lang, localService: voice.localService, default: voice.default, voiceURI: voice.voiceURI
+      }))
+    }
+  }
+}`
+
 const files = (port: number): Readonly<Record<string, { readonly type: string; readonly body: string }>> => ({
   "/": { type: "text/html", body: page(port) },
   "/hints": { type: "text/plain", body: "" },
@@ -617,6 +757,23 @@ const files = (port: number): Readonly<Record<string, { readonly type: string; r
   width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight,
   screenX, screenY, outerWidth, outerHeight
 }</script>`
+  },
+  // A page whose window.readSoundAll(), run with a user gesture, reads its own
+  // sound with running contexts and its cross-site frame's without.
+  "/sound": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body><script>${readSound}
+const fromFrame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)))
+const frame = document.createElement("iframe")
+frame.src = "http://localhost:${port}/sound-frame" + location.search
+document.body.append(frame)
+window.readSoundAll = async () => ({ page: await readSound(true), frame: await fromFrame })
+</script>`
+  },
+  "/sound-frame": {
+    type: "text/html",
+    body:
+      `<!DOCTYPE html><script>${readSound}\nreadSound(false).then((report) => parent.postMessage(report, "*"))</script>`
   },
   "/frame": {
     type: "text/html",

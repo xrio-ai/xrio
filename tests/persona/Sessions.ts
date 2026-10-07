@@ -3,7 +3,7 @@ import type { Persona } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
-import { GeometryReport, Report, serve, type Site, TextScaledReport, ViewportReport } from "./Site.ts"
+import { GeometryReport, Report, serve, type Site, SoundReport, TextScaledReport, ViewportReport } from "./Site.ts"
 
 /**
  * The acceptance tests cannot run because no build of Xrio Browser is named,
@@ -149,6 +149,32 @@ export const readFullscreen = Effect.fn("Sessions.readFullscreen")(function*(
   return { windowed, fullscreen, restored }
 }, Effect.scoped)
 
+/**
+ * Reads, in a Session's new BrowserContext, what the sound page and its
+ * cross-site frame report. The page runs with a user gesture, which lets its
+ * audio contexts run.
+ */
+export const readSound = Effect.fn("Sessions.readSound")(function*(
+  browser: Browser.Browser,
+  site: Site,
+  session: BrowserContext.SessionSettings
+) {
+  const page = yield* Page.open(yield* BrowserContext.make(browser.connection, { session }))
+  yield* Page.navigate(page, pageUrl(site, session, "/sound"), { maxWait: "30 seconds" })
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression: "window.readSoundAll()",
+    awaitPromise: true,
+    returnByValue: true,
+    userGesture: true
+  })
+  if (evaluation.exceptionDetails !== undefined) {
+    return yield* new AcceptanceError({
+      message: `The sound page failed: ${evaluation.exceptionDetails.exception?.description ?? "no description"}`
+    })
+  }
+  return yield* Schema.decodeUnknownEffect(SoundReport)(evaluation.result.value)
+}, Effect.scoped)
+
 /** A Session with its Persona changed by `change`, under its own id. */
 const variant = (
   session: BrowserContext.SessionSettings,
@@ -237,6 +263,20 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
           "texture-formats-tier2"
         ]
       }
+    },
+    // The audio device and voices measured on the same laptop.
+    audio: {
+      sampleRate: 48000,
+      maxChannelCount: 2,
+      periodFrames: 480,
+      outputLatencyMs: { interactive: 48, balanced: 40, playback: 48 }
+    },
+    speech: {
+      voices: [
+        { name: "Microsoft David - English (United States)", lang: "en-US" },
+        { name: "Microsoft Mark - English (United States)", lang: "en-US" },
+        { name: "Microsoft Zira - English (United States)", lang: "en-US" }
+      ]
     }
   },
   timezone: "Europe/Berlin",
@@ -277,6 +317,15 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
       gpu: { vendorId: 0x8086, deviceId: 0x3ea5, description: "Intel(R) Iris(TM) Plus Graphics 655" },
       webgl: { maxSamples: 4 },
       webgpu: { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: ["timestamp-query"] }
+    },
+    audio: {
+      sampleRate: 44100,
+      maxChannelCount: 2,
+      periodFrames: 512,
+      outputLatencyMs: { interactive: 14, balanced: 14, playback: 22 }
+    },
+    speech: {
+      voices: [{ name: "Samantha", lang: "en-US" }, { name: "Daniel", lang: "en-GB" }]
     }
   },
   timezone: "America/New_York",
@@ -503,6 +552,71 @@ export const graphicsSessionsFor = (version: string): ReadonlyArray<BrowserConte
         }
       }
     })),
+    macSession(version)
+  ]
+}
+
+/**
+ * Output devices that differ from the Windows Session's measured one: a
+ * 44.1 kHz surround device, a 96 kHz device, a device whose period does not
+ * divide 20 ms, and one with a longer period than 20 ms; and the Mac's.
+ */
+export const audioSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
+  const windows = windowsSession(version)
+  const sounding = (id: string, audio: Persona["audio"]) => variant(windows, id, (persona) => ({ ...persona, audio }))
+  return [
+    windows,
+    sounding("acceptance-windows-surround", {
+      sampleRate: 44100,
+      maxChannelCount: 6,
+      periodFrames: 441,
+      outputLatencyMs: { interactive: 30, balanced: 23, playback: 39 }
+    }),
+    sounding("acceptance-windows-96k", {
+      sampleRate: 96000,
+      maxChannelCount: 2,
+      periodFrames: 960,
+      outputLatencyMs: { interactive: 14, balanced: 14, playback: 22 }
+    }),
+    sounding("acceptance-windows-512", {
+      sampleRate: 48000,
+      maxChannelCount: 2,
+      periodFrames: 512,
+      outputLatencyMs: { interactive: 45, balanced: 37, playback: 61 }
+    }),
+    sounding("acceptance-windows-long-period", {
+      sampleRate: 48000,
+      maxChannelCount: 2,
+      periodFrames: 1056,
+      outputLatencyMs: { interactive: 57, balanced: 57, playback: 65 }
+    }),
+    macSession(version)
+  ]
+}
+
+/**
+ * Voices that differ from the Windows Session's measured ones: the same
+ * voices with another default, German voices before an English one, and no
+ * voice of the device's own; and the Mac's.
+ */
+export const speechSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
+  const windows = windowsSession(version)
+  const speaking = (id: string, voices: Persona["speech"]["voices"]) =>
+    variant(windows, id, (persona) => ({ ...persona, speech: { voices } }))
+  return [
+    windows,
+    speaking("acceptance-windows-zira-default", [
+      { name: "Microsoft Zira - English (United States)", lang: "en-US" },
+      { name: "Microsoft David - English (United States)", lang: "en-US" },
+      { name: "Microsoft Mark - English (United States)", lang: "en-US" }
+    ]),
+    speaking("acceptance-windows-german", [
+      { name: "Microsoft Hedda - German (Germany)", lang: "de-DE" },
+      { name: "Microsoft Katja - German (Germany)", lang: "de-DE" },
+      { name: "Microsoft Stefan - German (Germany)", lang: "de-DE" },
+      { name: "Microsoft David - English (United States)", lang: "en-US" }
+    ]),
+    speaking("acceptance-windows-no-voices", []),
     macSession(version)
   ]
 }

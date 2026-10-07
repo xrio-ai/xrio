@@ -238,9 +238,43 @@ export const PersonaGraphics = Schema.Struct({
 })
 export type PersonaGraphics = typeof PersonaGraphics.Type
 
+const latencyMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 }))
+
 /**
- * Version 1 of the authoritative Persona core. Audio, media and resource
- * eligibility are not implemented in this initial definition.
+ * The default audio output device, as Windows opens it in shared mode. Chrome
+ * derives `baseLatency` for each latency hint from the sample rate and the
+ * engine period.
+ */
+export const PersonaAudio = Schema.Struct({
+  sampleRate: Schema.Literals([44100, 48000, 88200, 96000, 176400, 192000]),
+  /** 1 for mono, 2 for stereo, up to 8 for 7.1. */
+  maxChannelCount: Schema.Literals([1, 2, 4, 6, 8]),
+  /** The shared-mode engine period in frames: 10 ms on most devices. */
+  periodFrames: Schema.Int.check(Schema.isBetween({ minimum: 32, maximum: 16384 })),
+  /**
+   * The output latency Chrome measures for a context with each latency hint,
+   * in milliseconds; pages read it rounded to 8.
+   */
+  outputLatencyMs: Schema.Struct({ interactive: latencyMs, balanced: latencyMs, playback: latencyMs })
+})
+export type PersonaAudio = typeof PersonaAudio.Type
+
+/** The voices the device itself speaks with; Google Chrome adds its own network voices after them. */
+export const PersonaSpeech = Schema.Struct({
+  /** In the order the operating system lists them; the first is the default. */
+  voices: Schema.Array(
+    Schema.Struct({
+      name: Schema.String.check(Schema.isPattern(/^[!-~](?:[ -~]{0,126}[!-~])?$/)),
+      lang: Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(?:-[A-Z][a-z]{3})?-(?:[A-Z]{2}|[0-9]{3})$/))
+    })
+  ).check(Schema.isMaxLength(64))
+})
+export type PersonaSpeech = typeof PersonaSpeech.Type
+
+/**
+ * Version 1 of the authoritative Persona core. Media devices, codecs, the
+ * battery and resource eligibility are not implemented in this initial
+ * definition.
  * Decode through decodePersona to reject undeclared fields and version drift.
  * Timezone, language and Route configuration belong to the Session.
  */
@@ -255,7 +289,9 @@ export const Persona = Schema.Struct({
   window: PersonaWindow,
   preferences: PersonaPreferences,
   fonts: PersonaFonts,
-  graphics: PersonaGraphics
+  graphics: PersonaGraphics,
+  audio: PersonaAudio,
+  speech: PersonaSpeech
 })
 export type Persona = typeof Persona.Type
 

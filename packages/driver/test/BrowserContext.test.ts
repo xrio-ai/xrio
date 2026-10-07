@@ -44,6 +44,19 @@ const persona: Persona = {
         "texture-formats-tier2"
       ]
     }
+  },
+  audio: {
+    sampleRate: 48000,
+    maxChannelCount: 2,
+    periodFrames: 480,
+    outputLatencyMs: { interactive: 48, balanced: 40, playback: 48 }
+  },
+  speech: {
+    voices: [
+      { name: "Microsoft David - English (United States)", lang: "en-US" },
+      { name: "Microsoft Mark - English (United States)", lang: "en-US" },
+      { name: "Microsoft Zira - English (United States)", lang: "en-US" }
+    ]
   }
 }
 

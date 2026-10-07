@@ -11,6 +11,8 @@ export type Surface =
   | "preferences"
   | "fonts"
   | "graphics"
+  | "audio"
+  | "speech"
   | "timezone"
   | "languages"
 

@@ -483,3 +483,39 @@ export const windowsGraphics = {
     }
   }
 } as const
+
+/**
+ * What Google Chrome 154 reported on the same Windows 11 laptop for audio
+ * and speech that a Windows Persona does not change: the offline rendering
+ * of the probe's two graphs on its x86 CPU, and the network voices Google
+ * Chrome lists after the device's own, in this order.
+ */
+export const windowsSound = {
+  offline: {
+    compressorSum: 124.04347776696522,
+    compressorHash: "0d6f33df90bb7c70e12339d9c128f988eee40e58e1c53912b0df4445f927e95e",
+    analyserSamplesHash: "6ec89cdfdad76848bfd5cdfa99c71bbfc5d116e9561aba1b124273cf2c07b4c9",
+    analyserFrequenciesHash: "5804c1f144befe7935172f444d491adf14ceab19cb5242a5e3c1b6893452c9e1"
+  },
+  googleVoices: [
+    { "name": "Google Deutsch", "lang": "de-DE" },
+    { "name": "Google US English", "lang": "en-US" },
+    { "name": "Google UK English Female", "lang": "en-GB" },
+    { "name": "Google UK English Male", "lang": "en-GB" },
+    { "name": "Google español", "lang": "es-ES" },
+    { "name": "Google español de Estados Unidos", "lang": "es-US" },
+    { "name": "Google français", "lang": "fr-FR" },
+    { "name": "Google हिन्दी", "lang": "hi-IN" },
+    { "name": "Google Bahasa Indonesia", "lang": "id-ID" },
+    { "name": "Google italiano", "lang": "it-IT" },
+    { "name": "Google 日本語", "lang": "ja-JP" },
+    { "name": "Google 한국의", "lang": "ko-KR" },
+    { "name": "Google Nederlands", "lang": "nl-NL" },
+    { "name": "Google polski", "lang": "pl-PL" },
+    { "name": "Google português do Brasil", "lang": "pt-BR" },
+    { "name": "Google русский", "lang": "ru-RU" },
+    { "name": "Google 普通话（中国大陆）", "lang": "zh-CN" },
+    { "name": "Google 粤語（香港）", "lang": "zh-HK" },
+    { "name": "Google 國語（臺灣）", "lang": "zh-TW" }
+  ]
+} as const

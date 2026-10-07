@@ -5,12 +5,14 @@ import {
   BrowserVersion,
   decodePersona,
   Persona,
+  PersonaAudio,
   PersonaCompatibilityError,
   PersonaFonts,
   PersonaGraphics,
   PersonaHardware,
   PersonaId,
-  PersonaOperatingSystem
+  PersonaOperatingSystem,
+  PersonaSpeech
 } from "../src/Persona.ts"
 
 // A hand-authored transport fixture. It is not an eligible library record.
@@ -52,6 +54,19 @@ const fixture: Persona = {
         "texture-formats-tier2"
       ]
     }
+  },
+  audio: {
+    sampleRate: 48000,
+    maxChannelCount: 2,
+    periodFrames: 480,
+    outputLatencyMs: { interactive: 48, balanced: 40, playback: 48 }
+  },
+  speech: {
+    voices: [
+      { name: "Microsoft David - English (United States)", lang: "en-US" },
+      { name: "Microsoft Mark - English (United States)", lang: "en-US" },
+      { name: "Microsoft Zira - English (United States)", lang: "en-US" }
+    ]
   }
 }
 
@@ -90,6 +105,19 @@ describe("Persona core", () => {
       const withoutSubgroups = { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: [] } as const
       const value = yield* decode({ ...fixture, graphics: { ...fixture.graphics, webgpu: withoutSubgroups } })
       assert.deepStrictEqual(value.graphics.webgpu, withoutSubgroups)
+    }))
+
+  it.effect("accepts voices as operating systems list them, and none", () =>
+    Effect.gen(function*() {
+      const voices = [
+        { name: "Microsoft Hortense - French (France)", lang: "fr-FR" },
+        { name: "Microsoft Pavel - Russian (Russia)", lang: "ru-RU" },
+        { name: "Microsoft Sabina - Spanish (Mexico)", lang: "es-MX" },
+        { name: "Microsoft Raul - Spanish (Latin America)", lang: "es-419" },
+        { name: "Microsoft Dragan - Serbian (Latin, Serbia)", lang: "sr-Latn-RS" }
+      ]
+      assert.deepStrictEqual((yield* decode({ ...fixture, speech: { voices } })).speech.voices, voices)
+      assert.deepStrictEqual((yield* decode({ ...fixture, speech: { voices: [] } })).speech.voices, [])
     }))
 
   it.effect("accepts font family names as installers write them", () =>
@@ -213,6 +241,30 @@ describe("Persona core", () => {
         webgpu: { ...fixture.graphics.webgpu!, optionalFeatures: ["timestamp-query", "timestamp-query"] }
       }
     }],
+    ["a sample rate no device uses", { ...fixture, audio: { ...fixture.audio, sampleRate: 22050 } }],
+    ["a channel count no device has", { ...fixture, audio: { ...fixture.audio, maxChannelCount: 3 } }],
+    ["a fractional engine period", { ...fixture, audio: { ...fixture.audio, periodFrames: 480.5 } }],
+    ["an engine period shorter than any device's", { ...fixture, audio: { ...fixture.audio, periodFrames: 16 } }],
+    ["a negative output latency", {
+      ...fixture,
+      audio: { ...fixture.audio, outputLatencyMs: { ...fixture.audio.outputLatencyMs, balanced: -8 } }
+    }],
+    ["an output latency for a hint that does not exist", {
+      ...fixture,
+      audio: { ...fixture.audio, outputLatencyMs: { ...fixture.audio.outputLatencyMs, realtime: 8 } }
+    }],
+    ["a voice name with a leading space", {
+      ...fixture,
+      speech: { voices: [{ name: " Microsoft David", lang: "en-US" }] }
+    }],
+    ["a voice language without a region", {
+      ...fixture,
+      speech: { voices: [{ name: "Microsoft David", lang: "en" }] }
+    }],
+    ["more voices than any device has", {
+      ...fixture,
+      speech: { voices: Array.from({ length: 65 }, (_, index) => ({ name: `Voice ${index}`, lang: "en-US" })) }
+    }],
     ["an unknown font pack", { ...fixture, fonts: { ...fixture.fonts, packs: ["klingon"] } }],
     ["a font pack listed twice", { ...fixture, fonts: { ...fixture.fonts, packs: ["japanese", "japanese"] } }],
     ["a font family listed twice", {
@@ -244,32 +296,40 @@ describe("Persona core", () => {
       assert.strictEqual(error._tag, "PersonaCompatibilityError")
     }))
 
-  it.effect.prop("round trips generated valid cores without defaults", [
-    PersonaId,
-    BrowserVersion,
-    PersonaOperatingSystem,
-    PersonaHardware,
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
-    PersonaFonts,
-    PersonaGraphics
-  ], ([id, browserVersion, operatingSystem, hardware, width, height, fonts, graphics]) =>
-    Effect.gen(function*() {
-      // Couple geometry deliberately instead of discarding unrelated random
-      // dimensions until they happen to satisfy the cross-field rules.
-      const value = {
-        ...fixture,
-        id,
-        browserVersion,
-        operatingSystem,
-        hardware,
-        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
-        fonts,
-        graphics
-      }
-      const encoded = yield* Schema.encodeEffect(Persona)(value)
-      assert.deepStrictEqual(yield* decodePersona(encoded, value.browserVersion), value)
-    }))
+  it.effect.prop(
+    "round trips generated valid cores without defaults",
+    [
+      PersonaId,
+      BrowserVersion,
+      PersonaOperatingSystem,
+      PersonaHardware,
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
+      PersonaFonts,
+      PersonaGraphics,
+      PersonaAudio,
+      PersonaSpeech
+    ],
+    ([id, browserVersion, operatingSystem, hardware, width, height, fonts, graphics, audio, speech]) =>
+      Effect.gen(function*() {
+        // Couple geometry deliberately instead of discarding unrelated random
+        // dimensions until they happen to satisfy the cross-field rules.
+        const value = {
+          ...fixture,
+          id,
+          browserVersion,
+          operatingSystem,
+          hardware,
+          display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
+          fonts,
+          graphics,
+          audio,
+          speech
+        }
+        const encoded = yield* Schema.encodeEffect(Persona)(value)
+        assert.deepStrictEqual(yield* decodePersona(encoded, value.browserVersion), value)
+      })
+  )
 
   it.effect.prop(
     "rejects unknown keys at every core object boundary",
@@ -285,6 +345,8 @@ describe("Persona core", () => {
           { ...fixture, input: { ...fixture.input, [unknownKey]: true } },
           { ...fixture, fonts: { ...fixture.fonts, [unknownKey]: true } },
           { ...fixture, graphics: { ...fixture.graphics, [unknownKey]: true } },
+          { ...fixture, audio: { ...fixture.audio, [unknownKey]: true } },
+          { ...fixture, speech: { voices: [{ ...fixture.speech.voices[0], [unknownKey]: true }] } },
           { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, [unknownKey]: true } } },
           { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, [unknownKey]: true } } }
         ]

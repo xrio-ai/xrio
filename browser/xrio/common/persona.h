@@ -96,6 +96,28 @@ struct PersonaGraphics {
   std::variant<PersonaGraphicsWebgpu, std::monostate> webgpu{};
 };
 
+struct PersonaAudioOutputLatencyMs {
+  double interactive{};
+  double balanced{};
+  double playback{};
+};
+
+struct PersonaAudio {
+  double sample_rate{};
+  double max_channel_count{};
+  double period_frames{};
+  PersonaAudioOutputLatencyMs output_latency_ms{};
+};
+
+struct PersonaSpeechVoicesItem {
+  std::string name{};
+  std::string lang{};
+};
+
+struct PersonaSpeech {
+  std::vector<PersonaSpeechVoicesItem> voices{};
+};
+
 struct Persona {
   double schema_version{};
   std::string id{};
@@ -108,6 +130,8 @@ struct Persona {
   PersonaPreferences preferences{};
   PersonaFonts fonts{};
   PersonaGraphics graphics{};
+  PersonaAudio audio{};
+  PersonaSpeech speech{};
 };
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);
