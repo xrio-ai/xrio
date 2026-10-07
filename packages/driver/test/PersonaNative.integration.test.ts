@@ -57,7 +57,7 @@ const fixture: Persona = {
   id: "native-control",
   browserVersion: "154.0.8037.97",
   operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
-  hardware: { concurrency: 8, deviceMemoryGiB: 8 },
+  hardware: { concurrency: 8, deviceMemory: 8 },
   display: {
     width: 1920,
     height: 1080,
@@ -109,13 +109,13 @@ it.live.skipIf(validatorPath === "")(
         {
           ...fixture,
           operatingSystem,
-          hardware: { concurrency: 1, deviceMemoryGiB: null, cpuPerformance: null },
+          hardware: { concurrency: 1, deviceMemory: null, cpuPerformance: null },
           input: { maxTouchPoints: 0, pointer: "none", hover: false }
         },
         {
           ...fixture,
           operatingSystem,
-          hardware: { concurrency: 4096, deviceMemoryGiB: 32, cpuPerformance: 0 },
+          hardware: { concurrency: 4096, deviceMemory: 32, cpuPerformance: 0 },
           display: { ...fixture.display, colorDepth: 32, pixelDepth: 32, devicePixelRatio: 0.25 }
         }
       ])
@@ -144,7 +144,7 @@ it.live.skipIf(validatorPath === "")(
       ...["154", "154.00.8037.97", "154.0.8037.97\n"].map((browserVersion) => ({ ...fixture, browserVersion })),
       ...[0, 1.5, 4097, "8"].map((concurrency) => ({ ...fixture, hardware: { ...fixture.hardware, concurrency } })),
       { ...fixture, hardware: { ...fixture.hardware, cpuPerformance: 5 } },
-      { ...fixture, hardware: { ...fixture.hardware, deviceMemoryGiB: 3 } },
+      { ...fixture, hardware: { ...fixture.hardware, deviceMemory: 3 } },
       { ...fixture, hardware: { ...fixture.hardware, undeclared: true } },
       { ...fixture, display: { ...fixture.display, availableWidth: 1921 } },
       { ...fixture, display: { ...fixture.display, availableHeight: 1081 } },

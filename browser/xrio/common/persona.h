@@ -11,8 +11,7 @@
 namespace xrio {
 // Decoding retains the failing location without copying untrusted values.
 struct PersonaValidationError { std::string path; std::string reason; };
-namespace persona_generated {
-struct PersonaObject5 {
+struct PersonaOperatingSystem {
   std::string name{};
   std::string platform_version{};
   std::string architecture{};
@@ -20,51 +19,13 @@ struct PersonaObject5 {
   bool wow64{};
 };
 
-struct PersonaObject11 {
-  std::string name{};
-  std::string platform_version{};
-  std::string architecture{};
-  std::string bitness{};
-  bool wow64{};
-};
-
-struct PersonaObject17 {
-  std::string name{};
-  std::string platform_version{};
-  std::string architecture{};
-  std::string bitness{};
-  bool wow64{};
-};
-
-struct PersonaObject23 {
-  std::string name{};
-  std::string platform_version{};
-  std::string architecture{};
-  std::string bitness{};
-  bool wow64{};
-};
-
-struct PersonaObject31 {
-  std::string name{};
-  std::string platform_version{};
-  std::string architecture{};
-  std::string bitness{};
-  bool wow64{};
-};
-
-using PersonaUnion4 = std::variant<PersonaObject5, PersonaObject11, PersonaObject17, PersonaObject23, PersonaObject31>;
-
-using PersonaUnion41 = std::variant<double, std::monostate>;
-
-using PersonaUnion49 = std::variant<double, std::monostate>;
-
-struct PersonaObject39 {
+struct PersonaHardware {
   double concurrency{};
-  PersonaUnion41 device_memory_gi_b{};
-  std::optional<PersonaUnion49> cpu_performance{};
+  std::variant<double, std::monostate> device_memory{};
+  std::optional<std::variant<double, std::monostate>> cpu_performance{};
 };
 
-struct PersonaObject57 {
+struct PersonaDisplay {
   double width{};
   double height{};
   double available_width{};
@@ -74,33 +35,21 @@ struct PersonaObject57 {
   double device_pixel_ratio{};
 };
 
-struct PersonaObject72 {
+struct PersonaInput {
   double max_touch_points{};
   std::string pointer{};
   bool hover{};
 };
 
-struct PersonaObject76 {
-  double max_touch_points{};
-  std::string pointer{};
-  bool hover{};
-};
-
-using PersonaUnion71 = std::variant<PersonaObject72, PersonaObject76>;
-
-struct PersonaObject0 {
+struct Persona {
   double schema_version{};
   std::string id{};
   std::string browser_version{};
-  PersonaUnion4 operating_system{};
-  PersonaObject39 hardware{};
-  PersonaObject57 display{};
-  PersonaUnion71 input{};
+  PersonaOperatingSystem operating_system{};
+  PersonaHardware hardware{};
+  PersonaDisplay display{};
+  PersonaInput input{};
 };
-
-using Persona = PersonaObject0;
-}  // namespace persona_generated
-using Persona = persona_generated::Persona;
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);
 // Encode a decoded value without turning absence into an unavailable measurement.

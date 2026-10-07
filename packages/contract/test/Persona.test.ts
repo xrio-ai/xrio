@@ -17,7 +17,7 @@ const fixture: Persona = {
   id: "test-windows-desktop",
   browserVersion: "154.0.8037.97",
   operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
-  hardware: { concurrency: 8, deviceMemoryGiB: 8, cpuPerformance: 2 },
+  hardware: { concurrency: 8, deviceMemory: 8, cpuPerformance: 2 },
   display: {
     width: 1920,
     height: 1080,
@@ -51,8 +51,8 @@ describe("Persona core", () => {
 
   it.effect("preserves unavailable memory and absent optional CPU data", () =>
     Effect.gen(function*() {
-      const value = yield* decode({ ...fixture, hardware: { concurrency: 4, deviceMemoryGiB: null } })
-      assert.isNull(value.hardware.deviceMemoryGiB)
+      const value = yield* decode({ ...fixture, hardware: { concurrency: 4, deviceMemory: null } })
+      assert.isNull(value.hardware.deviceMemory)
       assert.isFalse(Object.hasOwn(value.hardware, "cpuPerformance"))
     }))
 
@@ -94,7 +94,7 @@ describe("Persona core", () => {
     ["zero concurrency", { ...fixture, hardware: { ...fixture.hardware, concurrency: 0 } }],
     ["fractional concurrency", { ...fixture, hardware: { ...fixture.hardware, concurrency: 1.5 } }],
     ["non-finite concurrency", { ...fixture, hardware: { ...fixture.hardware, concurrency: Infinity } }],
-    ["an unreported desktop memory value", { ...fixture, hardware: { ...fixture.hardware, deviceMemoryGiB: 3 } }],
+    ["an unreported desktop memory value", { ...fixture, hardware: { ...fixture.hardware, deviceMemory: 3 } }],
     ["a negative CPU tier", { ...fixture, hardware: { ...fixture.hardware, cpuPerformance: -1 } }],
     ["an unknown CPU tier", { ...fixture, hardware: { ...fixture.hardware, cpuPerformance: 5 } }],
     ["an explicitly undefined CPU measurement", {

@@ -215,7 +215,7 @@
             }
           ]
         },
-        "deviceMemoryGiB": {
+        "deviceMemory": {
           "anyOf": [
             {
               "anyOf": [
@@ -270,7 +270,7 @@
       },
       "required": [
         "concurrency",
-        "deviceMemoryGiB"
+        "deviceMemory"
       ],
       "additionalProperties": false
     },

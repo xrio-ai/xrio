@@ -26,7 +26,7 @@ const fixture: Persona = {
   id: "generation-control",
   browserVersion: "154.0.8037.97",
   operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
-  hardware: { concurrency: 8, deviceMemoryGiB: 8 },
+  hardware: { concurrency: 8, deviceMemory: 8 },
   display: {
     width: 1920,
     height: 1080,
@@ -56,7 +56,7 @@ describe("Persona JSON Schema generation", () => {
     { ...fixture, display: { ...fixture.display, pixelDepth: 30 } },
     { ...fixture, hardware: { ...fixture.hardware, concurrency: 1.5 } },
     { ...fixture, hardware: { ...fixture.hardware, concurrency: 4097 } },
-    { ...fixture, hardware: { ...fixture.hardware, deviceMemoryGiB: 3 } },
+    { ...fixture, hardware: { ...fixture.hardware, deviceMemory: 3 } },
     { ...fixture, operatingSystem: { ...fixture.operatingSystem, architecture: "arm", wow64: true } },
     { ...fixture, id: "../outside" },
     { ...fixture, browserVersion: "154.00.8037.97" },
@@ -76,9 +76,9 @@ describe("Persona JSON Schema generation", () => {
     }))
 
   it.effect.each<PersonaHardware>([
-    { concurrency: 1, deviceMemoryGiB: null },
-    { concurrency: 4096, deviceMemoryGiB: 32, cpuPerformance: null },
-    { concurrency: 8, deviceMemoryGiB: 8, cpuPerformance: 0 }
+    { concurrency: 1, deviceMemory: null },
+    { concurrency: 4096, deviceMemory: 32, cpuPerformance: null },
+    { concurrency: 8, deviceMemory: 8, cpuPerformance: 0 }
   ])("preserves unavailable, unmeasured and zero hardware values %s", (hardware) =>
     Effect.gen(function*() {
       const document = yield* generatePersonaJsonSchema(Persona)

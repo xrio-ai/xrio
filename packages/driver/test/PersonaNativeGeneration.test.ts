@@ -49,6 +49,76 @@ it.effect("keeps committed native artifacts synchronized and deterministic", () 
     )
   }))
 
+it.effect("names each struct after its place in the schema, with branches of the same fields merged", () =>
+  Effect.gen(function*() {
+    const { header } = yield* generatePersonaNative(Persona)
+    for (const name of ["PersonaOperatingSystem", "PersonaHardware", "PersonaDisplay", "PersonaInput", "Persona"]) {
+      assert.strictEqual(header.split(`struct ${name} {`).length - 1, 1, name)
+    }
+    assert.notMatch(header, /PersonaObject|PersonaUnion|persona_generated/)
+  }))
+
+it.effect("uses a declared type name instead of the derived one", () =>
+  Effect.gen(function*() {
+    const inner = Schema.Struct({ ready: Schema.Boolean }).annotate({ identifier: "PersonaReadiness" })
+    const { header } = yield* generatePersonaNative(Schema.Struct({ state: inner }))
+    assert.include(header, "struct PersonaReadiness {")
+    assert.notInclude(header, "struct PersonaState {")
+  }))
+
+it.effect("gives a declared union of different types a name of its own", () =>
+  Effect.gen(function*() {
+    const level = Schema.Union([Schema.Boolean, Schema.Null]).annotate({ identifier: "PersonaLevel" })
+    const { header } = yield* generatePersonaNative(Schema.Struct({ level, other: Schema.NullOr(Schema.Boolean) }))
+    assert.include(header, "using PersonaLevel = std::variant<bool, std::monostate>;")
+    assert.include(header, "std::variant<bool, std::monostate> other{};")
+  }))
+
+it.effect("refuses union branches that hold different fields under one name", () =>
+  Effect.gen(function*() {
+    const definition = Schema.Struct({
+      pick: Schema.Union([Schema.Struct({ a: Schema.Boolean }), Schema.Struct({ b: Schema.Boolean })])
+    })
+    const error = yield* generatePersonaNative(definition).pipe(Effect.flip)
+    assert.strictEqual(error._tag, "UnsupportedPersonaSchema")
+    assert.include(error.construct, "PersonaPick would name two different types")
+  }))
+
+it.effect("refuses to merge branches whose fields differ only in their JSON names", () =>
+  Effect.gen(function*() {
+    const definition = Schema.Struct({
+      pick: Schema.Union([Schema.Struct({ aBC: Schema.Boolean }), Schema.Struct({ aBc: Schema.Boolean })])
+    })
+    const error = yield* generatePersonaNative(definition).pipe(Effect.flip)
+    assert.include(error.construct, "PersonaPick would name two different types")
+  }))
+
+it.effect.each<readonly [string, Schema.Top]>([
+  [
+    "a struct and a declared union",
+    Schema.Struct({
+      foo: Schema.Struct({ ready: Schema.Boolean }),
+      other: Schema.Union([Schema.Boolean, Schema.Null]).annotate({ identifier: "PersonaFoo" })
+    })
+  ],
+  ["a struct and the decoding error", Schema.Struct({ validationError: Schema.Struct({ ready: Schema.Boolean }) })]
+])("refuses one native type name for %s", ([, definition]) =>
+  Effect.gen(function*() {
+    const error = yield* generatePersonaNative(definition).pipe(Effect.flip)
+    assert.strictEqual(error._tag, "UnsupportedPersonaSchema")
+    assert.include(error.construct, "would name two different types")
+  }))
+
+it.effect.each<readonly [Schema.Top, string]>([
+  [Schema.Boolean, "using Persona = bool;"],
+  [Schema.Union([Schema.Boolean, Schema.Null]), "using Persona = std::variant<bool, std::monostate>;"],
+  [Schema.Struct({ ready: Schema.Boolean }).annotate({ identifier: "PersonaReady" }), "using Persona = PersonaReady;"]
+])("names the root Persona when its own type is %s", ([definition, alias]) =>
+  Effect.gen(function*() {
+    const { header } = yield* generatePersonaNative(definition)
+    assert.include(header, alias)
+  }))
+
 it.effect.each(["^(a{600}){2}$", "^(?:a{400}){3}$", "^(?:a{20}){60}$"])(
   "rejects nested repetition products that RE2 cannot compile: %s",
   (pattern) =>

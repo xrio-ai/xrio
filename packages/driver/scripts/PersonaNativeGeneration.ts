@@ -67,7 +67,12 @@ const scalarType: Readonly<Record<Scalar, string>> = {
   boolean: "bool",
   null: "std::monostate"
 }
-const sourceType = (node: NativeNode) => node.type.startsWith("Persona") ? `persona_generated::${node.type}` : node.type
+// A struct is named after its place in the schema, such as PersonaHardware
+// for the Persona's hardware, unless its schema declares a type name of its
+// own. Code that uses the generated types then reads like the schema.
+const nativeTypeName = /^Persona[A-Z][A-Za-z0-9]{0,62}$/
+const pascalCase = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+const sourceType = (node: NativeNode) => node.type
 const decodeName = (node: NativeNode) => `Decode${node.index}`
 const encodeName = (node: NativeNode) => `Encode${node.index}`
 const encoderChildren = (node: NativeNode): ReadonlyArray<NativeNode> => {
@@ -148,8 +153,28 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
       } satisfies Checks
     }
   )
-  const node: (input: unknown, path: string, depth: number) => Effect.Effect<NativeNode, UnsupportedPersonaSchema> =
-    Effect.fn("PersonaNativeGeneration.node")(function*(input, path, depth) {
+  // Every name the header declares, with what it declares, so that no name
+  // is declared twice for different things. Persona is the root's alone.
+  const symbols = new Map<string, string>([
+    ["PersonaValidationError", "the decoding error"],
+    ["PersonaSchemaIdentity", "the identity function"]
+  ])
+  const claim = (typeName: string, meaning: string, path: string) => {
+    const previous = symbols.get(typeName)
+    if (previous !== undefined && previous !== meaning) {
+      return fail(path, `native type name ${typeName} would name two different types; declare a type name for each`)
+    }
+    symbols.set(typeName, meaning)
+    return Effect.void
+  }
+  const node: (
+    input: unknown,
+    path: string,
+    depth: number,
+    typeName: string,
+    declared: boolean
+  ) => Effect.Effect<NativeNode, UnsupportedPersonaSchema> = Effect.fn("PersonaNativeGeneration.node")(
+    function*(input, path, depth, typeName, declared) {
       if (!record(input)) return yield* fail(path, "invalid generated node")
       if (depth > 64 || nextIndex >= 1024) return yield* fail(path, "native definition exceeds 64 levels or 1024 nodes")
       const reference = input["$ref"]
@@ -169,8 +194,15 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
         if (active.has(name) || !Object.hasOwn(definitions, name)) {
           return yield* fail(path, "recursive or missing native reference")
         }
+        const isTypeName = nativeTypeName.test(name)
         active.add(name)
-        const resolved = yield* node(definitions[name], `$/$defs/${name}`, depth + 1)
+        const resolved = yield* node(
+          definitions[name],
+          `$/$defs/${name}`,
+          depth + 1,
+          isTypeName ? name : typeName,
+          isTypeName
+        )
         active.delete(name)
         referenceNodes.set(name, resolved)
         return { ...resolved, height: resolved.height + 1 }
@@ -202,12 +234,26 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
       } else if (input["anyOf"] !== undefined || input["oneOf"] !== undefined) {
         const alternatives = input["anyOf"] ?? input["oneOf"]
         if (!Array.isArray(alternatives) || alternatives.length === 0) return yield* fail(path, "empty native union")
+        // Object branches take the union's name. When they hold the same fields,
+        // they become one struct, and the union validates each branch's values
+        // without a variant. Only a declared union of different types gets a
+        // name of its own; other variants are written out where they are used.
         const branches = yield* Effect.forEach(
           alternatives,
-          (branch, branchIndex) => node(branch, `${path}/anyOf/${branchIndex}`, depth + 1)
+          (branch, branchIndex) => node(branch, `${path}/anyOf/${branchIndex}`, depth + 1, typeName, declared)
         )
-        const types = new Set(branches.map((branch) => branch.type))
-        type = types.size === 1 ? branches[0]?.type ?? "std::monostate" : `PersonaUnion${index}`
+        const types = [...new Set(branches.map((branch) => branch.type))]
+        if (types.length === 1) type = types[0] ?? "std::monostate"
+        else if (!declared) type = `std::variant<${types.join(", ")}>`
+        else if (types.includes(typeName)) {
+          return yield* fail(
+            path,
+            "a declared union that mixes its struct with other branches needs a name for the struct"
+          )
+        } else {
+          yield* claim(typeName, `variant ${types.join(",")}`, path)
+          type = typeName
+        }
         shape = { kind: "union", branches, exclusive: input["oneOf"] !== undefined }
       } else if (input["type"] === "object") {
         const fields = input["properties"]
@@ -230,11 +276,21 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
             name,
             member,
             optional: !required.includes(name),
-            node: yield* node(field, `${path}/${name}`, depth + 1)
+            node: yield* node(field, `${path}/${name}`, depth + 1, `${typeName}${pascalCase(name)}`, false)
           })
         }
+        // Objects may share a name only when they hold the same fields, by their
+        // JSON names too, so that encoding a merged struct loses nothing.
+        yield* claim(
+          typeName,
+          `struct ${
+            properties.map((property) => `${property.name}${property.optional ? "?" : ""}:${property.node.type}`)
+              .join(",")
+          }`,
+          path
+        )
         shape = { kind: "object", properties }
-        type = `PersonaObject${index}`
+        type = typeName
       } else {
         const kind = input["type"]
         if (kind !== "string" && kind !== "number" && kind !== "boolean" && kind !== "null") {
@@ -257,12 +313,25 @@ const compile = Effect.fn("PersonaNativeGeneration.compile")(function*(document:
       const result: NativeNode = { index, shape, type, checks, height }
       nodes.push(result)
       return result
-    })
-  const root = yield* node(document, "$", 0)
+    }
+  )
+  const root = yield* node(document, "$", 0, "Persona", true)
   return { root, nodes }
 })
 
-const declarations = (node: NativeNode): string => {
+// Nodes come children first, so each declaration follows what it uses. A
+// struct shared by several branches is declared once.
+const declarations = (nodes: ReadonlyArray<NativeNode>): string => {
+  const declared = new Set<string>()
+  return nodes.flatMap((node) => {
+    if (declared.has(node.type)) return []
+    const declaration = declarationOf(node)
+    if (declaration === "") return []
+    declared.add(node.type)
+    return [declaration]
+  }).join("\n")
+}
+const declarationOf = (node: NativeNode): string => {
   if (node.shape.kind === "object") {
     return `struct ${node.type} {\n${
       node.shape.properties.map((property) =>
@@ -270,7 +339,13 @@ const declarations = (node: NativeNode): string => {
       ).join("\n")
     }\n};\n`
   }
-  if (node.shape.kind === "union" && node.type.startsWith("PersonaUnion")) {
+  // A union named in the header, the root's Persona included, is a variant
+  // only when its branches differ; otherwise its name is its single
+  // struct's, declared above. Unnamed variants are written out where used.
+  if (
+    node.shape.kind === "union" && !node.type.startsWith("std::") &&
+    new Set(node.shape.branches.map((branch) => branch.type)).size > 1
+  ) {
     return `using ${node.type} = std::variant<${
       [...new Set(node.shape.branches.map((branch) => branch.type))].join(", ")
     }>;\n`
@@ -471,12 +546,9 @@ export const generatePersonaNative = Effect.fn("PersonaNativeGeneration.generate
 namespace xrio {
 // Decoding retains the failing location without copying untrusted values.
 struct PersonaValidationError { std::string path; std::string reason; };
-namespace persona_generated {
-${nodes.map(declarations).filter((declaration) => declaration !== "").join("\n")}
-using Persona = ${root.type};
-}  // namespace persona_generated
-using Persona = persona_generated::Persona;
-// Decode structural data before any resource or Session admission.
+${declarations(nodes)}${
+    root.type === "Persona" ? "" : `using Persona = ${root.type};\n`
+  }// Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);
 // Encode a decoded value without turning absence into an unavailable measurement.
 base::Value EncodePersona(const Persona& value);

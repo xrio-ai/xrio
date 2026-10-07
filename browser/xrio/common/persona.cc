@@ -111,13 +111,13 @@ base::Value Encode10(const bool& value) {
   return base::Value(value);
 }
 
-base::expected<persona_generated::PersonaObject5, PersonaValidationError> Decode5(const base::Value& input, const std::string& path) {
+base::expected<PersonaOperatingSystem, PersonaValidationError> Decode5(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "name" && entry.first != "platformVersion" && entry.first != "architecture" && entry.first != "bitness" && entry.first != "wow64") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject5 value{};
+  PersonaOperatingSystem value{};
   const auto* field_name = object.Find("name");
   if (field_name == nullptr) return base::unexpected(PersonaValidationError{path + "/name", "A required property is absent"});
   if (field_name != nullptr) {
@@ -156,7 +156,7 @@ base::expected<persona_generated::PersonaObject5, PersonaValidationError> Decode
   return value;
 }
 
-base::Value Encode5(const persona_generated::PersonaObject5& value) {
+base::Value Encode5(const PersonaOperatingSystem& value) {
   base::DictValue object;
   object.Set("name", Encode6(value.name));
   object.Set("platformVersion", Encode7(value.platform_version));
@@ -173,10 +173,6 @@ base::expected<std::string, PersonaValidationError> Decode12(const base::Value& 
   return value;
 }
 
-base::Value Encode12(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode13(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
@@ -186,19 +182,11 @@ base::expected<std::string, PersonaValidationError> Decode13(const base::Value& 
   return value;
 }
 
-base::Value Encode13(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode14(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("x86", 3)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode14(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode15(const base::Value& input, const std::string& path) {
@@ -208,27 +196,19 @@ base::expected<std::string, PersonaValidationError> Decode15(const base::Value& 
   return value;
 }
 
-base::Value Encode15(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<bool, PersonaValidationError> Decode16(const base::Value& input, const std::string& path) {
   if (!input.is_bool()) return base::unexpected(PersonaValidationError{path, "Expected a boolean"});
   if (input.GetBool() != false) return base::unexpected(PersonaValidationError{path, "Expected the declared boolean value"});
   return input.GetBool();
 }
 
-base::Value Encode16(const bool& value) {
-  return base::Value(value);
-}
-
-base::expected<persona_generated::PersonaObject11, PersonaValidationError> Decode11(const base::Value& input, const std::string& path) {
+base::expected<PersonaOperatingSystem, PersonaValidationError> Decode11(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "name" && entry.first != "platformVersion" && entry.first != "architecture" && entry.first != "bitness" && entry.first != "wow64") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject11 value{};
+  PersonaOperatingSystem value{};
   const auto* field_name = object.Find("name");
   if (field_name == nullptr) return base::unexpected(PersonaValidationError{path + "/name", "A required property is absent"});
   if (field_name != nullptr) {
@@ -267,25 +247,11 @@ base::expected<persona_generated::PersonaObject11, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode11(const persona_generated::PersonaObject11& value) {
-  base::DictValue object;
-  object.Set("name", Encode12(value.name));
-  object.Set("platformVersion", Encode13(value.platform_version));
-  object.Set("architecture", Encode14(value.architecture));
-  object.Set("bitness", Encode15(value.bitness));
-  object.Set("wow64", Encode16(value.wow64));
-  return base::Value(std::move(object));
-}
-
 base::expected<std::string, PersonaValidationError> Decode18(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("windows", 7)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode18(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode19(const base::Value& input, const std::string& path) {
@@ -297,19 +263,11 @@ base::expected<std::string, PersonaValidationError> Decode19(const base::Value& 
   return value;
 }
 
-base::Value Encode19(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode20(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("arm", 3)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode20(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode21(const base::Value& input, const std::string& path) {
@@ -319,27 +277,19 @@ base::expected<std::string, PersonaValidationError> Decode21(const base::Value& 
   return value;
 }
 
-base::Value Encode21(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<bool, PersonaValidationError> Decode22(const base::Value& input, const std::string& path) {
   if (!input.is_bool()) return base::unexpected(PersonaValidationError{path, "Expected a boolean"});
   if (input.GetBool() != false) return base::unexpected(PersonaValidationError{path, "Expected the declared boolean value"});
   return input.GetBool();
 }
 
-base::Value Encode22(const bool& value) {
-  return base::Value(value);
-}
-
-base::expected<persona_generated::PersonaObject17, PersonaValidationError> Decode17(const base::Value& input, const std::string& path) {
+base::expected<PersonaOperatingSystem, PersonaValidationError> Decode17(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "name" && entry.first != "platformVersion" && entry.first != "architecture" && entry.first != "bitness" && entry.first != "wow64") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject17 value{};
+  PersonaOperatingSystem value{};
   const auto* field_name = object.Find("name");
   if (field_name == nullptr) return base::unexpected(PersonaValidationError{path + "/name", "A required property is absent"});
   if (field_name != nullptr) {
@@ -378,25 +328,11 @@ base::expected<persona_generated::PersonaObject17, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode17(const persona_generated::PersonaObject17& value) {
-  base::DictValue object;
-  object.Set("name", Encode18(value.name));
-  object.Set("platformVersion", Encode19(value.platform_version));
-  object.Set("architecture", Encode20(value.architecture));
-  object.Set("bitness", Encode21(value.bitness));
-  object.Set("wow64", Encode22(value.wow64));
-  return base::Value(std::move(object));
-}
-
 base::expected<std::string, PersonaValidationError> Decode24(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("macos", 5)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode24(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode25(const base::Value& input, const std::string& path) {
@@ -408,19 +344,11 @@ base::expected<std::string, PersonaValidationError> Decode25(const base::Value& 
   return value;
 }
 
-base::Value Encode25(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode27(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("x86", 3)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode27(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode28(const base::Value& input, const std::string& path) {
@@ -440,19 +368,11 @@ base::expected<std::string, PersonaValidationError> Decode26(const base::Value& 
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode26(const std::string& value) {
-  return Encode27(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode29(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("64", 2)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode29(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<bool, PersonaValidationError> Decode30(const base::Value& input, const std::string& path) {
@@ -461,17 +381,13 @@ base::expected<bool, PersonaValidationError> Decode30(const base::Value& input, 
   return input.GetBool();
 }
 
-base::Value Encode30(const bool& value) {
-  return base::Value(value);
-}
-
-base::expected<persona_generated::PersonaObject23, PersonaValidationError> Decode23(const base::Value& input, const std::string& path) {
+base::expected<PersonaOperatingSystem, PersonaValidationError> Decode23(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "name" && entry.first != "platformVersion" && entry.first != "architecture" && entry.first != "bitness" && entry.first != "wow64") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject23 value{};
+  PersonaOperatingSystem value{};
   const auto* field_name = object.Find("name");
   if (field_name == nullptr) return base::unexpected(PersonaValidationError{path + "/name", "A required property is absent"});
   if (field_name != nullptr) {
@@ -510,25 +426,11 @@ base::expected<persona_generated::PersonaObject23, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode23(const persona_generated::PersonaObject23& value) {
-  base::DictValue object;
-  object.Set("name", Encode24(value.name));
-  object.Set("platformVersion", Encode25(value.platform_version));
-  object.Set("architecture", Encode26(value.architecture));
-  object.Set("bitness", Encode29(value.bitness));
-  object.Set("wow64", Encode30(value.wow64));
-  return base::Value(std::move(object));
-}
-
 base::expected<std::string, PersonaValidationError> Decode32(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("linux", 5)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode32(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode33(const base::Value& input, const std::string& path) {
@@ -538,19 +440,11 @@ base::expected<std::string, PersonaValidationError> Decode33(const base::Value& 
   return value;
 }
 
-base::Value Encode33(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode35(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("x86", 3)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode35(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode36(const base::Value& input, const std::string& path) {
@@ -570,19 +464,11 @@ base::expected<std::string, PersonaValidationError> Decode34(const base::Value& 
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode34(const std::string& value) {
-  return Encode35(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode37(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("64", 2)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode37(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<bool, PersonaValidationError> Decode38(const base::Value& input, const std::string& path) {
@@ -591,17 +477,13 @@ base::expected<bool, PersonaValidationError> Decode38(const base::Value& input, 
   return input.GetBool();
 }
 
-base::Value Encode38(const bool& value) {
-  return base::Value(value);
-}
-
-base::expected<persona_generated::PersonaObject31, PersonaValidationError> Decode31(const base::Value& input, const std::string& path) {
+base::expected<PersonaOperatingSystem, PersonaValidationError> Decode31(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "name" && entry.first != "platformVersion" && entry.first != "architecture" && entry.first != "bitness" && entry.first != "wow64") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject31 value{};
+  PersonaOperatingSystem value{};
   const auto* field_name = object.Find("name");
   if (field_name == nullptr) return base::unexpected(PersonaValidationError{path + "/name", "A required property is absent"});
   if (field_name != nullptr) {
@@ -640,43 +522,27 @@ base::expected<persona_generated::PersonaObject31, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode31(const persona_generated::PersonaObject31& value) {
-  base::DictValue object;
-  object.Set("name", Encode32(value.name));
-  object.Set("platformVersion", Encode33(value.platform_version));
-  object.Set("architecture", Encode34(value.architecture));
-  object.Set("bitness", Encode37(value.bitness));
-  object.Set("wow64", Encode38(value.wow64));
-  return base::Value(std::move(object));
-}
-
-base::expected<persona_generated::PersonaUnion4, PersonaValidationError> Decode4(const base::Value& input, const std::string& path) {
+base::expected<PersonaOperatingSystem, PersonaValidationError> Decode4(const base::Value& input, const std::string& path) {
   if (auto decoded = Decode5(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion4{std::in_place_index<0>, std::move(*decoded)};
+    return std::move(*decoded);
   }
   if (auto decoded = Decode11(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion4{std::in_place_index<1>, std::move(*decoded)};
+    return std::move(*decoded);
   }
   if (auto decoded = Decode17(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion4{std::in_place_index<2>, std::move(*decoded)};
+    return std::move(*decoded);
   }
   if (auto decoded = Decode23(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion4{std::in_place_index<3>, std::move(*decoded)};
+    return std::move(*decoded);
   }
   if (auto decoded = Decode31(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion4{std::in_place_index<4>, std::move(*decoded)};
+    return std::move(*decoded);
   }
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode4(const persona_generated::PersonaUnion4& value) {
-  return std::visit([](const auto& selected) -> base::Value {
-    if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, persona_generated::PersonaObject5>) return Encode5(selected);
-    else if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, persona_generated::PersonaObject11>) return Encode11(selected);
-    else if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, persona_generated::PersonaObject17>) return Encode17(selected);
-    else if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, persona_generated::PersonaObject23>) return Encode23(selected);
-    else if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, persona_generated::PersonaObject31>) return Encode31(selected);
-  }, value);
+base::Value Encode4(const PersonaOperatingSystem& value) {
+  return Encode5(value);
 }
 
 base::expected<double, PersonaValidationError> Decode40(const base::Value& input, const std::string& path) {
@@ -769,17 +635,17 @@ base::Value Encode48(const std::monostate&) {
   return base::Value();
 }
 
-base::expected<persona_generated::PersonaUnion41, PersonaValidationError> Decode41(const base::Value& input, const std::string& path) {
+base::expected<std::variant<double, std::monostate>, PersonaValidationError> Decode41(const base::Value& input, const std::string& path) {
   if (auto decoded = Decode42(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion41{std::in_place_index<0>, std::move(*decoded)};
+    return std::variant<double, std::monostate>{std::in_place_index<0>, std::move(*decoded)};
   }
   if (auto decoded = Decode48(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion41{std::in_place_index<1>, std::move(*decoded)};
+    return std::variant<double, std::monostate>{std::in_place_index<1>, std::move(*decoded)};
   }
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode41(const persona_generated::PersonaUnion41& value) {
+base::Value Encode41(const std::variant<double, std::monostate>& value) {
   return std::visit([](const auto& selected) -> base::Value {
     if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, double>) return Encode42(selected);
     else if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, std::monostate>) return Encode48(selected);
@@ -862,30 +728,30 @@ base::Value Encode56(const std::monostate&) {
   return base::Value();
 }
 
-base::expected<persona_generated::PersonaUnion49, PersonaValidationError> Decode49(const base::Value& input, const std::string& path) {
+base::expected<std::variant<double, std::monostate>, PersonaValidationError> Decode49(const base::Value& input, const std::string& path) {
   if (auto decoded = Decode50(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion49{std::in_place_index<0>, std::move(*decoded)};
+    return std::variant<double, std::monostate>{std::in_place_index<0>, std::move(*decoded)};
   }
   if (auto decoded = Decode56(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion49{std::in_place_index<1>, std::move(*decoded)};
+    return std::variant<double, std::monostate>{std::in_place_index<1>, std::move(*decoded)};
   }
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode49(const persona_generated::PersonaUnion49& value) {
+base::Value Encode49(const std::variant<double, std::monostate>& value) {
   return std::visit([](const auto& selected) -> base::Value {
     if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, double>) return Encode50(selected);
     else if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, std::monostate>) return Encode56(selected);
   }, value);
 }
 
-base::expected<persona_generated::PersonaObject39, PersonaValidationError> Decode39(const base::Value& input, const std::string& path) {
+base::expected<PersonaHardware, PersonaValidationError> Decode39(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
-    if (entry.first != "concurrency" && entry.first != "deviceMemoryGiB" && entry.first != "cpuPerformance") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
+    if (entry.first != "concurrency" && entry.first != "deviceMemory" && entry.first != "cpuPerformance") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject39 value{};
+  PersonaHardware value{};
   const auto* field_concurrency = object.Find("concurrency");
   if (field_concurrency == nullptr) return base::unexpected(PersonaValidationError{path + "/concurrency", "A required property is absent"});
   if (field_concurrency != nullptr) {
@@ -893,12 +759,12 @@ base::expected<persona_generated::PersonaObject39, PersonaValidationError> Decod
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.concurrency = std::move(*decoded);
   }
-  const auto* field_device_memory_gi_b = object.Find("deviceMemoryGiB");
-  if (field_device_memory_gi_b == nullptr) return base::unexpected(PersonaValidationError{path + "/deviceMemoryGiB", "A required property is absent"});
-  if (field_device_memory_gi_b != nullptr) {
-    auto decoded = Decode41(*field_device_memory_gi_b, path + "/deviceMemoryGiB");
+  const auto* field_device_memory = object.Find("deviceMemory");
+  if (field_device_memory == nullptr) return base::unexpected(PersonaValidationError{path + "/deviceMemory", "A required property is absent"});
+  if (field_device_memory != nullptr) {
+    auto decoded = Decode41(*field_device_memory, path + "/deviceMemory");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
-    value.device_memory_gi_b = std::move(*decoded);
+    value.device_memory = std::move(*decoded);
   }
   const auto* field_cpu_performance = object.Find("cpuPerformance");
   if (field_cpu_performance != nullptr) {
@@ -909,10 +775,10 @@ base::expected<persona_generated::PersonaObject39, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode39(const persona_generated::PersonaObject39& value) {
+base::Value Encode39(const PersonaHardware& value) {
   base::DictValue object;
   object.Set("concurrency", Encode40(value.concurrency));
-  object.Set("deviceMemoryGiB", Encode41(value.device_memory_gi_b));
+  object.Set("deviceMemory", Encode41(value.device_memory));
   if (value.cpu_performance.has_value()) object.Set("cpuPerformance", Encode49(*value.cpu_performance));
   return base::Value(std::move(object));
 }
@@ -1076,13 +942,13 @@ base::Value Encode70(const double& value) {
   return base::Value(value);
 }
 
-base::expected<persona_generated::PersonaObject57, PersonaValidationError> Decode57(const base::Value& input, const std::string& path) {
+base::expected<PersonaDisplay, PersonaValidationError> Decode57(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "width" && entry.first != "height" && entry.first != "availableWidth" && entry.first != "availableHeight" && entry.first != "colorDepth" && entry.first != "pixelDepth" && entry.first != "devicePixelRatio") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject57 value{};
+  PersonaDisplay value{};
   const auto* field_width = object.Find("width");
   if (field_width == nullptr) return base::unexpected(PersonaValidationError{path + "/width", "A required property is absent"});
   if (field_width != nullptr) {
@@ -1138,7 +1004,7 @@ base::expected<persona_generated::PersonaObject57, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode57(const persona_generated::PersonaObject57& value) {
+base::Value Encode57(const PersonaDisplay& value) {
   base::DictValue object;
   object.Set("width", Encode58(value.width));
   object.Set("height", Encode59(value.height));
@@ -1185,13 +1051,13 @@ base::Value Encode75(const bool& value) {
   return base::Value(value);
 }
 
-base::expected<persona_generated::PersonaObject72, PersonaValidationError> Decode72(const base::Value& input, const std::string& path) {
+base::expected<PersonaInput, PersonaValidationError> Decode72(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "maxTouchPoints" && entry.first != "pointer" && entry.first != "hover") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject72 value{};
+  PersonaInput value{};
   const auto* field_max_touch_points = object.Find("maxTouchPoints");
   if (field_max_touch_points == nullptr) return base::unexpected(PersonaValidationError{path + "/maxTouchPoints", "A required property is absent"});
   if (field_max_touch_points != nullptr) {
@@ -1216,7 +1082,7 @@ base::expected<persona_generated::PersonaObject72, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode72(const persona_generated::PersonaObject72& value) {
+base::Value Encode72(const PersonaInput& value) {
   base::DictValue object;
   object.Set("maxTouchPoints", Encode73(value.max_touch_points));
   object.Set("pointer", Encode74(value.pointer));
@@ -1234,19 +1100,11 @@ base::expected<double, PersonaValidationError> Decode77(const base::Value& input
   return value;
 }
 
-base::Value Encode77(const double& value) {
-  return base::Value(value);
-}
-
 base::expected<std::string, PersonaValidationError> Decode79(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("coarse", 6)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
-}
-
-base::Value Encode79(const std::string& value) {
-  return base::Value(value);
 }
 
 base::expected<std::string, PersonaValidationError> Decode80(const base::Value& input, const std::string& path) {
@@ -1266,26 +1124,18 @@ base::expected<std::string, PersonaValidationError> Decode78(const base::Value& 
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode78(const std::string& value) {
-  return Encode79(value);
-}
-
 base::expected<bool, PersonaValidationError> Decode81(const base::Value& input, const std::string& path) {
   if (!input.is_bool()) return base::unexpected(PersonaValidationError{path, "Expected a boolean"});
   return input.GetBool();
 }
 
-base::Value Encode81(const bool& value) {
-  return base::Value(value);
-}
-
-base::expected<persona_generated::PersonaObject76, PersonaValidationError> Decode76(const base::Value& input, const std::string& path) {
+base::expected<PersonaInput, PersonaValidationError> Decode76(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "maxTouchPoints" && entry.first != "pointer" && entry.first != "hover") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject76 value{};
+  PersonaInput value{};
   const auto* field_max_touch_points = object.Find("maxTouchPoints");
   if (field_max_touch_points == nullptr) return base::unexpected(PersonaValidationError{path + "/maxTouchPoints", "A required property is absent"});
   if (field_max_touch_points != nullptr) {
@@ -1310,38 +1160,27 @@ base::expected<persona_generated::PersonaObject76, PersonaValidationError> Decod
   return value;
 }
 
-base::Value Encode76(const persona_generated::PersonaObject76& value) {
-  base::DictValue object;
-  object.Set("maxTouchPoints", Encode77(value.max_touch_points));
-  object.Set("pointer", Encode78(value.pointer));
-  object.Set("hover", Encode81(value.hover));
-  return base::Value(std::move(object));
-}
-
-base::expected<persona_generated::PersonaUnion71, PersonaValidationError> Decode71(const base::Value& input, const std::string& path) {
+base::expected<PersonaInput, PersonaValidationError> Decode71(const base::Value& input, const std::string& path) {
   if (auto decoded = Decode72(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion71{std::in_place_index<0>, std::move(*decoded)};
+    return std::move(*decoded);
   }
   if (auto decoded = Decode76(input, path); decoded.has_value()) {
-    return persona_generated::PersonaUnion71{std::in_place_index<1>, std::move(*decoded)};
+    return std::move(*decoded);
   }
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode71(const persona_generated::PersonaUnion71& value) {
-  return std::visit([](const auto& selected) -> base::Value {
-    if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, persona_generated::PersonaObject72>) return Encode72(selected);
-    else if constexpr (std::is_same_v<std::decay_t<decltype(selected)>, persona_generated::PersonaObject76>) return Encode76(selected);
-  }, value);
+base::Value Encode71(const PersonaInput& value) {
+  return Encode72(value);
 }
 
-base::expected<persona_generated::PersonaObject0, PersonaValidationError> Decode0(const base::Value& input, const std::string& path) {
+base::expected<Persona, PersonaValidationError> Decode0(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
     if (entry.first != "schemaVersion" && entry.first != "id" && entry.first != "browserVersion" && entry.first != "operatingSystem" && entry.first != "hardware" && entry.first != "display" && entry.first != "input") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
-  persona_generated::PersonaObject0 value{};
+  Persona value{};
   const auto* field_schema_version = object.Find("schemaVersion");
   if (field_schema_version == nullptr) return base::unexpected(PersonaValidationError{path + "/schemaVersion", "A required property is absent"});
   if (field_schema_version != nullptr) {
@@ -1394,7 +1233,7 @@ base::expected<persona_generated::PersonaObject0, PersonaValidationError> Decode
   return value;
 }
 
-base::Value Encode0(const persona_generated::PersonaObject0& value) {
+base::Value Encode0(const Persona& value) {
   base::DictValue object;
   object.Set("schemaVersion", Encode1(value.schema_version));
   object.Set("id", Encode2(value.id));
@@ -1409,5 +1248,5 @@ base::Value Encode0(const persona_generated::PersonaObject0& value) {
 }  // namespace
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input) { return Decode0(input, "$"); }
 base::Value EncodePersona(const Persona& value) { return Encode0(value); }
-std::string_view PersonaSchemaIdentity() { return "fb0a103254486908ad0e21b79ea4309e1e1a915f1cd550df660e23a580d86b55"; }
+std::string_view PersonaSchemaIdentity() { return "5b61887c5b759a738ee6c9d9671ca64fe07badc05512c7b7eb390f7ad1f7ecba"; }
 }  // namespace xrio

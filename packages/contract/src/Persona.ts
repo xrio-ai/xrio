@@ -63,9 +63,10 @@ export type PersonaOperatingSystem = typeof PersonaOperatingSystem.Type
  */
 export const PersonaHardware = Schema.Struct({
   concurrency: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4096 })),
-  // Chromium 154 desktop rounds and clamps this value to 2..32 GiB. An
-  // unavailable API is distinct from a zero or an omitted measurement.
-  deviceMemoryGiB: Schema.NullOr(Schema.Literals([2, 4, 8, 16, 32])),
+  // navigator.deviceMemory, in GiB: Chromium 154 desktop rounds and clamps it
+  // to 2..32. An unavailable API is distinct from a zero or an omitted
+  // measurement.
+  deviceMemory: Schema.NullOr(Schema.Literals([2, 4, 8, 16, 32])),
   /** Absent means not measured; null means measured and unavailable. */
   cpuPerformance: Schema.optionalKey(Schema.NullOr(Schema.Literals([0, 1, 2, 3, 4])))
 })
