@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Wed, 7 Oct 2026 18:13:54 +0000
+Subject: Preserve foreign speech on context destruction
+
+Remove only destroyed-context pending speech. Defer the active stop by utterance identity so a later active utterance is left alone.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SpeechSessions.test.ts; content_unittests --gtest_filter=TtsControllerTest.Xrio*
+---
+ content/browser/BUILD.gn                      |  6 +++
+ content/browser/speech/tts_controller_impl.cc | 43 ++++++++-----------
+ .../browser/speech/tts_controller_unittest.cc |  2 +
+ content/test/BUILD.gn                         |  1 +
+ 4 files changed, 28 insertions(+), 24 deletions(-)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index e8de7c6be8533b096c7839f5b54c3dfa0cfa3ace..89f1a0bb91dc5f2f934007b66bc89adcce7ff349 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2378,6 +2378,12 @@ source_set("browser") {
+     "worker_host/worker_util.h",
+   ]
+ 
++  # A public browser dependency would cycle back to this implementation.
++  sources += [
++    "//xrio/browser/session_speech.cc",
++    "//xrio/browser/session_speech.h",
++  ]
++
+   if (is_android) {
+     sources += [
+       "memory_pressure/user_level_memory_pressure_signal_generator.cc",
+diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
+index 22780f5eabd72a2b7751543b4fe5fe68d1e730df..afec6764ba671b5529374b0b73e9aa1ea1a7743e 100644
+--- a/content/browser/speech/tts_controller_impl.cc
++++ b/content/browser/speech/tts_controller_impl.cc
+@@ -32,6 +32,7 @@
+ #include "services/data_decoder/public/mojom/xml_parser.mojom.h"
+ #include "third_party/blink/public/mojom/speech/speech_synthesis.mojom.h"
+ #include "ui/base/l10n/l10n_util.h"
++#include "xrio/browser/session_speech.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "content/public/browser/tts_controller_delegate.h"
+@@ -519,31 +520,25 @@ void TtsControllerImpl::Shutdown() {
+ 
+ void TtsControllerImpl::OnBrowserContextDestroyed(
+     BrowserContext* browser_context) {
+-  bool did_clear_utterances = false;
+-
+-  // First clear the BrowserContext from any utterances.
+-  for (std::unique_ptr<TtsUtterance>& utterance : utterance_list_) {
+-    if (utterance->GetBrowserContext() == browser_context) {
+-      utterance->ClearBrowserContext();
+-      did_clear_utterances = true;
+-    }
+-  }
+-
+-  if (current_utterance_ &&
+-      current_utterance_->GetBrowserContext() == browser_context) {
+-    current_utterance_->ClearBrowserContext();
+-    did_clear_utterances = true;
+-  }
+-
+-  // If we cleared the BrowserContext from any utterances, stop speech
+-  // just to be safe. Do this using PostTask because calling Stop might
+-  // try to send notifications and that can trigger code paths that try
+-  // to access the BrowserContext that's being deleted. Note that it's
+-  // safe to use base::Unretained because this is a singleton.
+-  if (did_clear_utterances) {
++  const auto destroyed_id = xrio::DiscardDestroyedSessionSpeech(
++      browser_context, current_utterance_.get(), utterance_list_);
++  if (destroyed_id) {
++    // Notifications can access the dying BrowserContext, so defer the stop.
++    // The singleton outlives this task. The lambda stays here to read private
++    // controller state.
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+-        FROM_HERE, base::BindOnce(&TtsControllerImpl::StopAndClearQueue,
+-                                  base::Unretained(this), GURL()));
++        FROM_HERE, base::BindOnce(
++                       [](TtsControllerImpl* controller, int id) {
++                         if (!controller->current_utterance_ ||
++                             controller->current_utterance_->GetId() != id) {
++                           return;
++                         }
++                         // Retain normal stop's global pause reset.
++                         controller->paused_ = false;
++                         controller->StopCurrentUtterance();
++                         controller->SpeakNextUtterance();
++                       },
++                       base::Unretained(this), *destroyed_id));
+   }
+ }
+ 
+diff --git a/content/browser/speech/tts_controller_unittest.cc b/content/browser/speech/tts_controller_unittest.cc
+index 5b7d4eefc61d30d95d65c527f5131b9cda869d63..8217c717d269ba423d2151f7a30eabdd967a8a4f 100644
+--- a/content/browser/speech/tts_controller_unittest.cc
++++ b/content/browser/speech/tts_controller_unittest.cc
+@@ -1140,3 +1140,5 @@ TEST_F(TtsControllerTest, SpeakWhenLoadingBuiltInEngine) {
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ }  // namespace content
++
++#include "xrio/browser/session_speech_tests.inc"
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 4897045f04658b8309e0957b6e6e0d2f4061b204..68ca209654c5a74d95526ef4c5ac37450af23a3a 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3027,6 +3027,7 @@ test("content_unittests") {
+     "../renderer/skia_benchmarking_extension_unittest.cc",
+     "../renderer/v8_value_converter_impl_unittest.cc",
+     "../renderer/worker/worker_thread_registry_unittest.cc",
++    "//xrio/browser/session_speech_tests.inc",
+     "navigation_simulator_unittest.cc",
+     "test_page_unittest.cc",
+     "test_render_frame_host_unittest.cc",
