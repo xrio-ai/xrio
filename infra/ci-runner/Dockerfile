@@ -7,15 +7,18 @@ FROM ghcr.io/actions/actions-runner:2.337.0@sha256:e5496277be5d09bc968b3d64911b7
 ARG NODE_VERSION=26.10.0
 ARG NODE_SHA256=ca70e9e349de048b9522abb3adc05b3bd6f43c5ffd3ec57916c7da292f59f022
 ARG PNPM_VERSION=11.22.0
+ARG SHELLCHECK_VERSION=0.11.0
+ARG SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 
 USER root
 
-# Tools for the jobs, then what Xrio Browser needs to run for the integration
+# Tools for the jobs (rsync, which the browser tools copy our C++ code with),
+# then what Xrio Browser needs to run for the integration
 # and parity tests: the libraries Chromium links against that the base image
 # lacks, and one font family. The browser itself is mounted from the build
 # server (stage-browser.sh).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 xz-utils \
+  && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 rsync xz-utils \
     fontconfig fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
     libcairo2 libcups2t64 libgbm1 libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 \
     libxkbcommon0 libxrandr2 \
@@ -31,6 +34,18 @@ RUN set -eu; \
   rm -f "${archive}"; \
   npm install --global "pnpm@${PNPM_VERSION}"; \
   node --version; pnpm --version
+
+# ShellCheck from the official release, checked against a checksum pinned here,
+# so every job checks the shell scripts with the same version.
+RUN set -eu; \
+  cd /tmp; \
+  archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"; \
+  curl -fsSLO "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${archive}"; \
+  echo "${SHELLCHECK_SHA256}  ${archive}" | sha256sum -c -; \
+  tar -xJf "${archive}" --strip-components=1 --no-same-owner "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"; \
+  install -m 0755 shellcheck /usr/local/bin/shellcheck; \
+  rm -f "${archive}" shellcheck; \
+  shellcheck --version
 
 COPY entrypoint.sh /usr/local/bin/xrio-runner-start
 COPY register.sh /usr/local/bin/xrio-runner-register

@@ -29,6 +29,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: bash infra/ci-runner/test-stage-browser.sh
+      - name: Check the shell scripts
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
+      - run: bash browser/tools/test-import-backups.sh
       # The build of Xrio Browser made from this commit's browser/, which the
       # build server stages under the hash of its inputs, and the location
       # database beside it, both mounted read-only.
