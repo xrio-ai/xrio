@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Effect, FileSystem } from "effect"
+import { readFileSync } from "node:fs"
+import { createServer } from "node:https"
+import { launch } from "./Launch.ts"
+import { openRegularPage } from "./RegularPage.ts"
+import { listen } from "./Server.ts"
+import { trustDirectory } from "./Trust.ts"
+
+// Explicit validity and sign-in fields let the native diagnostic distinguish
+// these self-authored cookie accounts from an empty successful reply.
+const accounts = {
+  a: "CiEaDmFAZXhhbXBsZS50ZXN0SAFSCWZpeHR1cmUtYXAAeAE=",
+  b: "CiEaDmJAZXhhbXBsZS50ZXN0SAFSCWZpeHR1cmUtYnAAeAE=",
+  empty: ""
+}
+// Field 1 is eligibility. Field 8 adds the required query pair udm=50.
+// The local rule exercises real navigation demand, with cobrowse left false.
+const eligibleRule = Buffer.from("0801420b0a090a0375646d12023530", "hex")
+const ineligibleRule = Buffer.from("0800420b0a090a0375646d12023530", "hex")
+const fixture = Effect.fn("Eligibility.fixture")(function*(navigationRules: boolean = false) {
+  const requests: Array<{ url: string; cookie: string }> = []
+  let account: keyof typeof accounts = "empty"
+  // Navigation controls need an eligible cached rule before following a link.
+  let eligible = navigationRules
+  const server = createServer({
+    key: readFileSync(new URL("./fixtures/network-time-key.pem", import.meta.url)),
+    cert: readFileSync(new URL("./fixtures/network-time-valid.pem", import.meta.url))
+  }, (request, response) => {
+    const url = request.url ?? ""
+    requests.push({ url, cookie: request.headers.cookie ?? "" })
+    if (url.startsWith("/ListAccounts")) {
+      response.writeHead(200, { "content-type": "text/plain" }).end(accounts[account])
+    } else if (url.startsWith("/async/folae")) {
+      response.writeHead(200, { "content-type": "application/x-protobuf" }).end(
+        navigationRules ? (eligible ? eligibleRule : ineligibleRule) : Buffer.from([8, eligible ? 1 : 0])
+      )
+    } else if (url === "/set-a" || url === "/set-a-repeat" || url === "/set-b" || url === "/set-empty") {
+      account = url === "/set-a" || url === "/set-a-repeat" ? "a" : url === "/set-b" ? "b" : "empty"
+      response.writeHead(200, {
+        "content-type": "text/html",
+        "set-cookie": `SAPISID=fixture-${url.slice(5)}; Secure; HttpOnly; SameSite=None; Path=/`
+      }).end(`<!doctype html><title>Fixture ${account}</title>`)
+    } else {
+      response.writeHead(200, { "content-type": "text/html" }).end(
+        `<!doctype html><title>Local page</title>
+        <a id="matched" href="/search?udm=50">Matching link</a>
+        <a id="unmatched" href="/search?udm=51">Unmatched link</a>`
+      )
+    }
+  })
+  const port = yield* listen(server)
+  return {
+    url: `https://127.0.0.1:${port}`,
+    requests,
+    eligibility: () => requests.filter((request) => request.url.startsWith("/async/folae")).length,
+    makeEligible: () => {
+      eligible = true
+    },
+    makeIneligible: () => {
+      eligible = false
+    }
+  }
+})
+
+const parsed = Effect.fn("Eligibility.parsed")(function*(connection: Connection.Connection) {
+  const { histograms } = yield* connection.send("Browser.getHistograms", {
+    query: "Signin.ListAccountsFailure",
+    delta: false
+  })
+  // Error code zero records a successfully parsed native account reply.
+  return histograms.find((histogram) => histogram.name === "Signin.ListAccountsFailure")?.buckets.find((bucket) =>
+    bucket.low <= 0 && bucket.high > 0
+  )
+    ?.count ?? 0
+})
+const awaitParsed = Effect.fn("Eligibility.awaitParsed")(
+  function*(connection: Connection.Connection, before: number) {
+    while ((yield* parsed(connection)) <= before) yield* Effect.sleep("20 millis")
+  },
+  Effect.timeout("10 seconds")
+)
+
+const diagnostic = Effect.fn("Eligibility.diagnostic")(
+  function*(page: Page.Page, url: string, expected: string) {
+    const navigation = yield* page.send("Page.navigate", { url })
+    assert.isUndefined(navigation.errorText)
+    if (navigation.loaderId !== undefined) {
+      while ((yield* page.send("Page.getFrameTree", {})).frameTree.frame.loaderId !== navigation.loaderId) {
+        yield* Effect.sleep("20 millis")
+      }
+    }
+    while (true) {
+      const snapshot = yield* page.send("DOMSnapshot.captureSnapshot", { computedStyles: [] })
+      if (snapshot.strings.some((value) => value.includes(expected))) return
+      yield* Effect.sleep("50 millis")
+    }
+  },
+  Effect.timeout("10 seconds")
+)
+
+const inputValues = Effect.fn("Eligibility.inputValues")(function*(page: Page.Page) {
+  const snapshot = yield* page.send("DOMSnapshot.captureSnapshot", { computedStyles: [] })
+  return snapshot.documents.flatMap((document) =>
+    (document.nodes.inputValue?.value ?? []).map((index) => snapshot.strings[index])
+  )
+})
+const click = Effect.fn("Eligibility.click")(function*(page: Page.Page, nodeId: number) {
+  yield* page.send("DOM.scrollIntoViewIfNeeded", { nodeId })
+  const { model } = yield* page.send("DOM.getBoxModel", { nodeId })
+  const x = ((model.border[0] ?? 0) + (model.border[4] ?? 0)) / 2
+  const y = ((model.border[1] ?? 0) + (model.border[5] ?? 0)) / 2
+  yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 })
+  yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
+})
+
+const followLink = Effect.fn("Eligibility.followLink")(
+  function*(page: Page.Page, selector: string, url: string) {
+    const { root } = yield* page.send("DOM.getDocument", {})
+    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector })
+    assert.isAbove(nodeId, 0, `the real ${selector} link is present`)
+    yield* click(page, nodeId)
+    while ((yield* page.send("Page.getFrameTree", {})).frameTree.frame.url !== url) {
+      yield* Effect.sleep("20 millis")
+    }
+  },
+  Effect.timeout("10 seconds")
+)
+
+const openEligibilityDiagnostic = Effect.fn("Eligibility.openEligibilityDiagnostic")(
+  function*(page: Page.Page) {
+    const url = "chrome://omnibox/aim-eligibility"
+    const { frameTree } = yield* page.send("Page.getFrameTree", {})
+    if (frameTree.frame.url !== url) yield* page.send("Page.navigate", { url })
+    yield* page.send("DOM.enable", {})
+    while (true) {
+      const { nodes } = yield* page.send("DOM.getFlattenedDocument", { depth: -1, pierce: true })
+      for (const node of nodes) {
+        if (node.localName !== "cr-button") continue
+        const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: node.nodeId })
+        if (/>\s*Request\s*</u.test(outerHTML)) return node.nodeId
+      }
+      yield* Effect.sleep("50 millis")
+    }
+  },
+  Effect.timeout("10 seconds")
+)
+const awaitResponse = Effect.fn("Eligibility.awaitResponse")(
+  function*(page: Page.Page, expected: string) {
+    while (!(yield* inputValues(page)).includes(expected)) yield* Effect.sleep("50 millis")
+  },
+  Effect.timeout("10 seconds")
+)
+const requestEligibility = Effect.fn("Eligibility.requestEligibility")(function*(
+  page: Page.Page,
+  expected: string = "CAE="
+) {
+  yield* click(page, yield* openEligibilityDiagnostic(page))
+  yield* awaitResponse(page, expected)
+})
+
+// The legacy primary-account path remains enabled; configured browser sign-in
+// is outside this blank-launch candidate. Launch.ts appends driver switches
+// last; Chromium keeps only the last disabled-feature list, replacing both
+// the candidate and extra navigation control. Coordinate adoption with it.
+const disabled = ["AimServerRequestOnStartupEnabled", "AimEligibilityServiceIdentityImprovements"]
+
+// Local account replies must be parsed before quiet windows start. Otherwise
+// an offline identity service could hide an eligibility request that is due.
+const start = Effect.fn("Eligibility.start")(function*(
+  site: { readonly url: string },
+  candidate: boolean,
+  extraFeature?: string,
+  language: string = "en_US"
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const userData = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-eligibility-" })
+  // This existing setting exposes the native diagnostic, without seeding
+  // eligibility, account state or a manual override.
+  yield* fileSystem.writeFileString(`${userData}/Local State`, JSON.stringify({ internal_only_uis_enabled: true }))
+  const environment = { XDG_DATA_HOME: yield* trustDirectory(), LANGUAGE: language }
+  const features = [
+    ...(candidate ? disabled : []),
+    ...(extraFeature === undefined ? [] : [extraFeature])
+  ]
+  const switches = [
+    `--google-base-url=${site.url}/`,
+    `--gaia-url=${site.url}/`,
+    `--google-url=${site.url}/`,
+    "--ignore-google-port-numbers",
+    ...(features.length > 0 ? [`--disable-features=${features.join(",")}`] : [])
+  ]
+  const connection = yield* launch(switches, userData, environment)
+  yield* awaitParsed(connection, 0)
+  return { connection, switches, userData, environment }
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("Eligibility", (it) => {
+  for (const candidate of [false, true]) {
+    for (const regular of [true, false]) {
+      const setting = candidate ? "startup-and-identity-improvements-off" : "default"
+      it.effect(
+        `native startup${regular ? " and explicit demand" : " in a Session"}, ${setting}`,
+        () =>
+          Effect.gen(function*() {
+            const site = yield* fixture()
+            const { connection } = yield* start(site, candidate)
+            // Earlier thirty-second measurements saw automatic queries within
+            // a second. The parsed-account barrier and five-second windows keep
+            // a settling margin without repeating the full request inventory.
+            yield* Effect.sleep("5 seconds")
+            const idleRequests = site.eligibility()
+            if (candidate) assert.strictEqual(idleRequests, 0)
+            else assert.isAbove(idleRequests, 0)
+            let page: Page.Page
+            if (regular) {
+              const opened = yield* openRegularPage(connection, `${site.url}/ordinary`)
+              assert.strictEqual(opened.navigation.response?.status, 200)
+              assert.isFalse(opened.navigation.errorPage)
+              page = opened
+            } else {
+              page = yield* Page.open(yield* BrowserContext.make(connection))
+              const navigation = yield* Page.navigate(page, `${site.url}/ordinary`, {
+                until: "load",
+                maxWait: "10 seconds"
+              })
+              assert.strictEqual(navigation.response?.status, 200)
+              assert.isFalse(navigation.errorPage)
+            }
+            yield* Effect.sleep("5 seconds")
+            const before = site.eligibility()
+            if (candidate) assert.strictEqual(before, 0)
+            else if (!regular) assert.isAbove(before, idleRequests, "the Session's own service reaches the fixture")
+            else assert.strictEqual(before, idleRequests, "the regular-page phase adds no eligibility request")
+            if (regular) {
+              if (!candidate) {
+                yield* openEligibilityDiagnostic(page)
+                yield* awaitResponse(page, "CAA=")
+              }
+              site.makeEligible()
+              yield* requestEligibility(page)
+              assert.isAbove(site.eligibility(), before, "native diagnostic demand returns the changed true response")
+            }
+            yield* connection.send("Browser.close").pipe(Effect.ignore)
+            assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+            if (candidate) assert.strictEqual(site.eligibility(), regular ? 1 : 0)
+          }),
+        { timeout: 180_000 }
+      )
+    }
+  }
+  for (const variant of ["default", "startup-and-identity-improvements-off"]) {
+    it.effect(`actual cookie-account transitions with ${variant}`, () =>
+      Effect.gen(function*() {
+        const site = yield* fixture()
+        const { connection } = yield* start(site, variant === "startup-and-identity-improvements-off")
+        const page = yield* openRegularPage(connection, `${site.url}/ordinary`)
+        assert.strictEqual(page.navigation.response?.status, 200)
+        // These focused controls wait for a parsed account reply or a parsed
+        // demand result, then allow short settling intervals. The broad
+        // startup/local-page windows are measured separately above.
+        yield* Effect.sleep("2 seconds")
+        const beforeDemand = site.eligibility()
+        if (variant !== "default") assert.strictEqual(beforeDemand, 0)
+        else {
+          yield* openEligibilityDiagnostic(page)
+          yield* awaitResponse(page, "CAA=")
+        }
+        site.makeEligible()
+        yield* requestEligibility(page)
+        assert.isAbove(site.eligibility(), beforeDemand)
+        for (const account of ["a", "a-repeat", "b", "empty"]) {
+          const before = site.eligibility()
+          const beforeParsed = yield* parsed(connection)
+          const navigation = yield* Page.navigate(page, `${site.url}/set-${account}`, {
+            until: "load",
+            maxWait: "10 seconds"
+          })
+          assert.strictEqual(navigation.response?.status, 200)
+          assert.isFalse(navigation.errorPage)
+          yield* awaitParsed(connection, beforeParsed)
+          yield* Effect.sleep("3 seconds")
+          const after = site.eligibility()
+          if (variant === "default" && account !== "a-repeat") {
+            assert.isAbove(after, before, "changed real cookie account refreshes eligibility")
+          } else {
+            assert.strictEqual(
+              after,
+              before,
+              "no eligibility refresh for the selected features or the unchanged account"
+            )
+          }
+          const cookieLookup = site.requests.findLast((request) => request.url.startsWith("/ListAccounts"))
+          assert.include(cookieLookup?.cookie ?? "", `SAPISID=fixture-${account}`)
+          if (account !== "a-repeat") {
+            yield* diagnostic(
+              page,
+              "chrome://signin-internals",
+              account === "empty" ? "No Accounts Present" : `fixture-${account}`
+            )
+          }
+          yield* Effect.logDebug(
+            JSON.stringify({
+              variant,
+              account,
+              before,
+              after,
+              parsed: yield* parsed(connection),
+              requests: site.requests
+            })
+          )
+        }
+        const before = site.eligibility()
+        site.makeIneligible()
+        yield* requestEligibility(page, "CAA=")
+        assert.isAbove(
+          site.eligibility(),
+          before,
+          "explicit demand remains usable after the empty cookie-account reply"
+        )
+        yield* connection.send("Browser.close").pipe(Effect.ignore)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      }), { timeout: 300_000 })
+  }
+  for (const variant of ["matched", "navigation-off", "french"]) {
+    it.effect(`cached native navigation and explicit locale with ${variant}`, () =>
+      Effect.gen(function*() {
+        // A parsed eligible rule is required to reach matching-navigation demand.
+        const site = yield* fixture(true)
+        const { connection, switches, userData, environment } = yield* start(
+          site,
+          true,
+          variant === "navigation-off" ? "AimUrlNavigationFetchEnabled" : undefined,
+          variant === "french" ? "fr" : "en_US"
+        )
+        const page = yield* openRegularPage(connection, `${site.url}/ordinary`)
+        assert.strictEqual(page.navigation.response?.status, 200)
+        yield* Effect.sleep("2 seconds")
+        assert.strictEqual(site.eligibility(), 0)
+        yield* requestEligibility(page, eligibleRule.toString("base64"))
+        assert.strictEqual(site.eligibility(), 1)
+        const explicit = site.requests.find((request) => request.url.startsWith("/async/folae"))
+        assert.strictEqual(
+          new URL(explicit?.url ?? "", site.url).searchParams.get("client_locale"),
+          variant === "french" ? "fr" : "en-US"
+        )
+        yield* connection.send("Browser.close").pipe(Effect.ignore)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+        const restarted = yield* launch(switches, userData, environment)
+        yield* awaitParsed(restarted, 0)
+        const cachedPage = yield* openRegularPage(restarted, `${site.url}/ordinary`)
+        // This is a two-second cached-response restart control, not another
+        // full startup inventory.
+        yield* Effect.sleep("2 seconds")
+        assert.strictEqual(site.eligibility(), 1, "the candidate stays quiet for two seconds after restart")
+        yield* diagnostic(cachedPage, "chrome://omnibox/aim-eligibility", eligibleRule.toString("base64"))
+        const links = yield* Page.navigate(cachedPage, `${site.url}/ordinary`, {
+          until: "load",
+          maxWait: "10 seconds"
+        })
+        assert.strictEqual(links.response?.status, 200)
+        yield* followLink(cachedPage, "#unmatched", `${site.url}/search?udm=51`)
+        yield* Effect.sleep("2 seconds")
+        assert.isTrue(site.requests.some((request) => request.url === "/search?udm=51"))
+        assert.strictEqual(site.eligibility(), 1, "unmatched page link does not refresh eligibility")
+        site.makeIneligible()
+        yield* followLink(cachedPage, "#matched", `${site.url}/search?udm=50`)
+        yield* Effect.sleep("3 seconds")
+        assert.isTrue(site.requests.some((request) => request.url === "/search?udm=50"))
+        assert.strictEqual(site.eligibility(), variant === "navigation-off" ? 1 : 2)
+        if (variant !== "navigation-off") {
+          const refreshed = site.requests.findLast((request) => request.url.startsWith("/async/folae"))
+          assert.strictEqual(
+            new URL(refreshed?.url ?? "", site.url).searchParams.get("client_locale"),
+            variant === "french" ? "fr" : "en-US",
+            "matching navigation after restart uses the launch locale"
+          )
+        }
+        yield* diagnostic(
+          cachedPage,
+          "chrome://omnibox/aim-eligibility",
+          (variant === "navigation-off" ? eligibleRule : ineligibleRule).toString("base64")
+        )
+        yield* Effect.logDebug(JSON.stringify({ variant, requests: site.requests, eligibility: site.eligibility() }))
+        yield* restarted.send("Browser.close").pipe(Effect.ignore)
+        assert.strictEqual(yield* restarted.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      }), { timeout: 300_000 })
+  }
+})
