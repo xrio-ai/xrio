@@ -19,6 +19,7 @@
     "**/generated",
     "packages/driver/protocol/browser_protocol.json",
     "packages/driver/protocol/js_protocol.json",
+    "packages/engine/dawn/gpu_info.json",
     "infra/ci-runner/seccomp.json",
     "pnpm-lock.yaml",
     "LICENSE",

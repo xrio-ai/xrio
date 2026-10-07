@@ -1,0 +1,833 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it, layer } from "@effect/vitest"
+import { Effect, FileSystem, Path, Schema } from "effect"
+import {
+  check,
+  type Device,
+  devicePartNames,
+  type Entry,
+  Entry as EntrySchema,
+  gpuArchitecture,
+  gpuIdentityDocumented,
+  graphicsFromOneCapture,
+  load,
+  type RuleName,
+  uncovered
+} from "../src/PersonaLibrary.ts"
+
+const version = "154.0.8037.97"
+
+const windows11 = {
+  name: "windows",
+  platformVersion: "19.0.0",
+  architecture: "x86",
+  bitness: "64",
+  wow64: false
+} as const
+
+/** A Windows 11 laptop with a 1920x1080 panel at 125%, which breaks no rule. */
+const device: Device = {
+  schemaVersion: 1,
+  id: "test-laptop",
+  browserVersion: version,
+  operatingSystem: windows11,
+  hardware: { concurrency: 8, deviceMemory: 16, cpuPerformance: 2 },
+  display: {
+    width: 1536,
+    height: 864,
+    availableWidth: 1536,
+    availableHeight: 816,
+    colorDepth: 24,
+    pixelDepth: 24,
+    devicePixelRatio: 1.25,
+    availableLeft: 0,
+    availableTop: 0,
+    colorGamut: "srgb",
+    highDynamicRange: false
+  },
+  input: { maxTouchPoints: 0, pointer: "fine", hover: true },
+  window: { state: "maximized", bookmarksBar: false },
+  preferences: { reducedMotion: false, reducedTransparency: false },
+  fonts: { extraFamilies: [] },
+  graphics: {
+    gpu: { vendorId: 0x8086, deviceId: 0x9a49, description: "Intel(R) Iris(R) Xe Graphics" },
+    webgl: { maxSamples: 8 },
+    webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["subgroups", "subgroup-size-control"] }
+  },
+  audio: {
+    sampleRate: 48000,
+    maxChannelCount: 2,
+    periodFrames: 480,
+    outputLatencyMs: { interactive: 48, balanced: 40, playback: 48 }
+  },
+  mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
+  media: { videoDecoders: [{ profile: "h264", maxResolution: "4096x4096", portrait: false }], videoEncoders: [] }
+}
+
+const entry: Entry = {
+  device,
+  weight: 1,
+  model: "14-inch laptop, Iris Xe graphics, 1920x1080 at 125%",
+  commonness: "a test fixture",
+  sources: [
+    { kind: "judged", covers: devicePartNames, reason: "a test fixture" },
+    { kind: "documented", covers: ["graphics.gpu"], reference: "https://example.com/specifications" }
+  ]
+}
+
+const withDevice = (changes: Partial<Device>): Entry => ({ ...entry, device: { ...device, ...changes } })
+const withDisplay = (changes: Partial<Device["display"]>) => withDevice({ display: { ...device.display, ...changes } })
+const withGpu = (changes: Partial<Device["graphics"]["gpu"]>) =>
+  withDevice({ graphics: { ...device.graphics, gpu: { ...device.graphics.gpu, ...changes } } })
+const onWindows10 = { ...windows11, platformVersion: "10.0.0" }
+
+const broken = (subject: Entry) => check(subject).map((breach) => breach.rule)
+
+describe("check", () => {
+  it("passes a device that breaks no rule", () => {
+    assert.deepStrictEqual(check(entry), [])
+  })
+
+  it.each<readonly [string, Entry, RuleName]>([
+    [
+      "a Mac",
+      withDevice({
+        operatingSystem: { ...windows11, name: "macos", platformVersion: "15.5.0" }
+      }),
+      "windows"
+    ],
+    [
+      "Windows 8.1, which Chrome no longer supports",
+      withDevice({
+        operatingSystem: { ...windows11, platformVersion: "0.3.0" },
+        display: { ...device.display, availableHeight: 824 }
+      }),
+      "windowsRelease"
+    ],
+    ...["11.0.0", "12.0.0"].map((platformVersion): readonly [string, Entry, RuleName] => [
+      `platform version ${platformVersion}, which no Windows reports`,
+      withDevice({
+        operatingSystem: { ...windows11, platformVersion },
+        display: { ...device.display, availableHeight: 824 }
+      }),
+      "windowsRelease"
+    ]),
+    ["an Intel device id longer than 16 bits", withGpu({ deviceId: 0x19a49 }), "gpuDeviceId"],
+    ["an Intel GPU with an NVIDIA description", withGpu({ description: "NVIDIA GeForce RTX 4060" }), "gpuDescription"],
+    ["an Intel GPU Dawn does not know", withGpu({ deviceId: 0x0001 }), "gpuArchitecture"],
+    [
+      "subgroups on Intel Gen 9",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x8086, deviceId: 0x5917, description: "Intel(R) UHD Graphics 620" },
+          webgl: { maxSamples: 8 },
+          webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["subgroups"] }
+        }
+      }),
+      "webgpuArchitecture"
+    ],
+    [
+      "a smallest subgroup of 16 on Intel Gen 12 LP",
+      withDevice({
+        graphics: {
+          ...device.graphics,
+          webgpu: { subgroupMinSize: 16, subgroupMaxSize: 32, optionalFeatures: ["subgroups"] }
+        }
+      }),
+      "webgpuArchitecture"
+    ],
+    [
+      "Windows on ARM with an Intel GPU",
+      withDevice({ operatingSystem: { ...windows11, architecture: "arm" } }),
+      "gpuArm"
+    ],
+    [
+      "a Qualcomm GPU on x86",
+      withGpu({ vendorId: 0x4d4f4351, deviceId: 0x36334330, description: "Qualcomm(R) Adreno(TM) X1-85 GPU" }),
+      "gpuArm"
+    ],
+    [
+      "subgroup-size-control without subgroups",
+      withDevice({
+        graphics: {
+          ...device.graphics,
+          webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["subgroup-size-control"] }
+        }
+      }),
+      "webgpuFeatures"
+    ],
+    [
+      "subgroups without their sizes",
+      withDevice({
+        graphics: {
+          ...device.graphics,
+          webgpu: { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: ["subgroups"] }
+        }
+      }),
+      "webgpuFeatures"
+    ],
+    ["a color depth of 30 without HDR", withDisplay({ colorDepth: 30, pixelDepth: 30 }), "colorDepth"],
+    [
+      "a color depth of 24 with HDR",
+      withDisplay({ highDynamicRange: true, colorGamut: "p3" }),
+      "colorDepth"
+    ],
+    [
+      "HDR with an sRGB gamut",
+      withDisplay({ highDynamicRange: true, colorDepth: 30, pixelDepth: 30 }),
+      "highDynamicRange"
+    ],
+    ["Windows 11 with a 40-pixel taskbar", withDisplay({ availableHeight: 824 }), "taskbar"],
+    ["Windows 11 with its taskbar at the top", withDisplay({ availableTop: 48 }), "taskbar"],
+    [
+      "Windows 11 with its taskbar at a side",
+      withDisplay({ availableHeight: 864, availableWidth: 1474, availableLeft: 62 }),
+      "taskbar"
+    ],
+    ["Windows 10 with a 48-pixel taskbar", withDevice({ operatingSystem: onWindows10 }), "taskbar"],
+    [
+      "no audio output, with a device's own period",
+      withDevice({
+        mediaDevices: { ...device.mediaDevices, audioOutput: false },
+        audio: { ...device.audio, sampleRate: 44100 }
+      }),
+      "silentAudio"
+    ],
+    ["an extra family of the Hebrew pack", withDevice({ fonts: { extraFamilies: ["Aharoni"] } }), "extraFamilies"],
+    [
+      "no audio output, with a device's own rate",
+      withDevice({ mediaDevices: { ...device.mediaDevices, audioOutput: false } }),
+      "silentAudio"
+    ],
+    [
+      "no H.264 decoder",
+      withDevice({
+        media: {
+          videoDecoders: [{ profile: "vp9Profile0", maxResolution: "16384x16384", portrait: false }],
+          videoEncoders: []
+        }
+      }),
+      "h264Decoder"
+    ],
+    ["an extra family Windows has", withDevice({ fonts: { extraFamilies: ["Arial"] } }), "extraFamilies"],
+    [
+      "an extra family Windows has, in another case",
+      withDevice({ fonts: { extraFamilies: ["segoe ui"] } }),
+      "extraFamilies"
+    ],
+    ["an extra family of a font pack", withDevice({ fonts: { extraFamilies: ["Meiryo"] } }), "extraFamilies"],
+    [
+      "an extra family Windows 11 has",
+      withDevice({ fonts: { extraFamilies: ["Cascadia Code"] } }),
+      "extraFamilies"
+    ],
+    [
+      "two extra families that differ only in case",
+      withDevice({ fonts: { extraFamilies: ["Example Font", "example font"] } }),
+      "extraFamilies"
+    ],
+    [
+      "an RTX 4060's device id with a GTX 1060's description",
+      withGpu({ vendorId: 0x10de, deviceId: 0x2882, description: "NVIDIA GeForce GTX 1060 6GB" }),
+      "gpuModel"
+    ],
+    [
+      "shader-f16 on a Pascal GPU",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x1c03, description: "NVIDIA GeForce GTX 1060 6GB" },
+          webgl: { maxSamples: 8 },
+          webgpu: { subgroupMinSize: 32, subgroupMaxSize: 32, optionalFeatures: ["shader-f16"] }
+        }
+      }),
+      "webgpuSupport"
+    ],
+    [
+      "subgroups on a Fermi GPU",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x0dc4, description: "NVIDIA GeForce GTS 450" },
+          webgl: { maxSamples: 8 },
+          webgpu: { subgroupMinSize: 32, subgroupMaxSize: 32, optionalFeatures: ["subgroups"] }
+        }
+      }),
+      "webgpuSupport"
+    ],
+    [
+      "64 threads with Intel UHD Graphics 620",
+      withDevice({
+        hardware: { ...device.hardware, concurrency: 64 },
+        graphics: {
+          ...device.graphics,
+          gpu: { vendorId: 0x8086, deviceId: 0x5917, description: "Intel(R) UHD Graphics 620" },
+          webgpu: null
+        }
+      }),
+      "threads"
+    ],
+    [
+      "64 threads with a Ryzen 5000's integrated GPU",
+      withDevice({
+        hardware: { ...device.hardware, concurrency: 64 },
+        graphics: {
+          ...device.graphics,
+          gpu: { vendorId: 0x1002, deviceId: 0x1638, description: "AMD Radeon(TM) Graphics" },
+          webgpu: null
+        }
+      }),
+      "threads"
+    ],
+    [
+      "two largest sizes for H.264",
+      withDevice({
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "1920x1088", portrait: false },
+            { profile: "h264", maxResolution: "4096x4096", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      }),
+      "decoderProfiles"
+    ],
+    [
+      "a VP9 decoder at H.264's default size",
+      withDevice({
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "vp9Profile0", maxResolution: "1920x1088", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      }),
+      "decoderResolutions"
+    ],
+    [
+      "32-bit Windows 11",
+      withDevice({ operatingSystem: { ...windows11, bitness: "32", wow64: false } }),
+      "windowsRelease"
+    ],
+    [
+      "an AV1 decoder on Lucienne's integrated GPU",
+      withDevice({
+        graphics: {
+          ...device.graphics,
+          gpu: { vendorId: 0x1002, deviceId: 0x164c, description: "AMD Radeon(TM) Graphics" },
+          webgpu: null
+        },
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "av1Main", maxResolution: "8192x8192", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      }),
+      "av1Decoder"
+    ],
+    [
+      "a 1920x1080 panel at 175%, rounded down",
+      withDisplay({ width: 1097, height: 617, availableWidth: 1097, availableHeight: 569, devicePixelRatio: 1.75 }),
+      "panel"
+    ],
+    [
+      "an AV1 decoder on a Radeon RX 6500 XT",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x1002, deviceId: 0x743f, description: "AMD Radeon RX 6500 XT" },
+          webgl: { maxSamples: 8 },
+          webgpu: null
+        },
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "av1Main", maxResolution: "8192x8192", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      }),
+      "av1Decoder"
+    ],
+    [
+      "an HEVC decoder on a first-generation Maxwell GPU",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x1380, description: "NVIDIA GeForce GTX 750 Ti" },
+          webgl: { maxSamples: 8 },
+          webgpu: null
+        },
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "hevcMain10", maxResolution: "8192x8192", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      }),
+      "hevcDecoder"
+    ],
+    ["an odd number of threads", withDevice({ hardware: { ...device.hardware, concurrency: 7 } }), "threads"],
+    ["4096 threads", withDevice({ hardware: { ...device.hardware, concurrency: 4096 } }), "threads"],
+    [
+      "an RTX 4060 with 2 GB of memory",
+      withDevice({
+        hardware: { ...device.hardware, deviceMemory: 2 },
+        graphics: {
+          ...device.graphics,
+          gpu: { vendorId: 0x10de, deviceId: 0x2882, description: "NVIDIA GeForce RTX 4060" }
+        }
+      }),
+      "memory"
+    ],
+    [
+      "an AV1 decoder on a Pascal GPU",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x1c03, description: "NVIDIA GeForce GTX 1060 6GB" },
+          webgl: { maxSamples: 8 },
+          webgpu: null
+        },
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "av1Main", maxResolution: "8192x8192", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      }),
+      "av1Decoder"
+    ],
+    ["a display no common panel gives", withDisplay({ width: 1600, availableWidth: 1600 }), "panel"],
+    ["a display scale Windows does not offer", withDisplay({ devicePixelRatio: 1.3 }), "panel"],
+    ["text scaling", withDisplay({ textScale: 1.25 }), "panel"],
+    [
+      "a normal window past the work area's bottom",
+      withDevice({
+        window: { state: "normal", bookmarksBar: false, screenX: 100, screenY: 100, outerWidth: 1000, outerHeight: 760 }
+      }),
+      "windowInWorkArea"
+    ],
+    [
+      "a normal window above the work area",
+      withDevice({
+        window: { state: "normal", bookmarksBar: false, screenX: 100, screenY: -8, outerWidth: 1000, outerHeight: 700 }
+      }),
+      "windowInWorkArea"
+    ]
+  ])("breaks one rule with %s", (_case, subject, rule) => {
+    assert.deepStrictEqual(broken(subject), [rule])
+  })
+
+  it.each<readonly [string, Entry]>([
+    [
+      "Windows 10 with a 40-pixel taskbar",
+      withDevice({ operatingSystem: onWindows10, display: { ...device.display, availableHeight: 824 } })
+    ],
+    [
+      "Windows 10 with small taskbar buttons",
+      withDevice({ operatingSystem: onWindows10, display: { ...device.display, availableHeight: 834 } })
+    ],
+    [
+      "Windows 10 with its taskbar at the top",
+      withDevice({
+        operatingSystem: onWindows10,
+        display: { ...device.display, availableHeight: 824, availableTop: 40 }
+      })
+    ],
+    [
+      "Windows 10 with its taskbar at the left",
+      withDevice({
+        operatingSystem: onWindows10,
+        display: { ...device.display, availableHeight: 864, availableWidth: 1474, availableLeft: 62 }
+      })
+    ],
+    ["Windows 11 with its taskbar hidden", withDisplay({ availableHeight: 864 })],
+    ["HDR", withDisplay({ highDynamicRange: true, colorDepth: 30, pixelDepth: 30, colorGamut: "p3" })],
+    [
+      "no audio output, with Chrome's substitute",
+      withDevice({
+        mediaDevices: { ...device.mediaDevices, audioOutput: false },
+        audio: { ...device.audio, sampleRate: 44100, periodFrames: 441 }
+      })
+    ],
+    [
+      "a 2560x1600 panel at 150%",
+      withDisplay({ width: 1707, height: 1067, availableWidth: 1707, availableHeight: 1019, devicePixelRatio: 1.5 })
+    ],
+    [
+      "a normal window whose invisible borders reach past the work area",
+      withDevice({
+        window: { state: "normal", bookmarksBar: false, screenX: -8, screenY: 0, outerWidth: 1552, outerHeight: 824 }
+      })
+    ],
+    ["no WebGPU adapter", withDevice({ graphics: { ...device.graphics, webgpu: null } })],
+    [
+      "an adapter without subgroups",
+      withDevice({
+        graphics: { ...device.graphics, webgpu: { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: [] } }
+      })
+    ],
+    [
+      "an AV1 decoder on Intel Gen 12 LP",
+      withDevice({
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "av1Main", maxResolution: "16384x16384", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      })
+    ],
+    [
+      "a Pascal GPU with the features it reports",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x1c03, description: "NVIDIA GeForce GTX 1060 6GB" },
+          webgl: { maxSamples: 8 },
+          webgpu: {
+            subgroupMinSize: 32,
+            subgroupMaxSize: 32,
+            optionalFeatures: ["timestamp-query", "subgroups", "bgra8unorm-storage", "texture-formats-tier2"]
+          }
+        }
+      })
+    ],
+    [
+      "HoloLens MDL2 Assets as an extra family on Windows 11",
+      withDevice({ fonts: { extraFamilies: ["HoloLens MDL2 Assets"] } })
+    ],
+    [
+      "an H.264 decoder whose probe found 1920x1080",
+      withDevice({
+        media: { videoDecoders: [{ profile: "h264", maxResolution: "1920x1080", portrait: false }], videoEncoders: [] }
+      })
+    ],
+    [
+      "32-bit Windows 10",
+      withDevice({
+        operatingSystem: { ...onWindows10, bitness: "32", wow64: false },
+        display: { ...device.display, availableHeight: 824 }
+      })
+    ],
+    [
+      "an H.264 decoder of 1920x1088",
+      withDevice({
+        media: { videoDecoders: [{ profile: "h264", maxResolution: "1920x1088", portrait: false }], videoEncoders: [] }
+      })
+    ],
+    [
+      "16 threads with a Ryzen 5000's integrated GPU",
+      withDevice({
+        hardware: { ...device.hardware, concurrency: 16 },
+        graphics: {
+          ...device.graphics,
+          gpu: { vendorId: 0x1002, deviceId: 0x1638, description: "AMD Radeon(TM) Graphics" },
+          webgpu: null
+        }
+      })
+    ],
+    [
+      "a 1920x1080 panel at 175%, rounded up as Chrome does",
+      withDisplay({ width: 1098, height: 618, availableWidth: 1098, availableHeight: 570, devicePixelRatio: 1.75 })
+    ],
+    [
+      "an AV1 decoder on Rembrandt's integrated GPU",
+      withDevice({
+        graphics: {
+          ...device.graphics,
+          gpu: { vendorId: 0x1002, deviceId: 0x1681, description: "AMD Radeon(TM) Graphics" },
+          webgpu: null
+        },
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "av1Main", maxResolution: "8192x8192", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      })
+    ],
+    [
+      "an RTX 2050, which is Ampere",
+      withGpu({ vendorId: 0x10de, deviceId: 0x25a9, description: "NVIDIA GeForce RTX 2050" })
+    ],
+    [
+      "an HEVC decoder on a GTX 960, a GM206",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x1401, description: "NVIDIA GeForce GTX 960" },
+          webgl: { maxSamples: 8 },
+          webgpu: null
+        },
+        media: {
+          videoDecoders: [
+            { profile: "h264", maxResolution: "4096x4096", portrait: false },
+            { profile: "hevcMain", maxResolution: "4096x4096", portrait: false }
+          ],
+          videoEncoders: []
+        }
+      })
+    ],
+    [
+      "24 threads with Intel Gen 12 LP graphics, as a Core i9-12900K has",
+      withDevice({ hardware: { ...device.hardware, concurrency: 24 } })
+    ],
+    [
+      "an Intel laptop with 4 GB of memory",
+      withDevice({ hardware: { ...device.hardware, deviceMemory: 4 } })
+    ],
+    [
+      "Intel Gen 9 without subgroups",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x8086, deviceId: 0x5917, description: "Intel(R) UHD Graphics 620" },
+          webgl: { maxSamples: 8 },
+          webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["timestamp-query"] }
+        }
+      })
+    ],
+    [
+      "extra families Windows lacks, such as Office's",
+      withDevice({ fonts: { extraFamilies: ["Bauhaus 93", "Century Gothic"] } })
+    ],
+    [
+      "Cascadia Code as an extra family on Windows 10",
+      withDevice({
+        operatingSystem: onWindows10,
+        display: { ...device.display, availableHeight: 824 },
+        fonts: { extraFamilies: ["Cascadia Code"] }
+      })
+    ],
+    ["an NVIDIA GPU", withGpu({ vendorId: 0x10de, deviceId: 0x2882, description: "NVIDIA GeForce RTX 4060" })],
+    [
+      "an AMD GPU named only Radeon",
+      withGpu({ vendorId: 0x1002, deviceId: 0x67df, description: "Radeon RX 580 Series" })
+    ],
+    ["an AMD GPU", withGpu({ vendorId: 0x1002, deviceId: 0x1638, description: "AMD Radeon(TM) Graphics" })]
+  ])("passes %s", (_case, subject) => {
+    assert.deepStrictEqual(check(subject), [])
+  })
+
+  it("lets an entry break a plausibility rule with its reason", () => {
+    const unusual = withDisplay({ width: 1600, availableWidth: 1600 })
+    assert.deepStrictEqual(check({ ...unusual, exemptions: [{ rule: "panel", reason: "a test fixture" }] }), [])
+  })
+
+  it("reports an exemption from a rule the device keeps", () => {
+    assert.deepStrictEqual(check({ ...entry, exemptions: [{ rule: "panel", reason: "a test fixture" }] }), [
+      { rule: "panel", message: "exempt from a rule the device keeps" }
+    ])
+  })
+
+  it("allows no exemption from a hard rule", () => {
+    const exempt = { ...entry, exemptions: [{ rule: "taskbar", reason: "a test fixture" }] }
+    assert.isFalse(Schema.is(EntrySchema)(exempt))
+  })
+})
+
+describe("gpuArchitecture", () => {
+  it.each<readonly [number, number, string]>([
+    [0x8086, 0x9a49, "gen-12lp"],
+    [0x8086, 0x4688, "gen-12lp"],
+    [0x8086, 0x5917, "gen-9"],
+    [0x8086, 0x7d55, "xe-lpg"],
+    [0x10de, 0x2504, "ampere"],
+    [0x10de, 0x2882, "lovelace"],
+    [0x1002, 0x73ff, "rdna-2"],
+    [0x1002, 0x15bf, "rdna-3"],
+    [0x1002, 0x1638, "gcn-5"],
+    [0x4d4f4351, 0x36334330, "adreno-7xx"]
+  ])("names the architecture of %i:%i as WebGPU reports it", (vendorId, deviceId, architecture) => {
+    assert.strictEqual(gpuArchitecture(vendorId, deviceId), architecture)
+  })
+
+  it("names none for a GPU Dawn does not know", () => {
+    assert.isUndefined(gpuArchitecture(0x8086, 0x0001))
+    assert.isUndefined(gpuArchitecture(0x1234, 0x9a49))
+  })
+})
+
+describe("uncovered", () => {
+  it("names each part of the device that no source covers", () => {
+    const partly: Entry = {
+      ...entry,
+      sources: [
+        {
+          kind: "judged",
+          covers: ["operatingSystem", "hardware", "display", "input", "window", "preferences", "fonts", "audio"],
+          reason: "a test fixture"
+        },
+        {
+          kind: "documented",
+          covers: ["graphics.gpu", "graphics.webgl", "graphics.webgpu", "mediaDevices"],
+          reference: "https://example.com/specifications"
+        }
+      ]
+    }
+    assert.deepStrictEqual(uncovered(partly), ["media"])
+    assert.deepStrictEqual(uncovered(entry), [])
+  })
+})
+
+const documented = (reference: string) => ({
+  ...entry,
+  sources: [{ kind: "documented", covers: devicePartNames, reference }]
+})
+
+describe("gpuIdentityDocumented", () => {
+  it("requires a document or a capture for the GPU's identity", () => {
+    assert.isTrue(gpuIdentityDocumented(entry))
+    assert.isTrue(
+      gpuIdentityDocumented({
+        ...entry,
+        sources: [
+          { kind: "judged", covers: devicePartNames, reason: "a test fixture" },
+          { kind: "measured", covers: ["graphics.gpu"], capture: "Chrome's GPU report on the device" }
+        ]
+      })
+    )
+    assert.isFalse(
+      gpuIdentityDocumented({
+        ...entry,
+        sources: [{ kind: "judged", covers: devicePartNames, reason: "a test fixture" }]
+      })
+    )
+  })
+})
+
+describe("graphicsFromOneCapture", () => {
+  const judged = { kind: "judged", covers: devicePartNames, reason: "a test fixture" } as const
+
+  it("allows the measured graphics values of one capture", () => {
+    assert.isTrue(graphicsFromOneCapture(entry))
+    assert.isTrue(
+      graphicsFromOneCapture({
+        ...entry,
+        sources: [judged, {
+          kind: "measured",
+          covers: ["graphics.gpu", "graphics.webgl", "graphics.webgpu"],
+          capture: "one laptop's GPU report"
+        }]
+      })
+    )
+  })
+
+  it("allows several sources that name the same capture", () => {
+    assert.isTrue(
+      graphicsFromOneCapture({
+        ...entry,
+        sources: [
+          judged,
+          { kind: "measured", covers: ["graphics.webgl"], capture: "one laptop's GPU report" },
+          { kind: "measured", covers: ["graphics.webgpu"], capture: "one laptop's GPU report" }
+        ]
+      })
+    )
+  })
+
+  it("refuses measured graphics values from two captures", () => {
+    assert.isFalse(
+      graphicsFromOneCapture({
+        ...entry,
+        sources: [
+          judged,
+          { kind: "measured", covers: ["graphics.gpu", "graphics.webgl"], capture: "one laptop's GPU report" },
+          { kind: "measured", covers: ["graphics.webgpu"], capture: "another laptop's GPU report" }
+        ]
+      })
+    )
+  })
+})
+
+describe("Source", () => {
+  it("takes only a public link as a document's reference", () => {
+    assert.isTrue(Schema.is(EntrySchema)(documented("https://example.com/specifications")))
+    assert.isFalse(Schema.is(EntrySchema)(documented("notes/findings.md")))
+  })
+})
+
+const json = (subject: unknown) => JSON.stringify(subject)
+
+layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
+  const libraryWith = Effect.fn(function*(files: Record<string, string>) {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = yield* fs.makeTempDirectoryScoped()
+    for (const [name, text] of Object.entries(files)) yield* fs.writeFileString(path.join(directory, name), text)
+    return directory
+  })
+  const second = withDevice({ id: "a-desktop" })
+
+  it.effect("reads every entry, in the order of their file names, and ignores other files", () =>
+    Effect.gen(function*() {
+      const directory = yield* libraryWith({
+        "test-laptop.json": json(entry),
+        "a-desktop.json": json(second),
+        "README.md": "not an entry"
+      })
+      const entries = yield* load(directory, version)
+      assert.deepStrictEqual(entries.map((loaded) => loaded.device.id), ["a-desktop", "test-laptop"])
+    }))
+
+  it.effect.each<readonly [string, Record<string, string>, string]>([
+    ["named after another id", { "other.json": json(entry) }, "not named after the device's id"],
+    [
+      "for another browser version",
+      { "test-laptop.json": json(withDevice({ browserVersion: "156.0.7000.0" })) },
+      "for Chrome 156.0.7000.0, not 154.0.8037.97"
+    ],
+    [
+      "with a part no source covers",
+      {
+        "test-laptop.json": json({
+          ...entry,
+          sources: [{ kind: "judged", covers: ["hardware"], reason: "a test fixture" }]
+        })
+      },
+      "no source covers operatingSystem"
+    ],
+    ["breaking a rule", { "test-laptop.json": json(withGpu({ deviceId: 0x19a49 })) }, "gpuDeviceId:"],
+    [
+      "whose measured graphics come from two captures",
+      {
+        "test-laptop.json": json({
+          ...entry,
+          sources: [
+            ...entry.sources,
+            { kind: "measured", covers: ["graphics.webgl"], capture: "one laptop's GPU report" },
+            { kind: "measured", covers: ["graphics.webgpu"], capture: "another laptop's GPU report" }
+          ]
+        })
+      },
+      "more than one capture"
+    ],
+    ["without its commonness", { "test-laptop.json": json({ ...entry, commonness: undefined }) }, "commonness"],
+    [
+      "whose GPU identity only judgment covers",
+      {
+        "test-laptop.json": json({
+          ...entry,
+          sources: [{ kind: "judged", covers: devicePartNames, reason: "a test fixture" }]
+        })
+      },
+      "only judgment covers graphics.gpu"
+    ],
+    ["with a key the schema lacks", { "test-laptop.json": json({ ...entry, note: "extra" }) }, "note"],
+    ["that is not JSON", { "test-laptop.json": "{" }, "JSON"]
+  ])("refuses an entry %s", ([_case, files, reason]) =>
+    Effect.gen(function*() {
+      const directory = yield* libraryWith(files)
+      const error = yield* Effect.flip(load(directory, version))
+      assert.strictEqual(error._tag, "PersonaLibraryError")
+      assert.include(error.reason, reason)
+    }))
+
+  it.effect("fails without its directory", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(load("/nonexistent/personas", version))
+      assert.strictEqual(error.entry, "/nonexistent/personas")
+    }))
+})

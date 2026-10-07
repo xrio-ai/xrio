@@ -8,6 +8,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "scripts": {
+    "generate:gpu-architectures": "node scripts/generate-gpu-architectures.ts"
+  },
   "dependencies": {
     "@photostructure/tz-lookup": "catalog:",
     "@xrio/content": "workspace:*",

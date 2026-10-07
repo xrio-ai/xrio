@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Persona, PersonaFonts, PersonaPreferences } from "@xrio/contract"
+import { Effect, FileSystem, Path, Schema, Struct } from "effect"
+import { gpuDeviceSets } from "./generated/gpuArchitectures.ts"
+import { packFamilies, windows10Families, windows11Families } from "./WindowsFonts.ts"
+
+/**
+ * A device in the library: a Persona without what a Session adds to it, which
+ * is the font packs and voices of the language its Windows is installed in,
+ * and the color scheme its user picked.
+ */
+export const Device = Persona.mapFields(Struct.omit(["speech"])).mapFields((fields) => ({
+  ...fields,
+  fonts: PersonaFonts.mapFields(Struct.omit(["packs"])),
+  preferences: PersonaPreferences.mapFields(Struct.omit(["colorScheme"]))
+}))
+export type Device = typeof Device.Type
+
+/** The parts of a device a source can vouch for. */
+export const devicePartNames = [
+  "operatingSystem",
+  "hardware",
+  "display",
+  "input",
+  "window",
+  "preferences",
+  "fonts",
+  "graphics.gpu",
+  "graphics.webgl",
+  "graphics.webgpu",
+  "audio",
+  "mediaDevices",
+  "media"
+] as const
+const DevicePart = Schema.Literals(devicePartNames)
+
+const covers = Schema.NonEmptyArray(DevicePart).check(Schema.isUnique())
+const Text = Schema.String.check(Schema.isPattern(/^\S(?:.{0,498}\S)?$/))
+
+/**
+ * Where the values of some parts of a device come from: a public document,
+ * such as a manufacturer's specification or Chromium's source; a capture on a
+ * real device; or judgment, with its reason.
+ */
+const Source = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("documented"),
+    covers,
+    reference: Schema.String.check(Schema.isPattern(/^https:\/\/\S{1,500}$/))
+  }),
+  Schema.Struct({ kind: Schema.Literal("measured"), covers, capture: Text }),
+  Schema.Struct({ kind: Schema.Literal("judged"), covers, reason: Text })
+])
+
+/** Rules that only hold for most real devices; an entry may break one, with its reason. */
+const plausibilityRuleNames = [
+  "gpuModel",
+  "webgpuSupport",
+  "threads",
+  "memory",
+  "av1Decoder",
+  "hevcDecoder",
+  "panel",
+  "windowInWorkArea"
+] as const
+
+/** Rules that Chrome on Windows guarantees, so that no real device breaks them. */
+const hardRuleNames = [
+  "windows",
+  "windowsRelease",
+  "gpuDeviceId",
+  "gpuArchitecture",
+  "gpuDescription",
+  "gpuArm",
+  "webgpuFeatures",
+  "webgpuArchitecture",
+  "colorDepth",
+  "highDynamicRange",
+  "taskbar",
+  "silentAudio",
+  "decoderProfiles",
+  "decoderResolutions",
+  "h264Decoder",
+  "extraFamilies"
+] as const
+export type RuleName = typeof hardRuleNames[number] | typeof plausibilityRuleNames[number]
+
+/** One entry of the library: a device, how often Sessions draw it, and where its values come from. */
+export const Entry = Schema.Struct({
+  device: Device,
+  /** How often Sessions draw the device, relative to the other entries' weights. */
+  weight: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
+  /** The kind of product the device is, such as "14-inch business laptop, Core i5-1135G7, 16 GB". */
+  model: Text,
+  /**
+   * Why the whole configuration is common, and the evidence: that its GPU,
+   * threads, memory and screen go together on many real devices, so that
+   * telling it apart also flags many real users.
+   */
+  commonness: Text,
+  /** Where the device's values come from; `load` requires a source for every part of it. */
+  sources: Schema.NonEmptyArray(Source),
+  /** The plausibility rules the device breaks, each with its reason. */
+  exemptions: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ rule: Schema.Literals(plausibilityRuleNames), reason: Text }))
+  )
+})
+export type Entry = typeof Entry.Type
+
+/** A rule an entry's device breaks, and how. */
+export interface Breach {
+  readonly rule: RuleName
+  readonly message: string
+}
+
+const qualcomm = 0x4d4f4351
+
+/** What each vendor's driver names its GPUs with, such as "Intel(R) Iris(R) Xe Graphics" or "Radeon RX 580 Series". */
+const vendorNames: ReadonlyMap<number, RegExp> = new Map([
+  [0x10de, /^NVIDIA /],
+  [0x1002, /^(?:AMD |Radeon)/],
+  [0x8086, /^Intel\(R\) /],
+  [qualcomm, /^Qualcomm\(R\) Adreno\(TM\) /]
+])
+
+/**
+ * The Client Hints platform version's major part: 1 to 10 on Windows 10, 13
+ * and up on Windows 11
+ * (https://learn.microsoft.com/en-us/microsoft-edge/web-platform/how-to-detect-win11).
+ */
+const windowsMajor = (device: Device) => Number(device.operatingSystem.platformVersion.split(".")[0])
+
+/**
+ * The architecture WebGPU's adapter info reports for a GPU, such as
+ * "gen-12lp", by Dawn's table, or undefined for a GPU the table does not know.
+ */
+export const gpuArchitecture = (vendorId: number, deviceId: number): string | undefined => {
+  for (const set of gpuDeviceSets) {
+    if (set.vendorId !== vendorId) continue
+    const id = set.mask === undefined ? deviceId : (deviceId & set.mask) >>> 0
+    const found = set.architectures.find(([, ids]) => ids.includes(id))
+    if (found !== undefined) return found[0]
+  }
+  return undefined
+}
+
+/** Windows' own font families and its packs', by lower-case name, as CSS matches them. */
+const windowsOwnFamilies = (release: ReadonlyArray<string>) =>
+  new Set([...release, ...packFamilies].map((family) => family.toLowerCase()))
+const windows10Own = windowsOwnFamilies(windows10Families)
+const windows11Own = windowsOwnFamilies(windows11Families)
+
+/**
+ * Physical panel sizes in landscape, from common laptops and monitors, and
+ * Windows' display scale presets. Chrome on Windows reports the panel's size
+ * divided by its scale, rounded up: the enclosing rectangle of
+ * `ScaleToEnclosingRect` in `ui/display/win/screen_win.cc`.
+ */
+const panels: ReadonlyArray<readonly [number, number]> = [
+  [1280, 800],
+  [1280, 1024],
+  [1366, 768],
+  [1440, 900],
+  [1600, 900],
+  [1680, 1050],
+  [1920, 1080],
+  [1920, 1200],
+  [2256, 1504],
+  [2560, 1080],
+  [2560, 1440],
+  [2560, 1600],
+  [2880, 1800],
+  [2880, 1920],
+  [3000, 2000],
+  [3440, 1440],
+  [3840, 2160],
+  [3840, 2400]
+]
+const scales = new Set([1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5])
+
+/**
+ * The architecture of each GeForce series, by the first two digits of its
+ * model number: GTX 9xx is Maxwell, GTX 10xx Pascal, GTX 16xx and RTX 20xx
+ * Turing (but the RTX 2050 is Ampere), RTX 30xx Ampere, RTX 40xx Lovelace
+ * and RTX 50xx Blackwell.
+ */
+const geForceArchitecture = (description: string): string | undefined => {
+  const model = /GeForce (?:GTX|RTX) (\d{3,4})\b/.exec(description)?.[1]
+  if (model === undefined) return undefined
+  if (model === "2050") return "ampere"
+  const series: Record<string, string> = {
+    "9": "maxwell",
+    "10": "pascal",
+    "16": "turing",
+    "20": "turing",
+    "30": "ampere",
+    "40": "lovelace",
+    "50": "blackwell"
+  }
+  return series[model.slice(0, model.length - 2)]
+}
+
+/**
+ * The architectures on which Chrome on Windows practically never reports an
+ * optional WebGPU feature, by Web3D Survey's shares for Windows
+ * (https://web3dsurvey.com/webgpu/features/shader-f16/platform/Windows and
+ * the pages of the other features). NVIDIA's Fermi and AMD's TeraScale, older
+ * than every architecture there, appear in none of its reports, so no feature
+ * is plausible on them; nor is `shader-f16`, which needs native 16-bit
+ * arithmetic, on Fermi (https://developer.nvidia.com/blog/mixed-precision-programming-cuda-8/).
+ */
+const unreported = ["fermi", "terascale-2"]
+const featureAbsentOn: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["shader-f16", new Set([...unreported, "kepler", "maxwell", "pascal", "gcn-1", "gcn-2", "gcn-3", "gcn-4", "gen-8"])],
+  ["subgroups", new Set([...unreported, "gen-8"])],
+  ["subgroup-size-control", new Set([...unreported, "kepler", "gcn-2", "gcn-3", "gen-8"])],
+  ["bgra8unorm-storage", new Set([...unreported, "gen-8"])],
+  ["texture-formats-tier2", new Set([...unreported, "kepler", "gen-8"])],
+  ["timestamp-query", new Set(unreported)]
+])
+
+/**
+ * The most threads of any Intel CPU with each generation of Intel's
+ * integrated graphics, by Intel's specifications (https://ark.intel.com):
+ * the Core i9-10900K's 20 for Gen 9, the Core i9-14900K's 32 for Gen 12 LP,
+ * the Core Ultra 9 285K's 24 for Xe LPG.
+ */
+const intelThreads: ReadonlyMap<string, number> = new Map([
+  ["gen-7", 8],
+  ["gen-8", 8],
+  ["gen-9", 20],
+  ["gen-11", 8],
+  ["gen-12lp", 32],
+  ["xe-lpg", 24],
+  ["xe-2lpg", 8]
+])
+
+/**
+ * AMD's integrated GPUs by device id, since AMD's discrete GPUs share their
+ * architectures, and Dawn's table classes Lucienne, a Vega design, as RDNA 2:
+ * the most threads of any AMD CPU with each, by AMD's processor guide
+ * (https://www.amd.com/content/dam/amd/en/documents/partner-hub/ryzen/amd-consumer-pocket-guide-ryzen-radeon-july-2024.pdf),
+ * and whether its video block decodes AV1, which VCN 3 and later do
+ * (https://en.wikipedia.org/wiki/Video_Core_Next).
+ */
+const amdIntegrated: ReadonlyMap<number, { readonly threads: number; readonly av1: boolean }> = new Map([
+  // Raven Ridge and Picasso
+  [0x15dd, { threads: 8, av1: false }],
+  [0x15d8, { threads: 8, av1: false }],
+  // Renoir, Lucienne and Cezanne
+  [0x1636, { threads: 16, av1: false }],
+  [0x164c, { threads: 16, av1: false }],
+  [0x1638, { threads: 16, av1: false }],
+  // Rembrandt, Phoenix, Phoenix 2, Raphael and Strix Point
+  [0x1681, { threads: 16, av1: true }],
+  [0x15bf, { threads: 16, av1: true }],
+  [0x15c8, { threads: 12, av1: true }],
+  [0x164e, { threads: 32, av1: true }],
+  [0x150e, { threads: 24, av1: true }]
+])
+
+/** The most threads a CPU can have beside the GPU, for integrated GPUs. */
+const mostThreads = (gpu: Device["graphics"]["gpu"]): number | undefined => {
+  if (gpu.vendorId === 0x1002) return amdIntegrated.get(gpu.deviceId)?.threads
+  if (gpu.vendorId !== 0x8086) return undefined
+  const architecture = gpuArchitecture(gpu.vendorId, gpu.deviceId)
+  return architecture === undefined ? undefined : intelThreads.get(architecture)
+}
+
+// GPU architectures without an AV1 decoder: NVIDIA's before Ampere
+// (https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-application-note/index.html#nvdec-capabilities),
+// Intel's before Gen 12 (https://github.com/intel/media-driver#decodingencoding-features)
+// and AMD's before RDNA 2, whose VCN 3 first decodes AV1
+// (https://en.wikipedia.org/wiki/Video_Core_Next).
+const withoutAv1 = new Set([
+  "fermi",
+  "kepler",
+  "maxwell",
+  "pascal",
+  "volta",
+  "turing",
+  "gen-7",
+  "gen-8",
+  "gen-9",
+  "gen-11",
+  "terascale-2",
+  "gcn-1",
+  "gcn-2",
+  "gcn-3",
+  "gcn-4",
+  "gcn-5",
+  "rdna-1"
+])
+
+// AMD's Navi 24, the RDNA 2 chip of the Radeon RX 6400 and 6500 XT, decodes
+// no AV1 (https://www.amd.com/en/products/graphics/desktops/radeon/6000-series/amd-radeon-rx-6500-xt.html).
+const isNavi24 = (gpu: Device["graphics"]["gpu"]) => gpu.vendorId === 0x1002 && (gpu.deviceId & 0xffe0) === 0x7420
+
+// GPU architectures without an HEVC decoder: NVIDIA's before Maxwell, and of
+// Maxwell only its second generation's GM206, device ids 0x1400 to 0x143f
+// (NVIDIA's table above); Intel's Gen 7, before Quick Sync's HEVC
+// (https://en.wikipedia.org/wiki/Intel_Quick_Sync_Video); AMD's TeraScale and
+// first GCN generations, before UVD 6 (https://en.wikipedia.org/wiki/Unified_Video_Decoder).
+const withoutHevc = new Set(["fermi", "kepler", "gen-7", "terascale-2", "gcn-1", "gcn-2"])
+const hasHevc = (gpu: Device["graphics"]["gpu"], architecture: string) =>
+  !withoutHevc.has(architecture) && (architecture !== "maxwell" || (gpu.deviceId & 0xffc0) === 0x1400)
+
+// Discrete GPUs of the last generations, which come with at least 8 GB of
+// memory in practice. AMD's RDNA architectures also cover its recent
+// integrated GPUs, which share at least as much.
+const recentDiscrete = new Set(["turing", "ampere", "lovelace", "blackwell", "rdna-1", "rdna-2", "rdna-3", "rdna-4"])
+
+// Windows draws invisible 8-pixel resize borders around a normal window, so
+// its outer rectangle may reach that far past the work area.
+const invisibleBorder = 8
+
+type Rule = (device: Device) => string | undefined
+
+const rules: { readonly [Name in RuleName]: Rule } = {
+  windows: (device) => device.operatingSystem.name === "windows" ? undefined : "the library holds Windows devices only",
+  windowsRelease: (device) => {
+    const major = windowsMajor(device)
+    // Windows 11 is 64-bit only:
+    // https://support.microsoft.com/en-us/windows/32-bit-and-64-bit-windows-frequently-asked-questions-c6ca9541-8dce-4d48-0415-94a3faa2e13d
+    if (major >= 13) return device.operatingSystem.bitness === "64" ? undefined : "Windows 11 is 64-bit only"
+    return major >= 1 && major <= 10
+      ? undefined
+      : "Chrome runs on Windows 10, whose platform versions are 1 to 10, and Windows 11, from 13"
+  },
+  gpuDeviceId: ({ graphics: { gpu } }) =>
+    gpu.vendorId === qualcomm || gpu.deviceId <= 0xffff
+      ? undefined
+      : "an NVIDIA, AMD or Intel PCI device id has 16 bits",
+  gpuArchitecture: ({ graphics: { gpu } }) =>
+    gpuArchitecture(gpu.vendorId, gpu.deviceId) === undefined
+      ? "Dawn's table names no architecture for the GPU, so it is not one Chrome knows"
+      : undefined,
+  gpuDescription: ({ graphics: { gpu } }) =>
+    vendorNames.get(gpu.vendorId)?.test(gpu.description) === true
+      ? undefined
+      : "the description does not name a GPU of the device's vendor",
+  gpuArm: ({ graphics: { gpu }, operatingSystem }) =>
+    (gpu.vendorId === qualcomm) === (operatingSystem.architecture === "arm")
+      ? undefined
+      : "Windows on ARM runs on Qualcomm's GPUs, and Qualcomm's GPUs only on ARM",
+  webgpuFeatures: ({ graphics: { webgpu } }) => {
+    if (webgpu === null) return undefined
+    const subgroups = webgpu.optionalFeatures.includes("subgroups")
+    if (webgpu.optionalFeatures.includes("subgroup-size-control") && !subgroups) {
+      return "subgroup-size-control needs subgroups"
+    }
+    return !subgroups || (webgpu.subgroupMinSize > 0 && webgpu.subgroupMaxSize > 0)
+      ? undefined
+      : "an adapter with subgroups reports their sizes"
+  },
+  webgpuArchitecture: ({ graphics: { gpu, webgpu } }) => {
+    if (webgpu === null) return undefined
+    const architecture = gpuArchitecture(gpu.vendorId, gpu.deviceId)
+    if (architecture === "gen-9" && webgpu.optionalFeatures.some((feature) => feature.startsWith("subgroup"))) {
+      return "Dawn offers no subgroups on Intel Gen 9"
+    }
+    if (architecture === "gen-12lp" && webgpu.subgroupMinSize > 8) {
+      return "Dawn reports a smallest subgroup of at most 8 on Intel Gen 12 LP"
+    }
+    return undefined
+  },
+  colorDepth: ({ display }) =>
+    display.colorDepth === (display.highDynamicRange ? 30 : 24)
+      ? undefined
+      : "Chrome reports a color depth of 30 with HDR on and 24 without",
+  highDynamicRange: ({ display }) =>
+    !display.highDynamicRange || display.colorGamut !== "srgb"
+      ? undefined
+      : "Chrome reports a gamut wider than sRGB with HDR on",
+  taskbar: (device) => {
+    const { display } = device
+    const heightLost = display.height - display.availableHeight
+    const widthLost = display.width - display.availableWidth
+    if (windowsMajor(device) >= 13) {
+      return [0, 48].includes(heightLost) && widthLost === 0 && display.availableLeft === 0 &&
+          display.availableTop === 0
+        ? undefined
+        : "Windows 11's taskbar is at the bottom and takes 48 pixels, or none when it hides"
+    }
+    const atTopOrBottom = widthLost === 0 && [0, 30, 40].includes(heightLost) &&
+      [0, heightLost].includes(display.availableTop) && display.availableLeft === 0
+    const atASide = heightLost === 0 && widthLost > 0 && [0, widthLost].includes(display.availableLeft) &&
+      display.availableTop === 0
+    return atTopOrBottom || atASide
+      ? undefined
+      : "Windows 10's taskbar takes 40 pixels at the top or bottom, 30 with small buttons, none when it hides, or a width at a side"
+  },
+  // Chrome's substitute for a missing device is UnavailableDeviceParams, in media/base/audio_parameters.cc.
+  silentAudio: ({ audio, mediaDevices }) =>
+    mediaDevices.audioOutput ||
+      (audio.sampleRate === 44100 && audio.maxChannelCount === 2 && audio.periodFrames === 441)
+      ? undefined
+      : "without an audio output, Chrome reports 44100 Hz, 2 channels and a period of 441 frames",
+  decoderProfiles: ({ media }) =>
+    new Set(media.videoDecoders.map((decoder) => decoder.profile)).size === media.videoDecoders.length
+      ? undefined
+      : "each decoder profile has one largest size",
+  decoderResolutions: ({ media }) =>
+    media.videoDecoders.every((decoder) => decoder.profile === "h264" || decoder.maxResolution !== "1920x1088")
+      ? undefined
+      : "only H.264 has Chrome's 1920x1088 default; other profiles' sizes come from its ladder of probed sizes",
+  h264Decoder: ({ media }) =>
+    media.videoDecoders.some((decoder) => decoder.profile === "h264")
+      ? undefined
+      : "Chrome always reports a hardware H.264 decoder",
+  extraFamilies: (device) => {
+    const extras = device.fonts.extraFamilies.map((family) => family.toLowerCase())
+    if (new Set(extras).size !== extras.length) {
+      return "CSS matches font families regardless of case, so two names that differ only in case are one family"
+    }
+    const own = windowsMajor(device) >= 13 ? windows11Own : windows10Own
+    const repeated = device.fonts.extraFamilies.find((family) => own.has(family.toLowerCase()))
+    return repeated === undefined ? undefined : `${repeated} comes with Windows or one of its font packs`
+  },
+  gpuModel: ({ graphics: { gpu } }) => {
+    const named = gpu.vendorId === 0x10de ? geForceArchitecture(gpu.description) : undefined
+    return named === undefined || named === gpuArchitecture(gpu.vendorId, gpu.deviceId)
+      ? undefined
+      : `the description names a ${named} GeForce`
+  },
+  webgpuSupport: ({ graphics: { gpu, webgpu } }) => {
+    const architecture = gpuArchitecture(gpu.vendorId, gpu.deviceId)
+    if (webgpu === null || architecture === undefined) return undefined
+    const absent = webgpu.optionalFeatures.find((feature) => featureAbsentOn.get(feature)?.has(architecture))
+    return absent === undefined ? undefined : `${architecture} GPUs practically never report ${absent}`
+  },
+  threads: ({ graphics: { gpu }, hardware }) => {
+    if (hardware.concurrency % 2 !== 0 || hardware.concurrency > 64) {
+      return "a desktop or laptop CPU has an even number of threads, up to 64"
+    }
+    const most = mostThreads(gpu)
+    return most === undefined || hardware.concurrency <= most
+      ? undefined
+      : `no CPU with this integrated GPU has more than ${most} threads`
+  },
+  memory: ({ graphics: { gpu }, hardware }) => {
+    const architecture = gpuArchitecture(gpu.vendorId, gpu.deviceId)
+    return architecture !== undefined && recentDiscrete.has(architecture) && hardware.deviceMemory !== null &&
+        hardware.deviceMemory < 8
+      ? "a recent GPU rarely comes with less than 8 GB of memory"
+      : undefined
+  },
+  av1Decoder: ({ graphics: { gpu }, media }) => {
+    const architecture = gpuArchitecture(gpu.vendorId, gpu.deviceId)
+    const lacksAv1 = architecture !== undefined &&
+      (withoutAv1.has(architecture) || isNavi24(gpu) ||
+        (gpu.vendorId === 0x1002 && amdIntegrated.get(gpu.deviceId)?.av1 === false))
+    return lacksAv1 && media.videoDecoders.some((decoder) => decoder.profile.startsWith("av1"))
+      ? "the GPU has no AV1 decoder"
+      : undefined
+  },
+  hevcDecoder: ({ graphics: { gpu }, media }) => {
+    const architecture = gpuArchitecture(gpu.vendorId, gpu.deviceId)
+    const lacksHevc = architecture !== undefined && !hasHevc(gpu, architecture)
+    return lacksHevc && media.videoDecoders.some((decoder) => decoder.profile.startsWith("hevc"))
+      ? "the GPU has no HEVC decoder"
+      : undefined
+  },
+  panel: ({ display }) => {
+    if (display.textScale !== undefined) return "the panel rule does not cover text scaling yet"
+    const fits = scales.has(display.devicePixelRatio) &&
+      panels.some(([width, height]) =>
+        Math.ceil(width / display.devicePixelRatio) === display.width &&
+        Math.ceil(height / display.devicePixelRatio) === display.height
+      )
+    return fits ? undefined : "the display is not a common panel at one of Windows' display scales"
+  },
+  windowInWorkArea: ({ display, window }) => {
+    if (window.state === "maximized") return undefined
+    const inside = window.screenX >= display.availableLeft - invisibleBorder &&
+      window.screenX + window.outerWidth <= display.availableLeft + display.availableWidth + invisibleBorder &&
+      window.screenY >= display.availableTop &&
+      window.screenY + window.outerHeight <= display.availableTop + display.availableHeight + invisibleBorder
+    return inside ? undefined : "the window reaches past the work area"
+  }
+}
+
+/**
+ * The rules an entry breaks: every hard rule its device breaks, and every
+ * plausibility rule it breaks without an exemption. An exemption from a rule
+ * the device keeps is a breach of that rule too, so that none outlives its
+ * reason.
+ */
+export const check = (entry: Entry): ReadonlyArray<Breach> => {
+  const exempt = new Set<RuleName>(entry.exemptions?.map((exemption) => exemption.rule))
+  return [...hardRuleNames, ...plausibilityRuleNames].flatMap((rule): ReadonlyArray<Breach> => {
+    const message = rules[rule](entry.device)
+    if (exempt.has(rule)) {
+      return message === undefined ? [{ rule, message: "exempt from a rule the device keeps" }] : []
+    }
+    return message === undefined ? [] : [{ rule, message }]
+  })
+}
+
+/** The parts of a device no source covers. */
+export const uncovered = (entry: Entry): ReadonlyArray<typeof devicePartNames[number]> => {
+  const covered = new Set(entry.sources.flatMap((source) => source.covers))
+  return devicePartNames.filter((part) => !covered.has(part))
+}
+
+/**
+ * Whether a document or a capture, not judgment, gives the GPU's identity. No
+ * public table holds the description each driver reports for each device id,
+ * so the pair must come from one device's record, where review can check it.
+ */
+export const gpuIdentityDocumented = (entry: Entry): boolean =>
+  entry.sources.some((source) => source.kind !== "judged" && source.covers.includes("graphics.gpu"))
+
+/**
+ * Whether the measured graphics values come from at most one capture, which
+ * several sources may name. WebGL and WebGPU values depend on the GPU and its
+ * driver together, so values measured on two devices would describe neither.
+ */
+export const graphicsFromOneCapture = (entry: Entry): boolean =>
+  new Set(
+    entry.sources.flatMap((source) =>
+      source.kind === "measured" && source.covers.some((part) => part.startsWith("graphics.")) ? [source.capture] : []
+    )
+  ).size <= 1
+
+/** An entry of the library cannot be used. */
+class PersonaLibraryError extends Schema.TaggedError<PersonaLibraryError>()("PersonaLibraryError", {
+  /** The entry's file name. */
+  entry: Schema.String,
+  reason: Schema.String
+}) {}
+
+const unreadable = (entry: string) => (error: { readonly message: string }) =>
+  new PersonaLibraryError({ entry, reason: error.message })
+
+const decodeEntry = Schema.decodeUnknownEffect(Schema.fromJsonString(Entry), { onExcessProperty: "error" })
+
+/**
+ * Reads every entry in a directory, one `<id>.json` file each, and checks it:
+ * its structure, its file name, its browser version against
+ * `browserVersion`, its sources and its rules. Fails on the first entry that
+ * does not pass, with every reason it does not.
+ */
+export const load = Effect.fn("PersonaLibrary.load")(function*(directory: string, browserVersion: string) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const names = yield* fs.readDirectory(directory).pipe(Effect.mapError(unreadable(directory)))
+  const entries: Array<Entry> = []
+  for (const name of names.filter((file) => file.endsWith(".json")).toSorted()) {
+    const text = yield* fs.readFileString(path.join(directory, name)).pipe(Effect.mapError(unreadable(name)))
+    const entry = yield* decodeEntry(text).pipe(Effect.mapError(unreadable(name)))
+    const reasons = [
+      ...(name === `${entry.device.id}.json`
+        ? []
+        : [`the file is not named after the device's id, ${entry.device.id}`]),
+      ...(entry.device.browserVersion === browserVersion
+        ? []
+        : [`the device is for Chrome ${entry.device.browserVersion}, not ${browserVersion}`]),
+      ...uncovered(entry).map((part) => `no source covers ${part}`),
+      ...(gpuIdentityDocumented(entry)
+        ? []
+        : ["only judgment covers graphics.gpu, which needs a document or a capture"]),
+      ...(graphicsFromOneCapture(entry) ? [] : ["the measured graphics values come from more than one capture"]),
+      ...check(entry).map((breach) => `${breach.rule}: ${breach.message}`)
+    ]
+    if (reasons.length > 0) return yield* new PersonaLibraryError({ entry: name, reason: reasons.join("; ") })
+    entries.push(entry)
+  }
+  return entries
+})
