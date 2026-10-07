@@ -30,15 +30,43 @@ struct PersonaDisplay {
   double height{};
   double available_width{};
   double available_height{};
+  double available_left{};
+  double available_top{};
   double color_depth{};
   double pixel_depth{};
   double device_pixel_ratio{};
+  std::optional<double> text_scale{};
+  std::string color_gamut{};
+  bool high_dynamic_range{};
 };
 
 struct PersonaInput {
   double max_touch_points{};
   std::string pointer{};
   bool hover{};
+};
+
+struct PersonaWindowMaximized {
+  std::string state{};
+  bool bookmarks_bar{};
+};
+
+struct PersonaWindowNormal {
+  std::string state{};
+  bool bookmarks_bar{};
+  double screen_x{};
+  double screen_y{};
+  double outer_width{};
+  double outer_height{};
+};
+
+using PersonaWindow = std::variant<PersonaWindowMaximized, PersonaWindowNormal>;
+
+struct PersonaPreferences {
+  std::string color_scheme{};
+  bool reduced_motion{};
+  bool reduced_transparency{};
+  std::string accent_color{};
 };
 
 struct Persona {
@@ -49,6 +77,8 @@ struct Persona {
   PersonaHardware hardware{};
   PersonaDisplay display{};
   PersonaInput input{};
+  PersonaWindow window{};
+  PersonaPreferences preferences{};
 };
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);

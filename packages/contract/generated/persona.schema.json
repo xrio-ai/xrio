@@ -345,6 +345,45 @@
           "additionalProperties": false
         }
       ]
+    },
+    "window": {
+      "$ref": "#/$defs/PersonaWindow"
+    },
+    "preferences": {
+      "type": "object",
+      "properties": {
+        "colorScheme": {
+          "anyOf": [
+            {
+              "const": "light"
+            },
+            {
+              "const": "dark"
+            }
+          ]
+        },
+        "reducedMotion": {
+          "type": "boolean"
+        },
+        "reducedTransparency": {
+          "type": "boolean"
+        },
+        "accentColor": {
+          "type": "string",
+          "allOf": [
+            {
+              "pattern": "^#[0-9a-f]{6}$"
+            }
+          ]
+        }
+      },
+      "required": [
+        "colorScheme",
+        "reducedMotion",
+        "reducedTransparency",
+        "accentColor"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -354,7 +393,9 @@
     "operatingSystem",
     "hardware",
     "display",
-    "input"
+    "input",
+    "window",
+    "preferences"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -409,6 +450,30 @@
             }
           ]
         },
+        "availableLeft": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 0,
+              "maximum": 32767
+            }
+          ]
+        },
+        "availableTop": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 0,
+              "maximum": 32767
+            }
+          ]
+        },
         "colorDepth": {
           "anyOf": [
             {
@@ -444,6 +509,32 @@
               "maximum": 8
             }
           ]
+        },
+        "textScale": {
+          "type": "number",
+          "allOf": [
+            {},
+            {
+              "minimum": 1,
+              "maximum": 2.25
+            }
+          ]
+        },
+        "colorGamut": {
+          "anyOf": [
+            {
+              "const": "srgb"
+            },
+            {
+              "const": "p3"
+            },
+            {
+              "const": "rec2020"
+            }
+          ]
+        },
+        "highDynamicRange": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -451,9 +542,13 @@
         "height",
         "availableWidth",
         "availableHeight",
+        "availableLeft",
+        "availableTop",
         "colorDepth",
         "pixelDepth",
-        "devicePixelRatio"
+        "devicePixelRatio",
+        "colorGamut",
+        "highDynamicRange"
       ],
       "additionalProperties": false,
       "allOf": [
@@ -475,6 +570,100 @@
               "right": "colorDepth"
             }
           ]
+        }
+      ]
+    },
+    "PersonaWindowMaximized": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "const": "maximized"
+        },
+        "bookmarksBar": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "bookmarksBar"
+      ],
+      "additionalProperties": false
+    },
+    "PersonaWindowNormal": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "const": "normal"
+        },
+        "bookmarksBar": {
+          "type": "boolean"
+        },
+        "screenX": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": -32768,
+              "maximum": 32767
+            }
+          ]
+        },
+        "screenY": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": -32768,
+              "maximum": 32767
+            }
+          ]
+        },
+        "outerWidth": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1,
+              "maximum": 32768
+            }
+          ]
+        },
+        "outerHeight": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1,
+              "maximum": 32768
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "bookmarksBar",
+        "screenX",
+        "screenY",
+        "outerWidth",
+        "outerHeight"
+      ],
+      "additionalProperties": false
+    },
+    "PersonaWindow": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PersonaWindowMaximized"
+        },
+        {
+          "$ref": "#/$defs/PersonaWindowNormal"
         }
       ]
     }

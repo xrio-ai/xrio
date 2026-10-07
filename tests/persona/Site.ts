@@ -33,7 +33,24 @@ const ScopeReport = Schema.Struct({
     devicePixelRatio: Schema.Number,
     maxTouchPoints: Schema.Number,
     pointer: Schema.NullOr(Schema.String),
-    hover: Schema.Boolean
+    hover: Schema.Boolean,
+    availLeft: Schema.Number,
+    availTop: Schema.Number,
+    colorGamuts: Schema.Array(Schema.String),
+    highDynamicRange: Schema.Boolean,
+    screenX: Schema.Number,
+    screenY: Schema.Number,
+    outerWidth: Schema.Number,
+    outerHeight: Schema.Number,
+    innerWidth: Schema.Number,
+    innerHeight: Schema.Number,
+    colorScheme: Schema.String,
+    reducedMotion: Schema.Boolean,
+    reducedTransparency: Schema.Boolean,
+    accentColor: Schema.String,
+    deviceSizeMatches: Schema.Boolean,
+    resolutionMatches: Schema.Boolean,
+    colorBits: Schema.NullOr(Schema.Number)
   }))
 })
 
@@ -73,8 +90,17 @@ export class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeS
   message: Schema.String
 }) {}
 
-// Runs in every scope. Screen and pointer input exist only in windows.
-const readScope = `async function readScope() {
+// Runs in every scope. Screen, window and pointer input exist only in
+// windows. The accent color is read from CSS AccentColor, as #rrggbb.
+const readScope = `function accentColor() {
+  const probe = document.createElement("span")
+  probe.style.color = "AccentColor"
+  document.documentElement.append(probe)
+  const channels = getComputedStyle(probe).color.match(/\\d+/g) ?? []
+  probe.remove()
+  return "#" + channels.slice(0, 3).map((channel) => Number(channel).toString(16).padStart(2, "0")).join("")
+}
+async function readScope() {
   const data = navigator.userAgentData
   const highEntropy = data
     ? await data.getHighEntropyValues(["platformVersion", "architecture", "bitness", "wow64"])
@@ -89,7 +115,25 @@ const readScope = `async function readScope() {
     devicePixelRatio,
     maxTouchPoints: navigator.maxTouchPoints,
     pointer: ["none", "coarse", "fine"].find((value) => matchMedia("(pointer: " + value + ")").matches) ?? null,
-    hover: matchMedia("(hover: hover)").matches
+    hover: matchMedia("(hover: hover)").matches,
+    availLeft: screen.availLeft,
+    availTop: screen.availTop,
+    colorGamuts: ["srgb", "p3", "rec2020"].filter((value) => matchMedia("(color-gamut: " + value + ")").matches),
+    highDynamicRange: matchMedia("(dynamic-range: high)").matches,
+    screenX,
+    screenY,
+    outerWidth,
+    outerHeight,
+    innerWidth,
+    innerHeight,
+    colorScheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+    reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+    reducedTransparency: matchMedia("(prefers-reduced-transparency: reduce)").matches,
+    accentColor: accentColor(),
+    // Media queries must agree with the screen getters.
+    deviceSizeMatches: matchMedia("(device-width: " + screen.width + "px) and (device-height: " + screen.height + "px)").matches,
+    resolutionMatches: matchMedia("(resolution: " + devicePixelRatio + "dppx)").matches,
+    colorBits: [8, 10, 12, 6, 5].find((bits) => matchMedia("(color: " + bits + ")").matches) ?? null
   }
   return {
     hardwareConcurrency: navigator.hardwareConcurrency,
@@ -154,6 +198,32 @@ window.report = (async () => {
 const files = (port: number): Readonly<Record<string, { readonly type: string; readonly body: string }>> => ({
   "/": { type: "text/html", body: page(port) },
   "/hints": { type: "text/plain", body: "" },
+  // Where a Session goes after the probe page, so that a navigation, which
+  // the browser sends rather than the page, carries the Client Hints too.
+  "/next": { type: "text/plain", body: "" },
+  // A page taller than its window, so a vertical scrollbar takes width from
+  // the visual viewport, and a short page without one.
+  "/scroll": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body style="margin:0"><div style="height:5000px"></div><script>window.report = {
+  innerWidth, innerHeight, viewportWidth: visualViewport.width, viewportHeight: visualViewport.height
+}</script>`
+  },
+  "/plain": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body style="margin:0"><script>window.report = {
+  innerWidth, innerHeight, viewportWidth: visualViewport.width, viewportHeight: visualViewport.height
+}</script>`
+  },
+  // A page that declares the text-scale meta tag, which changes the screen
+  // and window sizes Chrome reports to it by the device's text scale.
+  "/text-scale": {
+    type: "text/html",
+    body: `<!DOCTYPE html><meta name="text-scale" content="scale"><script>window.report = {
+  width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight,
+  screenX, screenY, outerWidth, outerHeight
+}</script>`
+  },
   "/frame": {
     type: "text/html",
     body: `<!DOCTYPE html><script>${readScope}\nreadScope().then((report) => parent.postMessage(report, "*"))</script>`
@@ -174,9 +244,21 @@ addEventListener("message", (event) => {
 
 /**
  * The page asks for the Client Hints a page only gets by asking, so that its
- * later requests from the document, such as its fetch of `/hints`, carry them.
+ * later requests, its fetch of `/hints` and the navigation to `/next`, carry
+ * them.
  */
-const acceptClientHints = "Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-WoW64"
+const acceptClientHints = [
+  "Sec-CH-UA-Platform-Version",
+  "Sec-CH-UA-Arch",
+  "Sec-CH-UA-Bitness",
+  "Sec-CH-UA-WoW64",
+  "Sec-CH-Prefers-Color-Scheme",
+  "Sec-CH-Prefers-Reduced-Motion",
+  "Sec-CH-Prefers-Reduced-Transparency",
+  "Sec-CH-DPR",
+  "Sec-CH-Viewport-Width",
+  "Sec-CH-Viewport-Height"
+].join(", ")
 
 /**
  * Serves the probe site on a free loopback port while the scope is open. The
@@ -219,4 +301,34 @@ export const serve = Effect.fn("Site.serve")(function*() {
   port = address.port
   const site: Site = { url: `http://127.0.0.1:${port}/`, headers }
   return site
+})
+
+/** What a page that declares the text-scale meta tag reads of its screen and window. */
+export const TextScaledReport = Schema.Struct({
+  width: Schema.Number,
+  height: Schema.Number,
+  availWidth: Schema.Number,
+  availHeight: Schema.Number,
+  screenX: Schema.Number,
+  screenY: Schema.Number,
+  outerWidth: Schema.Number,
+  outerHeight: Schema.Number
+})
+
+/** What a page reads of its inner size and its visual viewport. */
+export const ViewportReport = Schema.Struct({
+  innerWidth: Schema.Number,
+  innerHeight: Schema.Number,
+  viewportWidth: Schema.Number,
+  viewportHeight: Schema.Number
+})
+
+/** What a page reads of its window and inner size, in and out of fullscreen. */
+export const GeometryReport = Schema.Struct({
+  screenX: Schema.Number,
+  screenY: Schema.Number,
+  outerWidth: Schema.Number,
+  outerHeight: Schema.Number,
+  innerWidth: Schema.Number,
+  innerHeight: Schema.Number
 })

@@ -73,17 +73,35 @@ export const PersonaHardware = Schema.Struct({
 export type PersonaHardware = typeof PersonaHardware.Type
 
 const pixels = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 }))
+const offset = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 32767 }))
+const position = Schema.Int.check(Schema.isBetween({ minimum: -32768, maximum: 32767 }))
 const depth = Schema.Literals([24, 30, 32])
 
-/** Core display dimensions in CSS pixels and the backing device pixel ratio. */
+/**
+ * The one screen a device has, in CSS pixels, with the backing device pixel
+ * ratio. The work area is the screen without the taskbar, at its offset.
+ */
 export const PersonaDisplay = Schema.Struct({
   width: pixels,
   height: pixels,
   availableWidth: pixels,
   availableHeight: pixels,
+  /** Where the work area starts: non-zero only for a taskbar on the left or at the top. */
+  availableLeft: offset,
+  availableTop: offset,
   colorDepth: depth,
   pixelDepth: depth,
-  devicePixelRatio: Schema.Finite.check(Schema.isBetween({ minimum: 0.25, maximum: 8 }))
+  devicePixelRatio: Schema.Finite.check(Schema.isBetween({ minimum: 0.25, maximum: 8 })),
+  /**
+   * The Windows Text size setting, by which Chrome multiplies the display's
+   * scale to make `devicePixelRatio`. A page that declares the `text-scale`
+   * meta tag sees screen and window sizes multiplied by it. Absent means 1.
+   */
+  textScale: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 2.25 }))),
+  /** The widest color gamut the screen covers, as the `color-gamut` media query reports. */
+  colorGamut: Schema.Literals(["srgb", "p3", "rec2020"]),
+  /** Whether the screen shows high dynamic range, as the `dynamic-range` media query reports. */
+  highDynamicRange: Schema.Boolean
 }).check(
   propertyRelations([
     { left: "availableWidth", operator: "atMost", right: "width" },
@@ -102,6 +120,36 @@ export const PersonaInput = Schema.Union([
 export type PersonaInput = typeof PersonaInput.Type
 
 /**
+ * The browser window, maximized or at a position and size of its own, in CSS
+ * pixels as a page sees it. The bookmarks bar changes the height Chrome's
+ * toolbars take above the page.
+ */
+export const PersonaWindow = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("maximized"), bookmarksBar: Schema.Boolean }).annotate({
+    identifier: "PersonaWindowMaximized"
+  }),
+  Schema.Struct({
+    state: Schema.Literal("normal"),
+    bookmarksBar: Schema.Boolean,
+    screenX: position,
+    screenY: position,
+    outerWidth: pixels,
+    outerHeight: pixels
+  }).annotate({ identifier: "PersonaWindowNormal" })
+]).annotate({ identifier: "PersonaWindow" })
+export type PersonaWindow = typeof PersonaWindow.Type
+
+/** Settings a device's user chooses, which pages read through media queries and CSS. */
+export const PersonaPreferences = Schema.Struct({
+  colorScheme: Schema.Literals(["light", "dark"]),
+  reducedMotion: Schema.Boolean,
+  reducedTransparency: Schema.Boolean,
+  /** The operating system's accent color, as CSS `AccentColor` reports it. */
+  accentColor: Schema.String.check(Schema.isPattern(/^#[0-9a-f]{6}$/))
+})
+export type PersonaPreferences = typeof PersonaPreferences.Type
+
+/**
  * Version 1 of the authoritative Persona core. Graphics, fonts, audio, media
  * and resource eligibility are not implemented in this initial definition.
  * Decode through decodePersona to reject undeclared fields and version drift.
@@ -114,7 +162,9 @@ export const Persona = Schema.Struct({
   operatingSystem: PersonaOperatingSystem,
   hardware: PersonaHardware,
   display: PersonaDisplay,
-  input: PersonaInput
+  input: PersonaInput,
+  window: PersonaWindow,
+  preferences: PersonaPreferences
 })
 export type Persona = typeof Persona.Type
 

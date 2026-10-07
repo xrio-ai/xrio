@@ -7,6 +7,8 @@ export type Surface =
   | "operatingSystem"
   | "display"
   | "input"
+  | "window"
+  | "preferences"
   | "timezone"
   | "languages"
 

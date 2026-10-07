@@ -7,6 +7,8 @@ import {
   PersonaHardware,
   PersonaId,
   PersonaOperatingSystem,
+  PersonaPreferences,
+  PersonaWindow,
   propertyRelationsKeyword
 } from "@xrio/contract"
 import { Ajv2020 } from "ajv/dist/2020.js"
@@ -65,9 +67,15 @@ const fixture: Persona = {
     availableHeight: 1040,
     colorDepth: 24,
     pixelDepth: 24,
-    devicePixelRatio: 1
+    devicePixelRatio: 1,
+    availableLeft: 0,
+    availableTop: 0,
+    colorGamut: "srgb",
+    highDynamicRange: false
   },
-  input: { maxTouchPoints: 0, pointer: "fine", hover: true }
+  input: { maxTouchPoints: 0, pointer: "fine", hover: true },
+  window: { state: "maximized", bookmarksBar: false },
+  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" }
 }
 const verify = Effect.fn("PersonaNativeTest.verify")(function*(inputs: ReadonlyArray<unknown>) {
   const document = yield* generatePersonaJsonSchema(Persona)
@@ -168,9 +176,11 @@ it.live.prop(
     PersonaOperatingSystem,
     PersonaHardware,
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 }))
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
+    PersonaWindow,
+    PersonaPreferences
   ],
-  ([id, browserVersion, operatingSystem, hardware, width, height]) =>
+  ([id, browserVersion, operatingSystem, hardware, width, height, window, preferences]) =>
     Effect.gen(function*() {
       const value = {
         ...fixture,
@@ -178,7 +188,9 @@ it.live.prop(
         browserVersion,
         operatingSystem,
         hardware,
-        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height }
+        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
+        window,
+        preferences
       }
       const key = `unknown-${id}`
       yield* verify([
@@ -189,7 +201,10 @@ it.live.prop(
         { ...value, operatingSystem: { ...operatingSystem, [key]: true } },
         { ...value, hardware: { ...hardware, [key]: true } },
         { ...value, display: { ...value.display, [key]: true } },
-        { ...value, input: { ...value.input, [key]: true } }
+        { ...value, input: { ...value.input, [key]: true } },
+        { ...value, window: { ...window, [key]: true } },
+        { ...value, preferences: { ...preferences, [key]: true } },
+        { ...value, preferences: { ...preferences, accentColor: "#0078D4" } }
       ])
     }),
   { skip: validatorPath === "", arbitrary: { runs: 100, seed: 2601006 } }

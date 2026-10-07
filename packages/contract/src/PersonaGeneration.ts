@@ -27,7 +27,8 @@ const supportsAsciiPattern = (source: string): boolean => {
   let inClass = false
   for (let index = 0; index < source.length; index++) {
     const character = source[index]
-    if (character === undefined || !/[A-Za-z0-9_[\](){}?:|+*^$., \\-]/.test(character)) return false
+    // Printable ASCII: each such character means the same in both regex modes.
+    if (character === undefined || !/[ -~]/.test(character)) return false
     if (character === "\\") {
       if (source[++index] !== ".") return false
     } else if (character === "[") {

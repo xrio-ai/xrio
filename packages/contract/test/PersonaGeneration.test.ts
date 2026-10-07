@@ -34,9 +34,15 @@ const fixture: Persona = {
     availableHeight: 1040,
     colorDepth: 24,
     pixelDepth: 24,
-    devicePixelRatio: 1
+    devicePixelRatio: 1,
+    availableLeft: 0,
+    availableTop: 0,
+    colorGamut: "srgb",
+    highDynamicRange: false
   },
-  input: { maxTouchPoints: 0, pointer: "fine", hover: true }
+  input: { maxTouchPoints: 0, pointer: "fine", hover: true },
+  window: { state: "maximized", bookmarksBar: false },
+  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" }
 }
 
 describe("Persona JSON Schema generation", () => {

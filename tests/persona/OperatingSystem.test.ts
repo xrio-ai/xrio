@@ -6,7 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { expectedPlatform, expectedUserAgent } from "./Expected.ts"
 import { implemented } from "./implemented.ts"
-import { readOperatingSystemSessions, requestHeaders } from "./Sessions.ts"
+import { hintedRequests, readOperatingSystemSessions, requestHeaders } from "./Sessions.ts"
 import { headerValue, scopes } from "./Site.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Operating system", (it) => {
@@ -49,11 +49,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Operating system", (it
           `"${expectedPlatform(operatingSystem).clientHintsPlatform}"`
         )
         // The page asked for these, so its later requests carry them.
-        const hints = requestHeaders(site, session, "/hints")
-        assert.strictEqual(headerValue(hints, "sec-ch-ua-platform-version"), `"${operatingSystem.platformVersion}"`)
-        assert.strictEqual(headerValue(hints, "sec-ch-ua-arch"), `"${operatingSystem.architecture}"`)
-        assert.strictEqual(headerValue(hints, "sec-ch-ua-bitness"), `"${operatingSystem.bitness}"`)
-        assert.strictEqual(headerValue(hints, "sec-ch-ua-wow64"), operatingSystem.wow64 ? "?1" : "?0")
+        for (const path of hintedRequests) {
+          const hints = requestHeaders(site, session, path)
+          const where = `${session.persona.id} ${path}`
+          assert.strictEqual(
+            headerValue(hints, "sec-ch-ua-platform-version"),
+            `"${operatingSystem.platformVersion}"`,
+            where
+          )
+          assert.strictEqual(headerValue(hints, "sec-ch-ua-arch"), `"${operatingSystem.architecture}"`, where)
+          assert.strictEqual(headerValue(hints, "sec-ch-ua-bitness"), `"${operatingSystem.bitness}"`, where)
+          assert.strictEqual(headerValue(hints, "sec-ch-ua-wow64"), operatingSystem.wow64 ? "?1" : "?0", where)
+        }
       }
     }).pipe(Effect.scoped))
 })
