@@ -112,10 +112,8 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
  * - `--no-first-run`, `--no-default-browser-check`: no first-run pages.
  * - `--disable-background-networking`, `--disable-component-update`:
  *   Chromium's switches against background requests to Google. They do not
- *   stop all of them: with both, an idle browser still contacts Google's push
- *   messaging, network time, component update, spell-check and sign-in
- *   services. Removing those is left to Xrio Browser.
- *   Pages cannot observe either switch.
+ *   stop all of them: `requestSettings` below turns off more, and Xrio
+ *   Browser removes the rest. Pages cannot observe either switch.
  * - `--password-store=basic`, `--use-mock-keychain`: never ask the operating
  *   system's keyring for access, which would stop a headed browser with a
  *   dialog. Pages cannot observe either.
@@ -145,6 +143,48 @@ export const switches = (options: LaunchOptions, userDataDir: string): ReadonlyA
   ]
 }
 
+/** Features and sync settings that stop requests the browser makes on its own. */
+export interface RequestSettings {
+  readonly disabledFeatures: ReadonlyArray<string>
+  /** Features to enable, each with its parameters, as `Name:parameter/value`. */
+  readonly enabledFeatures: ReadonlyArray<string>
+  readonly sync: boolean
+}
+
+/**
+ * The settings `launch` adds against the browser's own requests to Google,
+ * each measured in Xrio Browser and in Chrome of the same version, which
+ * found no difference a page on a fresh profile can observe:
+ *
+ * - `NetworkTimeServiceQuerying` off: no network time queries. Certificate
+ *   dates are then checked against the system clock alone, which must be
+ *   accurate.
+ * - `PreconnectToSearch` off: no connection opened ahead of time to the
+ *   default search engine.
+ * - `AimServerRequestOnStartupEnabled` off, and the cookie refresh of
+ *   `AimEligibilityServiceIdentityImprovements` off: no AI Mode eligibility
+ *   request at startup or when cookies change. The service still attributes
+ *   its answers to the signed-in account; a fresh profile has none.
+ * - Sync off: no spelling dictionary downloaded at startup. Xrio does not
+ *   use Chrome sync.
+ */
+export const requestSettings: RequestSettings = {
+  disabledFeatures: ["NetworkTimeServiceQuerying", "PreconnectToSearch", "AimServerRequestOnStartupEnabled"],
+  enabledFeatures: ["AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false"],
+  sync: false
+}
+
+/**
+ * The switches for request settings: one `--disable-features` and one
+ * `--enable-features`, since Chromium keeps only the last of each, and
+ * `--disable-sync`, which no later switch can undo.
+ */
+export const requestSwitches = (settings: RequestSettings): ReadonlyArray<string> => [
+  ...(settings.disabledFeatures.length === 0 ? [] : [`--disable-features=${settings.disabledFeatures.join(",")}`]),
+  ...(settings.enabledFeatures.length === 0 ? [] : [`--enable-features=${settings.enabledFeatures.join(",")}`]),
+  ...(settings.sync ? [] : ["--disable-sync"])
+]
+
 /** Connects over the browser's pipes and waits for it to answer. */
 const connect = Effect.fn("Browser.connect")(function*(
   handle: ChildProcessSpawner.ChildProcessHandle,
@@ -168,17 +208,21 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   // Releasing the scope stops the browser's whole process group, waiting
   // `forceKillAfter` before it escalates to SIGKILL.
   const handle = yield* spawner.spawn(
-    ChildProcess.make(options.executablePath, switches(options, userDataDir), {
-      env: options.environment,
-      extendEnv: false,
-      stdin: "ignore",
-      stdout: "ignore",
-      forceKillAfter: closeTimeout,
-      additionalFds: {
-        [`fd${PipeTransport.commandFd}`]: { type: "input" },
-        [`fd${PipeTransport.eventFd}`]: { type: "output" }
+    ChildProcess.make(
+      options.executablePath,
+      [...requestSwitches(requestSettings), ...switches(options, userDataDir)],
+      {
+        env: options.environment,
+        extendEnv: false,
+        stdin: "ignore",
+        stdout: "ignore",
+        forceKillAfter: closeTimeout,
+        additionalFds: {
+          [`fd${PipeTransport.commandFd}`]: { type: "input" },
+          [`fd${PipeTransport.eventFd}`]: { type: "output" }
+        }
       }
-    })
+    )
   ).pipe(
     Effect.mapError((cause) =>
       new BrowserLaunchError({ message: `Could not start the browser at ${options.executablePath}`, stderr: "", cause })

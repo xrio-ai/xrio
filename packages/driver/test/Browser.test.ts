@@ -47,6 +47,20 @@ describe("switches", () => {
   })
 })
 
+describe("requestSwitches", () => {
+  it("gives each feature list as one switch, and turns sync off", () => {
+    assert.deepStrictEqual(Browser.requestSwitches(Browser.requestSettings), [
+      "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled",
+      "--enable-features=AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",
+      "--disable-sync"
+    ])
+  })
+
+  it("adds no switch for a setting left as Chrome has it", () => {
+    assert.deepStrictEqual(Browser.requestSwitches({ disabledFeatures: [], enabledFeatures: [], sync: true }), [])
+  })
+})
+
 describe("environmentFrom", () => {
   it("keeps what a browser needs and drops everything else", () => {
     const environment = Browser.environmentFrom({
@@ -104,6 +118,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
       assert.strictEqual(error.message, "The browser did not answer after starting")
       assert.strictEqual(error.stderr, "No usable sandbox!")
+    }))
+
+  it.effect("starts the browser with the request settings, once each", () =>
+    Effect.gen(function*() {
+      const executablePath = yield* fakeBrowser("printf '%s\\n' \"$@\" >&2\nexit 1")
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+      const switches = error.stderr.split("\n")
+      for (const expected of Browser.requestSwitches(Browser.requestSettings)) {
+        assert.strictEqual(switches.filter((value) => value === expected).length, 1, expected)
+      }
+      for (const name of ["--disable-features", "--enable-features"]) {
+        assert.strictEqual(switches.filter((value) => value.startsWith(`${name}=`)).length, 1, name)
+      }
     }))
 
   it.effect("starts the browser with exactly the environment it is given", () =>
