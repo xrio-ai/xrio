@@ -15,6 +15,7 @@ export type Surface =
   | "speech"
   | "mediaDevices"
   | "media"
+  | "battery"
   | "timezone"
   | "languages"
 

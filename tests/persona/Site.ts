@@ -101,6 +101,13 @@ const ScopeReport = Schema.Struct({
     deviceSizeMatches: Schema.Boolean,
     resolutionMatches: Schema.Boolean,
     colorBits: Schema.NullOr(Schema.Number),
+    /** The battery, with Infinity as the string "Infinity". */
+    battery: Schema.Struct({
+      charging: Schema.Boolean,
+      chargingTime: Schema.Union([Schema.Number, Schema.Literal("Infinity")]),
+      dischargingTime: Schema.Union([Schema.Number, Schema.Literal("Infinity")]),
+      level: Schema.Number
+    }),
     /** The fonts that elements, rather than a canvas, set text in. */
     fonts: Schema.Struct({
       measured: Schema.Array(Schema.String),
@@ -666,7 +673,15 @@ async function readScope() {
   const highEntropy = data
     ? await data.getHighEntropyValues(["platformVersion", "architecture", "bitness", "wow64"])
     : null
+  const battery = typeof window === "undefined" ? null : await navigator.getBattery()
+  const finite = (value) => value === Infinity ? "Infinity" : value
   const view = typeof window === "undefined" ? null : {
+    battery: {
+      charging: battery.charging,
+      chargingTime: finite(battery.chargingTime),
+      dischargingTime: finite(battery.dischargingTime),
+      level: battery.level
+    },
     width: screen.width,
     height: screen.height,
     availWidth: screen.availWidth,
