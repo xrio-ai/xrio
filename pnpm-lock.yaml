@@ -193,6 +193,9 @@ importers:
 
   packages/driver:
     dependencies:
+      '@xrio/contract':
+        specifier: workspace:^
+        version: link:../contract
       effect:
         specifier: 'catalog:'
         version: 4.0.0
@@ -206,9 +209,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.1
-      '@xrio/contract':
-        specifier: workspace:^
-        version: link:../contract
       ajv:
         specifier: 'catalog:'
         version: 8.20.0

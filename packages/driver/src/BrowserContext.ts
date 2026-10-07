@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { Persona } from "@xrio/contract"
 import { Effect } from "effect"
 import type { Connection } from "./Connection.ts"
 import type { Browser } from "./generated/protocol.ts"
@@ -22,6 +23,24 @@ export interface BrowserContextOptions {
    * the Engine's Relay, which adds them.
    */
   readonly proxyServer?: string
+  /**
+   * What the Session presents. Only Xrio Browser can apply it, which it does
+   * before any page exists in the BrowserContext; any other Chrome refuses the
+   * command. Without it, the BrowserContext is the one any Chrome creates.
+   */
+  readonly session?: SessionSettings
+}
+
+/** A Session's Persona, and the timezone and languages of its Exit IP. */
+export interface SessionSettings {
+  readonly persona: Persona
+  /** IANA time zone, such as `Europe/Berlin`. Without one, the host's stays. */
+  readonly timezone?: string
+  /**
+   * Languages in order of preference, such as `["de-DE", "de", "en"]`. The
+   * first is also the locale. Without them, the browser's stay.
+   */
+  readonly languages?: ReadonlyArray<string>
 }
 
 /**
@@ -38,11 +57,19 @@ export const make = Effect.fn("BrowserContext.make")(function*(
   connection: Connection,
   options: BrowserContextOptions = {}
 ) {
+  const proxy = options.proxyServer === undefined
+    ? {}
+    : { proxyServer: options.proxyServer, proxyBypassList: "<-loopback>" }
+  const session = options.session
   const created = yield* Effect.acquireRelease(
-    connection.send(
-      "Target.createBrowserContext",
-      options.proxyServer === undefined ? {} : { proxyServer: options.proxyServer, proxyBypassList: "<-loopback>" }
-    ),
+    session === undefined
+      ? connection.send("Target.createBrowserContext", proxy)
+      : connection.send("Xrio.createSessionContext", {
+        persona: session.persona,
+        ...proxy,
+        ...(session.timezone === undefined ? {} : { timezone: session.timezone }),
+        ...(session.languages === undefined ? {} : { languages: session.languages })
+      }),
     ({ browserContextId }) => Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId }))
   )
   const browserContext: BrowserContext = { id: created.browserContextId, connection }

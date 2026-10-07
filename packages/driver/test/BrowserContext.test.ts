@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import type { Persona } from "@xrio/contract"
+import { Effect } from "effect"
+import * as BrowserContext from "../src/BrowserContext.ts"
+import * as Connection from "../src/Connection.ts"
+import { makeFakeBrowser } from "./FakeBrowser.ts"
+
+const persona: Persona = {
+  schemaVersion: 1,
+  id: "context-test",
+  browserVersion: "154.0.8037.97",
+  operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
+  hardware: { concurrency: 8, deviceMemory: 8 },
+  display: {
+    width: 1920,
+    height: 1080,
+    availableWidth: 1920,
+    availableHeight: 1040,
+    colorDepth: 24,
+    pixelDepth: 24,
+    devicePixelRatio: 1
+  },
+  input: { maxTouchPoints: 0, pointer: "fine", hover: true }
+}
+
+const answerContexts = (command: { readonly method: string }) =>
+  command.method.endsWith("Context") ? { result: { browserContextId: "c1" } } : { result: {} }
+
+describe("BrowserContext", () => {
+  it.effect("creates the context any Chrome creates when there is no Session to apply", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      const context = yield* BrowserContext.make(connection, { proxyServer: "http://127.0.0.1:8080" })
+      const sent = yield* browser.nextSent
+      assert.strictEqual(sent.method, "Target.createBrowserContext")
+      assert.deepStrictEqual(sent.params, { proxyServer: "http://127.0.0.1:8080", proxyBypassList: "<-loopback>" })
+      assert.strictEqual(context.id, "c1")
+    }).pipe(Effect.scoped))
+
+  it.effect("creates a Session's context with its Persona, timezone and languages in one command", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      const context = yield* BrowserContext.make(connection, {
+        proxyServer: "http://127.0.0.1:8080",
+        session: { persona, timezone: "Europe/Berlin", languages: ["de-DE", "de", "en"] }
+      })
+      const sent = yield* browser.nextSent
+      assert.strictEqual(sent.method, "Xrio.createSessionContext")
+      assert.deepStrictEqual(sent.params, {
+        persona,
+        proxyServer: "http://127.0.0.1:8080",
+        proxyBypassList: "<-loopback>",
+        timezone: "Europe/Berlin",
+        languages: ["de-DE", "de", "en"]
+      })
+      assert.strictEqual(context.id, "c1")
+    }).pipe(Effect.scoped))
+
+  it.effect("sends only the Session settings it has", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      yield* BrowserContext.make(connection, { session: { persona } })
+      const sent = yield* browser.nextSent
+      assert.deepStrictEqual(sent.params, { persona })
+    }).pipe(Effect.scoped))
+
+  it.effect("disposes of a Session's context when its scope closes", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      yield* BrowserContext.make(connection, { session: { persona } }).pipe(Effect.scoped)
+      const disposed = yield* browser.waitFor("Target.disposeBrowserContext")
+      assert.deepStrictEqual(disposed.params, { browserContextId: "c1" })
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with the browser's refusal and creates no context", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Xrio.createSessionContext"
+          ? { error: { code: -32602, message: "$/hardware/concurrency: The number is below its minimum" } }
+          : undefined
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const error = yield* BrowserContext.make(connection, { session: { persona } }).pipe(Effect.scoped, Effect.flip)
+      assert.include(error.message, "$/hardware/concurrency")
+    }).pipe(Effect.scoped))
+})

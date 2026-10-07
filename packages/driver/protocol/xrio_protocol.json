@@ -1,4 +1,63 @@
 {
-  "version": { "major": "1", "minor": "0" },
-  "domains": []
+  "version": {
+    "major": "1",
+    "minor": "0"
+  },
+  "domains": [
+    {
+      "domain": "Xrio",
+      "description": "Commands for the Sessions of Xrio's Engine.",
+      "experimental": true,
+      "dependencies": [
+        "Browser"
+      ],
+      "commands": [
+        {
+          "name": "createSessionContext",
+          "description": "Creates a BrowserContext for one Session, with its Persona, proxy, timezone\nand languages in place before any target exists in it. The browser decodes\nthe Persona with the codec generated from the Engine's own Persona schema.\nA Persona it cannot decode or apply in full is refused with an error that\nnames the failing field, and no context is created. Dispose of the context\nwith Target.disposeBrowserContext.",
+          "parameters": [
+            {
+              "name": "persona",
+              "description": "The Persona, as JSON.",
+              "type": "object"
+            },
+            {
+              "name": "proxyServer",
+              "description": "Proxy server for all of the context's traffic, as in\nTarget.createBrowserContext. Without one, traffic goes direct.",
+              "optional": true,
+              "type": "string"
+            },
+            {
+              "name": "proxyBypassList",
+              "description": "Proxy bypass list, as in Target.createBrowserContext.",
+              "optional": true,
+              "type": "string"
+            },
+            {
+              "name": "timezone",
+              "description": "IANA time zone, such as Europe/Berlin. Without one, the context keeps\nthe host's.",
+              "optional": true,
+              "type": "string"
+            },
+            {
+              "name": "languages",
+              "description": "Languages in order of preference, such as de-DE, de and en: the\ncontext's navigator.languages and Accept-Language. The first is also\nits locale, which Intl and localized text use. Without them, the\ncontext keeps the browser's.",
+              "optional": true,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "returns": [
+            {
+              "name": "browserContextId",
+              "description": "The id of the context created.",
+              "$ref": "Browser.BrowserContextID"
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

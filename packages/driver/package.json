@@ -13,13 +13,13 @@
     "generate:persona": "node scripts/generate-persona.ts"
   },
   "dependencies": {
+    "@xrio/contract": "workspace:^",
     "effect": "catalog:"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
-    "@xrio/contract": "workspace:^",
     "ajv": "catalog:",
     "vitest": "catalog:"
   }

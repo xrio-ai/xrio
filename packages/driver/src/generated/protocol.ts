@@ -25024,6 +25024,55 @@ export declare namespace WebMCP {
     }
 }
 
+/**
+ * Commands for the Sessions of Xrio's Engine.
+ * @experimental
+ */
+export declare namespace Xrio {
+    /**
+     * Creates a BrowserContext for one Session, with its Persona, proxy, timezone
+     * and languages in place before any target exists in it. The browser decodes
+     * the Persona with the codec generated from the Engine's own Persona schema.
+     * A Persona it cannot decode or apply in full is refused with an error that
+     * names the failing field, and no context is created. Dispose of the context
+     * with Target.disposeBrowserContext.
+     */
+    export interface CreateSessionContextParams {
+      /**
+       * The Persona, as JSON.
+       */
+      readonly persona: Readonly<Record<string, unknown>>
+      /**
+       * Proxy server for all of the context's traffic, as in
+       * Target.createBrowserContext. Without one, traffic goes direct.
+       */
+      readonly proxyServer?: string
+      /**
+       * Proxy bypass list, as in Target.createBrowserContext.
+       */
+      readonly proxyBypassList?: string
+      /**
+       * IANA time zone, such as Europe/Berlin. Without one, the context keeps
+       * the host's.
+       */
+      readonly timezone?: string
+      /**
+       * Languages in order of preference, such as de-DE, de and en: the
+       * context's navigator.languages and Accept-Language. The first is also
+       * its locale, which Intl and localized text use. Without them, the
+       * context keeps the browser's.
+       */
+      readonly languages?: ReadonlyArray<string>
+    }
+
+    export interface CreateSessionContextResult {
+      /**
+       * The id of the context created.
+       */
+      readonly browserContextId: Browser.BrowserContextID
+    }
+}
+
 /** Every command, by method name, with its parameters and result. */
 export interface Commands {
   readonly "Accessibility.disable": {
@@ -27669,6 +27718,10 @@ export interface Commands {
   readonly "WebMCP.cancelInvocation": {
     readonly params: WebMCP.CancelInvocationParams
     readonly result: WebMCP.CancelInvocationResult
+  }
+  readonly "Xrio.createSessionContext": {
+    readonly params: Xrio.CreateSessionContextParams
+    readonly result: Xrio.CreateSessionContextResult
   }
 }
 

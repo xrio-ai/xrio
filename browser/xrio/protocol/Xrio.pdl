@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Xrio's own DevTools domain. Its only client is Xrio's Engine, which creates
+# each Session's BrowserContext through it.
+
+# Commands for the Sessions of Xrio's Engine.
+experimental domain Xrio
+  depends on Browser
+
+  # Creates a BrowserContext for one Session, with its Persona, proxy, timezone
+  # and languages in place before any target exists in it. The browser decodes
+  # the Persona with the codec generated from the Engine's own Persona schema.
+  # A Persona it cannot decode or apply in full is refused with an error that
+  # names the failing field, and no context is created. Dispose of the context
+  # with Target.disposeBrowserContext.
+  command createSessionContext
+    parameters
+      # The Persona, as JSON.
+      object persona
+      # Proxy server for all of the context's traffic, as in
+      # Target.createBrowserContext. Without one, traffic goes direct.
+      optional string proxyServer
+      # Proxy bypass list, as in Target.createBrowserContext.
+      optional string proxyBypassList
+      # IANA time zone, such as Europe/Berlin. Without one, the context keeps
+      # the host's.
+      optional string timezone
+      # Languages in order of preference, such as de-DE, de and en: the
+      # context's navigator.languages and Accept-Language. The first is also
+      # its locale, which Intl and localized text use. Without them, the
+      # context keeps the browser's.
+      optional array of string languages
+    returns
+      # The id of the context created.
+      Browser.BrowserContextID browserContextId
