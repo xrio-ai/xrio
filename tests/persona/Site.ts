@@ -148,6 +148,138 @@ const SoundScopeReport = Schema.Struct({
 /** What the sound page and its cross-site frame report. */
 export const SoundReport = Schema.Struct({ page: SoundScopeReport, frame: SoundScopeReport })
 
+/** What one scope reports about media: the window scopes also list devices and answer `canPlayType`. */
+const MediaScopeReport = Schema.Struct({
+  devices: Schema.NullOr(Schema.Array(Schema.Struct({
+    kind: Schema.String,
+    deviceId: Schema.String,
+    groupId: Schema.String,
+    label: Schema.String
+  }))),
+  /** The error name `getUserMedia` rejects with, for audio and for video; only the page asks. */
+  userMediaErrors: Schema.NullOr(Schema.Struct({ audio: Schema.String, video: Schema.String })),
+  canPlayType: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+  isTypeSupported: Schema.Record(Schema.String, Schema.Boolean),
+  /** `decodingInfo` for each codec and size; a worker answers from decode history, a window from the GPU. */
+  decodingInfo: Schema.Record(
+    Schema.String,
+    Schema.Struct({ supported: Schema.Boolean, smooth: Schema.Boolean, powerEfficient: Schema.Boolean })
+  ),
+  hardwareDecoding: Schema.Record(Schema.String, Schema.Boolean),
+  hardwareEncoding: Schema.Record(Schema.String, Schema.Boolean)
+})
+
+/** What the media page, its cross-site frame and a dedicated worker report. */
+export const MediaReport = Schema.Struct({ page: MediaScopeReport, frame: MediaScopeReport, worker: MediaScopeReport })
+
+/**
+ * The media types, decoder codecs and sizes, and encoder codecs and modes the
+ * media probe asks about: those of the Windows capture, so its answers compare.
+ */
+const mediaTypes = [
+  "video/mp4; codecs=\"avc1.42E01E\"",
+  "video/mp4; codecs=\"avc1.4D401F\"",
+  "video/mp4; codecs=\"avc1.640028\"",
+  "video/mp4; codecs=\"avc1.640033\"",
+  "video/mp4; codecs=\"hvc1.1.6.L93.B0\"",
+  "video/mp4; codecs=\"hev1.1.6.L93.B0\"",
+  "video/mp4; codecs=\"hvc1.2.4.L153.B0\"",
+  "video/mp4; codecs=\"av01.0.08M.08\"",
+  "video/mp4; codecs=\"av01.0.13M.10\"",
+  "video/mp4; codecs=\"vp09.00.51.08\"",
+  "video/webm; codecs=\"vp8\"",
+  "video/webm; codecs=\"vp9\"",
+  "video/webm; codecs=\"vp09.02.51.10\"",
+  "video/webm; codecs=\"av01.0.08M.08\"",
+  "video/ogg; codecs=\"theora\"",
+  "video/mp4; codecs=\"dvh1.05.06\"",
+  "video/x-matroska; codecs=\"avc1.42E01E\"",
+  "application/vnd.apple.mpegurl",
+  "audio/mp4; codecs=\"mp4a.40.2\"",
+  "audio/mp4; codecs=\"mp4a.40.5\"",
+  "audio/mp4; codecs=\"mp4a.40.29\"",
+  "audio/mp4; codecs=\"mp4a.40.42\"",
+  "audio/mp4; codecs=\"ac-3\"",
+  "audio/mp4; codecs=\"ec-3\"",
+  "audio/mp4; codecs=\"opus\"",
+  "audio/mp4; codecs=\"flac\"",
+  "audio/webm; codecs=\"opus\"",
+  "audio/webm; codecs=\"vorbis\"",
+  "audio/ogg; codecs=\"opus\"",
+  "audio/ogg; codecs=\"vorbis\"",
+  "audio/ogg; codecs=\"flac\"",
+  "audio/mpeg",
+  "audio/flac",
+  "audio/wav; codecs=\"1\"",
+  "audio/aac",
+  "audio/x-m4a"
+] as const
+export const decodeCodecs = {
+  "h264-baseline": "avc1.42E033",
+  "h264-main": "avc1.4D4033",
+  "h264-high": "avc1.640033",
+  "vp9-profile0": "vp09.00.51.08",
+  "vp9-profile2": "vp09.02.51.10",
+  "av1-main": "av01.0.13M.08",
+  "av1-main-10": "av01.0.13M.10",
+  "av1-high": "av01.1.13M.08",
+  "av1-professional": "av01.2.13M.10",
+  "hevc-main": "hvc1.1.6.L153.B0",
+  "hevc-main10": "hvc1.2.4.L153.B0",
+  "hevc-rext": "hvc1.4.10.L153.B0",
+  "hevc-main-still": "hvc1.3.E.L93.B0"
+} as const
+/**
+ * The capture's sizes, then sizes at and beyond the limits: each vendor's
+ * hardware minimum and one pixel below it (64 for Intel and AMD, 96 for
+ * Qualcomm, and 128 and 144 for NVIDIA's VP9 and AV1, and HEVC), the
+ * 4096x4096 and 16384x16384 maxima and just past the first, and portrait
+ * flips of 4096x2304 and 8192x4352.
+ */
+export const decodeSizes = [
+  [1920, 1080],
+  [1920, 1088],
+  [2560, 1440],
+  [3840, 2160],
+  [4096, 2304],
+  [7680, 4320],
+  [8192, 8192],
+  [2160, 3840],
+  [4320, 7680],
+  [64, 64],
+  [63, 63],
+  [96, 96],
+  [95, 95],
+  [128, 128],
+  [127, 127],
+  [144, 144],
+  [143, 143],
+  [4096, 4096],
+  [4097, 4096],
+  [16384, 16384],
+  [2304, 4096],
+  [4352, 8192]
+] as const
+export const decodingInfoSizes = [[1920, 1080], [3840, 2160], [7680, 4320], [8192, 8192]] as const
+export const encodeCodecs = {
+  "h264-baseline": "avc1.42E033",
+  "h264-main": "avc1.4D4033",
+  "h264-high": "avc1.640033",
+  vp8: "vp8",
+  vp9: "vp09.00.51.08",
+  av1: "av01.0.13M.08",
+  hevc: "hvc1.1.6.L153.B0"
+} as const
+export const encodeModes = [
+  [1280, 720, 30],
+  [1920, 1080, 30],
+  [1920, 1080, 60],
+  [1920, 1080, 120],
+  [3840, 2160, 30],
+  [3840, 2160, 60],
+  [7680, 4320, 30]
+] as const
+
 /** What every scope of one page reads: the page, a cross-site frame and three kinds of worker. */
 export const Report = Schema.Struct({
   page: ScopeReport,
@@ -729,6 +861,55 @@ async function readSound(running) {
   }
 }`
 
+// Reads a scope's media answers. Device lists, getUserMedia, canPlayType
+// and decodingInfo exist or are asked only where the comments in the report say.
+const readMedia = `const mediaTypes = ${JSON.stringify(mediaTypes)}
+const decodeCodecs = ${JSON.stringify(decodeCodecs)}
+const decodeSizes = ${JSON.stringify(decodeSizes)}
+const decodingInfoSizes = ${JSON.stringify(decodingInfoSizes)}
+const encodeCodecs = ${JSON.stringify(encodeCodecs)}
+const encodeModes = ${JSON.stringify(encodeModes)}
+async function readMedia(askUser) {
+  const inWindow = typeof document !== "undefined"
+  const errorName = (promise) => promise.then((stream) => { stream.getTracks().forEach((track) => track.stop()); return "none" }, (error) => error.name)
+  const video = inWindow ? document.createElement("video") : null
+  const report = {
+    devices: inWindow
+      ? (await navigator.mediaDevices.enumerateDevices()).map((device) => ({ kind: device.kind, deviceId: device.deviceId, groupId: device.groupId, label: device.label }))
+      : null,
+    userMediaErrors: inWindow && askUser
+      ? { audio: await errorName(navigator.mediaDevices.getUserMedia({ audio: true })), video: await errorName(navigator.mediaDevices.getUserMedia({ video: true })) }
+      : null,
+    canPlayType: video ? Object.fromEntries(mediaTypes.map((type) => [type, video.canPlayType(type)])) : null,
+    isTypeSupported: Object.fromEntries(mediaTypes.map((type) => [type, MediaSource.isTypeSupported(type)])),
+    decodingInfo: {},
+    hardwareDecoding: {},
+    hardwareEncoding: {}
+  }
+  {
+    for (const [name, codec] of Object.entries(decodeCodecs)) {
+      for (const [width, height] of decodingInfoSizes) {
+        const info = await navigator.mediaCapabilities.decodingInfo({
+          type: "media-source",
+          video: { contentType: 'video/mp4; codecs="' + codec + '"', width, height, bitrate: 20000000, framerate: 30 }
+        })
+        report.decodingInfo[name + " " + width + "x" + height] = { supported: info.supported, smooth: info.smooth, powerEfficient: info.powerEfficient }
+      }
+    }
+  }
+  for (const [name, codec] of Object.entries(decodeCodecs)) {
+    for (const [width, height] of decodeSizes) {
+      report.hardwareDecoding[name + " " + width + "x" + height] = (await VideoDecoder.isConfigSupported({ codec, codedWidth: width, codedHeight: height, hardwareAcceleration: "prefer-hardware" })).supported
+    }
+  }
+  for (const [name, codec] of Object.entries(encodeCodecs)) {
+    for (const [width, height, framerate] of encodeModes) {
+      report.hardwareEncoding[name + " " + width + "x" + height + "@" + framerate] = (await VideoEncoder.isConfigSupported({ codec, width, height, framerate, bitrate: 8000000, hardwareAcceleration: "prefer-hardware" })).supported
+    }
+  }
+  return report
+}`
+
 const files = (port: number): Readonly<Record<string, { readonly type: string; readonly body: string }>> => ({
   "/": { type: "text/html", body: page(port) },
   "/hints": { type: "text/plain", body: "" },
@@ -769,6 +950,29 @@ frame.src = "http://localhost:${port}/sound-frame" + location.search
 document.body.append(frame)
 window.readSoundAll = async () => ({ page: await readSound(true), frame: await fromFrame })
 </script>`
+  },
+  // A page whose window.report resolves to its own, its cross-site frame's
+  // and a dedicated worker's media answers.
+  "/media": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body><script>${readMedia}
+const fromFrame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)))
+const frame = document.createElement("iframe")
+frame.src = "http://localhost:${port}/media-frame" + location.search
+document.body.append(frame)
+const worker = new Worker("/media-worker.js" + location.search)
+const fromWorker = new Promise((resolve) => { worker.onmessage = (event) => resolve(event.data) })
+window.report = (async () => ({ page: await readMedia(true), frame: await fromFrame, worker: await fromWorker }))()
+</script>`
+  },
+  "/media-frame": {
+    type: "text/html",
+    body:
+      `<!DOCTYPE html><script>${readMedia}\nreadMedia(false).then((report) => parent.postMessage(report, "*"))</script>`
+  },
+  "/media-worker.js": {
+    type: "text/javascript",
+    body: `${readMedia}\nreadMedia(false).then((report) => postMessage(report))`
   },
   "/sound-frame": {
     type: "text/html",

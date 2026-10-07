@@ -57,6 +57,19 @@ const persona: Persona = {
       { name: "Microsoft Mark - English (United States)", lang: "en-US" },
       { name: "Microsoft Zira - English (United States)", lang: "en-US" }
     ]
+  },
+  mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
+  media: {
+    videoDecoders: [
+      { profile: "h264", maxResolution: "4096x4096", portrait: false },
+      { profile: "vp9Profile0", maxResolution: "16384x16384", portrait: false },
+      { profile: "vp9Profile2", maxResolution: "16384x16384", portrait: false },
+      { profile: "av1Main", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcMain", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcMain10", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcRangeExtensions", maxResolution: "16384x16384", portrait: false }
+    ],
+    videoEncoders: []
   }
 }
 

@@ -3,7 +3,16 @@ import type { Persona } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
-import { GeometryReport, Report, serve, type Site, SoundReport, TextScaledReport, ViewportReport } from "./Site.ts"
+import {
+  GeometryReport,
+  MediaReport,
+  Report,
+  serve,
+  type Site,
+  SoundReport,
+  TextScaledReport,
+  ViewportReport
+} from "./Site.ts"
 
 /**
  * The acceptance tests cannot run because no build of Xrio Browser is named,
@@ -175,6 +184,27 @@ export const readSound = Effect.fn("Sessions.readSound")(function*(
   return yield* Schema.decodeUnknownEffect(SoundReport)(evaluation.result.value)
 }, Effect.scoped)
 
+/** Reads, in a Session's new BrowserContext, the media page, its cross-site frame and its worker. */
+export const readMedia = Effect.fn("Sessions.readMedia")(function*(
+  browser: Browser.Browser,
+  site: Site,
+  session: BrowserContext.SessionSettings
+) {
+  const page = yield* Page.open(yield* BrowserContext.make(browser.connection, { session }))
+  yield* Page.navigate(page, pageUrl(site, session, "/media"), { maxWait: "30 seconds" })
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression: "window.report",
+    awaitPromise: true,
+    returnByValue: true
+  })
+  if (evaluation.exceptionDetails !== undefined) {
+    return yield* new AcceptanceError({
+      message: `The media page failed: ${evaluation.exceptionDetails.exception?.description ?? "no description"}`
+    })
+  }
+  return yield* Schema.decodeUnknownEffect(MediaReport)(evaluation.result.value)
+}, Effect.scoped)
+
 /** A Session with its Persona changed by `change`, under its own id. */
 const variant = (
   session: BrowserContext.SessionSettings,
@@ -277,6 +307,20 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
         { name: "Microsoft Mark - English (United States)", lang: "en-US" },
         { name: "Microsoft Zira - English (United States)", lang: "en-US" }
       ]
+    },
+    // The media devices and hardware decoders of the same laptop, which has no hardware encoder.
+    mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
+    media: {
+      videoDecoders: [
+        { profile: "h264", maxResolution: "4096x4096", portrait: false },
+        { profile: "vp9Profile0", maxResolution: "16384x16384", portrait: false },
+        { profile: "vp9Profile2", maxResolution: "16384x16384", portrait: false },
+        { profile: "av1Main", maxResolution: "16384x16384", portrait: false },
+        { profile: "hevcMain", maxResolution: "16384x16384", portrait: false },
+        { profile: "hevcMain10", maxResolution: "16384x16384", portrait: false },
+        { profile: "hevcRangeExtensions", maxResolution: "16384x16384", portrait: false }
+      ],
+      videoEncoders: []
     }
   },
   timezone: "Europe/Berlin",
@@ -326,6 +370,11 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
     },
     speech: {
       voices: [{ name: "Samantha", lang: "en-US" }, { name: "Daniel", lang: "en-GB" }]
+    },
+    mediaDevices: { audioInput: true, videoInput: false, audioOutput: true },
+    media: {
+      videoDecoders: [{ profile: "h264", maxResolution: "1920x1088", portrait: false }],
+      videoEncoders: [{ profile: "h264High", maxWidth: 4096, maxHeight: 2304, maxFramerate: 60 }]
     }
   },
   timezone: "America/New_York",
@@ -617,6 +666,128 @@ export const speechSessionsFor = (version: string): ReadonlyArray<BrowserContext
       { name: "Microsoft David - English (United States)", lang: "en-US" }
     ]),
     speaking("acceptance-windows-no-voices", []),
+    macSession(version)
+  ]
+}
+
+/**
+ * Devices and codecs that differ from the Windows Session's measured ones: a
+ * desktop with speakers only, hardware encoders and smaller decoders with a
+ * portrait flip; the same decoders without it; AV1 decoders of every profile
+ * with VP8, VP9 and AV1 encoders; an H.264 encoder with two ranges, 1080p
+ * at 60 and 4K at 30; NVIDIA's and Qualcomm's decoders, whose
+ * smallest frames are larger; one with no media device and only Chrome's
+ * H.264 fallback; Windows 10 and Windows 11 21H2, without xHE-AAC, and 22H2,
+ * with it; and the Mac's devices.
+ */
+export const mediaSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
+  const windows = windowsSession(version)
+  return [
+    windows,
+    variant(windows, "acceptance-windows-desktop-media", (persona) => ({
+      ...persona,
+      mediaDevices: { audioInput: false, videoInput: false, audioOutput: true },
+      media: {
+        videoDecoders: [
+          { profile: "h264", maxResolution: "4096x2304", portrait: true },
+          { profile: "vp9Profile0", maxResolution: "8192x8192", portrait: false },
+          { profile: "vp9Profile2", maxResolution: "8192x8192", portrait: false },
+          { profile: "hevcMain", maxResolution: "8192x4352", portrait: true }
+        ],
+        videoEncoders: [
+          { profile: "h264Baseline", maxWidth: 4096, maxHeight: 4096, maxFramerate: 60 },
+          { profile: "h264Main", maxWidth: 4096, maxHeight: 4096, maxFramerate: 60 },
+          { profile: "h264High", maxWidth: 4096, maxHeight: 4096, maxFramerate: 60 },
+          { profile: "hevcMain", maxWidth: 4096, maxHeight: 2304, maxFramerate: 30 }
+        ]
+      }
+    })),
+    variant(windows, "acceptance-windows-portrait-off", (persona) => ({
+      ...persona,
+      media: {
+        videoDecoders: [
+          { profile: "h264", maxResolution: "4096x2304", portrait: false },
+          { profile: "hevcMain", maxResolution: "8192x4352", portrait: false }
+        ],
+        videoEncoders: []
+      }
+    })),
+    variant(windows, "acceptance-windows-av1-media", (persona) => ({
+      ...persona,
+      media: {
+        videoDecoders: [
+          { profile: "h264", maxResolution: "4096x4096", portrait: false },
+          { profile: "av1Main", maxResolution: "8192x8192", portrait: false },
+          { profile: "av1High", maxResolution: "8192x8192", portrait: false },
+          { profile: "av1Professional", maxResolution: "8192x8192", portrait: false }
+        ],
+        videoEncoders: [
+          { profile: "vp8", maxWidth: 1920, maxHeight: 1080, maxFramerate: 30 },
+          { profile: "vp9Profile0", maxWidth: 3840, maxHeight: 2160, maxFramerate: 60 },
+          { profile: "av1Main", maxWidth: 8192, maxHeight: 8192, maxFramerate: 30 }
+        ]
+      }
+    })),
+    variant(windows, "acceptance-windows-encoder-ranges", (persona) => ({
+      ...persona,
+      media: {
+        ...persona.media,
+        videoEncoders: [
+          { profile: "h264High", maxWidth: 1920, maxHeight: 1080, maxFramerate: 60 },
+          { profile: "h264High", maxWidth: 3840, maxHeight: 2160, maxFramerate: 30 }
+        ]
+      }
+    })),
+    variant(windows, "acceptance-windows-nvidia-media", (persona) => ({
+      ...persona,
+      graphics: {
+        ...persona.graphics,
+        gpu: { vendorId: 0x10de, deviceId: 0x2860, description: "NVIDIA GeForce RTX 4070 Laptop GPU" }
+      },
+      media: {
+        videoDecoders: [
+          { profile: "h264", maxResolution: "4096x4096", portrait: false },
+          { profile: "vp9Profile0", maxResolution: "8192x8192", portrait: false },
+          { profile: "av1Main", maxResolution: "8192x8192", portrait: false },
+          { profile: "hevcMain", maxResolution: "8192x8192", portrait: false }
+        ],
+        videoEncoders: []
+      }
+    })),
+    variant(windows, "acceptance-windows-qualcomm-media", (persona) => ({
+      ...persona,
+      operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false },
+      graphics: {
+        ...persona.graphics,
+        gpu: { vendorId: 0x4d4f4351, deviceId: 0x36334330, description: "Qualcomm(R) Adreno(TM) X1-85 GPU" }
+      },
+      media: {
+        videoDecoders: [
+          { profile: "h264", maxResolution: "4096x2304", portrait: true },
+          { profile: "vp9Profile0", maxResolution: "8192x8192", portrait: false },
+          { profile: "av1Main", maxResolution: "8192x8192", portrait: false },
+          { profile: "hevcMain", maxResolution: "8192x8192", portrait: false }
+        ],
+        videoEncoders: []
+      }
+    })),
+    variant(windows, "acceptance-windows-11-21h2", (persona) => ({
+      ...persona,
+      operatingSystem: { name: "windows", platformVersion: "14.0.0", architecture: "x86", bitness: "64", wow64: false }
+    })),
+    variant(windows, "acceptance-windows-11-22h2", (persona) => ({
+      ...persona,
+      operatingSystem: { name: "windows", platformVersion: "15.0.0", architecture: "x86", bitness: "64", wow64: false }
+    })),
+    variant(windows, "acceptance-windows-no-media", (persona) => ({
+      ...persona,
+      mediaDevices: { audioInput: false, videoInput: false, audioOutput: false },
+      media: { videoDecoders: [{ profile: "h264", maxResolution: "1920x1088", portrait: false }], videoEncoders: [] }
+    })),
+    variant(windows, "acceptance-windows-10-media", (persona) => ({
+      ...persona,
+      operatingSystem: { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "64", wow64: false }
+    })),
     macSession(version)
   ]
 }

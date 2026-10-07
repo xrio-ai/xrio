@@ -118,6 +118,30 @@ struct PersonaSpeech {
   std::vector<PersonaSpeechVoicesItem> voices{};
 };
 
+struct PersonaMediaDevices {
+  bool audio_input{};
+  bool video_input{};
+  bool audio_output{};
+};
+
+struct PersonaMediaVideoDecodersItem {
+  std::string profile{};
+  std::string max_resolution{};
+  bool portrait{};
+};
+
+struct PersonaMediaVideoEncodersItem {
+  std::string profile{};
+  double max_width{};
+  double max_height{};
+  double max_framerate{};
+};
+
+struct PersonaMedia {
+  std::vector<PersonaMediaVideoDecodersItem> video_decoders{};
+  std::vector<PersonaMediaVideoEncodersItem> video_encoders{};
+};
+
 struct Persona {
   double schema_version{};
   std::string id{};
@@ -132,6 +156,8 @@ struct Persona {
   PersonaGraphics graphics{};
   PersonaAudio audio{};
   PersonaSpeech speech{};
+  PersonaMediaDevices media_devices{};
+  PersonaMedia media{};
 };
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);

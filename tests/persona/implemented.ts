@@ -13,6 +13,8 @@ export type Surface =
   | "graphics"
   | "audio"
   | "speech"
+  | "mediaDevices"
+  | "media"
   | "timezone"
   | "languages"
 

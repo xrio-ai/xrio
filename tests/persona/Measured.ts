@@ -519,3 +519,88 @@ export const windowsSound = {
     { "name": "Google 國語（臺灣）", "lang": "zh-TW" }
   ]
 } as const
+
+/**
+ * What Google Chrome 154 answered on the same Windows 11 laptop for each
+ * media type the probe asks about. Every answer is Chrome's own for Windows
+ * except HEVC, which needs the GPU's HEVC decoders, and xHE-AAC, which needs
+ * Windows 11 22H2 or later; this laptop has both.
+ */
+export const windowsMedia = {
+  canPlayType: {
+    "video/mp4; codecs=\"avc1.42E01E\"": "probably",
+    "video/mp4; codecs=\"avc1.4D401F\"": "probably",
+    "video/mp4; codecs=\"avc1.640028\"": "probably",
+    "video/mp4; codecs=\"avc1.640033\"": "probably",
+    "video/mp4; codecs=\"hvc1.1.6.L93.B0\"": "probably",
+    "video/mp4; codecs=\"hev1.1.6.L93.B0\"": "probably",
+    "video/mp4; codecs=\"hvc1.2.4.L153.B0\"": "probably",
+    "video/mp4; codecs=\"av01.0.08M.08\"": "probably",
+    "video/mp4; codecs=\"av01.0.13M.10\"": "probably",
+    "video/mp4; codecs=\"vp09.00.51.08\"": "probably",
+    "video/webm; codecs=\"vp8\"": "probably",
+    "video/webm; codecs=\"vp9\"": "probably",
+    "video/webm; codecs=\"vp09.02.51.10\"": "probably",
+    "video/webm; codecs=\"av01.0.08M.08\"": "probably",
+    "video/ogg; codecs=\"theora\"": "",
+    "video/mp4; codecs=\"dvh1.05.06\"": "",
+    "video/x-matroska; codecs=\"avc1.42E01E\"": "probably",
+    "application/vnd.apple.mpegurl": "maybe",
+    "audio/mp4; codecs=\"mp4a.40.2\"": "probably",
+    "audio/mp4; codecs=\"mp4a.40.5\"": "probably",
+    "audio/mp4; codecs=\"mp4a.40.29\"": "probably",
+    "audio/mp4; codecs=\"mp4a.40.42\"": "probably",
+    "audio/mp4; codecs=\"ac-3\"": "",
+    "audio/mp4; codecs=\"ec-3\"": "",
+    "audio/mp4; codecs=\"opus\"": "probably",
+    "audio/mp4; codecs=\"flac\"": "probably",
+    "audio/webm; codecs=\"opus\"": "probably",
+    "audio/webm; codecs=\"vorbis\"": "probably",
+    "audio/ogg; codecs=\"opus\"": "probably",
+    "audio/ogg; codecs=\"vorbis\"": "probably",
+    "audio/ogg; codecs=\"flac\"": "probably",
+    "audio/mpeg": "probably",
+    "audio/flac": "probably",
+    "audio/wav; codecs=\"1\"": "probably",
+    "audio/aac": "probably",
+    "audio/x-m4a": "maybe"
+  },
+  isTypeSupported: {
+    "video/mp4; codecs=\"avc1.42E01E\"": true,
+    "video/mp4; codecs=\"avc1.4D401F\"": true,
+    "video/mp4; codecs=\"avc1.640028\"": true,
+    "video/mp4; codecs=\"avc1.640033\"": true,
+    "video/mp4; codecs=\"hvc1.1.6.L93.B0\"": true,
+    "video/mp4; codecs=\"hev1.1.6.L93.B0\"": true,
+    "video/mp4; codecs=\"hvc1.2.4.L153.B0\"": true,
+    "video/mp4; codecs=\"av01.0.08M.08\"": true,
+    "video/mp4; codecs=\"av01.0.13M.10\"": true,
+    "video/mp4; codecs=\"vp09.00.51.08\"": true,
+    "video/webm; codecs=\"vp8\"": true,
+    "video/webm; codecs=\"vp9\"": true,
+    "video/webm; codecs=\"vp09.02.51.10\"": true,
+    "video/webm; codecs=\"av01.0.08M.08\"": true,
+    "video/ogg; codecs=\"theora\"": false,
+    "video/mp4; codecs=\"dvh1.05.06\"": false,
+    "video/x-matroska; codecs=\"avc1.42E01E\"": false,
+    "application/vnd.apple.mpegurl": false,
+    "audio/mp4; codecs=\"mp4a.40.2\"": true,
+    "audio/mp4; codecs=\"mp4a.40.5\"": true,
+    "audio/mp4; codecs=\"mp4a.40.29\"": true,
+    "audio/mp4; codecs=\"mp4a.40.42\"": true,
+    "audio/mp4; codecs=\"ac-3\"": false,
+    "audio/mp4; codecs=\"ec-3\"": false,
+    "audio/mp4; codecs=\"opus\"": true,
+    "audio/mp4; codecs=\"flac\"": true,
+    "audio/webm; codecs=\"opus\"": true,
+    "audio/webm; codecs=\"vorbis\"": true,
+    "audio/ogg; codecs=\"opus\"": false,
+    "audio/ogg; codecs=\"vorbis\"": false,
+    "audio/ogg; codecs=\"flac\"": false,
+    "audio/mpeg": true,
+    "audio/flac": false,
+    "audio/wav; codecs=\"1\"": false,
+    "audio/aac": true,
+    "audio/x-m4a": false
+  }
+} as const

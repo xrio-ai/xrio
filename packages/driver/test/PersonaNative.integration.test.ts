@@ -9,6 +9,8 @@ import {
   PersonaGraphics,
   PersonaHardware,
   PersonaId,
+  PersonaMedia,
+  PersonaMediaDevices,
   PersonaOperatingSystem,
   PersonaPreferences,
   PersonaSpeech,
@@ -109,6 +111,19 @@ const fixture: Persona = {
       { name: "Microsoft Mark - English (United States)", lang: "en-US" },
       { name: "Microsoft Zira - English (United States)", lang: "en-US" }
     ]
+  },
+  mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
+  media: {
+    videoDecoders: [
+      { profile: "h264", maxResolution: "4096x4096", portrait: false },
+      { profile: "vp9Profile0", maxResolution: "16384x16384", portrait: false },
+      { profile: "vp9Profile2", maxResolution: "16384x16384", portrait: false },
+      { profile: "av1Main", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcMain", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcMain10", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcRangeExtensions", maxResolution: "16384x16384", portrait: false }
+    ],
+    videoEncoders: []
   }
 }
 const verify = Effect.fn("PersonaNativeTest.verify")(function*(inputs: ReadonlyArray<unknown>) {
@@ -220,6 +235,24 @@ it.live.skipIf(validatorPath === "")(
         }
       },
       { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, undeclared: true } } },
+      { ...fixture, mediaDevices: { ...fixture.mediaDevices, audioInput: "yes" } },
+      { ...fixture, mediaDevices: { audioInput: true, videoInput: true } },
+      {
+        ...fixture,
+        media: { ...fixture.media, videoDecoders: [{ profile: "mpeg2", maxResolution: "1920x1080", portrait: false }] }
+      },
+      { ...fixture, media: { ...fixture.media, videoDecoders: [{ profile: "h264", maxResolution: "1920x1088" }] } },
+      {
+        ...fixture,
+        media: { ...fixture.media, videoEncoders: [{ profile: "vp8", maxWidth: 0, maxHeight: 1080, maxFramerate: 30 }] }
+      },
+      {
+        ...fixture,
+        media: {
+          ...fixture.media,
+          videoEncoders: [{ profile: "vp8", maxWidth: 1920, maxHeight: 1080, maxFramerate: 961 }]
+        }
+      },
       { ...fixture, audio: { ...fixture.audio, sampleRate: 22050 } },
       { ...fixture, audio: { ...fixture.audio, periodFrames: 480.5 } },
       {
@@ -248,10 +281,27 @@ it.live.prop(
     PersonaFonts,
     PersonaGraphics,
     PersonaAudio,
-    PersonaSpeech
+    PersonaSpeech,
+    PersonaMediaDevices,
+    PersonaMedia
   ],
   (
-    [id, browserVersion, operatingSystem, hardware, width, height, window, preferences, fonts, graphics, audio, speech]
+    [
+      id,
+      browserVersion,
+      operatingSystem,
+      hardware,
+      width,
+      height,
+      window,
+      preferences,
+      fonts,
+      graphics,
+      audio,
+      speech,
+      mediaDevices,
+      media
+    ]
   ) =>
     Effect.gen(function*() {
       const value = {
@@ -266,7 +316,9 @@ it.live.prop(
         fonts,
         graphics,
         audio,
-        speech
+        speech,
+        mediaDevices,
+        media
       }
       const key = `unknown-${id}`
       yield* verify([
@@ -284,6 +336,14 @@ it.live.prop(
         { ...value, fonts: { ...fonts, [key]: true } },
         { ...value, graphics: { ...graphics, gpu: { ...graphics.gpu, [key]: true } } },
         { ...value, audio: { ...audio, outputLatencyMs: { ...audio.outputLatencyMs, [key]: true } } },
+        { ...value, mediaDevices: { ...mediaDevices, [key]: true } },
+        {
+          ...value,
+          media: {
+            ...media,
+            videoEncoders: [{ profile: "vp8", maxWidth: 1920, maxHeight: 1080, maxFramerate: 30, [key]: 1 }]
+          }
+        },
         {
           ...value,
           speech: { voices: [...speech.voices.slice(0, 63), { name: "Voice", lang: "en-US", [key]: true }] }

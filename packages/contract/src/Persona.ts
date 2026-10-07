@@ -272,9 +272,70 @@ export const PersonaSpeech = Schema.Struct({
 export type PersonaSpeech = typeof PersonaSpeech.Type
 
 /**
- * Version 1 of the authoritative Persona core. Media devices, codecs, the
- * battery and resource eligibility are not implemented in this initial
- * definition.
+ * Which kinds of media device the device has. Before a page has permission,
+ * Chrome lists at most one blank entry for each.
+ */
+export const PersonaMediaDevices = Schema.Struct({
+  audioInput: Schema.Boolean,
+  videoInput: Schema.Boolean,
+  audioOutput: Schema.Boolean
+})
+export type PersonaMediaDevices = typeof PersonaMediaDevices.Type
+
+/**
+ * The GPU's hardware video decoders and encoders, as Chrome finds them on
+ * Windows. Every other codec answer is Chrome's own for the platform.
+ */
+export const PersonaMedia = Schema.Struct({
+  /**
+   * Each decoder's largest size on Chrome's ladder of sizes, and whether its
+   * portrait flip is supported too. Chrome always decodes H.264 up to
+   * 1920x1088; HEVC Main also covers Main Still Picture.
+   */
+  videoDecoders: Schema.Array(Schema.Struct({
+    profile: Schema.Literals([
+      "h264",
+      "vp9Profile0",
+      "vp9Profile2",
+      "av1Main",
+      "av1High",
+      "av1Professional",
+      "hevcMain",
+      "hevcMain10",
+      "hevcRangeExtensions"
+    ]),
+    maxResolution: Schema.Literals([
+      "1920x1080",
+      "1920x1088",
+      "2560x1440",
+      "3840x2160",
+      "4096x2160",
+      "4096x2304",
+      "4096x4096",
+      "7680x4320",
+      "8192x4352",
+      "8192x8192",
+      "16384x16384"
+    ]),
+    portrait: Schema.Boolean
+  })).check(Schema.isMaxLength(9)),
+  /**
+   * Each hardware encoder's profile, largest frame and highest frame rate.
+   * A profile may have several ranges, such as 1080p at 60 frames a second
+   * and 4K at 30, each its own entry.
+   */
+  videoEncoders: Schema.Array(Schema.Struct({
+    profile: Schema.Literals(["h264Baseline", "h264Main", "h264High", "vp8", "vp9Profile0", "av1Main", "hevcMain"]),
+    maxWidth: pixels,
+    maxHeight: pixels,
+    maxFramerate: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 960 }))
+  })).check(Schema.isMaxLength(32))
+})
+export type PersonaMedia = typeof PersonaMedia.Type
+
+/**
+ * Version 1 of the authoritative Persona core. The battery and resource
+ * eligibility are not implemented in this initial definition.
  * Decode through decodePersona to reject undeclared fields and version drift.
  * Timezone, language and Route configuration belong to the Session.
  */
@@ -291,7 +352,9 @@ export const Persona = Schema.Struct({
   fonts: PersonaFonts,
   graphics: PersonaGraphics,
   audio: PersonaAudio,
-  speech: PersonaSpeech
+  speech: PersonaSpeech,
+  mediaDevices: PersonaMediaDevices,
+  media: PersonaMedia
 })
 export type Persona = typeof Persona.Type
 

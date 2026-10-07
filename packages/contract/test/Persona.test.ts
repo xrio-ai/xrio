@@ -11,6 +11,8 @@ import {
   PersonaGraphics,
   PersonaHardware,
   PersonaId,
+  PersonaMedia,
+  PersonaMediaDevices,
   PersonaOperatingSystem,
   PersonaSpeech
 } from "../src/Persona.ts"
@@ -67,6 +69,19 @@ const fixture: Persona = {
       { name: "Microsoft Mark - English (United States)", lang: "en-US" },
       { name: "Microsoft Zira - English (United States)", lang: "en-US" }
     ]
+  },
+  mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
+  media: {
+    videoDecoders: [
+      { profile: "h264", maxResolution: "4096x4096", portrait: false },
+      { profile: "vp9Profile0", maxResolution: "16384x16384", portrait: false },
+      { profile: "vp9Profile2", maxResolution: "16384x16384", portrait: false },
+      { profile: "av1Main", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcMain", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcMain10", maxResolution: "16384x16384", portrait: false },
+      { profile: "hevcRangeExtensions", maxResolution: "16384x16384", portrait: false }
+    ],
+    videoEncoders: []
   }
 }
 
@@ -241,6 +256,45 @@ describe("Persona core", () => {
         webgpu: { ...fixture.graphics.webgpu!, optionalFeatures: ["timestamp-query", "timestamp-query"] }
       }
     }],
+    ["a decoder profile Chrome does not probe", {
+      ...fixture,
+      media: { ...fixture.media, videoDecoders: [{ profile: "mpeg2", maxResolution: "1920x1080", portrait: false }] }
+    }],
+    ["a decoder size off Chrome's ladder", {
+      ...fixture,
+      media: {
+        ...fixture.media,
+        videoDecoders: [{ profile: "vp9Profile0", maxResolution: "5120x2880", portrait: false }]
+      }
+    }],
+    ["more decoders than profiles", {
+      ...fixture,
+      media: {
+        ...fixture.media,
+        videoDecoders: Array.from(
+          { length: 10 },
+          () => ({ profile: "h264", maxResolution: "1920x1088", portrait: false })
+        )
+      }
+    }],
+    ["an encoder frame rate of zero", {
+      ...fixture,
+      media: {
+        ...fixture.media,
+        videoEncoders: [{ profile: "h264High", maxWidth: 4096, maxHeight: 2304, maxFramerate: 0 }]
+      }
+    }],
+    ["an encoder profile Chrome does not encode", {
+      ...fixture,
+      media: {
+        ...fixture.media,
+        videoEncoders: [{ profile: "h264High10", maxWidth: 1920, maxHeight: 1080, maxFramerate: 30 }]
+      }
+    }],
+    ["a media device kind that does not exist", {
+      ...fixture,
+      mediaDevices: { ...fixture.mediaDevices, midiInput: true }
+    }],
     ["a sample rate no device uses", { ...fixture, audio: { ...fixture.audio, sampleRate: 22050 } }],
     ["a channel count no device has", { ...fixture, audio: { ...fixture.audio, maxChannelCount: 3 } }],
     ["a fractional engine period", { ...fixture, audio: { ...fixture.audio, periodFrames: 480.5 } }],
@@ -308,9 +362,26 @@ describe("Persona core", () => {
       PersonaFonts,
       PersonaGraphics,
       PersonaAudio,
-      PersonaSpeech
+      PersonaSpeech,
+      PersonaMediaDevices,
+      PersonaMedia
     ],
-    ([id, browserVersion, operatingSystem, hardware, width, height, fonts, graphics, audio, speech]) =>
+    (
+      [
+        id,
+        browserVersion,
+        operatingSystem,
+        hardware,
+        width,
+        height,
+        fonts,
+        graphics,
+        audio,
+        speech,
+        mediaDevices,
+        media
+      ]
+    ) =>
       Effect.gen(function*() {
         // Couple geometry deliberately instead of discarding unrelated random
         // dimensions until they happen to satisfy the cross-field rules.
@@ -324,7 +395,9 @@ describe("Persona core", () => {
           fonts,
           graphics,
           audio,
-          speech
+          speech,
+          mediaDevices,
+          media
         }
         const encoded = yield* Schema.encodeEffect(Persona)(value)
         assert.deepStrictEqual(yield* decodePersona(encoded, value.browserVersion), value)
@@ -346,6 +419,11 @@ describe("Persona core", () => {
           { ...fixture, fonts: { ...fixture.fonts, [unknownKey]: true } },
           { ...fixture, graphics: { ...fixture.graphics, [unknownKey]: true } },
           { ...fixture, audio: { ...fixture.audio, [unknownKey]: true } },
+          { ...fixture, mediaDevices: { ...fixture.mediaDevices, [unknownKey]: true } },
+          {
+            ...fixture,
+            media: { ...fixture.media, videoDecoders: [{ ...fixture.media.videoDecoders[0], [unknownKey]: true }] }
+          },
           { ...fixture, speech: { voices: [{ ...fixture.speech.voices[0], [unknownKey]: true }] } },
           { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, [unknownKey]: true } } },
           { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, [unknownKey]: true } } }

@@ -739,6 +739,207 @@
         "voices"
       ],
       "additionalProperties": false
+    },
+    "mediaDevices": {
+      "type": "object",
+      "properties": {
+        "audioInput": {
+          "type": "boolean"
+        },
+        "videoInput": {
+          "type": "boolean"
+        },
+        "audioOutput": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "audioInput",
+        "videoInput",
+        "audioOutput"
+      ],
+      "additionalProperties": false
+    },
+    "media": {
+      "type": "object",
+      "properties": {
+        "videoDecoders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "profile": {
+                "anyOf": [
+                  {
+                    "const": "h264"
+                  },
+                  {
+                    "const": "vp9Profile0"
+                  },
+                  {
+                    "const": "vp9Profile2"
+                  },
+                  {
+                    "const": "av1Main"
+                  },
+                  {
+                    "const": "av1High"
+                  },
+                  {
+                    "const": "av1Professional"
+                  },
+                  {
+                    "const": "hevcMain"
+                  },
+                  {
+                    "const": "hevcMain10"
+                  },
+                  {
+                    "const": "hevcRangeExtensions"
+                  }
+                ]
+              },
+              "maxResolution": {
+                "anyOf": [
+                  {
+                    "const": "1920x1080"
+                  },
+                  {
+                    "const": "1920x1088"
+                  },
+                  {
+                    "const": "2560x1440"
+                  },
+                  {
+                    "const": "3840x2160"
+                  },
+                  {
+                    "const": "4096x2160"
+                  },
+                  {
+                    "const": "4096x2304"
+                  },
+                  {
+                    "const": "4096x4096"
+                  },
+                  {
+                    "const": "7680x4320"
+                  },
+                  {
+                    "const": "8192x4352"
+                  },
+                  {
+                    "const": "8192x8192"
+                  },
+                  {
+                    "const": "16384x16384"
+                  }
+                ]
+              },
+              "portrait": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "profile",
+              "maxResolution",
+              "portrait"
+            ],
+            "additionalProperties": false
+          },
+          "allOf": [
+            {
+              "maxItems": 9
+            }
+          ]
+        },
+        "videoEncoders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "profile": {
+                "anyOf": [
+                  {
+                    "const": "h264Baseline"
+                  },
+                  {
+                    "const": "h264Main"
+                  },
+                  {
+                    "const": "h264High"
+                  },
+                  {
+                    "const": "vp8"
+                  },
+                  {
+                    "const": "vp9Profile0"
+                  },
+                  {
+                    "const": "av1Main"
+                  },
+                  {
+                    "const": "hevcMain"
+                  }
+                ]
+              },
+              "maxWidth": {
+                "type": "number",
+                "allOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 1,
+                    "maximum": 32768
+                  }
+                ]
+              },
+              "maxHeight": {
+                "type": "number",
+                "allOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 1,
+                    "maximum": 32768
+                  }
+                ]
+              },
+              "maxFramerate": {
+                "type": "number",
+                "allOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 1,
+                    "maximum": 960
+                  }
+                ]
+              }
+            },
+            "required": [
+              "profile",
+              "maxWidth",
+              "maxHeight",
+              "maxFramerate"
+            ],
+            "additionalProperties": false
+          },
+          "allOf": [
+            {
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "videoDecoders",
+        "videoEncoders"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -754,7 +955,9 @@
     "fonts",
     "graphics",
     "audio",
-    "speech"
+    "speech",
+    "mediaDevices",
+    "media"
   ],
   "additionalProperties": false,
   "$defs": {
