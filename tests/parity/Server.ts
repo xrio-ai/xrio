@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 
 /** A local site whose pages report what a page can read about its browser. */
 interface Site {
@@ -20,9 +20,33 @@ export const headerValue = (rawHeaders: ReadonlyArray<string>, name: string): st
   return undefined
 }
 
-class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeSiteError", {
+class FixtureServerError extends Schema.TaggedError<FixtureServerError>()("FixtureServerError", {
   message: Schema.String
 }) {}
+
+/** Binds a fixture to loopback and closes its sockets when the scope ends. */
+export const listen = Effect.fn("Server.listen")(function*(server: Server) {
+  return yield* Effect.acquireRelease(
+    Effect.callback<number, FixtureServerError>((resume) => {
+      const onError = (error: Error) => resume(Effect.fail(new FixtureServerError({ message: error.message })))
+      server.once("error", onError)
+      server.listen(0, "127.0.0.1", () => {
+        server.removeListener("error", onError)
+        const address = server.address()
+        resume(
+          address === null || typeof address === "string"
+            ? Effect.fail(new FixtureServerError({ message: "The fixture server has no TCP port" }))
+            : Effect.succeed(address.port)
+        )
+      })
+    }),
+    () =>
+      Effect.callback<void>((resume) => {
+        server.closeAllConnections()
+        server.close(() => resume(Effect.void))
+      })
+  )
+})
 
 const inputProbe = `const input = () => ({
   fine: matchMedia('(pointer: fine)').matches,
@@ -94,26 +118,7 @@ readIdentity().then(async identity => {
 export const serve = Effect.fn("Server.serve")(function*() {
   const headers = new Map<string, ReadonlyArray<string>>()
   const server = createServer()
-  const port = yield* Effect.acquireRelease(
-    Effect.callback<number, ProbeSiteError>((resume) => {
-      const onError = (error: Error) => resume(Effect.fail(new ProbeSiteError({ message: error.message })))
-      server.once("error", onError)
-      server.listen(0, "127.0.0.1", () => {
-        server.removeListener("error", onError)
-        const address = server.address()
-        resume(
-          address === null || typeof address === "string"
-            ? Effect.fail(new ProbeSiteError({ message: "The probe site has no TCP port" }))
-            : Effect.succeed(address.port)
-        )
-      })
-    }),
-    () =>
-      Effect.callback<void>((resume) => {
-        server.closeAllConnections()
-        server.close(() => resume(Effect.void))
-      })
-  )
+  const port = yield* listen(server)
   const site = pages(port)
   server.on("request", (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/"

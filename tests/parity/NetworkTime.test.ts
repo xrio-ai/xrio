@@ -2,48 +2,20 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Effect, FileSystem, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { createServer as createHttpServer, type Server } from "node:http"
+import { createServer as createHttpServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { performance } from "node:perf_hooks"
-import { fileURLToPath } from "node:url"
 import { launch } from "./Launch.ts"
 import { openRegularPage } from "./RegularPage.ts"
-
-class NetworkTimeFixtureError extends Schema.TaggedError<NetworkTimeFixtureError>()("NetworkTimeFixtureError", {
-  message: Schema.String
-}) {}
+import { listen } from "./Server.ts"
+import { trustDirectory } from "./Trust.ts"
 
 const key = readFileSync(new URL("./fixtures/network-time-key.pem", import.meta.url))
 const validCertificate = readFileSync(new URL("./fixtures/network-time-valid.pem", import.meta.url))
 const expiredCertificate = readFileSync(new URL("./fixtures/network-time-expired.pem", import.meta.url))
-
-const trustDirectory = Effect.fn("NetworkTime.trustDirectory")(function*(trusted = true) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const inheritedHome = process.env["HOME"]
-  // Keep the Engine's HOME while selecting only the test's NSS store via XDG.
-  // Chromium prefers an existing legacy database over XDG. Never modify it.
-  // https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/crypto/nss_util.cc#41
-  if (
-    process.platform !== "linux" || inheritedHome === undefined
-    || (yield* fileSystem.exists(`${inheritedHome}/.pki/nssdb`))
-  ) {
-    return yield* new NetworkTimeFixtureError({ message: "Require Linux, HOME and no legacy ~/.pki/nssdb" })
-  }
-  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-network-time-trust-" })
-  yield* fileSystem.makeDirectory(`${directory}/pki/nssdb`, { recursive: true })
-  if (trusted) {
-    // Real CA trust retains the leaf's date checks. An SPKI ignore match returns
-    // success before those checks and would conceal the SSL query trigger.
-    yield* fileSystem.copyFile(
-      fileURLToPath(new URL("./fixtures/network-time-cert9.db", import.meta.url)),
-      `${directory}/pki/nssdb/cert9.db`
-    )
-  }
-  return directory
-})
 
 const clockDocument = `<!doctype html><pre id="report"></pre><script>
   const sample = () => ({date: Date.now(), constructed: new Date().getTime(),
@@ -52,29 +24,6 @@ const clockDocument = `<!doctype html><pre id="report"></pre><script>
   setTimeout(() => document.querySelector('#report').setAttribute('data-result',
     JSON.stringify({first, second: sample()})), 150);
 </script>`
-
-const listen = Effect.fn("NetworkTime.listen")(function*(server: Server) {
-  return yield* Effect.acquireRelease(
-    Effect.callback<number, NetworkTimeFixtureError>((resume) => {
-      const onError = (error: Error) => resume(Effect.fail(new NetworkTimeFixtureError({ message: error.message })))
-      server.once("error", onError)
-      server.listen(0, "127.0.0.1", () => {
-        server.removeListener("error", onError)
-        const address = server.address()
-        resume(
-          address === null || typeof address === "string"
-            ? Effect.fail(new NetworkTimeFixtureError({ message: "No fixture port" }))
-            : Effect.succeed(address.port)
-        )
-      })
-    }),
-    () =>
-      Effect.callback<void>((resume) => {
-        server.closeAllConnections()
-        server.close(() => resume(Effect.void))
-      })
-  )
-})
 
 const fixture = Effect.fn("NetworkTime.fixture")(function*() {
   const started = performance.now()
@@ -203,6 +152,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Network time", (it) =>
                 : "--disable-features=NetworkTimeServiceQuerying"
             ],
             undefined,
+            // Real CA trust retains the date error that triggers a time query.
             { XDG_DATA_HOME: yield* trustDirectory() }
           )
           const before = Date.now()

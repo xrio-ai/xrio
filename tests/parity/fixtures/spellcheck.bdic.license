@@ -1,0 +1,27 @@
+SPDX-License-Identifier: AGPL-3.0-only
+
+Generated test dictionary containing only the three words in spellcheck.dic,
+with the encoding and comments in spellcheck.aff. It includes no copied
+natural-language dictionary data. It tests native loading and classification,
+not coverage of the English language.
+
+Generated with Chromium 154.0.8037.97's existing convert_dict tool:
+
+From a Chromium source checkout:
+
+autoninja -C out/Release chrome/tools/convert_dict:convert_dict
+
+Then, still in that checkout, using this repository's absolute path:
+
+out/Release/convert_dict <this-repository>/tests/parity/fixtures/spellcheck
+
+The converter serializes and verifies the exact word and affix sequence before
+writing. The SPDX comments were present in both source files when this binary
+was generated. DicReader strips comments before skipping the word-count line,
+so the leading comment does not turn the count into a word. See
+chrome/tools/convert_dict/dic_reader.cc, PopulateWordSet().
+No .dic_delta file is present. Native browser tests must also pass;
+converter verification alone does not prove renderer classification.
+
+The original generated file is 209 bytes, SHA-256:
+90ca9a23ce119b90818232b781860efb0f27a65e4543ea6f120df3e17bed63d6

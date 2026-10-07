@@ -51,3 +51,8 @@ all other generation files. Newly generated keys change the fingerprints;
 inspect the single CA and rerun the native trusted/untrusted controls.
 network-time-ca.pem retains the inspectable generation input for cert9.db;
 the native test loads the database rather than reading that PEM directly.
+
+The same CA also signs spellcheck-download.pem. Before discarding a newly
+generated CA key, regenerate that certificate as described in
+spellcheck-download.pem.license. Keep it with these fixture files and rerun
+the native dictionary download controls after replacing the CA database.
