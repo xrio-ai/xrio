@@ -1,0 +1,53 @@
+SPDX-License-Identifier: AGPL-3.0-only
+
+Generated NSS certificate database containing only network-time-ca.pem,
+with server CA trust C,,. It contains no private keys. Copy it into a
+temporary writable directory for each test browser; never install it in
+the system or a user's trust store.
+
+Generated with OpenSSL 3.6.3 and NSS certutil 3.98. The commands below run
+in a new temporary directory. The CA signing key is temporary generation
+material. The leaf key is intentionally public local test data.
+
+cat > extensions.cnf <<'EOF'
+[root]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+[leaf]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:localhost,IP:127.0.0.1
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid
+EOF
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out root-key.pem
+openssl x509 -new -key root-key.pem -subj '/CN=Local network-time test CA' \
+  -set_serial 1 -not_before 20190101000000Z -not_after 20380101000000Z \
+  -extfile extensions.cnf -extensions root -out root.pem
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out leaf-key.pem
+openssl req -new -key leaf-key.pem -subj '/CN=localhost' -out leaf.csr
+openssl x509 -req -in leaf.csr -CA root.pem -CAkey root-key.pem \
+  -set_serial 2 -not_before 20200101000000Z -not_after 20370101000000Z \
+  -extfile extensions.cnf -extensions leaf -out valid.pem
+openssl x509 -req -in leaf.csr -CA root.pem -CAkey root-key.pem \
+  -set_serial 3 -not_before 20190101000000Z -not_after 20200101000000Z \
+  -extfile extensions.cnf -extensions leaf -out expired.pem
+mkdir nss
+certutil -N -d sql:nss --empty-password
+certutil -A -d sql:nss -n local-network-time-test-ca -t 'C,,' -i root.pem
+certutil -L -d sql:nss
+certutil -L -d sql:nss -n local-network-time-test-ca -a | \
+  openssl x509 -noout -subject -issuer -dates -fingerprint -sha256
+openssl verify -CAfile root.pem valid.pem
+openssl verify -CAfile root.pem expired.pem
+
+The last command must report certificate expiry. Retain root.pem,
+valid.pem, expired.pem and leaf-key.pem under their network-time fixture
+names, with the existing SPDX and public-test headers, plus only
+nss/cert9.db as network-time-cert9.db. Discard the temporary CA key and
+all other generation files. Newly generated keys change the fingerprints;
+inspect the single CA and rerun the native trusted/untrusted controls.
+network-time-ca.pem retains the inspectable generation input for cert9.db;
+the native test loads the database rather than reading that PEM directly.

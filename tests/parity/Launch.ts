@@ -23,6 +23,11 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
  * `existingUserDataDir` lets a regression prepare installed components before
  * launch. Its caller owns that directory; otherwise this creates and removes
  * a temporary user data directory.
+ * `environmentOverrides` passes scoped fixture paths through the same driver
+ * environment filter without changing the environment of other tests.
+ * Variables outside that filter's allowlist are still omitted.
+ * The driver's switches are last: extras cannot override repeated switches,
+ * and feature lists are not merged.
  *
  * Closing the scope asks the browser to close and kills it if it has not exited
  * after five seconds. The driver's own launch also reports the browser's last
@@ -31,7 +36,8 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
  */
 export const launch = Effect.fn("Launch.launch")(function*(
   extraSwitches: ReadonlyArray<string> = [],
-  existingUserDataDir?: string
+  existingUserDataDir?: string,
+  environmentOverrides: Readonly<Record<string, string>> = {}
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -47,7 +53,7 @@ export const launch = Effect.fn("Launch.launch")(function*(
     headless: true,
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
-    environment: Browser.environmentFrom(process.env)
+    environment: Browser.environmentFrom({ ...process.env, ...environmentOverrides })
   }
   const userDataDir = existingUserDataDir ?? (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" }))
   const driverSwitches = Browser.switches(options, userDataDir)
