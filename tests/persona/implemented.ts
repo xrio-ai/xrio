@@ -9,6 +9,7 @@ export type Surface =
   | "input"
   | "window"
   | "preferences"
+  | "fonts"
   | "timezone"
   | "languages"
 

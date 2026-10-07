@@ -218,7 +218,8 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
     display,
     input: { maxTouchPoints: 0, pointer: "fine", hover: true },
     window: { state: "maximized", bookmarksBar: false },
-    preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" }
+    preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" },
+    fonts: { packs: [], extraFamilies: [] }
   },
   timezone: "Europe/Berlin",
   languages: ["de-DE", "de", "en"]
@@ -251,7 +252,8 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
     },
     input: { maxTouchPoints: 5, pointer: "coarse", hover: false },
     window: { state: "normal", bookmarksBar: true, screenX: 120, screenY: 60, outerWidth: 1280, outerHeight: 860 },
-    preferences: { colorScheme: "dark", reducedMotion: true, reducedTransparency: true, accentColor: "#bf5af2" }
+    preferences: { colorScheme: "dark", reducedMotion: true, reducedTransparency: true, accentColor: "#bf5af2" },
+    fonts: { packs: [], extraFamilies: ["Bookman Old Style"] }
   },
   timezone: "America/New_York",
   languages: ["en-US", "en"]
@@ -354,6 +356,67 @@ export const preferenceSessionsFor = (version: string): ReadonlyArray<BrowserCon
     preferring("acceptance-windows-motion", { reducedMotion: true }),
     preferring("acceptance-windows-transparency", { reducedTransparency: true }),
     preferring("acceptance-windows-accent", { accentColor: "#e81123" }),
+    macSession(version)
+  ]
+}
+
+/** Every Windows language font pack a Persona can hold. */
+const fontPacks: Persona["fonts"]["packs"] = [
+  "arabic",
+  "bangla",
+  "canadianAboriginal",
+  "cherokee",
+  "chineseSimplified",
+  "chineseTraditional",
+  "devanagari",
+  "ethiopic",
+  "gujarati",
+  "gurmukhi",
+  "hebrew",
+  "japanese",
+  "kannada",
+  "khmer",
+  "korean",
+  "lao",
+  "malayalam",
+  "odia",
+  "panEuropean",
+  "sinhala",
+  "syriac",
+  "tamil",
+  "telugu",
+  "thai"
+]
+
+/**
+ * Fonts changed one at a time from the Windows Session, which is Windows 11
+ * with no pack or other font: Windows 10, the Japanese pack, sets of packs,
+ * and two fonts Office installs; and the Mac, with one font Office installs.
+ */
+export const fontSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
+  const windows = windowsSession(version)
+  return [
+    windows,
+    variant(windows, "acceptance-windows-10", (persona) => ({
+      ...persona,
+      operatingSystem: { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "64", wow64: false }
+    })),
+    variant(windows, "acceptance-windows-japanese", (persona) => ({
+      ...persona,
+      fonts: { ...persona.fonts, packs: ["japanese"] }
+    })),
+    // Each pack is in a different set of these five Sessions, those of the
+    // binary digits of its position plus one, so a pack that brought
+    // another pack's fonts would show.
+    ...Array.from({ length: 5 }, (_, digit) =>
+      variant(windows, `acceptance-windows-packs-${digit + 1}`, (persona) => ({
+        ...persona,
+        fonts: { ...persona.fonts, packs: fontPacks.filter((_pack, index) => ((index + 1) >> digit) % 2 === 1) }
+      }))),
+    variant(windows, "acceptance-windows-office", (persona) => ({
+      ...persona,
+      fonts: { ...persona.fonts, extraFamilies: ["Century Gothic", "Book Antiqua"] }
+    })),
     macSession(version)
   ]
 }

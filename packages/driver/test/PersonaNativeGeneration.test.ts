@@ -100,9 +100,12 @@ it.effect("reads a list's bounds from a group of checks", () =>
 
 it.effect("adds list support to the generated code only when a list is declared", () =>
   Effect.gen(function*() {
-    const { header, source } = yield* generatePersonaNative(Persona)
-    assert.notInclude(header, "<vector>")
-    assert.notInclude(source, "string_number_conversions")
+    const withoutLists = yield* generatePersonaNative(Schema.Struct({ flag: Schema.Boolean }))
+    assert.notInclude(withoutLists.header, "<vector>")
+    assert.notInclude(withoutLists.source, "string_number_conversions")
+    const withLists = yield* generatePersonaNative(Persona)
+    assert.include(withLists.header, "<vector>")
+    assert.include(withLists.source, "string_number_conversions")
   }))
 
 it.effect("refuses union branches that hold different fields under one name", () =>

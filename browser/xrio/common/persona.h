@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 #include "base/types/expected.h"
 #include "base/values.h"
 namespace xrio {
@@ -69,6 +70,11 @@ struct PersonaPreferences {
   std::string accent_color{};
 };
 
+struct PersonaFonts {
+  std::vector<std::string> packs{};
+  std::vector<std::string> extra_families{};
+};
+
 struct Persona {
   double schema_version{};
   std::string id{};
@@ -79,6 +85,7 @@ struct Persona {
   PersonaInput input{};
   PersonaWindow window{};
   PersonaPreferences preferences{};
+  PersonaFonts fonts{};
 };
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);

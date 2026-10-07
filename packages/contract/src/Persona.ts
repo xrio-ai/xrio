@@ -150,8 +150,47 @@ export const PersonaPreferences = Schema.Struct({
 export type PersonaPreferences = typeof PersonaPreferences.Type
 
 /**
- * Version 1 of the authoritative Persona core. Graphics, fonts, audio, media
- * and resource eligibility are not implemented in this initial definition.
+ * The fonts a device has besides its operating system's own. Windows installs
+ * a language's font pack with the language, except Pan-European, which only a
+ * user adds.
+ */
+export const PersonaFonts = Schema.Struct({
+  packs: Schema.Array(Schema.Literals([
+    "arabic",
+    "bangla",
+    "canadianAboriginal",
+    "cherokee",
+    "chineseSimplified",
+    "chineseTraditional",
+    "devanagari",
+    "ethiopic",
+    "gujarati",
+    "gurmukhi",
+    "hebrew",
+    "japanese",
+    "kannada",
+    "khmer",
+    "korean",
+    "lao",
+    "malayalam",
+    "odia",
+    "panEuropean",
+    "sinhala",
+    "syriac",
+    "tamil",
+    "telugu",
+    "thai"
+  ])).check(Schema.isUnique(), Schema.isMaxLength(24)),
+  /** Families other software installs, such as Office's, by the names CSS matches. */
+  extraFamilies: Schema.Array(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9 ._&'+-]{0,62}[A-Za-z0-9.])?$/))
+  ).check(Schema.isUnique(), Schema.isMaxLength(256))
+})
+export type PersonaFonts = typeof PersonaFonts.Type
+
+/**
+ * Version 1 of the authoritative Persona core. Graphics, audio, media and
+ * resource eligibility are not implemented in this initial definition.
  * Decode through decodePersona to reject undeclared fields and version drift.
  * Timezone, language and Route configuration belong to the Session.
  */
@@ -164,7 +203,8 @@ export const Persona = Schema.Struct({
   display: PersonaDisplay,
   input: PersonaInput,
   window: PersonaWindow,
-  preferences: PersonaPreferences
+  preferences: PersonaPreferences,
+  fonts: PersonaFonts
 })
 export type Persona = typeof Persona.Type
 

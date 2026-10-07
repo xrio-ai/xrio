@@ -384,6 +384,122 @@
         "accentColor"
       ],
       "additionalProperties": false
+    },
+    "fonts": {
+      "type": "object",
+      "properties": {
+        "packs": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "arabic"
+              },
+              {
+                "const": "bangla"
+              },
+              {
+                "const": "canadianAboriginal"
+              },
+              {
+                "const": "cherokee"
+              },
+              {
+                "const": "chineseSimplified"
+              },
+              {
+                "const": "chineseTraditional"
+              },
+              {
+                "const": "devanagari"
+              },
+              {
+                "const": "ethiopic"
+              },
+              {
+                "const": "gujarati"
+              },
+              {
+                "const": "gurmukhi"
+              },
+              {
+                "const": "hebrew"
+              },
+              {
+                "const": "japanese"
+              },
+              {
+                "const": "kannada"
+              },
+              {
+                "const": "khmer"
+              },
+              {
+                "const": "korean"
+              },
+              {
+                "const": "lao"
+              },
+              {
+                "const": "malayalam"
+              },
+              {
+                "const": "odia"
+              },
+              {
+                "const": "panEuropean"
+              },
+              {
+                "const": "sinhala"
+              },
+              {
+                "const": "syriac"
+              },
+              {
+                "const": "tamil"
+              },
+              {
+                "const": "telugu"
+              },
+              {
+                "const": "thai"
+              }
+            ]
+          },
+          "allOf": [
+            {
+              "uniqueItems": true
+            },
+            {
+              "maxItems": 24
+            }
+          ]
+        },
+        "extraFamilies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "allOf": [
+              {
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ._&'+-]{0,62}[A-Za-z0-9.])?$"
+              }
+            ]
+          },
+          "allOf": [
+            {
+              "uniqueItems": true
+            },
+            {
+              "maxItems": 256
+            }
+          ]
+        }
+      },
+      "required": [
+        "packs",
+        "extraFamilies"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -395,7 +511,8 @@
     "display",
     "input",
     "window",
-    "preferences"
+    "preferences",
+    "fonts"
   ],
   "additionalProperties": false,
   "$defs": {

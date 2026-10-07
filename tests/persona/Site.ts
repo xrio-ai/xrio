@@ -22,6 +22,14 @@ const ScopeReport = Schema.Struct({
   languages: Schema.Array(Schema.String),
   timeZone: Schema.String,
   locale: Schema.String,
+  fonts: Schema.Struct({
+    /** The families of `measuredFamilies` that change the width of text set in them. */
+    measured: Schema.Array(Schema.String),
+    /** The families of `loadedFamilies` that `local()` loads. */
+    loaded: Schema.Array(Schema.String),
+    /** The width of a test string in each generic family and each measured family alone. */
+    widths: Schema.Record(Schema.String, Schema.Number)
+  }),
   /** Only windows have a screen and pointer input; workers read null. */
   view: Schema.NullOr(Schema.Struct({
     width: Schema.Number,
@@ -50,7 +58,13 @@ const ScopeReport = Schema.Struct({
     accentColor: Schema.String,
     deviceSizeMatches: Schema.Boolean,
     resolutionMatches: Schema.Boolean,
-    colorBits: Schema.NullOr(Schema.Number)
+    colorBits: Schema.NullOr(Schema.Number),
+    /** The fonts that elements, rather than a canvas, set text in. */
+    fonts: Schema.Struct({
+      measured: Schema.Array(Schema.String),
+      /** As the canvas's widths, and the width of Japanese-tagged text in sans-serif. */
+      widths: Schema.Record(Schema.String, Schema.Number)
+    })
   }))
 })
 
@@ -86,13 +100,152 @@ export const headerValue = (rawHeaders: ReadonlyArray<string> | undefined, name:
   return undefined
 }
 
+/**
+ * Families a page finds by measuring text set in them: Windows' own, a few
+ * from its Japanese and Korean packs, a few that Office installs, and fonts
+ * of Linux and macOS hosts. "Segoe UI Light" and "Arial Bold" are faces, not
+ * families: Chrome on Windows retries a name without a weight suffix such as
+ * " light", but not " bold".
+ */
+export const measuredFamilies = [
+  "Arial",
+  "Arial Black",
+  "Times New Roman",
+  "Comic Sans MS",
+  "Impact",
+  "Segoe UI",
+  "Segoe UI Light",
+  "Arial Bold",
+  "Calibri",
+  "Cambria Math",
+  "Consolas",
+  "Bahnschrift",
+  "Ink Free",
+  "Yu Gothic",
+  "Cascadia Code",
+  "Meiryo",
+  "MS Mincho",
+  "Batang",
+  "Gulim",
+  "Century Gothic",
+  "Book Antiqua",
+  "Bookman Old Style",
+  "DejaVu Sans",
+  "Liberation Sans",
+  "Noto Sans",
+  "Helvetica Neue",
+  "Menlo"
+] as const
+
+/**
+ * Fonts a page finds by loading them with `local()`, which matches a face's
+ * PostScript or full name: fonts whose regular face is named after their
+ * family, two icon fonts, which have no letters to measure, two faces named
+ * otherwise, one font of each other Windows language pack, many of which
+ * have no Latin letters to measure, and fonts of Linux and macOS hosts.
+ */
+export const loadedFamilies = [
+  "Arial",
+  "ArialMT",
+  "Arial Bold",
+  "Times New Roman",
+  "Segoe UI",
+  "Calibri",
+  "Consolas",
+  "HoloLens MDL2 Assets",
+  "Segoe Fluent Icons",
+  "Meiryo",
+  "MS Mincho",
+  "Batang",
+  "Gulim",
+  "Century Gothic",
+  "Book Antiqua",
+  "Bookman Old Style",
+  "Traditional Arabic",
+  "Vrinda",
+  "Euphemia",
+  "Plantagenet Cherokee",
+  "SimHei",
+  "DFKai-SB",
+  "Mangal",
+  "Nyala",
+  "Shruti",
+  "Raavi",
+  "David",
+  "Tunga",
+  "DaunPenh",
+  "DokChampa",
+  "Kartika",
+  "Kalinga",
+  "Verdana Pro",
+  "Iskoola Pota",
+  "Estrangelo Edessa",
+  "Latha",
+  "Gautami",
+  "Leelawadee",
+  "DejaVu Sans",
+  "Liberation Sans",
+  "Helvetica Neue",
+  "Menlo"
+] as const
+
+/** The CSS generic families. */
+const genericFamilies = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math"] as const
+
 export class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeSiteError", {
   message: Schema.String
 }) {}
 
 // Runs in every scope. Screen, window and pointer input exist only in
-// windows. The accent color is read from CSS AccentColor, as #rrggbb.
-const readScope = `function accentColor() {
+// windows. The accent color is read from CSS AccentColor, as #rrggbb. A
+// family is found by measurement when text set in it, before a generic
+// family, is wider or narrower than in the generic alone, for any of three.
+const readScope = `const measuredFamilies = ${JSON.stringify(measuredFamilies)}
+const loadedFamilies = ${JSON.stringify(loadedFamilies)}
+const genericFamilies = ${JSON.stringify(genericFamilies)}
+const fontSample = "mmmmmmmmmmlli WwQ@#0123456789"
+const quoted = (family) => "\\"" + family + "\\""
+// What text set in each probed family finds, given a function that measures
+// text in a CSS font-family list.
+function measureFamilies(width) {
+  const bases = ["monospace", "sans-serif", "serif"]
+  return {
+    measured: measuredFamilies.filter((family) => bases.some((base) => width(quoted(family) + ", " + base) !== width(base))),
+    widths: Object.fromEntries([
+      ...genericFamilies.map((family) => [family, width(family)]),
+      ...measuredFamilies.map((family) => [family, width(quoted(family))])
+    ])
+  }
+}
+async function readFonts() {
+  const context = new OffscreenCanvas(1, 1).getContext("2d")
+  const loads = await Promise.all(loadedFamilies.map((family) =>
+    new FontFace("probe", "local(" + quoted(family) + ")").load().then(() => true, () => false)
+  ))
+  return {
+    ...measureFamilies((family) => {
+      context.font = "48px " + family
+      return context.measureText(fontSample).width
+    }),
+    loaded: loadedFamilies.filter((_, index) => loads[index])
+  }
+}
+function readElementFonts() {
+  const element = document.createElement("span")
+  element.textContent = fontSample
+  element.style.cssText = "position: absolute; white-space: nowrap; font-size: 48px"
+  document.documentElement.append(element)
+  const width = (family, lang = "") => {
+    element.lang = lang
+    element.style.fontFamily = family
+    return element.getBoundingClientRect().width
+  }
+  const fonts = measureFamilies(width)
+  fonts.widths["ja sans-serif"] = width("sans-serif", "ja")
+  element.remove()
+  return fonts
+}
+function accentColor() {
   const probe = document.createElement("span")
   probe.style.color = "AccentColor"
   document.documentElement.append(probe)
@@ -133,7 +286,8 @@ async function readScope() {
     // Media queries must agree with the screen getters.
     deviceSizeMatches: matchMedia("(device-width: " + screen.width + "px) and (device-height: " + screen.height + "px)").matches,
     resolutionMatches: matchMedia("(resolution: " + devicePixelRatio + "dppx)").matches,
-    colorBits: [8, 10, 12, 6, 5].find((bits) => matchMedia("(color: " + bits + ")").matches) ?? null
+    colorBits: [8, 10, 12, 6, 5].find((bits) => matchMedia("(color: " + bits + ")").matches) ?? null,
+    fonts: readElementFonts()
   }
   return {
     hardwareConcurrency: navigator.hardwareConcurrency,
@@ -154,6 +308,7 @@ async function readScope() {
     languages: [...navigator.languages],
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     locale: Intl.NumberFormat().resolvedOptions().locale,
+    fonts: await readFonts(),
     view
   }
 }`

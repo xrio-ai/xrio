@@ -6,6 +6,7 @@ import {
   decodePersona,
   Persona,
   PersonaCompatibilityError,
+  PersonaFonts,
   PersonaHardware,
   PersonaId,
   PersonaOperatingSystem
@@ -33,7 +34,8 @@ const fixture: Persona = {
   },
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: { state: "maximized", bookmarksBar: false },
-  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" }
+  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" },
+  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] }
 }
 
 const decode = (input: unknown) => decodePersona(input, "154.0.8037.97")
@@ -53,6 +55,13 @@ describe("Persona core", () => {
   ])("accepts the structural OS branch %s", (operatingSystem) =>
     Effect.gen(function*() {
       assert.deepStrictEqual((yield* decode({ ...fixture, operatingSystem })).operatingSystem, operatingSystem)
+    }))
+
+  it.effect("accepts font family names as installers write them", () =>
+    Effect.gen(function*() {
+      const extraFamilies = ["Modern No. 20", "MingLiU_HKSCS-ExtB", "Bookshelf Symbol 7", "Tw Cen MT", "A"]
+      const value = yield* decode({ ...fixture, fonts: { packs: [], extraFamilies } })
+      assert.deepStrictEqual(value.fonts.extraFamilies, extraFamilies)
     }))
 
   it.effect("preserves unavailable memory and absent optional CPU data", () =>
@@ -116,6 +125,18 @@ describe("Persona core", () => {
     ["a negative touch count", { ...fixture, input: { ...fixture.input, maxTouchPoints: -1 } }],
     ["an unknown pointer", { ...fixture, input: { ...fixture.input, pointer: "mouse" } }],
     ["hover without a pointer", { ...fixture, input: { ...fixture.input, pointer: "none", hover: true } }],
+    ["an unknown font pack", { ...fixture, fonts: { ...fixture.fonts, packs: ["klingon"] } }],
+    ["a font pack listed twice", { ...fixture, fonts: { ...fixture.fonts, packs: ["japanese", "japanese"] } }],
+    ["a font family listed twice", {
+      ...fixture,
+      fonts: { ...fixture.fonts, extraFamilies: ["Century Gothic", "Century Gothic"] }
+    }],
+    ["a font family with a leading space", { ...fixture, fonts: { ...fixture.fonts, extraFamilies: [" Arial"] } }],
+    ["an overlong font family", { ...fixture, fonts: { ...fixture.fonts, extraFamilies: ["A".repeat(65)] } }],
+    ["more font families than any device has", {
+      ...fixture,
+      fonts: { ...fixture.fonts, extraFamilies: Array.from({ length: 257 }, (_, index) => `Font ${index}`) }
+    }],
     ["a Session timezone", { ...fixture, timezone: "UTC" }],
     ["Session languages", { ...fixture, languages: ["en-US"] }],
     ["Route credentials", { ...fixture, proxyPassword: "fixture" }],
@@ -141,8 +162,9 @@ describe("Persona core", () => {
     PersonaOperatingSystem,
     PersonaHardware,
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 }))
-  ], ([id, browserVersion, operatingSystem, hardware, width, height]) =>
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
+    PersonaFonts
+  ], ([id, browserVersion, operatingSystem, hardware, width, height, fonts]) =>
     Effect.gen(function*() {
       // Couple geometry deliberately instead of discarding unrelated random
       // dimensions until they happen to satisfy the cross-field rules.
@@ -152,7 +174,8 @@ describe("Persona core", () => {
         browserVersion,
         operatingSystem,
         hardware,
-        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height }
+        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
+        fonts
       }
       const encoded = yield* Schema.encodeEffect(Persona)(value)
       assert.deepStrictEqual(yield* decodePersona(encoded, value.browserVersion), value)
@@ -169,7 +192,8 @@ describe("Persona core", () => {
           { ...fixture, operatingSystem: { ...fixture.operatingSystem, [unknownKey]: true } },
           { ...fixture, hardware: { ...fixture.hardware, [unknownKey]: true } },
           { ...fixture, display: { ...fixture.display, [unknownKey]: true } },
-          { ...fixture, input: { ...fixture.input, [unknownKey]: true } }
+          { ...fixture, input: { ...fixture.input, [unknownKey]: true } },
+          { ...fixture, fonts: { ...fixture.fonts, [unknownKey]: true } }
         ]
         for (const value of variants) assert.isTrue(Exit.isFailure(yield* Effect.exit(decode(value))))
       })

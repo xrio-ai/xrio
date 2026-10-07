@@ -4,6 +4,7 @@ import {
   BrowserVersion,
   generatePersonaJsonSchema,
   Persona,
+  PersonaFonts,
   PersonaHardware,
   PersonaId,
   PersonaOperatingSystem,
@@ -75,7 +76,8 @@ const fixture: Persona = {
   },
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: { state: "maximized", bookmarksBar: false },
-  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" }
+  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" },
+  fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] }
 }
 const verify = Effect.fn("PersonaNativeTest.verify")(function*(inputs: ReadonlyArray<unknown>) {
   const document = yield* generatePersonaJsonSchema(Persona)
@@ -164,7 +166,13 @@ it.live.skipIf(validatorPath === "")(
       { ...fixture, operatingSystem: { ...fixture.operatingSystem, undeclared: true } },
       { ...fixture, input: { maxTouchPoints: 0, pointer: "none", hover: true } },
       { ...fixture, input: { ...fixture.input, maxTouchPoints: 257 } },
-      { ...fixture, input: { ...fixture.input, undeclared: true } }
+      { ...fixture, input: { ...fixture.input, undeclared: true } },
+      { ...fixture, fonts: { ...fixture.fonts, packs: ["klingon"] } },
+      { ...fixture, fonts: { ...fixture.fonts, packs: ["japanese", "japanese"] } },
+      { ...fixture, fonts: { ...fixture.fonts, extraFamilies: ["Century Gothic", "Century Gothic"] } },
+      { ...fixture, fonts: { ...fixture.fonts, extraFamilies: [" Arial", "Arial "] } },
+      { ...fixture, fonts: { ...fixture.fonts, extraFamilies: Array.from({ length: 257 }, (_, i) => `Font ${i}`) } },
+      { ...fixture, fonts: { ...fixture.fonts, undeclared: true } }
     ])
 )
 
@@ -178,9 +186,10 @@ it.live.prop(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
     PersonaWindow,
-    PersonaPreferences
+    PersonaPreferences,
+    PersonaFonts
   ],
-  ([id, browserVersion, operatingSystem, hardware, width, height, window, preferences]) =>
+  ([id, browserVersion, operatingSystem, hardware, width, height, window, preferences, fonts]) =>
     Effect.gen(function*() {
       const value = {
         ...fixture,
@@ -190,7 +199,8 @@ it.live.prop(
         hardware,
         display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
         window,
-        preferences
+        preferences,
+        fonts
       }
       const key = `unknown-${id}`
       yield* verify([
@@ -204,7 +214,9 @@ it.live.prop(
         { ...value, input: { ...value.input, [key]: true } },
         { ...value, window: { ...window, [key]: true } },
         { ...value, preferences: { ...preferences, [key]: true } },
-        { ...value, preferences: { ...preferences, accentColor: "#0078D4" } }
+        { ...value, preferences: { ...preferences, accentColor: "#0078D4" } },
+        { ...value, fonts: { ...fonts, [key]: true } },
+        { ...value, fonts: { ...fonts, extraFamilies: [...fonts.extraFamilies.slice(0, 254), "Arial", "Arial"] } }
       ])
     }),
   { skip: validatorPath === "", arbitrary: { runs: 100, seed: 2601006 } }
