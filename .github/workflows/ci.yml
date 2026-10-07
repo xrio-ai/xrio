@@ -50,3 +50,4 @@ jobs:
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
       - run: pnpm test:parity
+      - run: pnpm test:persona

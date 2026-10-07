@@ -261,6 +261,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.1
+      '@xrio/contract':
+        specifier: workspace:*
+        version: link:../packages/contract
       '@xrio/driver':
         specifier: workspace:*
         version: link:../packages/driver

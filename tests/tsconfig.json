@@ -6,6 +6,9 @@
     "emitDeclarationOnly": true,
     "types": ["node"]
   },
-  "include": ["parity"],
-  "references": [{ "path": "../packages/driver/tsconfig.src.json" }]
+  "include": ["parity", "persona"],
+  "references": [
+    { "path": "../packages/contract/tsconfig.src.json" },
+    { "path": "../packages/driver/tsconfig.src.json" }
+  ]
 }

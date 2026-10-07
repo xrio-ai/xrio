@@ -12,6 +12,7 @@
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:parity": "vitest run --project parity",
+    "test:persona": "vitest run --project persona",
     "test:watch": "vitest --project unit",
     "knip": "knip",
     "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test && pnpm knip",

@@ -6,8 +6,10 @@ import { defineConfig } from "vitest/config"
 // Chrome of the same milestone), or the location database named by
 // XRIO_LOCATION_DATABASE; each is skipped without its variable. Parity tests check Xrio Browser's patches, so
 // they need a build of Xrio Browser in XRIO_BROWSER_PATH: they fail without
-// it, and other browsers fail them. CI runs all three, against the build of
-// Xrio Browser staged on the build server.
+// it, and other browsers fail them. Persona tests check what Xrio Browser
+// applies of a Session's Persona; each surface's tests run once the browser
+// implements it (tests/persona/implemented.ts). CI runs all four, against the
+// build of Xrio Browser staged on the build server.
 export default defineConfig({
   test: {
     projects: [
@@ -31,6 +33,14 @@ export default defineConfig({
         test: {
           name: "parity",
           include: ["tests/parity/**/*.test.ts"],
+          testTimeout: 120_000,
+          hookTimeout: 120_000
+        }
+      },
+      {
+        test: {
+          name: "persona",
+          include: ["tests/persona/**/*.test.ts"],
           testTimeout: 120_000,
           hookTimeout: 120_000
         }
