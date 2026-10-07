@@ -148,7 +148,7 @@ const graphics = Effect.fn("NativeIdentity.graphics")(function*(page: Page.Page)
 
 const documentContaining = Effect.fn("NativeIdentity.documentContaining")(
   function*(page: Page.Page, expected: string, selector: string) {
-    while (true) {
+    const read = Effect.gen(function*() {
       const { root } = yield* page.send("DOM.getDocument", {})
       const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector })
       if (nodeId > 0) {
@@ -157,6 +157,18 @@ const documentContaining = Effect.fn("NativeIdentity.documentContaining")(
           return (yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId })).outerHTML
         }
       }
+      return undefined
+    })
+    while (true) {
+      // A document change invalidates node IDs. Poll again with a fresh root;
+      // only the measured missing-node error is transient here.
+      const html = yield* read.pipe(Effect.catchIf(
+        (error) =>
+          error._tag === "CdpProtocolError"
+          && error.code === -32000 && error.message === "Could not find node with given id",
+        () => Effect.succeed(undefined)
+      ))
+      if (html !== undefined) return html
       yield* Effect.sleep("20 millis")
     }
   },
@@ -231,9 +243,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native identity", (it)
           )
           const { frameTree } = yield* page.send("Page.getFrameTree", {})
           assert.strictEqual(frameTree.frame.unreachableUrl, url)
-          const { root } = yield* page.send("DOM.getDocument", {})
-          const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".error-code" })
-          assert.isAbove(nodeId, 0, "a populated native error document")
           if (!certificateError) assert.include(site.httpRequests, "/empty-error")
           yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
           assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
