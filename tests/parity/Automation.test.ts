@@ -6,7 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { launch } from "./Launch.ts"
-import { serve } from "./Server.ts"
+import { headerValue, serve } from "./Server.ts"
 
 const Reading = Schema.Struct({ webdriver: Schema.Boolean, userAgent: Schema.String })
 
@@ -23,7 +23,7 @@ const Report = Schema.Struct({
  * which starts with its own copy of the browser's switches.
  */
 const probe = Effect.fn("probe")(function*(extraSwitches: ReadonlyArray<string> = []) {
-  const site = yield* serve
+  const site = yield* serve()
   const connection = yield* launch(extraSwitches)
   const page = yield* Page.open(yield* BrowserContext.make(connection))
   const navigation = yield* Page.navigate(page, site.url, { maxWait: "30 seconds" })
@@ -41,7 +41,7 @@ const probe = Effect.fn("probe")(function*(extraSwitches: ReadonlyArray<string> 
   const frameTargets = targetInfos.filter((target) => target.type === "iframe" && target.url.endsWith("/frame"))
   assert.lengthOf(frameTargets, 1, "the frame runs in a renderer process of its own")
 
-  return { report, userAgents: site.userAgents }
+  return { report, headers: site.headers, port: site.port }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Automation", (it) => {
@@ -73,15 +73,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Automation", (it) => {
   // Patch "Leave Headless out of the User-Agent".
   it.effect("the User-Agent of a headless browser does not say Headless", () =>
     Effect.gen(function*() {
-      const { report, userAgents } = yield* probe()
-      for (const path of ["/", "/frame", "/worker.js"]) assert.isTrue(userAgents.has(path), path)
+      const { report, headers, port } = yield* probe()
+      for (const key of [`127.0.0.1:${port}/`, `localhost:${port}/frame`, `127.0.0.1:${port}/worker.js`]) {
+        assert.isTrue(headers.has(key), key)
+      }
       const seen = new Map([
         ["navigator.userAgent in the page", report.page.userAgent],
         ["navigator.userAgent in the frame", report.frame.userAgent],
         ["navigator.userAgent in the worker", report.worker.userAgent],
-        ...[...userAgents].map(([path, value]) => [`the User-Agent header of ${path}`, value] as const)
+        ...[...headers].map(([key, raw]) =>
+          [`the User-Agent header of ${key}`, headerValue(raw, "user-agent")] as const
+        )
       ])
       for (const [where, userAgent] of seen) {
+        assert.isDefined(userAgent, where)
         assert.notMatch(userAgent, /Headless/, where)
         assert.match(userAgent, / Chrome\/\d+\.0\.0\.0 /, where)
       }

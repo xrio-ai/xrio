@@ -5,7 +5,8 @@ import { Effect } from "effect"
 /**
  * Opens a page in the default regular profile and closes its target with the
  * scope. This keeps page-requested capabilities available when off-the-record
- * profiles would reject them.
+ * profiles would reject them. Includes the navigation result so callers can
+ * require the fixture's actual response.
  */
 export const openRegularPage = Effect.fn("RegularPage.openRegularPage")(function*(
   connection: Connection.Connection,
@@ -19,6 +20,7 @@ export const openRegularPage = Effect.fn("RegularPage.openRegularPage")(function
   const page: Page.Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
   yield* page.send("Page.enable")
   yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
-  yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
-  return page
+  yield* page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+  const navigation = yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
+  return { ...page, navigation }
 })

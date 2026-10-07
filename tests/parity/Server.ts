@@ -1,14 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 
 /** A local site whose pages report what a page can read about its browser. */
 interface Site {
   /** The probe page, on 127.0.0.1. */
   readonly url: string
-  /** The User-Agent header of every request, by path. */
-  readonly userAgents: ReadonlyMap<string, string>
+  /** Every request's raw headers, by host and path. */
+  readonly headers: ReadonlyMap<string, ReadonlyArray<string>>
+  /** The loopback port shared by both fixture sites. */
+  readonly port: number
 }
+
+/** Reads a named header from Node's alternating raw header names and values. */
+export const headerValue = (rawHeaders: ReadonlyArray<string>, name: string): string | undefined => {
+  for (let index = 0; index < rawHeaders.length; index += 2) {
+    if (rawHeaders[index]?.toLowerCase() === name) return rawHeaders[index + 1]
+  }
+  return undefined
+}
+
+class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeSiteError", {
+  message: Schema.String
+}) {}
 
 const inputProbe = `const input = () => ({
   fine: matchMedia('(pointer: fine)').matches,
@@ -26,43 +40,71 @@ const inputProbe = `const input = () => ({
  * page's `window.report` then resolves to what the page, the frame and a
  * dedicated worker each read.
  */
-const pages = (port: number): Record<string, { readonly type: string; readonly body: string }> => ({
-  "/": {
-    type: "text/html",
-    body: `<!DOCTYPE html>
+const pages = (port: number): Record<string, { readonly type: string; readonly body: string }> => {
+  const readIdentity = `async function readIdentity() {
+        const { userAgent, appVersion, appName, appCodeName, product } = navigator;
+        const data = navigator.userAgentData;
+        const userAgentData = data ? {
+          brands: data.brands,
+          ...await data.getHighEntropyValues(["uaFullVersion", "fullVersionList"])
+        } : null;
+        return { userAgent, appVersion, appName, appCodeName, product, userAgentData };
+      }`
+  return {
+    "/": {
+      type: "text/html",
+      body: `<!DOCTYPE html>
 <script>
 ${inputProbe}
+${readIdentity}
 const fromFrame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)))
 const fromWorker = new Promise((resolve) => { new Worker("/worker.js").onmessage = (event) => resolve(event.data) })
-window.report = Promise.all([fromFrame, fromWorker]).then(([frame, worker]) =>
-  ({ page: { webdriver: navigator.webdriver, userAgent: navigator.userAgent, input: input() }, frame, worker }))
+const fromPage = readIdentity().then(async identity => {
+  await fetch("/hints?page");
+  return { ...identity, webdriver: navigator.webdriver, input: input() };
+});
+window.report = Promise.all([fromPage, fromFrame, fromWorker]).then(([page, frame, worker]) => ({ page, frame, worker }))
 window.input = input
 </script>
 <button style="position:fixed;left:10px;top:10px;width:100px;height:40px" onclick="window.clicked = event.isTrusted">click</button>
 <iframe src="http://localhost:${port}/frame"></iframe>`
-  },
-  "/frame": {
-    type: "text/html",
-    body: `<!DOCTYPE html>
+    },
+    "/frame": {
+      type: "text/html",
+      body: `<!DOCTYPE html>
 <script>${inputProbe}
-parent.postMessage({ webdriver: navigator.webdriver, userAgent: navigator.userAgent, input: input() }, "*")</script>`
-  },
-  "/worker.js": {
-    type: "text/javascript",
-    body: "postMessage({ userAgent: navigator.userAgent })"
+${readIdentity}
+readIdentity().then(async identity => {
+  await fetch("/hints?frame");
+  parent.postMessage({ ...identity, webdriver: navigator.webdriver, input: input() }, "*");
+});</script>`
+    },
+    "/worker.js": {
+      type: "text/javascript",
+      body: `${readIdentity}
+      readIdentity().then(async identity => {
+        await fetch("/hints?worker");
+        postMessage(identity);
+      });`
+    }
   }
-})
+}
 
-/** Serves the probe site on a free port of the loopback interface until the scope closes. */
-export const serve = Effect.gen(function*() {
-  const userAgents = new Map<string, string>()
+/** Serves the page, frame and worker probes until the scope closes. */
+export const serve = Effect.fn("Server.serve")(function*() {
+  const headers = new Map<string, ReadonlyArray<string>>()
   const server = createServer()
   const port = yield* Effect.acquireRelease(
-    Effect.callback<number>((resume) => {
+    Effect.callback<number, ProbeSiteError>((resume) => {
+      const onError = (error: Error) => resume(Effect.fail(new ProbeSiteError({ message: error.message })))
+      server.once("error", onError)
       server.listen(0, "127.0.0.1", () => {
+        server.removeListener("error", onError)
         const address = server.address()
         resume(
-          address === null || typeof address === "string" ? Effect.die("no port") : Effect.succeed(address.port)
+          address === null || typeof address === "string"
+            ? Effect.fail(new ProbeSiteError({ message: "The probe site has no TCP port" }))
+            : Effect.succeed(address.port)
         )
       })
     }),
@@ -75,7 +117,16 @@ export const serve = Effect.gen(function*() {
   const site = pages(port)
   server.on("request", (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/"
-    userAgents.set(path, request.headers["user-agent"] ?? "")
+    headers.set(`${request.headers.host}${path}`, [...request.rawHeaders])
+    response.setHeader("Accept-CH", "Sec-CH-UA-Full-Version, Sec-CH-UA-Full-Version-List")
+    response.setHeader(
+      "Permissions-Policy",
+      `ch-ua-full-version=(self "http://localhost:${port}"), ch-ua-full-version-list=(self "http://localhost:${port}")`
+    )
+    if (path.startsWith("/hints?")) {
+      response.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" }).end("received")
+      return
+    }
     const page = site[path]
     if (page === undefined) {
       response.writeHead(404).end()
@@ -83,6 +134,10 @@ export const serve = Effect.gen(function*() {
     }
     response.writeHead(200, { "content-type": page.type, "cache-control": "no-store" }).end(page.body)
   })
-  const served: Site = { url: `http://127.0.0.1:${port}/`, userAgents }
+  const served: Site = {
+    url: `http://127.0.0.1:${port}/`,
+    headers,
+    port
+  }
   return served
 })

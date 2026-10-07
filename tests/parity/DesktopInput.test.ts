@@ -21,7 +21,7 @@ const Report = Schema.Struct({
 })
 
 const probe = Effect.fn("DesktopInput.probe")(function*() {
-  const site = yield* serve
+  const site = yield* serve()
   const connection = yield* launch()
   const page = yield* Page.open(yield* BrowserContext.make(connection))
   yield* Page.navigate(page, site.url, { maxWait: "10 seconds" })
