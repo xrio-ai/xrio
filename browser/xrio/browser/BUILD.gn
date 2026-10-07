@@ -28,3 +28,11 @@ source_set("model_manifest_update") {
     "//components/component_updater",
   ]
 }
+
+source_set("proxy_lookup") {
+  sources = [
+    "proxy_lookup.cc",
+    "proxy_lookup.h",
+  ]
+  public_deps = [ "//net" ]
+}

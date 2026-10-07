@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Wed, 7 Oct 2026 00:29:02 +0000
+Subject: Reject prefetch after proxy lookup failure
+
+The isolated prefetch context does not inherit the page's proxy settings.
+Only a successful DIRECT lookup can establish that it is safe to use that
+context. Errors, missing proxy information and a pending Mojo disconnect
+must reject the prefetch rather than count as DIRECT.
+
+Keep the shared client's Boolean callback and default failure behavior.
+Only prefetch requests the strict policy, so preconnect is unchanged.
+The existing consumed-callback guard still prevents a second notification
+when the pipe disconnects after completion.
+
+The real mandatory PAC fixture fails without this change in regular and
+off-the-record profiles: the prefetch reaches the target directly while
+ordinary navigation returns a proxy configuration error. Successful
+DIRECT, successful PROXY and same-origin controls remain covered.
+
+The disconnect regression also fails without this change in both profile
+types: interrupting the network service during a held PAC lookup lets the
+isolated prefetch reach the target directly. The strict policy rejects it.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/PrefetchProxyLookup.test.ts
+---
+ content/browser/BUILD.gn                       |  1 +
+ .../preloading/prefetch/prefetch_service.cc    |  4 ++--
+ .../preloading/proxy_lookup_client_impl.cc     | 18 ++++++++++++------
+ .../preloading/proxy_lookup_client_impl.h      | 11 +++++++++--
+ 4 files changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 4e9e52469939b99c085984cc7d2a041f395159a4..e8de7c6be8533b096c7839f5b54c3dfa0cfa3ace 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -395,6 +395,7 @@ source_set("browser") {
+     "//ui/base/cursor",
+     "//ui/base/dragdrop/mojom:mojom_headers",
+     "//ui/base/mojom:ui_base_types",
++    "//xrio/browser:proxy_lookup",
+   ]
+ 
+   sources = [
+diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/browser/preloading/prefetch/prefetch_service.cc
+index 9e5ccf76e31aa63788153ee67aabf14b54d091ca..5b9c81072e6f91c8c729f0ba87bd015bb9108449 100644
+--- a/content/browser/preloading/prefetch/prefetch_service.cc
++++ b/content/browser/preloading/prefetch/prefetch_service.cc
+@@ -1233,8 +1233,8 @@ PrefetchService::CheckEligibilityResult PrefetchService::StartProxyLookupCheck(
+           weak_method_factory_.GetWeakPtr(), std::move(params)),
+       g_network_context_for_proxy_lookup_for_testing
+           ? g_network_context_for_proxy_lookup_for_testing
+-          : browser_context_->GetDefaultStoragePartition()
+-                ->GetNetworkContext());
++          : browser_context_->GetDefaultStoragePartition()->GetNetworkContext(),
++      xrio::ProxyLookupFailurePolicy::kReject);
+   return CheckEligibilityResult::kEligibilityNotYetGot;
+ }
+ 
+diff --git a/content/browser/preloading/proxy_lookup_client_impl.cc b/content/browser/preloading/proxy_lookup_client_impl.cc
+index a8fb09a22e787b5ef9fa7bd6945684d481ce8105..fd7ca013a2c932decc72eb2d192836fba04f25f3 100644
+--- a/content/browser/preloading/proxy_lookup_client_impl.cc
++++ b/content/browser/preloading/proxy_lookup_client_impl.cc
+@@ -16,8 +16,10 @@
+ 
+ namespace content {
+ 
+-ProxyLookupClientImpl::ProxyLookupClientImpl(ProxyLookupCallback callback)
+-    : callback_(std::move(callback)) {
++ProxyLookupClientImpl::ProxyLookupClientImpl(
++    ProxyLookupCallback callback,
++    xrio::ProxyLookupFailurePolicy failure_policy)
++    : callback_(std::move(callback)), failure_policy_(failure_policy) {
+   CHECK(callback_);
+ }
+ 
+@@ -25,11 +27,13 @@ void ProxyLookupClientImpl::CreateAndStart(
+     const GURL& url,
+     const net::NetworkAnonymizationKey& network_anonymization_key,
+     ProxyLookupCallback callback,
+-    network::mojom::NetworkContext* network_context) {
++    network::mojom::NetworkContext* network_context,
++    xrio::ProxyLookupFailurePolicy failure_policy) {
+   CHECK(network_context);
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+ 
+-  auto client = std::make_unique<ProxyLookupClientImpl>(std::move(callback));
++  auto client = std::make_unique<ProxyLookupClientImpl>(std::move(callback),
++                                                        failure_policy);
+ 
+   // `client` is alive as long as the `mojo::SelfOwnedReceiver` is alive.
+   auto disconnect_handler = base::BindOnce(&ProxyLookupClientImpl::OnDisconnect,
+@@ -49,7 +53,8 @@ ProxyLookupClientImpl::~ProxyLookupClientImpl() = default;
+ void ProxyLookupClientImpl::OnProxyLookupComplete(
+     int32_t net_error,
+     const std::optional<net::ProxyInfo>& proxy_info) {
+-  bool has_proxy = proxy_info.has_value() && !proxy_info->is_direct();
++  bool has_proxy =
++      xrio::ShouldTreatAsProxied(net_error, proxy_info, failure_policy_);
+   std::move(callback_).Run(has_proxy);
+ }
+ 
+@@ -59,7 +64,8 @@ void ProxyLookupClientImpl::OnDisconnect() {
+     return;
+   }
+ 
+-  std::move(callback_).Run(/*has_proxy=*/false);
++  std::move(callback_).Run(xrio::ShouldTreatAsProxied(
++      net::ERR_ABORTED, std::nullopt, failure_policy_));
+ }
+ 
+ }  // namespace content
+diff --git a/content/browser/preloading/proxy_lookup_client_impl.h b/content/browser/preloading/proxy_lookup_client_impl.h
+index 38563c79ef5b11b7610f8b2aeae24f7626abb66d..af36ece8ec6d5e52e980b40da1e3edd2e6bbd7b8 100644
+--- a/content/browser/preloading/proxy_lookup_client_impl.h
++++ b/content/browser/preloading/proxy_lookup_client_impl.h
+@@ -10,6 +10,7 @@
+ #include "base/functional/callback_forward.h"
+ #include "content/common/content_export.h"
+ #include "services/network/public/mojom/proxy_lookup_client.mojom.h"
++#include "xrio/browser/proxy_lookup.h"
+ 
+ class GURL;
+ 
+@@ -34,9 +35,14 @@ class CONTENT_EXPORT ProxyLookupClientImpl
+       const GURL& url,
+       const net::NetworkAnonymizationKey& network_anonymization_key,
+       ProxyLookupCallback callback,
+-      network::mojom::NetworkContext* network_context);
++      network::mojom::NetworkContext* network_context,
++      xrio::ProxyLookupFailurePolicy failure_policy =
++          xrio::ProxyLookupFailurePolicy::kAllowDirect);
+ 
+-  explicit ProxyLookupClientImpl(ProxyLookupCallback callback);
++  explicit ProxyLookupClientImpl(
++      ProxyLookupCallback callback,
++      xrio::ProxyLookupFailurePolicy failure_policy =
++          xrio::ProxyLookupFailurePolicy::kAllowDirect);
+   ~ProxyLookupClientImpl() override;
+ 
+   ProxyLookupClientImpl(const ProxyLookupClientImpl&) = delete;
+@@ -51,6 +57,7 @@ class CONTENT_EXPORT ProxyLookupClientImpl
+   void OnDisconnect();
+ 
+   ProxyLookupCallback callback_;
++  const xrio::ProxyLookupFailurePolicy failure_policy_;
+ };
+ 
+ }  // namespace content
