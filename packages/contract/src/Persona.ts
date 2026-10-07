@@ -139,13 +139,15 @@ export const PersonaWindow = Schema.Union([
 ]).annotate({ identifier: "PersonaWindow" })
 export type PersonaWindow = typeof PersonaWindow.Type
 
-/** Settings a device's user chooses, which pages read through media queries and CSS. */
+/**
+ * Settings a device's user chooses, which pages read through media queries.
+ * Not the accent color: Chrome gives pages its own, except in installed web
+ * apps.
+ */
 export const PersonaPreferences = Schema.Struct({
   colorScheme: Schema.Literals(["light", "dark"]),
   reducedMotion: Schema.Boolean,
-  reducedTransparency: Schema.Boolean,
-  /** The operating system's accent color, as CSS `AccentColor` reports it. */
-  accentColor: Schema.String.check(Schema.isPattern(/^#[0-9a-f]{6}$/))
+  reducedTransparency: Schema.Boolean
 })
 export type PersonaPreferences = typeof PersonaPreferences.Type
 

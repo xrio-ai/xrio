@@ -27,7 +27,7 @@ const persona: Persona = {
   },
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: { state: "maximized", bookmarksBar: false },
-  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" },
+  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
   fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] }
 }
 

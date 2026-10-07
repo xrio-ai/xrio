@@ -1563,24 +1563,11 @@ base::Value Encode106(const bool& value) {
   return base::Value(value);
 }
 
-base::expected<std::string, PersonaValidationError> Decode107(const base::Value& input, const std::string& path) {
-  if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
-  const auto& value = input.GetString();
-  static const base::NoDestructor<re2::RE2> pattern0("^#[0-9a-f]{6}$", PatternOptions());
-  if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 7 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
-  return value;
-}
-
-base::Value Encode107(const std::string& value) {
-  return base::Value(value);
-}
-
 base::expected<PersonaPreferences, PersonaValidationError> Decode101(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
-    if (entry.first != "colorScheme" && entry.first != "reducedMotion" && entry.first != "reducedTransparency" && entry.first != "accentColor") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
+    if (entry.first != "colorScheme" && entry.first != "reducedMotion" && entry.first != "reducedTransparency") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
   PersonaPreferences value{};
   const auto* field_color_scheme = object.Find("colorScheme");
@@ -1604,13 +1591,6 @@ base::expected<PersonaPreferences, PersonaValidationError> Decode101(const base:
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.reduced_transparency = std::move(*decoded);
   }
-  const auto* field_accent_color = object.Find("accentColor");
-  if (field_accent_color == nullptr) return base::unexpected(PersonaValidationError{path + "/accentColor", "A required property is absent"});
-  if (field_accent_color != nullptr) {
-    auto decoded = Decode107(*field_accent_color, path + "/accentColor");
-    if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
-    value.accent_color = std::move(*decoded);
-  }
   return value;
 }
 
@@ -1619,183 +1599,185 @@ base::Value Encode101(const PersonaPreferences& value) {
   object.Set("colorScheme", Encode102(value.color_scheme));
   object.Set("reducedMotion", Encode105(value.reduced_motion));
   object.Set("reducedTransparency", Encode106(value.reduced_transparency));
-  object.Set("accentColor", Encode107(value.accent_color));
   return base::Value(std::move(object));
 }
 
-base::expected<std::string, PersonaValidationError> Decode111(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode110(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("arabic", 6)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::Value Encode111(const std::string& value) {
+base::Value Encode110(const std::string& value) {
   return base::Value(value);
 }
 
-base::expected<std::string, PersonaValidationError> Decode112(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode111(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("bangla", 6)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode113(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode112(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("canadianAboriginal", 18)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode114(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode113(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("cherokee", 8)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode115(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode114(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("chineseSimplified", 17)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode116(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode115(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("chineseTraditional", 18)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode117(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode116(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("devanagari", 10)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode118(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode117(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("ethiopic", 8)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode119(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode118(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("gujarati", 8)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode120(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode119(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("gurmukhi", 8)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode121(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode120(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("hebrew", 6)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode122(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode121(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("japanese", 8)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode123(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode122(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("kannada", 7)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode124(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode123(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("khmer", 5)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode125(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode124(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("korean", 6)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode126(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode125(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("lao", 3)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode127(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode126(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("malayalam", 9)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode128(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode127(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("odia", 4)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode129(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode128(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("panEuropean", 11)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode130(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode129(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("sinhala", 7)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode131(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode130(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("syriac", 6)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode132(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode131(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("tamil", 5)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode133(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode132(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("telugu", 6)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode134(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode133(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("thai", 4)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::expected<std::string, PersonaValidationError> Decode110(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode109(const base::Value& input, const std::string& path) {
+  if (auto decoded = Decode110(input, path); decoded.has_value()) {
+    return std::move(*decoded);
+  }
   if (auto decoded = Decode111(input, path); decoded.has_value()) {
     return std::move(*decoded);
   }
@@ -1865,24 +1847,21 @@ base::expected<std::string, PersonaValidationError> Decode110(const base::Value&
   if (auto decoded = Decode133(input, path); decoded.has_value()) {
     return std::move(*decoded);
   }
-  if (auto decoded = Decode134(input, path); decoded.has_value()) {
-    return std::move(*decoded);
-  }
   return base::unexpected(PersonaValidationError{path, "The value fits no supported branch"});
 }
 
-base::Value Encode110(const std::string& value) {
-  return Encode111(value);
+base::Value Encode109(const std::string& value) {
+  return Encode110(value);
 }
 
-base::expected<std::vector<std::string>, PersonaValidationError> Decode109(const base::Value& input, const std::string& path) {
+base::expected<std::vector<std::string>, PersonaValidationError> Decode108(const base::Value& input, const std::string& path) {
   if (!input.is_list()) return base::unexpected(PersonaValidationError{path, "Expected a list"});
   const auto& list = input.GetList();
   if (list.size() < 0 || list.size() > 24) return base::unexpected(PersonaValidationError{path, "The list has too few or too many items"});
   std::vector<std::string> value;
   value.reserve(list.size());
   for (std::size_t index = 0; index < list.size(); ++index) {
-    auto decoded = Decode110(list[index], path + "/" + base::NumberToString(index));
+    auto decoded = Decode109(list[index], path + "/" + base::NumberToString(index));
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.push_back(std::move(*decoded));
   }
@@ -1894,13 +1873,13 @@ base::expected<std::vector<std::string>, PersonaValidationError> Decode109(const
   return value;
 }
 
-base::Value Encode109(const std::vector<std::string>& value) {
+base::Value Encode108(const std::vector<std::string>& value) {
   base::ListValue list;
-  for (const auto& item : value) list.Append(Encode110(item));
+  for (const auto& item : value) list.Append(Encode109(item));
   return base::Value(std::move(list));
 }
 
-base::expected<std::string, PersonaValidationError> Decode136(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode135(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^[A-Za-z0-9](?:[A-Za-z0-9 ._&'+-]{0,62}[A-Za-z0-9.])?$", PatternOptions());
@@ -1909,18 +1888,18 @@ base::expected<std::string, PersonaValidationError> Decode136(const base::Value&
   return value;
 }
 
-base::Value Encode136(const std::string& value) {
+base::Value Encode135(const std::string& value) {
   return base::Value(value);
 }
 
-base::expected<std::vector<std::string>, PersonaValidationError> Decode135(const base::Value& input, const std::string& path) {
+base::expected<std::vector<std::string>, PersonaValidationError> Decode134(const base::Value& input, const std::string& path) {
   if (!input.is_list()) return base::unexpected(PersonaValidationError{path, "Expected a list"});
   const auto& list = input.GetList();
   if (list.size() < 0 || list.size() > 256) return base::unexpected(PersonaValidationError{path, "The list has too few or too many items"});
   std::vector<std::string> value;
   value.reserve(list.size());
   for (std::size_t index = 0; index < list.size(); ++index) {
-    auto decoded = Decode136(list[index], path + "/" + base::NumberToString(index));
+    auto decoded = Decode135(list[index], path + "/" + base::NumberToString(index));
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.push_back(std::move(*decoded));
   }
@@ -1932,13 +1911,13 @@ base::expected<std::vector<std::string>, PersonaValidationError> Decode135(const
   return value;
 }
 
-base::Value Encode135(const std::vector<std::string>& value) {
+base::Value Encode134(const std::vector<std::string>& value) {
   base::ListValue list;
-  for (const auto& item : value) list.Append(Encode136(item));
+  for (const auto& item : value) list.Append(Encode135(item));
   return base::Value(std::move(list));
 }
 
-base::expected<PersonaFonts, PersonaValidationError> Decode108(const base::Value& input, const std::string& path) {
+base::expected<PersonaFonts, PersonaValidationError> Decode107(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
@@ -1948,24 +1927,24 @@ base::expected<PersonaFonts, PersonaValidationError> Decode108(const base::Value
   const auto* field_packs = object.Find("packs");
   if (field_packs == nullptr) return base::unexpected(PersonaValidationError{path + "/packs", "A required property is absent"});
   if (field_packs != nullptr) {
-    auto decoded = Decode109(*field_packs, path + "/packs");
+    auto decoded = Decode108(*field_packs, path + "/packs");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.packs = std::move(*decoded);
   }
   const auto* field_extra_families = object.Find("extraFamilies");
   if (field_extra_families == nullptr) return base::unexpected(PersonaValidationError{path + "/extraFamilies", "A required property is absent"});
   if (field_extra_families != nullptr) {
-    auto decoded = Decode135(*field_extra_families, path + "/extraFamilies");
+    auto decoded = Decode134(*field_extra_families, path + "/extraFamilies");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.extra_families = std::move(*decoded);
   }
   return value;
 }
 
-base::Value Encode108(const PersonaFonts& value) {
+base::Value Encode107(const PersonaFonts& value) {
   base::DictValue object;
-  object.Set("packs", Encode109(value.packs));
-  object.Set("extraFamilies", Encode135(value.extra_families));
+  object.Set("packs", Encode108(value.packs));
+  object.Set("extraFamilies", Encode134(value.extra_families));
   return base::Value(std::move(object));
 }
 
@@ -2042,7 +2021,7 @@ base::expected<Persona, PersonaValidationError> Decode0(const base::Value& input
   const auto* field_fonts = object.Find("fonts");
   if (field_fonts == nullptr) return base::unexpected(PersonaValidationError{path + "/fonts", "A required property is absent"});
   if (field_fonts != nullptr) {
-    auto decoded = Decode108(*field_fonts, path + "/fonts");
+    auto decoded = Decode107(*field_fonts, path + "/fonts");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.fonts = std::move(*decoded);
   }
@@ -2060,12 +2039,12 @@ base::Value Encode0(const Persona& value) {
   object.Set("input", Encode79(value.input));
   object.Set("window", Encode90(value.window));
   object.Set("preferences", Encode101(value.preferences));
-  object.Set("fonts", Encode108(value.fonts));
+  object.Set("fonts", Encode107(value.fonts));
   return base::Value(std::move(object));
 }
 
 }  // namespace
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input) { return Decode0(input, "$"); }
 base::Value EncodePersona(const Persona& value) { return Encode0(value); }
-std::string_view PersonaSchemaIdentity() { return "c588d28565771bae500141b8b2a373faf08a89ca0cd3f2d436cfcdac5cfba200"; }
+std::string_view PersonaSchemaIdentity() { return "96f13aa1ef9453ff68da46674c46dd9dfba5a68e204bf9820a7a38187f41273d"; }
 }  // namespace xrio

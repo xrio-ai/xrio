@@ -6,63 +6,53 @@ import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
+import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
 import {
   hintedRequests,
   launch,
+  measuredWindowSession,
   readFullscreen,
   readSessions,
   readTextScaled,
   readViewports,
   requestHeaders,
   runningVersion,
-  screenSessionsFor
+  windowSessionsFor
 } from "./Sessions.ts"
 import { headerValue, serve, windowScopes } from "./Site.ts"
 
-// Chrome on Windows draws 87 CSS pixels of tabs and toolbar above the page,
-// 34 more with the bookmarks bar; a normal window adds 8 pixels of border
-// below the page and on either side of it. A vertical scrollbar takes 15.
-const windowsTopChrome = (bookmarksBar: boolean) => 87 + (bookmarksBar ? 34 : 0)
-const windowsScrollbar = 15
+const measuredById = new Map(measuredWindows.map((window) => [window.id, window]))
+
+/** The measured window with an id. */
+const measured = (id: string): MeasuredWindow => {
+  const window = measuredById.get(id)
+  if (window === undefined) throw new Error(`no measured window ${id}`)
+  return window
+}
+
+/** The measured window a Session is in, or `undefined` for the Mac. */
+const measuredFor = (session: BrowserContext.SessionSettings): MeasuredWindow | undefined =>
+  measuredById.get(session.persona.id)
 
 /** Where a Session's window is, as a page reads it. */
 const outerOf = (session: BrowserContext.SessionSettings) => {
-  const { display, window } = session.persona
-  return window.state === "maximized"
-    ? {
-      screenX: display.availableLeft,
-      screenY: display.availableTop,
-      outerWidth: display.availableWidth,
-      outerHeight: display.availableHeight
-    }
-    : {
-      screenX: window.screenX,
-      screenY: window.screenY,
-      outerWidth: window.outerWidth,
-      outerHeight: window.outerHeight
-    }
-}
-
-/** A Windows Session's page size, inside Chrome's toolbars and borders. */
-const innerOf = (session: BrowserContext.SessionSettings) => {
-  const { window } = session.persona
-  const outer = outerOf(session)
-  const border = window.state === "maximized" ? { width: 0, height: 0 } : { width: 16, height: 8 }
-  return {
-    innerWidth: outer.outerWidth - border.width,
-    innerHeight: outer.outerHeight - windowsTopChrome(window.bookmarksBar) - border.height
+  const window = measuredFor(session)
+  if (window !== undefined) {
+    const { screenX, screenY, outerWidth, outerHeight } = window.geometry
+    return { screenX, screenY, outerWidth, outerHeight }
   }
+  const own = session.persona.window
+  if (own.state !== "normal") throw new Error(`${session.persona.id} has no measured maximized window`)
+  const { screenX, screenY, outerWidth, outerHeight } = own
+  return { screenX, screenY, outerWidth, outerHeight }
 }
-
-const windowsSessions = (version: string) =>
-  screenSessionsFor(version).filter((session) => session.persona.operatingSystem.name === "windows")
 
 layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
   const run = it.effect.skipIf(!implemented.has("window"))
 
   run("every window reports its own Session's window position and size", () =>
     Effect.gen(function*() {
-      const { results } = yield* readSessions(screenSessionsFor)
+      const { results } = yield* readSessions(windowSessionsFor)
       for (const { session, report } of results) {
         for (const scope of windowScopes) {
           assert.deepInclude(report[scope].view, outerOf(session), `${session.persona.id} ${scope}`)
@@ -72,23 +62,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
 
   run("a Windows Session's page is as large as Chrome's toolbars and borders leave it", () =>
     Effect.gen(function*() {
-      const { results } = yield* readSessions(windowsSessions)
+      const { results } = yield* readSessions(windowSessionsFor)
       for (const { session, report } of results) {
-        assert.deepInclude(report.page.view, innerOf(session), session.persona.id)
+        const window = measuredFor(session)
+        if (window === undefined) continue
+        const { innerWidth, innerHeight } = window.geometry
+        assert.deepInclude(report.page.view, { innerWidth, innerHeight }, session.persona.id)
       }
     }).pipe(Effect.scoped))
 
   run("each Windows Session's requests carry its own pixel ratio and page size", () =>
     Effect.gen(function*() {
-      const { site, results } = yield* readSessions(windowsSessions)
+      const { site, results } = yield* readSessions(windowSessionsFor)
       for (const { session } of results) {
-        const { display } = session.persona
-        const { innerWidth, innerHeight } = innerOf(session)
+        const window = measuredFor(session)
+        if (window === undefined) continue
+        const { innerWidth, innerHeight } = window.geometry
         // The page asked for these, so its later requests carry them, as bare numbers.
         for (const path of hintedRequests) {
           const hints = requestHeaders(site, session, path)
           const where = `${session.persona.id} ${path}`
-          assert.strictEqual(headerValue(hints, "sec-ch-dpr"), String(display.devicePixelRatio), where)
+          assert.strictEqual(headerValue(hints, "sec-ch-dpr"), String(window.display.devicePixelRatio), where)
           assert.strictEqual(headerValue(hints, "sec-ch-viewport-width"), String(innerWidth), where)
           assert.strictEqual(headerValue(hints, "sec-ch-viewport-height"), String(innerHeight), where)
         }
@@ -96,50 +90,48 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
     }).pipe(Effect.scoped))
 
   run(
-    "a Windows Session's visual viewport loses the scrollbar's width only on a page that scrolls",
+    "a Windows Session's visual viewport is its page in device pixels, less the scrollbar on a page that scrolls",
     () =>
       Effect.gen(function*() {
         const browser = yield* launch()
         const site = yield* serve()
-        for (const session of windowsSessions(runningVersion(browser))) {
+        for (const window of measuredWindows) {
+          const session = measuredWindowSession(runningVersion(browser), window)
           const { short, tall } = yield* readViewports(browser, site, session)
-          const { innerWidth, innerHeight } = innerOf(session)
-          assert.deepStrictEqual(short, {
-            innerWidth,
-            innerHeight,
-            viewportWidth: innerWidth,
-            viewportHeight: innerHeight
-          })
-          assert.deepStrictEqual(tall, {
-            innerWidth,
-            innerHeight,
-            viewportWidth: innerWidth - windowsScrollbar,
-            viewportHeight: innerHeight
-          })
+          const { innerWidth, innerHeight } = window.geometry
+          if (window.viewport !== undefined) {
+            assert.deepStrictEqual(short, {
+              innerWidth,
+              innerHeight,
+              viewportWidth: window.viewport.width,
+              viewportHeight: window.viewport.height
+            }, `${window.id} short`)
+          }
+          if (window.scrolledViewport !== undefined) {
+            assert.deepStrictEqual(tall, {
+              innerWidth,
+              innerHeight,
+              viewportWidth: window.scrolledViewport.width,
+              viewportHeight: window.scrolledViewport.height
+            }, `${window.id} tall`)
+          }
         }
       }).pipe(Effect.scoped)
   )
 
   run(
-    "a normal Windows window fills the whole screen in fullscreen and returns after it",
+    "a Windows window in fullscreen has the geometry Chrome reports, and returns after it",
     () =>
       Effect.gen(function*() {
         const browser = yield* launch()
         const site = yield* serve()
-        for (const session of windowsSessions(runningVersion(browser))) {
-          if (session.persona.window.state !== "normal") continue
-          const { display } = session.persona
+        for (const window of measuredWindows) {
+          if (window.fullscreen === undefined) continue
+          const session = measuredWindowSession(runningVersion(browser), window)
           const { windowed, fullscreen, restored } = yield* readFullscreen(browser, site, session)
-          assert.deepStrictEqual(windowed, { ...outerOf(session), ...innerOf(session) })
-          assert.deepStrictEqual(fullscreen, {
-            screenX: 0,
-            screenY: 0,
-            outerWidth: display.width,
-            outerHeight: display.height,
-            innerWidth: display.width,
-            innerHeight: display.height
-          })
-          assert.deepStrictEqual(restored, windowed)
+          assert.deepStrictEqual(windowed, window.geometry, `${window.id} windowed`)
+          assert.deepStrictEqual(fullscreen, window.fullscreen, `${window.id} fullscreen`)
+          assert.deepStrictEqual(restored, windowed, `${window.id} restored`)
         }
       }).pipe(Effect.scoped)
   )
@@ -150,20 +142,28 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
       Effect.gen(function*() {
         const browser = yield* launch()
         const site = yield* serve()
-        for (const session of screenSessionsFor(runningVersion(browser))) {
-          const { display } = session.persona
-          const scale = display.textScale ?? 1
-          const outer = outerOf(session)
+        // Windows windows at 125% display scale with and without 125% text
+        // size, so the text scale cannot be taken for the display scale, and
+        // a normal window at 100%.
+        const cases = [
+          [measured("measured-125-maximized"), undefined],
+          [measured("measured-125-maximized"), 1.25],
+          [measured("measured-100-normal"), undefined]
+        ] as const
+        for (const [window, textScale] of cases) {
+          const session = measuredWindowSession(runningVersion(browser), window, textScale)
+          const scale = textScale ?? 1
+          const { display, geometry } = window
           const report = yield* readTextScaled(browser, site, session)
           assert.deepStrictEqual(report, {
             width: Math.round(display.width * scale),
             height: Math.round(display.height * scale),
             availWidth: Math.round(display.availableWidth * scale),
             availHeight: Math.round(display.availableHeight * scale),
-            screenX: Math.round(outer.screenX * scale),
-            screenY: Math.round(outer.screenY * scale),
-            outerWidth: Math.round(outer.outerWidth * scale),
-            outerHeight: Math.round(outer.outerHeight * scale)
+            screenX: Math.round(geometry.screenX * scale),
+            screenY: Math.round(geometry.screenY * scale),
+            outerWidth: Math.round(geometry.outerWidth * scale),
+            outerHeight: Math.round(geometry.outerHeight * scale)
           }, session.persona.id)
         }
       }).pipe(Effect.scoped)

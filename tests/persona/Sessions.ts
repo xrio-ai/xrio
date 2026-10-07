@@ -2,6 +2,7 @@
 import type { Persona } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
+import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
 import { GeometryReport, Report, serve, type Site, TextScaledReport, ViewportReport } from "./Site.ts"
 
 /**
@@ -218,7 +219,7 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
     display,
     input: { maxTouchPoints: 0, pointer: "fine", hover: true },
     window: { state: "maximized", bookmarksBar: false },
-    preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" },
+    preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
     fonts: { packs: [], extraFamilies: [] }
   },
   timezone: "Europe/Berlin",
@@ -252,7 +253,7 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
     },
     input: { maxTouchPoints: 5, pointer: "coarse", hover: false },
     window: { state: "normal", bookmarksBar: true, screenX: 120, screenY: 60, outerWidth: 1280, outerHeight: 860 },
-    preferences: { colorScheme: "dark", reducedMotion: true, reducedTransparency: true, accentColor: "#bf5af2" },
+    preferences: { colorScheme: "dark", reducedMotion: true, reducedTransparency: true },
     fonts: { packs: [], extraFamilies: ["Bookman Old Style"] }
   },
   timezone: "America/New_York",
@@ -278,13 +279,10 @@ const windowsVariant = (
 }
 
 /**
- * Screens and windows that differ in every value the display and window
- * surfaces hold: maximized Windows windows above a bottom taskbar, beside a
- * left taskbar, below a top one, on a wide-gamut screen, on an HDR screen,
- * on a 1920x1080 panel at 125% display scale with no text scale, and with
- * the bookmarks bar; normal Windows windows without the bar, and with it on
- * the same panel with 125% text size too; and the Mac's normal window below
- * its menu bar.
+ * Screens that differ in every value the display surface holds: Windows
+ * work areas above a bottom taskbar, beside a left taskbar and below a top
+ * one, on a wide-gamut screen, on an HDR screen and on a 1920x1080 panel at
+ * 125% display scale; and the Mac's, below its menu bar.
  */
 export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -317,30 +315,31 @@ export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext
         devicePixelRatio: 1.25
       }
     })),
-    variant(windows, "acceptance-windows-maximized-bookmarks", (persona) => ({
-      ...persona,
-      window: { state: "maximized", bookmarksBar: true }
-    })),
-    variant(windows, "acceptance-windows-normal-plain", (persona) => ({
-      ...persona,
-      window: { state: "normal", bookmarksBar: false, screenX: 200, screenY: 100, outerWidth: 1400, outerHeight: 900 }
-    })),
-    variant(windows, "acceptance-windows-normal", (persona) => ({
-      ...persona,
-      display: {
-        ...persona.display,
-        width: 1536,
-        height: 864,
-        availableWidth: 1536,
-        availableHeight: 832,
-        devicePixelRatio: 1.25,
-        textScale: 1.25
-      },
-      window: { state: "normal", bookmarksBar: true, screenX: 96, screenY: 48, outerWidth: 1024, outerHeight: 688 }
-    })),
     macSession(version)
   ]
 }
+
+/** A Windows Session in a measured window configuration, with its text scale when given. */
+export const measuredWindowSession = (
+  browserVersion: string,
+  measured: MeasuredWindow,
+  textScale?: number
+): BrowserContext.SessionSettings =>
+  variant(
+    windowsSession(browserVersion),
+    textScale === undefined ? measured.id : `${measured.id}-text-scale`,
+    (persona) => ({
+      ...persona,
+      display: textScale === undefined ? measured.display : { ...measured.display, textScale },
+      window: measured.window
+    })
+  )
+
+/** Every measured Windows window, beside the Mac's normal window. */
+export const windowSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  ...measuredWindows.map((measured) => measuredWindowSession(version, measured)),
+  macSession(version)
+]
 
 /**
  * Each preference changed alone from the Windows Session, beside the Mac's,
@@ -355,7 +354,6 @@ export const preferenceSessionsFor = (version: string): ReadonlyArray<BrowserCon
     preferring("acceptance-windows-dark", { colorScheme: "dark" }),
     preferring("acceptance-windows-motion", { reducedMotion: true }),
     preferring("acceptance-windows-transparency", { reducedTransparency: true }),
-    preferring("acceptance-windows-accent", { accentColor: "#e81123" }),
     macSession(version)
   ]
 }

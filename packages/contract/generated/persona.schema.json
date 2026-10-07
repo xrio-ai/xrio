@@ -367,21 +367,12 @@
         },
         "reducedTransparency": {
           "type": "boolean"
-        },
-        "accentColor": {
-          "type": "string",
-          "allOf": [
-            {
-              "pattern": "^#[0-9a-f]{6}$"
-            }
-          ]
         }
       },
       "required": [
         "colorScheme",
         "reducedMotion",
-        "reducedTransparency",
-        "accentColor"
+        "reducedTransparency"
       ],
       "additionalProperties": false
     },

@@ -67,7 +67,6 @@ struct PersonaPreferences {
   std::string color_scheme{};
   bool reduced_motion{};
   bool reduced_transparency{};
-  std::string accent_color{};
 };
 
 struct PersonaFonts {

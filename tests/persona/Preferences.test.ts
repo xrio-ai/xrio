@@ -8,6 +8,10 @@ import { implemented } from "./implemented.ts"
 import { hintedRequests, preferenceSessionsFor, readSessions, requestHeaders } from "./Sessions.ts"
 import { headerValue, windowScopes } from "./Site.ts"
 
+// Chrome gives every page that is not an installed web app its own accent
+// color, whatever the operating system's.
+const chromeAccentColor = "#0075ff"
+
 // The preference hints are bare tokens, unlike the quoted User-Agent hints.
 const reduce = (on: boolean) => on ? "reduce" : "no-preference"
 
@@ -15,7 +19,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Preferences", (it) => 
   const run = it.effect.skipIf(!implemented.has("preferences"))
 
   run(
-    "every window reports its own Session's color scheme, motion, transparency and accent color",
+    "every window reports its own Session's color scheme, motion and transparency, and Chrome's accent color",
     () =>
       Effect.gen(function*() {
         const { results } = yield* readSessions(preferenceSessionsFor)
@@ -26,7 +30,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Preferences", (it) => 
               colorScheme: preferences.colorScheme,
               reducedMotion: preferences.reducedMotion,
               reducedTransparency: preferences.reducedTransparency,
-              accentColor: preferences.accentColor
+              accentColor: chromeAccentColor
             }, `${session.persona.id} ${scope}`)
           }
         }

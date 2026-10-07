@@ -28,7 +28,13 @@ const windows10Families = [
   "Yu Gothic",
   "HoloLens MDL2 Assets"
 ]
-const windows11Families = [...windows10Families, "Cascadia Code", "Segoe Fluent Icons"]
+// HoloLens MDL2 Assets is in Microsoft's Windows 11 list, but it was not on
+// the Windows 11 measured, whose platformVersion 19 these Sessions share.
+const windows11Families = [
+  ...windows10Families.filter((family) => family !== "HoloLens MDL2 Assets"),
+  "Cascadia Code",
+  "Segoe Fluent Icons"
+]
 const packFamilies: Record<Pack, ReadonlyArray<string>> = {
   arabic: ["Traditional Arabic"],
   bangla: ["Vrinda"],

@@ -76,7 +76,7 @@ const fixture: Persona = {
   },
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: { state: "maximized", bookmarksBar: false },
-  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false, accentColor: "#0078d4" },
+  preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
   fonts: { packs: ["japanese"], extraFamilies: ["Century Gothic", "MingLiU_HKSCS-ExtB"] }
 }
 const verify = Effect.fn("PersonaNativeTest.verify")(function*(inputs: ReadonlyArray<unknown>) {
@@ -214,7 +214,7 @@ it.live.prop(
         { ...value, input: { ...value.input, [key]: true } },
         { ...value, window: { ...window, [key]: true } },
         { ...value, preferences: { ...preferences, [key]: true } },
-        { ...value, preferences: { ...preferences, accentColor: "#0078D4" } },
+        { ...value, preferences: { ...preferences, colorScheme: "blue" } },
         { ...value, fonts: { ...fonts, [key]: true } },
         { ...value, fonts: { ...fonts, extraFamilies: [...fonts.extraFamilies.slice(0, 254), "Arial", "Arial"] } }
       ])
