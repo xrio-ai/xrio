@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 8 Oct 2026 13:31:26 +0000
+Subject: Apply Session hardware through native paths
+
+Deliver validated hardware before renderer and isolate initialization. Keep native browser defaults and temporary DevTools overrides.
+
+Co-Authored-By: Codex <noreply@openai.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionHardware.test.ts
+---
+ chrome/browser/chrome_content_browser_client.cc        |  5 +++++
+ content/browser/BUILD.gn                               |  1 +
+ content/browser/client_hints/client_hints.cc           | 10 ++++++----
+ .../browser/renderer_host/render_process_host_impl.cc  |  2 ++
+ gin/BUILD.gn                                           |  1 +
+ gin/isolate_holder.cc                                  |  4 +++-
+ third_party/blink/common/BUILD.gn                      |  1 +
+ .../common/device_memory/approximated_device_memory.cc |  3 ++-
+ third_party/blink/renderer/core/BUILD.gn               |  1 +
+ .../core/frame/navigator_concurrent_hardware.cc        |  4 +++-
+ 10 files changed, 25 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 7ab5a2154411cc8d9a9ab34af7ea640227f52239..f3416a6a51bcd38248d314774b8698b4a5479e2c 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -460,6 +460,7 @@
+ #include "xrio/browser/input_preferences.h"
+ #include "url/third_party/mozilla/url_parse.h"
+ #include "url/url_constants.h"
++#include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "base/files/file_util.h"
+@@ -9485,6 +9486,10 @@ bool ChromeContentBrowserClient::ShouldSkipBeforeUnloadDialog(
+ std::optional<int> ChromeContentBrowserClient::GetCpuPerformanceTierOverride(
+     content::BrowserContext* browser_context) {
+   if (browser_context) {
++    if (const auto tier =
++            xrio::SessionSettings::GetCpuPerformance(*browser_context)) {
++      return tier;
++    }
+     const PrefService* prefs =
+         Profile::FromBrowserContext(browser_context)->GetPrefs();
+     if (int value = prefs->GetInteger(prefs::kCpuPerformanceTierOverride);
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 2aca773e40d68bba2fa54b9b1742250353785ccf..c3ec231a9cfe2d1968ce06aa71c69724126f8c88 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -398,6 +398,7 @@ source_set("browser") {
+     "//xrio/browser:proxy_lookup",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
++    "//xrio/common:session_hardware",
+     "//xrio/common:session_locale",
+     "//xrio/common:session_timezone",
+     "//xrio/common:session_timezone_validation",
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index ca7e3fd77f2693a40a7654a6c794d9655a2c5c75..166e4f4cd4e005e302d18ba939ecab64be948fda 100644
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -61,6 +61,7 @@
+ #include "ui/display/screen.h"
+ #include "url/origin.h"
+ #include "url/url_constants.h"
++#include "xrio/browser/session_settings.h"
+ 
+ namespace content {
+ 
+@@ -236,11 +237,12 @@ void RemoveClientHintHeader(WebClientHintsType client_hint_type,
+ }
+ 
+ void AddDeviceMemoryHeader(net::HttpRequestHeaders* headers,
++                           BrowserContext* context,
+                            bool use_deprecated_version = false) {
+   DCHECK(headers);
+   blink::ApproximatedDeviceMemory::Initialize();
+-  const float device_memory =
+-      blink::ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
++  const float device_memory = xrio::SessionSettings::GetDeviceMemory(
++      *context, blink::ApproximatedDeviceMemory::GetApproximatedDeviceMemory());
+   DCHECK_LT(0.0, device_memory);
+   SetHeaderToDouble(headers,
+                     use_deprecated_version
+@@ -862,10 +864,10 @@ void AddRequestClientHintsHeaders(
+ 
+   // Add Headers
+   if (ShouldAddClientHint(data, WebClientHintsType::kDeviceMemory_DEPRECATED)) {
+-    AddDeviceMemoryHeader(headers, /*use_deprecated_version*/ true);
++    AddDeviceMemoryHeader(headers, context, /*use_deprecated_version*/ true);
+   }
+   if (ShouldAddClientHint(data, WebClientHintsType::kDeviceMemory)) {
+-    AddDeviceMemoryHeader(headers);
++    AddDeviceMemoryHeader(headers, context);
+   }
+   if (ShouldAddClientHint(data, WebClientHintsType::kDpr_DEPRECATED)) {
+     AddDPRHeader(headers, context, url, /*use_deprecated_version*/ true);
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 160650a0a459b107e1a75d260490b0ff4dba5327..21936b221ee64a89e3d32bb2f5f0179a27b2ae5f 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3794,6 +3794,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+       *base::CommandLine::ForCurrentProcess();
+   PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
+ 
++  xrio::SessionSettings::AppendHardwareSwitches(*GetBrowserContext(),
++                                               *command_line);
+   xrio::SessionSettings::AppendTimezoneSwitch(*GetBrowserContext(),
+                                               *command_line);
+ 
+diff --git a/gin/BUILD.gn b/gin/BUILD.gn
+index ac87f68f7ed7cb3eb20d505a59b5edb9f74b4280..4a54d14ec862f9d219fcacad5f1c23fe415b28ca 100644
+--- a/gin/BUILD.gn
++++ b/gin/BUILD.gn
+@@ -109,6 +109,7 @@ component("gin") {
+   deps = [
+     "//third_party/abseil-cpp:absl",
+     "//tools/v8_context_snapshot:buildflags",
++    "//xrio/common:session_hardware",
+   ]
+ 
+   if (is_mac) {
+diff --git a/gin/isolate_holder.cc b/gin/isolate_holder.cc
+index 9157a6b0208b0758df92b3323c0f379b0adc109f..46acb362513c9387386427184fd8e37957e153d9 100644
+--- a/gin/isolate_holder.cc
++++ b/gin/isolate_holder.cc
+@@ -28,6 +28,7 @@
+ #include "v8/include/v8-isolate.h"
+ #include "v8/include/v8-locker.h"
+ #include "v8/include/v8-snapshot.h"
++#include "xrio/common/session_hardware.h"
+ 
+ namespace gin {
+ 
+@@ -190,7 +191,8 @@ IsolateHolder::getDefaultIsolateParams() {
+       std::make_unique<v8::Isolate::CreateParams>();
+   params->code_event_handler = DebugImpl::GetJitCodeEventHandler();
+   params->constraints.ConfigureDefaults(
+-      base::SysInfo::AmountOfTotalPhysicalMemory().InBytes(),
++      xrio::SessionPhysicalMemory(
++          base::SysInfo::AmountOfTotalPhysicalMemory().InBytes()),
+       base::SysInfo::AmountOfVirtualMemory().InBytes());
+   params->array_buffer_allocator = g_array_buffer_allocator;
+   params->allow_atomics_wait = true;
+diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
+index 37ca8d47e35bdc6a61cb38c240f2722f1a53330d..98a9137c3bd2c47c614799b3b472491869b06d70 100644
+--- a/third_party/blink/common/BUILD.gn
++++ b/third_party/blink/common/BUILD.gn
+@@ -326,6 +326,7 @@ source_set("common") {
+     "//ui/events:events_base",
+     "//ui/events/mojom:event_latency_metadata_mojom",
+     "//ui/latency/mojom:shared_mojom_traits",
++    "//xrio/common:session_hardware",
+   ]
+ 
+   # If use_blink is used then it needs to depend on //media
+diff --git a/third_party/blink/common/device_memory/approximated_device_memory.cc b/third_party/blink/common/device_memory/approximated_device_memory.cc
+index 7fd53ebba0dc53be6e085620010edc962de37f9e..c09f25cee5b8ca545d41328d74d8f2d035c0a7fd 100644
+--- a/third_party/blink/common/device_memory/approximated_device_memory.cc
++++ b/third_party/blink/common/device_memory/approximated_device_memory.cc
+@@ -9,6 +9,7 @@
+ #include "base/feature_list.h"
+ #include "base/system/sys_info.h"
+ #include "third_party/blink/public/common/features.h"
++#include "xrio/common/session_hardware.h"
+ 
+ namespace blink {
+ 
+@@ -27,7 +28,7 @@ void ApproximatedDeviceMemory::Initialize() {
+ 
+ // static
+ float ApproximatedDeviceMemory::GetApproximatedDeviceMemory() {
+-  return approximated_device_memory_gb_;
++  return xrio::SessionDeviceMemory(approximated_device_memory_gb_);
+ }
+ 
+ // static
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index c9bb5a863b968aa972e66528b7fc5aa4a472ec22..11c08ff27e5b6579488e9262ff375e067f13cff9 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -444,6 +444,7 @@ component("core") {
+     "//ui/gfx/geometry",
+     "//ui/gfx/geometry:geometry_skia",
+     "//ui/strings",
++    "//xrio/common:session_hardware",
+     "//xrio/common:session_timezone",
+   ]
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index f5c0db2d1b58de1fb54aa6545de8ac0fb177319e..ce311b40d71156e549a1ad62507c6c820b8fb174 100644
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -5,11 +5,13 @@
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
+ #include "base/system/sys_info.h"
++#include "xrio/common/session_hardware.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
+-  return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
++  return xrio::SessionHardwareConcurrency(
++      static_cast<unsigned>(base::SysInfo::NumberOfProcessors()));
+ }
+ 
+ }  // namespace blink

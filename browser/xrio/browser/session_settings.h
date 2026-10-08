@@ -24,7 +24,8 @@ struct ChildProcessLauncherFileData;
 
 namespace xrio {
 
-// Accepted settings belong to their BrowserContext and disappear with it.
+// The BrowserContext owns these settings so other Sessions cannot read them.
+// Hardware validation excludes null APIs before construction.
 class CONTENT_EXPORT SessionSettings final
     : public base::SupportsUserData::Data {
  public:
@@ -45,6 +46,18 @@ class CONTENT_EXPORT SessionSettings final
   // Sends only the assigned zone to a renderer owned by this context.
   static void AppendTimezoneSwitch(const content::BrowserContext& context,
                                    base::CommandLine& command_line);
+
+  // Supplies native hardware and isolate sizing before renderer startup.
+  static void AppendHardwareSwitches(const content::BrowserContext& context,
+                                     base::CommandLine& command_line);
+
+  // Uses the assigned bucket on browser-generated Client Hints as well.
+  static float GetDeviceMemory(const content::BrowserContext& context,
+                               float native_value);
+
+  // An omitted tier keeps the browser's native preference and measurement.
+  static std::optional<int> GetCpuPerformance(
+      const content::BrowserContext& context);
 
   // Supplies only an assigned renderer locale, after the browser's default.
   static void AppendLanguageSwitch(const content::BrowserContext& context,

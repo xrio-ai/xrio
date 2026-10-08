@@ -24,4 +24,9 @@ export type Surface =
  * once it is listed here: the pull request that implements a surface in the
  * browser adds it, and its tests must then pass.
  */
-export const implemented: ReadonlySet<Surface> = new Set<Surface>(["sessionContext", "timezone", "languages"])
+export const implemented: ReadonlySet<Surface> = new Set<Surface>([
+  "sessionContext",
+  "timezone",
+  "languages",
+  "hardware"
+])

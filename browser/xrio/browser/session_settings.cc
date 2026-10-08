@@ -5,6 +5,7 @@
 
 #include "base/check.h"
 #include "base/command_line.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "content/browser/child_process_launcher.h"
@@ -13,6 +14,7 @@
 #include "net/http/http_util.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "ui/base/ui_base_switches.h"
+#include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
 #include "xrio/common/session_locale_pack.h"
 #include "xrio/common/session_timezone.h"
@@ -78,6 +80,40 @@ void SessionSettings::AppendLanguageSwitch(
     command_line.AppendSwitchASCII(kSessionLocaleSwitch, locale);
     command_line.AppendSwitchASCII(switches::kLang, locale);
   }
+}
+
+void SessionSettings::AppendHardwareSwitches(
+    const content::BrowserContext& context,
+    base::CommandLine& command_line) {
+  // Hardware admission excludes unavailable APIs before these settings exist.
+  if (const auto* settings = Get(context)) {
+    command_line.AppendSwitchASCII(
+        kSessionConcurrencySwitch,
+        base::NumberToString(
+            static_cast<unsigned>(settings->persona.hardware.concurrency)));
+    command_line.AppendSwitchASCII(
+        kSessionMemorySwitch,
+        base::NumberToString(static_cast<unsigned>(
+            std::get<double>(settings->persona.hardware.device_memory))));
+  }
+}
+
+float SessionSettings::GetDeviceMemory(const content::BrowserContext& context,
+                                       float native_value) {
+  const auto* settings = Get(context);
+  return settings ? static_cast<float>(std::get<double>(
+                        settings->persona.hardware.device_memory))
+                  : native_value;
+}
+
+std::optional<int> SessionSettings::GetCpuPerformance(
+    const content::BrowserContext& context) {
+  const auto* settings = Get(context);
+  if (settings && settings->persona.hardware.cpu_performance) {
+    return static_cast<int>(
+        std::get<double>(*settings->persona.hardware.cpu_performance));
+  }
+  return std::nullopt;
 }
 
 std::optional<std::string> SessionSettings::GetLanguageList(

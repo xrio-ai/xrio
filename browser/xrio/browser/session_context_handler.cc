@@ -4,11 +4,15 @@
 #include <utility>
 #include <vector>
 
+#include "base/base_switches.h"
 #include "base/check.h"
+#include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/system/sys_info.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -18,6 +22,7 @@
 #include "content/browser/devtools/protocol/target_handler.h"
 #include "content/public/browser/reduce_accept_language_utils.h"
 #include "services/network/public/cpp/features.h"
+#include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/data_pack.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -29,6 +34,69 @@
 namespace xrio {
 namespace {
 using content::protocol::Response;
+
+std::optional<std::string_view> ValidateHardware(
+    const PersonaHardware& hardware) {
+  // Native machine bounds include CPU affinity, not container quotas or a
+  // reservation for this Session.
+  if (hardware.concurrency > base::SysInfo::NumberOfProcessors()) {
+    return "hardware/concurrency: exceeds the host's available processors";
+  }
+  if (std::holds_alternative<std::monostate>(hardware.device_memory)) {
+    return "hardware/deviceMemory: an unavailable API cannot be presented";
+  }
+  if (hardware.cpu_performance &&
+      std::holds_alternative<std::monostate>(*hardware.cpu_performance)) {
+    return "hardware/cpuPerformance: an unavailable API cannot be presented";
+  }
+  const auto& command_line = *base::CommandLine::ForCurrentProcess();
+  if (command_line.HasSwitch(switches::kEnableLowEndDeviceMode)) {
+    return "hardware/deviceMemory: low-end simulation cannot apply the "
+           "assigned capacity";
+  }
+  blink::ApproximatedDeviceMemory::Initialize();
+  if (std::get<double>(hardware.device_memory) >
+      blink::ApproximatedDeviceMemory::GetApproximatedDeviceMemory()) {
+    return "hardware/deviceMemory: exceeds the host's native memory bucket";
+  }
+  // Direct protocol callers can start this browser without the Engine's fixed
+  // launcher. V8 accepts arbitrary flags, aliases, parameters and implications.
+  // Supporting only a heap-flag allowlist would duplicate its parser without
+  // proving that the remaining configuration preserves assigned constraints.
+  // Until custom configurations are measured, refuse them without changing
+  // regular profiles. Read effective overrides, including trials, as V8 does.
+  std::string enabled, disabled;
+  base::FeatureList::GetInstance()->GetFeatureOverrides(&enabled, &disabled);
+  const auto has_v8_override = [](const std::string& features) {
+    for (const auto feature : base::SplitStringPiece(
+             features, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+      if (feature.starts_with("V8Flag_")) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (!command_line.GetSwitchValueASCII("js-flags").empty() ||
+      has_v8_override(enabled) || has_v8_override(disabled)) {
+    return "hardware/deviceMemory: the browser's custom V8 settings are "
+           "unsupported for assigned memory";
+  }
+  if (hardware.cpu_performance) {
+    // Chrome's tier is an asynchronously refined capability class, not a
+    // schedulable capacity. Matching device evidence remains admission work.
+    const auto disabled_apis =
+        command_line.GetSwitchValueASCII("disable-blink-features");
+    for (const auto feature :
+         base::SplitStringPiece(disabled_apis, ",", base::TRIM_WHITESPACE,
+                                base::SPLIT_WANT_NONEMPTY)) {
+      if (feature == "CpuPerformance") {
+        return "hardware/cpuPerformance: conflicts with the disabled native "
+               "API";
+      }
+    }
+  }
+  return std::nullopt;
+}
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 std::unique_ptr<SessionSettings> LoadLanguageSettings(
@@ -115,6 +183,11 @@ void SessionContextHandler::CreateSessionContext(
   if (decoded->browser_version != version_info::GetVersionNumber()) {
     callback->sendFailure(Response::InvalidParams(base::StrCat(
         {"browserVersion: must match ", version_info::GetVersionNumber()})));
+    return;
+  }
+
+  if (const auto error = ValidateHardware(decoded->hardware)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }
 
