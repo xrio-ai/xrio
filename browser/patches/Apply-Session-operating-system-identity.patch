@@ -23,9 +23,10 @@ Verified-By: tests/parity/SessionOperatingSystem.test.ts
  services/network/network_context.cc             |  5 +++++
  services/network/network_context.h              |  1 +
  .../network/public/mojom/network_context.mojom  |  3 +++
+ services/network/test/test_network_context.h    |  1 +
  third_party/blink/renderer/core/BUILD.gn        |  1 +
  .../core/execution_context/navigator_base.cc    |  4 ++++
- 17 files changed, 77 insertions(+), 17 deletions(-)
+ 18 files changed, 78 insertions(+), 17 deletions(-)
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
 index 048c481e298fbbcfd68d13104eb84a5375e796a5..4c61f80ef86206b42c32f101e063fc909b133912 100644
@@ -385,6 +386,18 @@ index 379770f453940b5481a9ba80007687c25c629767..1a1a8d26a0f7a95361063d8f5a7dc201
    // If false, the referrer of requests is never populated.
    SetEnableReferrers(bool enable_referrers);
  
+diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
+index bfb23a34ad59787d080391a2cfe24b3062f3cb16..623a9dac8631a1df85dcee54964f71e037448de0 100644
+--- a/services/network/test/test_network_context.h
++++ b/services/network/test/test_network_context.h
+@@ -168,6 +168,7 @@ class TestNetworkContext : public mojom::NetworkContext {
+       const base::UnguessableToken& throttling_client_id,
+       std::vector<mojom::MatchedNetworkConditionsPtr>) override {}
+   void SetAcceptLanguage(const std::string& new_accept_language) override {}
++  void SetUserAgent(const std::string& user_agent) override {}
+   void SetEnableReferrers(bool enable_referrers) override {}
+ #if BUILDFLAG(IS_CT_SUPPORTED)
+   void SetCTPolicy(mojom::CTPolicyPtr ct_policy) override {}
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
 index 11c08ff27e5b6579488e9262ff375e067f13cff9..f72c24e7aa8ea6ba0fd1740b6676226ffba5c036 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
