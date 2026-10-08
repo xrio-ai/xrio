@@ -8,10 +8,17 @@ type Value = unknown
 export type Flat = ReadonlyMap<string, Value>
 
 /**
- * Paths whose values are lists of names in no meaningful order, which compare
- * by membership: the API surface.
+ * Paths whose values are lists in no meaningful order, which compare by
+ * membership: the API surface, and the distinct ClientHellos and HTTP/2
+ * starts of a run's connections.
  */
-const setPaths = [/^page\.[^.]+\.surface\./]
+const setPaths = [/^page\.[^.]+\.surface\./, /^network\.(tls\.hellos|http2\.starts)$/]
+
+/** The items of a list without repeats, by their JSON, in the order of their JSON, whatever order they came in. */
+const distinct = <A>(items: ReadonlyArray<A>): ReadonlyArray<A> =>
+  [...new Map(items.map((item) => [JSON.stringify(item), item])).entries()]
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, item]) => item)
 const isSet = (path: string) => setPaths.some((pattern) => pattern.test(path))
 
 const flattenInto = (into: Map<string, Value>, path: string, value: Value) => {
@@ -24,7 +31,9 @@ const flattenInto = (into: Map<string, Value>, path: string, value: Value) => {
 
 /**
  * A reading's paths and values: `page.<scope>.<section>...` for what each
- * scope read, `requests.<target>#<n>.names` for the header names of the n-th
+ * scope read, `network.tls.hellos` and `network.http2.starts` for every
+ * distinct ClientHello and HTTP/2 start, with the first in their sorted
+ * order in detail under `.first`, `requests.<target>#<n>.names` for the header names of the n-th
  * request to a target, in order, and `requests.<target>#<n>.header.<name>`
  * for each header's values, every occurrence in order.
  */
@@ -36,6 +45,15 @@ export const flatten = (reading: Reading): Flat => {
   } else {
     flat.set("page.error", report !== null && typeof report === "object" && "error" in report ? report.error : report)
   }
+  // Every distinct ClientHello and HTTP/2 start of the run, and for a
+  // readable report, the first of each in that order, which arrival does
+  // not change.
+  const hellos = distinct(reading.network.hellos.map(({ hello }) => hello))
+  const starts = distinct(reading.network.http2.map(({ start }) => start))
+  flat.set("network.tls.hellos", hellos)
+  flat.set("network.http2.starts", starts)
+  if (hellos[0] !== undefined) flattenInto(flat, "network.tls.first", hellos[0])
+  if (starts[0] !== undefined) flattenInto(flat, "network.http2.first", starts[0])
   const seen = new Map<string, number>()
   for (const request of reading.requests) {
     const n = (seen.get(request.target) ?? 0) + 1

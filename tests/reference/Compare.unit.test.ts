@@ -3,9 +3,12 @@ import { assert, describe, it } from "@effect/vitest"
 import type { Reading } from "./Browsers.ts"
 import { type Allowed, compare, differ, flatten, passes } from "./Compare.ts"
 
+const noNetwork = { hellos: [], http2: [] }
+
 const reading = (main: object, requests: Reading["requests"] = []): Reading => ({
   report: { results: { main } },
-  requests
+  requests,
+  network: noNetwork
 })
 
 describe("flatten", () => {
@@ -29,7 +32,55 @@ describe("flatten", () => {
   })
 
   it("keeps a page's error, rather than comparing nothing", () => {
-    assert.strictEqual(flatten({ report: { error: "boom" }, requests: [] }).get("page.error"), "boom")
+    assert.strictEqual(
+      flatten({ report: { error: "boom" }, requests: [], network: noNetwork }).get("page.error"),
+      "boom"
+    )
+  })
+})
+
+// A reading whose connections sent these ClientHellos, told apart by their text alone.
+const withHellos = (hellos: ReadonlyArray<string>): Reading => ({
+  report: { results: { main: {} } },
+  requests: [],
+  network: {
+    hellos: hellos.map((text) => ({
+      hello: { error: text },
+      relayed: false,
+      evidence: { records: "", extensionOrder: [] }
+    })),
+    http2: []
+  }
+})
+const helloSet = (hellos: ReadonlyArray<string>) => flatten(withHellos(hellos)).get("network.tls.hellos")
+
+// A reading whose connections sent these HTTP/2 starts, told apart by their text alone.
+const withStarts = (starts: ReadonlyArray<string>): Reading => ({
+  ...withHellos([]),
+  network: { hellos: [], http2: starts.map((text) => ({ start: { error: text }, relayed: false })) }
+})
+
+describe("network", () => {
+  it("compares every distinct ClientHello of a run, not only the first", () => {
+    assert.isUndefined(differ("network.tls.hellos", helloSet(["A", "B", "A"]), helloSet(["B", "A"])))
+    assert.deepStrictEqual(differ("network.tls.hellos", helloSet(["A", "B"]), helloSet(["A", "C"])), {
+      xrio: [{ error: "B" }],
+      reference: [{ error: "C" }]
+    })
+  })
+
+  it("details the same first ClientHello whatever order the connections came in", () => {
+    assert.deepStrictEqual([...flatten(withHellos(["A", "B"])).entries()], [
+      ...flatten(withHellos(["B", "A"])).entries()
+    ])
+  })
+
+  it("compares every distinct HTTP/2 start whatever order the connections came in", () => {
+    assert.deepStrictEqual([...flatten(withStarts(["A", "B"])).entries()], [
+      ...flatten(withStarts(["B", "A"])).entries()
+    ])
+    const starts = (texts: ReadonlyArray<string>) => flatten(withStarts(texts)).get("network.http2.starts")
+    assert.isDefined(differ("network.http2.starts", starts(["A", "B"]), starts(["A", "C"])))
   })
 })
 
@@ -67,7 +118,8 @@ const window = (innerHeight: number) => ({ geometry: { window: { innerHeight } }
 // A reading with `webdriver` in a page and in a frame.
 const scopes = (main: boolean, frame: boolean): Reading => ({
   report: { results: { main: { identity: { webdriver: main } }, frame: { identity: { webdriver: frame } } } },
-  requests: []
+  requests: [],
+  network: noNetwork
 })
 
 describe("compare", () => {
@@ -76,7 +128,7 @@ describe("compare", () => {
   it("passes when every path is equal", () => {
     const comparison = compare(readings(base, base, base, base), [])
     assert.isTrue(passes(comparison))
-    assert.strictEqual(comparison.compared, 2)
+    assert.strictEqual(comparison.compared, 4)
   })
 
   it("labels a difference by the other references", () => {

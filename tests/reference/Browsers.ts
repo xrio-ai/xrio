@@ -3,91 +3,173 @@ import { Browser, BrowserContext, Connection, Page, PipeTransport } from "@xrio/
 import { Guard, Relay } from "@xrio/engine"
 import { Duration, Effect, FileSystem, Layer, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import type { Fixture, RecordedRequest } from "./Fixture.ts"
+import type { Fixture, Network, RecordedRequest } from "./Fixture.ts"
 import { executable, ReferenceSetupError } from "./Setup.ts"
 
-/** What one browser showed the probe site: the readings its pages reported, and the requests they made. */
+/** What one browser showed the probe site: the readings its pages reported, the requests they made, and its TLS. */
 export interface Reading {
   readonly report: unknown
   readonly requests: ReadonlyArray<RecordedRequest>
-}
-
-/**
- * Fails unless every request of a reading came the way it should: through
- * the Relay for Xrio Browser, and straight from the browser for the
- * reference. A browser that sent some requests around the Relay would match
- * the reference, which goes direct, and leave the Relay unchecked.
- */
-const checkRoute = (run: string, reading: Reading, relayed: boolean) => {
-  const astray = reading.requests.filter((request) => request.relayed !== relayed)
-  return astray.length === 0
-    ? Effect.succeed(reading)
-    : Effect.fail(
-      new ReferenceSetupError({
-        message: `${run} sent ${astray.map((request) => request.target).join(", ")} ${
-          relayed ? "around the Relay" : "through this process"
-        }`
-      })
-    )
+  readonly network: Network
 }
 
 /** The screen every browser has, as the Engine gives Xrio Browser's. */
 const screen = { width: 1920, height: 1080 }
 
 /**
- * The probe page's report for `run`, and once `openCritical` has opened the
- * critical-hints page, the browser has retried it, and its requests have
- * settled, every request the run made.
+ * Fails unless every request and TLS connection of a reading came the way it
+ * should: through the Relay for Xrio Browser, and straight from the browser
+ * for the reference. A browser that sent some around the Relay would match
+ * the reference, which goes direct, and leave the Relay unchecked.
  */
-const collect = Effect.fn("Browsers.collect")(function*<E, R>(
+const checkRoute = (run: string, reading: Reading, relayed: boolean) => {
+  const astray = [
+    ...reading.requests.filter((request) => request.relayed !== relayed).map((request) => request.target),
+    ...reading.network.hellos.filter((connection) => connection.relayed !== relayed).map(() => "a TLS connection")
+  ]
+  return astray.length === 0
+    ? Effect.succeed(reading)
+    : Effect.fail(
+      new ReferenceSetupError({
+        message: `${run} sent ${astray.join(", ")} ${relayed ? "around the Relay" : "through this process"}`
+      })
+    )
+}
+
+/**
+ * The probe page's report for `run`, once it has reported, `openCritical`
+ * has opened the critical-hints page and the browser has retried it,
+ * `openTls` has opened the HTTPS page, and the requests have settled.
+ */
+const browse = Effect.fn("Browsers.browse")(function*<E, R>(
   fixture: Fixture,
   run: string,
-  openCritical: Effect.Effect<unknown, E, R>
+  openCritical: Effect.Effect<unknown, E, R>,
+  openTls: Effect.Effect<unknown, E, R>
 ) {
   const report = yield* fixture.report(run)
   yield* openCritical
   yield* fixture.awaitRequests(run, "fresh-site/critical", 2)
+  yield* openTls
+  yield* fixture.awaitRequests(run, "tls-site/tls", 1)
   yield* fixture.settle(run)
-  const missing = fixture.missing(run)
-  if (missing.length > 0) {
-    return yield* new ReferenceSetupError({ message: `${run} made no request to ${missing.join(", ")}` })
-  }
-  const reading: Reading = { report, requests: fixture.requests(run) }
-  return reading
+  return report
 })
 
 /**
- * Reads the probe site in Xrio Browser as the Engine runs it: started by the
- * driver with the Engine's options, in a Session presenting the machine,
- * whose requests go Direct through the Relay, and whose page the driver opens
- * and navigates.
+ * What `run` showed, once its browser has closed and every TLS connection
+ * with it, so that nothing can still add to it: a snapshot of its requests
+ * and captures, checked. Fails if a request every run makes is missing, if a
+ * capture could not be read, or if anything came the wrong way.
+ */
+const finish = Effect.fn("Browsers.finish")(
+  function*(fixture: Fixture, run: string, report: unknown, relayed: boolean) {
+    yield* fixture.awaitClosed
+    const missing = fixture.missing(run)
+    if (missing.length > 0) {
+      return yield* new ReferenceSetupError({ message: `${run} made no request to ${missing.join(", ")}` })
+    }
+    const captured = fixture.network(run)
+    const network: Network = { hellos: [...captured.hellos], http2: [...captured.http2] }
+    // A capture that failed would compare equal to another failed one.
+    const failed = [...network.hellos.map(({ hello }) => hello), ...network.http2.map(({ start }) => start)].flatMap((
+      capture
+    ) => "error" in capture ? [capture.error] : [])
+    if (network.hellos.length === 0 || network.http2.length === 0 || failed.length > 0) {
+      return yield* new ReferenceSetupError({
+        message:
+          `${run}'s TLS could not be read: ${network.hellos.length} ClientHellos, ${network.http2.length} HTTP/2 starts${
+            failed.length === 0 ? "" : `, ${failed.join("; ")}`
+          }`
+      })
+    }
+    const reading: Reading = { report, requests: [...fixture.requests(run)], network }
+    return yield* checkRoute(run, reading, relayed)
+  }
+)
+
+/**
+ * Starts a browser over its DevTools pipe with `switches`, and returns its
+ * connection, which closes the browser when the scope closes.
+ */
+const start = Effect.fn("Browsers.start")(function*(
+  executablePath: string,
+  switches: ReadonlyArray<string>,
+  environment: Readonly<Record<string, string>>
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const handle = yield* spawner.spawn(
+    ChildProcess.make(executablePath, switches, {
+      env: environment,
+      extendEnv: false,
+      stdin: "ignore",
+      stdout: "ignore",
+      // Not a pipe: a browser whose stderr pipe fills up stops working.
+      stderr: "ignore",
+      forceKillAfter: Duration.seconds(5),
+      additionalFds: {
+        [`fd${PipeTransport.commandFd}`]: { type: "input" },
+        [`fd${PipeTransport.eventFd}`]: { type: "output" }
+      }
+    })
+  )
+  const connection = yield* Connection.make(yield* PipeTransport.make(handle))
+  yield* Effect.addFinalizer(() =>
+    connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(
+      Effect.ignore,
+      Effect.andThen(connection.closed),
+      Effect.timeout(Duration.seconds(5)),
+      Effect.ignore
+    )
+  )
+  yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
+  return connection
+})
+
+/** The switch by which a browser trusts the HTTPS fixture's certificate, and no other. */
+const trustFixture = (fixture: Fixture) => `--ignore-certificate-errors-spki-list=${fixture.spkiPin}`
+
+/**
+ * Reads the probe site in Xrio Browser as the Engine runs it: started with
+ * the driver's switches and request settings for the Engine's options, plus
+ * the switch that trusts the HTTPS fixture, in a Session presenting the
+ * machine, whose requests go Direct through the Relay, and whose page the
+ * driver opens and navigates.
  */
 export const readXrio = Effect.fn("Browsers.readXrio")(function*(fixture: Fixture, run: string) {
+  const report = yield* Effect.scoped(browseXrio(fixture, run))
+  return yield* finish(fixture, run, report, true)
+}, (effect) =>
+  effect.pipe(
+    // The fixtures are on loopback, which the Relay's Guard otherwise refuses.
+    Effect.provide(Relay.layer().pipe(Layer.provide(Guard.layer({ allow: ["127.0.0.1", "127.0.0.2", "localhost"] }))))
+  ))
+
+/** Xrio Browser's part of `readXrio`, until its browser closes with the scope. */
+const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, run: string) {
   const executablePath = yield* executable("XRIO_BROWSER_PATH", "a build of Xrio Browser")
-  const { connection } = yield* Browser.launch({
+  const fileSystem = yield* FileSystem.FileSystem
+  const options: Browser.LaunchOptions = {
     executablePath,
     headless: true,
     screen,
     webRtcPolicy: "disable_non_proxied_udp",
     environment: Browser.environmentFrom(process.env)
-  })
+  }
+  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-xrio-" })
+  const connection = yield* start(executablePath, [
+    trustFixture(fixture),
+    ...Browser.requestSwitches(Browser.requestSettings),
+    ...Browser.switches(options, userDataDir)
+  ], options.environment)
   const relay = yield* Relay.Relay
   const { proxyServer } = yield* relay.open({ _tag: "Direct" })
   const page = yield* Page.open(yield* BrowserContext.make(connection, { proxyServer }))
   fixture.begin(run)
-  yield* Page.navigate(page, fixture.url(run), { maxWait: Duration.seconds(30) })
-  const reading = yield* collect(
-    fixture,
-    run,
-    Page.navigate(page, fixture.criticalUrl(run), { maxWait: Duration.seconds(30) })
-  )
-  return yield* checkRoute(run, reading, true)
-}, (effect) =>
-  effect.pipe(
-    Effect.scoped,
-    // The fixtures are on loopback, which the Relay's Guard otherwise refuses.
-    Effect.provide(Relay.layer().pipe(Layer.provide(Guard.layer({ allow: ["127.0.0.1", "127.0.0.2", "localhost"] }))))
-  ))
+  const navigate = (url: string) => Page.navigate(page, url, { maxWait: Duration.seconds(30) })
+  yield* navigate(fixture.url(run))
+  return yield* browse(fixture, run, navigate(fixture.criticalUrl(run)), navigate(fixture.tlsUrl(run)))
+})
 
 /**
  * How the reference runs: headful under Xvfb or headless, in its regular
@@ -135,16 +217,18 @@ const startXvfb = Effect.fn("Browsers.startXvfb")(function*() {
 
 /**
  * The reference's launch: only what control needs, Chromium's feature
- * defaults as Xrio Browser's build has them, and Xrio Browser's screen and
- * window size.
+ * defaults as Xrio Browser's build has them, Xrio Browser's screen and window
+ * size, and the switch that trusts the HTTPS fixture, which Xrio Browser gets
+ * too.
  */
-const referenceSwitches = (userDataDir: string, mode: ReferenceMode): ReadonlyArray<string> => [
+const referenceSwitches = (userDataDir: string, mode: ReferenceMode, fixture: Fixture): ReadonlyArray<string> => [
   "--remote-debugging-pipe",
   `--user-data-dir=${userDataDir}`,
   "--no-first-run",
   "--no-default-browser-check",
   "--disable-field-trial-config",
   `--window-size=${screen.width},${screen.height}`,
+  trustFixture(fixture),
   ...(mode.headless ? ["--headless", `--screen-info={${screen.width}x${screen.height}}`] : []),
   ...(mode.withoutInfobar === true ? ["--test-type=gpu"] : []),
   "about:blank"
@@ -152,48 +236,33 @@ const referenceSwitches = (userDataDir: string, mode: ReferenceMode): ReadonlyAr
 
 /**
  * Reads the probe site in the reference browser, Chrome for Testing of the
- * same version, named by `XRIO_REFERENCE_PATH`. Its page opens by its address
- * alone, in a new window, with no DevTools domain attached to it.
+ * same version, named by `XRIO_REFERENCE_PATH`. Its pages open by their
+ * address alone, each in a new window, with no DevTools domain attached.
  */
 export const readReference = Effect.fn("Browsers.readReference")(function*(
   fixture: Fixture,
   run: string,
   mode: ReferenceMode
 ) {
+  const report = yield* Effect.scoped(browseReference(fixture, run, mode))
+  return yield* finish(fixture, run, report, false)
+})
+
+/** The reference's part of `readReference`, until its browser closes with the scope. */
+const browseReference = Effect.fn("Browsers.browseReference")(function*(
+  fixture: Fixture,
+  run: string,
+  mode: ReferenceMode
+) {
   const executablePath = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
   const fileSystem = yield* FileSystem.FileSystem
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const display = mode.headless ? undefined : yield* startXvfb()
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-" })
   const environment = Browser.environmentFrom({
     ...process.env,
     ...(display === undefined ? {} : { DISPLAY: display })
   })
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(executablePath, referenceSwitches(userDataDir, mode), {
-      env: environment,
-      extendEnv: false,
-      stdin: "ignore",
-      stdout: "ignore",
-      // Not a pipe: a browser whose stderr pipe fills up stops working.
-      stderr: "ignore",
-      forceKillAfter: Duration.seconds(5),
-      additionalFds: {
-        [`fd${PipeTransport.commandFd}`]: { type: "input" },
-        [`fd${PipeTransport.eventFd}`]: { type: "output" }
-      }
-    })
-  )
-  const connection = yield* Connection.make(yield* PipeTransport.make(handle))
-  yield* Effect.addFinalizer(() =>
-    connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(
-      Effect.ignore,
-      Effect.andThen(connection.closed),
-      Effect.timeout(Duration.seconds(5)),
-      Effect.ignore
-    )
-  )
-  yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
+  const connection = yield* start(executablePath, referenceSwitches(userDataDir, mode, fixture), environment)
   // In a window of its own, as each Session's page is: new windows cascade
   // from the first one's position.
   const browserContextId = mode.context === "regular"
@@ -206,5 +275,5 @@ export const readReference = Effect.fn("Browsers.readReference")(function*(
     )
   fixture.begin(run)
   yield* open(fixture.url(run))
-  return yield* checkRoute(run, yield* collect(fixture, run, open(fixture.criticalUrl(run))), false)
-}, Effect.scoped)
+  return yield* browse(fixture, run, open(fixture.criticalUrl(run)), open(fixture.tlsUrl(run)))
+})

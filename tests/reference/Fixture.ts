@@ -6,6 +6,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Duplex } from "node:stream"
 import * as Probe from "./Probe.ts"
 import { ReferenceSetupError } from "./Setup.ts"
+import type { ClientHello, Http2Start } from "./Tls.ts"
+import { type Evidence, serveTls } from "./TlsServer.ts"
 
 /** A request the fixture received: its method, target and raw headers, in order, normalized. */
 export interface RecordedRequest {
@@ -65,8 +67,23 @@ const expectedTargets = [
   "cross-site/font.woff2",
   "cross-site/fetch",
   "cross-site/xhr",
-  "fresh-site/critical"
+  "fresh-site/critical",
+  "tls-site/tls"
 ]
+
+/** The value of an HTTP/2 pseudo-header, such as `:path`, in a request's raw headers. */
+const pseudo = (raw: ReadonlyArray<string>, name: string) => raw[raw.indexOf(name) + 1] ?? ""
+
+/** What a run's TLS connections showed: each ClientHello and each HTTP/2 connection's first frames, with their routes. */
+export interface Network {
+  readonly hellos: ReadonlyArray<{
+    readonly hello: ClientHello | { readonly error: string }
+    readonly relayed: boolean
+    /** The raw records and wire order, for a reader of the report; never compared. */
+    readonly evidence: Evidence
+  }>
+  readonly http2: ReadonlyArray<{ readonly start: Http2Start | { readonly error: string }; readonly relayed: boolean }>
+}
 
 /** What one scope of a probe page read: each section the probe reads, all present. */
 const ScopeReading = Schema.Struct({
@@ -125,6 +142,14 @@ export interface Fixture {
   readonly requests: (run: string) => ReadonlyArray<RecordedRequest>
   /** The requests every run's pages make that `run` has not made. */
   readonly missing: (run: string) => ReadonlyArray<string>
+  /** A page on the HTTPS fixture, at localhost, served over HTTP/2. */
+  readonly tlsUrl: (run: string) => string
+  /** The base64 SHA-256 of the HTTPS fixture's public key, which browsers trust it by. */
+  readonly spkiPin: string
+  /** What `run`'s TLS connections showed, as captured so far. */
+  readonly network: (run: string) => Network
+  /** Waits until every TLS connection has closed, so that none can still add to a capture. */
+  readonly awaitClosed: Effect.Effect<void, ReferenceSetupError>
 }
 
 // The client hints the probe page asks for, low and high entropy alike.
@@ -224,22 +249,39 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
     return created
   }
   let port = 0
+  let tlsPort = 0
   let active = "none"
+  const networks = new Map<
+    string,
+    { hellos: Array<Network["hellos"][number]>; http2: Array<Network["http2"][number]> }
+  >()
+  const networkOf = (run: string) => {
+    const existing = networks.get(run)
+    if (existing !== undefined) return existing
+    const created = { hellos: [], http2: [] }
+    networks.set(run, created)
+    return created
+  }
 
   const hosts = () =>
-    [[`127.0.0.1:${port}`, "site"], [`localhost:${port}`, "cross-site"], [
-      `${freshAddress}:${port}`,
-      "fresh-site"
-    ]] as const
+    [
+      [`127.0.0.1:${port}`, "site"],
+      [`localhost:${port}`, "cross-site"],
+      [`${freshAddress}:${port}`, "fresh-site"],
+      [`localhost:${tlsPort}`, "tls-site"]
+    ] as const
   const normalize = (value: string, run: string) =>
     hosts().reduce((text, [host, label]) => text.replaceAll(host, label), value).replaceAll(`run=${run}`, "run=RUN")
 
-  /** Records a request with its raw headers, and returns its address and run. */
-  const record = (request: IncomingMessage) => {
-    const url = new URL(request.url ?? "/", "http://fixture")
+  /**
+   * Records a request with its raw headers, in order, and whether this
+   * process made its connection, from the connection's peer port. Returns its
+   * address and run.
+   */
+  const recordRaw = (method: string, target: string, host: string, raw: ReadonlyArray<string>, peerPort: number) => {
+    const url = new URL(target, "http://fixture")
     const run = url.searchParams.get("run") ?? active
-    const host = hosts().find(([name]) => name === request.headers.host)?.[1] ?? "unknown"
-    const raw = request.rawHeaders
+    const label = hosts().find(([name]) => name === host)?.[1] ?? "unknown"
     const headers: Array<readonly [string, string]> = []
     for (let index = 0; index + 1 < raw.length; index += 2) {
       const name = raw[index] ?? ""
@@ -251,15 +293,18 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
       ])
     }
     const recorded = requests.get(run) ?? []
-    recorded.push({
-      method: request.method ?? "",
-      target: `${host}${normalize(url.pathname, run)}`,
-      headers,
-      relayed: ownedHere(request.socket.remotePort ?? 0)
-    })
+    recorded.push({ method, target: `${label}${normalize(url.pathname, run)}`, headers, relayed: ownedHere(peerPort) })
     requests.set(run, recorded)
     return { url, run }
   }
+  const record = (request: IncomingMessage) =>
+    recordRaw(
+      request.method ?? "",
+      request.url ?? "/",
+      request.headers.host ?? "",
+      request.rawHeaders,
+      request.socket.remotePort ?? 0
+    )
 
   // Accepts the WebSocket handshake and closes the connection: only its request is of interest.
   const upgrade = (request: IncomingMessage, socket: Duplex) => {
@@ -307,6 +352,21 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
   }
   port = address.port
   yield* listen(handle, upgrade, freshAddress, port)
+  const tls = yield* serveTls({
+    hello: (hello, peerPort, evidence) =>
+      networkOf(active).hellos.push({ hello, relayed: ownedHere(peerPort), evidence }),
+    http2Start: (start, peerPort) => networkOf(active).http2.push({ start, relayed: ownedHere(peerPort) }),
+    request: ({ peerPort, rawHeaders }) => {
+      recordRaw(
+        pseudo(rawHeaders, ":method"),
+        pseudo(rawHeaders, ":path"),
+        pseudo(rawHeaders, ":authority"),
+        rawHeaders,
+        peerPort
+      )
+    }
+  })
+  tlsPort = tls.port
 
   const decodeReport = Schema.decodeUnknownEffect(Schema.fromJsonString(ProbeReport))
   const fixture: Fixture = {
@@ -368,7 +428,21 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
     missing: (run) => {
       const seen = new Set((requests.get(run) ?? []).map((request) => request.target))
       return expectedTargets.filter((target) => !seen.has(target))
-    }
+    },
+    tlsUrl: (run) => `https://localhost:${tlsPort}/tls?run=${run}`,
+    spkiPin: tls.pin,
+    network: (run) => networkOf(run),
+    awaitClosed: Effect.sync(tls.open).pipe(
+      Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("50 millis") }),
+      Effect.asVoid,
+      Effect.timeoutOrElse({
+        duration: Duration.seconds(10),
+        orElse: () =>
+          Effect.fail(
+            new ReferenceSetupError({ message: "TLS connections stayed open ten seconds after their browser closed" })
+          )
+      })
+    )
   }
   return fixture
 })
