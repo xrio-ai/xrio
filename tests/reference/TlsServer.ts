@@ -6,6 +6,7 @@ import { createServer as createHttp2Server } from "node:http2"
 import { createServer as createTcpServer, type Socket } from "node:net"
 import { Duplex } from "node:stream"
 import { createSecureContext, TLSSocket } from "node:tls"
+import { type Ends, endsOf } from "./Connection.ts"
 import { ReferenceSetupError } from "./Setup.ts"
 import {
   type ClientHello,
@@ -15,10 +16,10 @@ import {
   parseHttp2Start
 } from "./Tls.ts"
 
-/** An HTTP/2 request as received: its pseudo-headers and headers in order, and its connection's peer port. */
+/** An HTTP/2 request as received: its pseudo-headers and headers in order, and its connection's ends. */
 interface Http2Request {
   readonly rawHeaders: ReadonlyArray<string>
-  readonly peerPort: number
+  readonly peer: Ends
 }
 
 /** What a ClientHello looked like on the wire, for a reader of the report, never compared. */
@@ -27,20 +28,30 @@ export interface Evidence {
   readonly extensionOrder: ReadonlyArray<number | "GREASE">
 }
 
-/** What the TLS server tells its user, as connections and requests arrive. */
+/**
+ * What the TLS server tells its user, as connections and requests arrive,
+ * each with its connection's ends: the same object for every event of one
+ * connection.
+ */
 export interface TlsEvents {
   /**
-   * A connection's ClientHello, or why it could not be read, with the
-   * connection's peer port and, as evidence outside any comparison, its raw
-   * records in hexadecimal and its extensions' wire order.
+   * A connection's ClientHello, or why it could not be read, and, as
+   * evidence outside any comparison, its raw records in hexadecimal and its
+   * extensions' wire order.
    */
   readonly hello: (
     hello: ClientHello | { readonly error: string },
-    peerPort: number,
+    peer: Ends,
     evidence: Evidence
   ) => void
   /** An HTTP/2 connection's first frames, up to its first HEADERS frame. */
-  readonly http2Start: (start: Http2Start | { readonly error: string }, peerPort: number) => void
+  readonly http2Start: (start: Http2Start | { readonly error: string }, peer: Ends) => void
+  /**
+   * A connection the browser closed cleanly before it sent anything over
+   * TLS, with when: Chrome races connections and drops the losers. Evidence,
+   * not a failure.
+   */
+  readonly abandoned: (when: string, peer: Ends) => void
   /** An HTTP/2 request, which the server answers with an empty page. */
   readonly request: (request: Http2Request) => void
 }
@@ -156,8 +167,9 @@ const tapped = (inner: TLSSocket, seen: (chunk: Buffer) => void) => {
 export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEvents) {
   const { cert, key, pin } = yield* makeCertificate()
   const secureContext = createSecureContext({ key, cert })
-  const sessions = new WeakMap<object, number>()
-  let peerOfNext = 0
+  const sessions = new WeakMap<object, Ends>()
+  // The ends of the connection whose HTTP/2 session starts next.
+  let peerOfNext: Ends = { client: { address: "", port: 0 }, server: { address: "", port: 0 } }
   const http2 = createHttp2Server()
   http2.on("session", (session) => {
     sessions.set(session, peerOfNext)
@@ -166,7 +178,7 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEve
     // connection's, and a run whose other connections made the request
     // would otherwise hide it.
     const failed = (what: string) =>
-      events.http2Start({ error: `The HTTP/2 session ${what}` }, sessions.get(session) ?? 0)
+      events.http2Start({ error: `The HTTP/2 session ${what}` }, sessions.get(session) ?? peerOfNext)
     session.on("error", (error) => failed(`failed: ${error.message}`))
     session.on("frameError", (type, code) => failed(`could not send a frame of type ${type}: ${code}`))
     session.on("goaway", (code) => {
@@ -175,11 +187,11 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEve
   })
   http2.on("stream", (stream, _headers, _flags, rawHeaders) => {
     const session = stream.session
-    const peerPort = session === undefined ? 0 : (sessions.get(session) ?? 0)
-    events.request({ rawHeaders, peerPort })
+    const peer = (session === undefined ? undefined : sessions.get(session)) ?? peerOfNext
+    events.request({ rawHeaders, peer })
     // Node raises no error for a stream the browser cancels, only for one it
     // resets as an error, which is recorded.
-    stream.on("error", (error) => events.http2Start({ error: `An HTTP/2 stream failed: ${error.message}` }, peerPort))
+    stream.on("error", (error) => events.http2Start({ error: `An HTTP/2 stream failed: ${error.message}` }, peer))
     // A stream reset right after its HEADERS frame arrives already destroyed.
     if (stream.destroyed || stream.closed) return
     stream.respond({ ":status": 200, "content-type": "text/html", "cache-control": "no-store" })
@@ -190,7 +202,7 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEve
   let open = 0
   const sockets = new Set<Socket>()
   const connect = (socket: Socket) => {
-    const peerPort = socket.remotePort ?? 0
+    const peer = endsOf(socket, "server")
     open += 1
     sockets.add(socket)
     socket.once("close", () => sockets.delete(socket))
@@ -206,7 +218,7 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEve
     // too, rather than left out; one that sent nothing showed nothing.
     socket.once("close", () => {
       if (!helloRead && head.length > 0) {
-        events.hello({ error: "The connection closed before its ClientHello was complete" }, peerPort, {
+        events.hello({ error: "The connection closed before its ClientHello was complete" }, peer, {
           records: head.toString("hex"),
           extensionOrder: []
         })
@@ -227,19 +239,27 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEve
         records: records.toString("hex"),
         extensionOrder
       })
-      if ("error" in parsed) events.hello(parsed, peerPort, evidence([]))
-      else events.hello(parsed.hello, peerPort, evidence(parsed.extensionOrder))
+      if ("error" in parsed) events.hello(parsed, peer, evidence([]))
+      else events.hello(parsed.hello, peer, evidence(parsed.extensionOrder))
       const tls = new TLSSocket(replaying(socket, head), { isServer: true, secureContext, ALPNProtocols: ["h2"] })
       closing += 1
       tls.once("close", finished)
-      tls.on("error", () => tls.destroy())
+      // What TLS failed with, if it did: a connection the browser simply
+      // abandons, as Chrome does with one that lost a race, fails nothing.
+      let failure: string | undefined
+      tls.on("error", (error) => {
+        failure = error.message
+        tls.destroy()
+      })
       // TLS reads the socket through a stream of its own, which does not close it when the socket does.
       socket.once("close", () => tls.destroy())
       // A handshake that fails after the ClientHello is recorded too, or a
       // failed connection with the same ClientHello as a good one would vanish.
       let secured = false
       tls.once("close", () => {
-        if (!secured) events.http2Start({ error: "The TLS handshake did not complete" }, peerPort)
+        if (secured) return
+        if (failure === undefined) events.abandoned("during its TLS handshake", peer)
+        else events.http2Start({ error: `The TLS handshake failed: ${failure}` }, peer)
       })
       tls.once("secure", () => {
         secured = true
@@ -255,15 +275,20 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEve
           const start = startOf(false)
           if (start === undefined) return
           started = true
-          events.http2Start(start, peerPort)
+          events.http2Start(start, peer)
         })
-        // A connection that closes before its first request still sent its first frames, or failed to.
+        // A connection that closes before its first request still sent its
+        // first frames, or failed to, unless it sent nothing at all.
         tls.once("close", () => {
           if (started) return
           started = true
-          events.http2Start(startOf(true) ?? { error: "The connection closed before its first frames" }, peerPort)
+          if (sent.length === 0 && failure === undefined) {
+            events.abandoned("after its TLS handshake, before HTTP/2", peer)
+            return
+          }
+          events.http2Start(startOf(true) ?? { error: "The connection closed before its first frames" }, peer)
         })
-        peerOfNext = peerPort
+        peerOfNext = peer
         http2.emit("connection", stream)
       })
     }

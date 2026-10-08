@@ -11,6 +11,10 @@ import { serve } from "./Fixture.ts"
 import * as Report from "./Report.ts"
 import { checkIsolated } from "./Setup.ts"
 
+// What a page reads does not depend on the route, so the pass through the
+// upstream proxy compares what servers, the proxy and TLS saw.
+const network = (path: string) => !path.startsWith("page.")
+
 layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (it) => {
   it.effect(
     "finds nothing a page or server sees that tells Xrio Browser from Chrome of the same version, but what it allows",
@@ -19,25 +23,53 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
         yield* checkIsolated()
         const fixture = yield* serve()
         // One at a time, so that no browser's work slows another's.
-        const xrio = yield* readXrio(fixture, "xrio")
-        const headful = yield* readReference(fixture, "headful", { headless: false, context: "regular" })
-        const headless = yield* readReference(fixture, "headless", { headless: true, context: "regular" })
-        const offTheRecord = yield* readReference(fixture, "offTheRecord", { headless: false, context: "offTheRecord" })
-        const geometry = yield* readReference(fixture, "geometry", {
+        const direct = {
+          xrio: yield* readXrio(fixture, "xrio", "Direct"),
+          headful: yield* readReference(fixture, "headful", { headless: false, context: "regular", route: "Direct" }),
+          headless: yield* readReference(fixture, "headless", { headless: true, context: "regular", route: "Direct" }),
+          offTheRecord: yield* readReference(fixture, "offTheRecord", {
+            headless: false,
+            context: "offTheRecord",
+            route: "Direct"
+          }),
+          geometry: yield* readReference(fixture, "geometry", {
+            headless: true,
+            context: "regular",
+            route: "Direct",
+            withoutInfobar: true
+          })
+        }
+        const proxiedHeadful = yield* readReference(fixture, "headful-proxied", {
+          headless: false,
+          context: "regular",
+          route: "ProxySource"
+        })
+        const proxiedGeometry = yield* readReference(fixture, "geometry-proxied", {
           headless: true,
           context: "regular",
+          route: "ProxySource",
           withoutInfobar: true
         })
-        const readings = { xrio, headful, headless, offTheRecord, geometry }
-        const comparison = compare(readings, allowed)
-        const directory = yield* Report.write(comparison, readings)
-        const unexplained = comparison.differences.filter((difference) => difference.allowed === undefined)
-        assert.isTrue(
-          passes(comparison),
-          `${unexplained.length} differences are not allowed and ${comparison.stale.length} allowed differences are stale; the report is in ${directory}: ${
-            unexplained.slice(0, 20).map((difference) => difference.path).join(", ")
-          }`
-        )
+        // Without the references that only label differences, which this pass does not run.
+        const proxied = {
+          xrio: yield* readXrio(fixture, "xrio-proxied", "ProxySource"),
+          headful: proxiedHeadful,
+          geometry: proxiedGeometry
+        }
+        const results: ReadonlyArray<Report.Pass> = [
+          { name: "Direct", comparison: compare(direct, allowed), readings: direct },
+          { name: "Through a Proxy Source", comparison: compare(proxied, allowed, network), readings: proxied }
+        ]
+        const directory = yield* Report.write(results)
+        for (const { comparison, name } of results) {
+          const unexplained = comparison.differences.filter((difference) => difference.allowed === undefined)
+          assert.isTrue(
+            passes(comparison),
+            `${name}: ${unexplained.length} differences are not allowed and ${comparison.stale.length} allowed differences are stale; the report is in ${directory}: ${
+              unexplained.slice(0, 20).map((difference) => difference.path).join(", ")
+            }`
+          )
+        }
       }),
     { timeout: 300_000 }
   )

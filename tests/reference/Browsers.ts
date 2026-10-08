@@ -3,37 +3,63 @@ import { Browser, BrowserContext, Connection, Page, PipeTransport } from "@xrio/
 import { Guard, Relay } from "@xrio/engine"
 import { Duration, Effect, FileSystem, Layer, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import type { Fixture, Network, RecordedRequest } from "./Fixture.ts"
+import type { Fixture, From, Network, ProxiedRequest, RecordedRequest } from "./Fixture.ts"
 import { executable, ReferenceSetupError } from "./Setup.ts"
 
-/** What one browser showed the probe site: the readings its pages reported, the requests they made, and its TLS. */
+/**
+ * What one browser showed the probe site: the readings its pages reported,
+ * the requests they made, its TLS, and what the upstream proxy received, if
+ * it went through one.
+ */
 export interface Reading {
   readonly report: unknown
   readonly requests: ReadonlyArray<RecordedRequest>
   readonly network: Network
+  readonly proxied: ReadonlyArray<ProxiedRequest>
+  /** What the upstream proxy was asked for that was not the fixtures': evidence only. */
+  readonly elsewhere: ReadonlyArray<string>
 }
+
+/**
+ * How a run reaches the fixtures: Direct, or through the recording upstream
+ * proxy, which Xrio Browser's Relay goes to as a Proxy Source and the
+ * reference is configured with.
+ */
+export type Route = "Direct" | "ProxySource"
 
 /** The screen every browser has, as the Engine gives Xrio Browser's. */
 const screen = { width: 1920, height: 1080 }
 
 /**
- * Fails unless every request and TLS connection of a reading came the way it
- * should: through the Relay for Xrio Browser, and straight from the browser
- * for the reference. A browser that sent some around the Relay would match
- * the reference, which goes direct, and leave the Relay unchecked.
+ * Fails unless everything of a reading came the way it should. Direct, the
+ * fixtures hear from the Relay for Xrio Browser and from the browser for the
+ * reference, and the upstream proxy hears nothing. Through the proxy, the
+ * fixtures hear from the proxy alone, and the proxy hears from the Relay,
+ * with its credentials, for Xrio Browser, and from the browser, with none,
+ * for the reference. A browser that sent some requests around the Relay or
+ * the proxy would match the reference and leave them unchecked.
  */
-const checkRoute = (run: string, reading: Reading, relayed: boolean) => {
+export const checkRoute = (run: string, reading: Reading, xrio: boolean, route: Route) => {
+  const own: From = xrio ? "harness" : "browser"
+  const toFixtures: From = route === "ProxySource" ? "proxy" : own
   const astray = [
-    ...reading.requests.filter((request) => request.relayed !== relayed).map((request) => request.target),
-    ...reading.network.hellos.filter((connection) => connection.relayed !== relayed).map(() => "a TLS connection")
+    ...reading.requests.filter((request) => request.from !== toFixtures).map((request) =>
+      `${request.target} from the ${request.from}`
+    ),
+    ...reading.network.hellos.filter((connection) => connection.from !== toFixtures).map((connection) =>
+      `a TLS connection from the ${connection.from}`
+    ),
+    ...(route === "Direct"
+      ? reading.proxied.map((request) => `${request.target} to the upstream proxy`)
+      : reading.proxied.filter((request) => request.from !== own || request.credentials !== xrio).map((request) =>
+        `${request.method} ${request.target} to the upstream proxy from the ${request.from} ${
+          request.credentials ? "with" : "without"
+        } credentials`
+      ))
   ]
   return astray.length === 0
     ? Effect.succeed(reading)
-    : Effect.fail(
-      new ReferenceSetupError({
-        message: `${run} sent ${astray.join(", ")} ${relayed ? "around the Relay" : "through this process"}`
-      })
-    )
+    : Effect.fail(new ReferenceSetupError({ message: `${run} sent ${astray.join(", ")} the wrong way` }))
 }
 
 /**
@@ -60,33 +86,56 @@ const browse = Effect.fn("Browsers.browse")(function*<E, R>(
  * What `run` showed, once its browser has closed and every TLS connection
  * with it, so that nothing can still add to it: a snapshot of its requests
  * and captures, checked. Fails if a request every run makes is missing, if a
- * capture could not be read, or if anything came the wrong way.
+ * capture could not be read, if a run through the proxy opened no tunnel, or
+ * if anything came the wrong way.
  */
-const finish = Effect.fn("Browsers.finish")(
-  function*(fixture: Fixture, run: string, report: unknown, relayed: boolean) {
-    yield* fixture.awaitClosed
-    const missing = fixture.missing(run)
-    if (missing.length > 0) {
-      return yield* new ReferenceSetupError({ message: `${run} made no request to ${missing.join(", ")}` })
-    }
-    const captured = fixture.network(run)
-    const network: Network = { hellos: [...captured.hellos], http2: [...captured.http2] }
-    // A capture that failed would compare equal to another failed one.
-    const failed = [...network.hellos.map(({ hello }) => hello), ...network.http2.map(({ start }) => start)].flatMap((
-      capture
-    ) => "error" in capture ? [capture.error] : [])
-    if (network.hellos.length === 0 || network.http2.length === 0 || failed.length > 0) {
-      return yield* new ReferenceSetupError({
-        message:
-          `${run}'s TLS could not be read: ${network.hellos.length} ClientHellos, ${network.http2.length} HTTP/2 starts${
-            failed.length === 0 ? "" : `, ${failed.join("; ")}`
-          }`
-      })
-    }
-    const reading: Reading = { report, requests: [...fixture.requests(run)], network }
-    return yield* checkRoute(run, reading, relayed)
+const finish = Effect.fn("Browsers.finish")(function*(
+  fixture: Fixture,
+  run: string,
+  report: unknown,
+  xrio: boolean,
+  route: Route
+) {
+  yield* fixture.awaitClosed
+  const missing = fixture.missing(run)
+  if (missing.length > 0) {
+    return yield* new ReferenceSetupError({ message: `${run} made no request to ${missing.join(", ")}` })
   }
-)
+  const captured = fixture.network(run)
+  const network: Network = {
+    hellos: [...captured.hellos],
+    http2: [...captured.http2],
+    abandoned: [...captured.abandoned]
+  }
+  // A capture that failed would compare equal to another failed one.
+  const failed = [...network.hellos.map(({ hello }) => hello), ...network.http2.map(({ start }) => start)].flatMap((
+    capture
+  ) => "error" in capture ? [capture.error] : [])
+  if (network.hellos.length === 0 || network.http2.length === 0 || failed.length > 0) {
+    return yield* new ReferenceSetupError({
+      message:
+        `${run}'s TLS could not be read: ${network.hellos.length} ClientHellos, ${network.http2.length} HTTP/2 starts${
+          failed.length === 0 ? "" : `, ${failed.join("; ")}`
+        }`
+    })
+  }
+  const proxied = [...fixture.proxied(run)]
+  if (
+    route === "ProxySource" && !proxied.some((request) => request.method === "CONNECT" && request.target === "tls-site")
+  ) {
+    return yield* new ReferenceSetupError({
+      message: `${run} opened no tunnel to the HTTPS fixture through the upstream proxy`
+    })
+  }
+  const reading: Reading = {
+    report,
+    requests: [...fixture.requests(run)],
+    network,
+    proxied,
+    elsewhere: [...fixture.elsewhere(run)]
+  }
+  return yield* checkRoute(run, reading, xrio, route)
+})
 
 /**
  * Starts a browser over its DevTools pipe with `switches`, and returns its
@@ -133,20 +182,20 @@ const trustFixture = (fixture: Fixture) => `--ignore-certificate-errors-spki-lis
  * Reads the probe site in Xrio Browser as the Engine runs it: started with
  * the driver's switches and request settings for the Engine's options, plus
  * the switch that trusts the HTTPS fixture, in a Session presenting the
- * machine, whose requests go Direct through the Relay, and whose page the
+ * machine, whose requests go through the Relay on `route`, and whose page the
  * driver opens and navigates.
  */
-export const readXrio = Effect.fn("Browsers.readXrio")(function*(fixture: Fixture, run: string) {
-  const report = yield* Effect.scoped(browseXrio(fixture, run))
-  return yield* finish(fixture, run, report, true)
+export const readXrio = Effect.fn("Browsers.readXrio")(function*(fixture: Fixture, run: string, route: Route) {
+  const report = yield* Effect.scoped(browseXrio(fixture, run, route))
+  return yield* finish(fixture, run, report, true, route)
 }, (effect) =>
   effect.pipe(
-    // The fixtures are on loopback, which the Relay's Guard otherwise refuses.
+    // The fixtures and the upstream proxy are on loopback, which the Relay's Guard otherwise refuses.
     Effect.provide(Relay.layer().pipe(Layer.provide(Guard.layer({ allow: ["127.0.0.1", "127.0.0.2", "localhost"] }))))
   ))
 
 /** Xrio Browser's part of `readXrio`, until its browser closes with the scope. */
-const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, run: string) {
+const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, run: string, route: Route) {
   const executablePath = yield* executable("XRIO_BROWSER_PATH", "a build of Xrio Browser")
   const fileSystem = yield* FileSystem.FileSystem
   const options: Browser.LaunchOptions = {
@@ -163,7 +212,12 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, 
     ...Browser.switches(options, userDataDir)
   ], options.environment)
   const relay = yield* Relay.Relay
-  const { proxyServer } = yield* relay.open({ _tag: "Direct" })
+  // A Proxy Source whose user name sets a sticky session, as every one must.
+  const { proxyServer } = yield* relay.open(
+    route === "Direct"
+      ? { _tag: "Direct" }
+      : { _tag: "ProxySource", url: fixture.proxyUrl.replace("http://", `http://user-session-${run}:secret@`) }
+  )
   const page = yield* Page.open(yield* BrowserContext.make(connection, { proxyServer }))
   fixture.begin(run)
   const navigate = (url: string) => Page.navigate(page, url, { maxWait: Duration.seconds(30) })
@@ -173,12 +227,13 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, 
 
 /**
  * How the reference runs: headful under Xvfb or headless, in its regular
- * profile or off the record, and with or without Chrome for Testing's own
- * information bar.
+ * profile or off the record, on a route, and with or without Chrome for
+ * Testing's own information bar.
  */
 export interface ReferenceMode {
   readonly headless: boolean
   readonly context: "regular" | "offTheRecord"
+  readonly route: Route
   /**
    * Hides Chrome for Testing's information bar, which takes content height in
    * its build alone, with `--test-type=gpu`, the only switch that hides it
@@ -218,8 +273,8 @@ const startXvfb = Effect.fn("Browsers.startXvfb")(function*() {
 /**
  * The reference's launch: only what control needs, Chromium's feature
  * defaults as Xrio Browser's build has them, Xrio Browser's screen and window
- * size, and the switch that trusts the HTTPS fixture, which Xrio Browser gets
- * too.
+ * size, the switch that trusts the HTTPS fixture, which Xrio Browser gets
+ * too, and the upstream proxy on the Proxy Source route.
  */
 const referenceSwitches = (userDataDir: string, mode: ReferenceMode, fixture: Fixture): ReadonlyArray<string> => [
   "--remote-debugging-pipe",
@@ -229,6 +284,8 @@ const referenceSwitches = (userDataDir: string, mode: ReferenceMode, fixture: Fi
   "--disable-field-trial-config",
   `--window-size=${screen.width},${screen.height}`,
   trustFixture(fixture),
+  // The proxy for every request, loopback included, which Chrome would otherwise send around it.
+  ...(mode.route === "ProxySource" ? [`--proxy-server=${fixture.proxyUrl}`, "--proxy-bypass-list=<-loopback>"] : []),
   ...(mode.headless ? ["--headless", `--screen-info={${screen.width}x${screen.height}}`] : []),
   ...(mode.withoutInfobar === true ? ["--test-type=gpu"] : []),
   "about:blank"
@@ -245,7 +302,7 @@ export const readReference = Effect.fn("Browsers.readReference")(function*(
   mode: ReferenceMode
 ) {
   const report = yield* Effect.scoped(browseReference(fixture, run, mode))
-  return yield* finish(fixture, run, report, false)
+  return yield* finish(fixture, run, report, false, mode.route)
 })
 
 /** The reference's part of `readReference`, until its browser closes with the scope. */

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Reading } from "./Browsers.ts"
+import type { RecordedRequest } from "./Fixture.ts"
 
 /** A value as JSON writes it; `undefined` where one browser has no value at a path. */
 type Value = unknown
@@ -29,13 +30,39 @@ const flattenInto = (into: Map<string, Value>, path: string, value: Value) => {
   into.set(path, value)
 }
 
+/** Each request's header names in order, and each header's values, under `<prefix>.<key>#<n>`. */
+const flattenRequests = <A extends RecordedRequest>(
+  flat: Map<string, Value>,
+  prefix: string,
+  requests: ReadonlyArray<A>,
+  keyOf: (request: A) => string
+) => {
+  const seen = new Map<string, number>()
+  for (const request of requests) {
+    const key = keyOf(request)
+    const n = (seen.get(key) ?? 0) + 1
+    seen.set(key, n)
+    const path = `${prefix}.${key}#${n}`
+    flat.set(`${path}.method`, request.method)
+    flat.set(`${path}.names`, request.headers.map(([name]) => name))
+    // Every occurrence of a repeated header, in order.
+    const values = new Map<string, Array<string>>()
+    for (const [name, value] of request.headers) {
+      const lower = name.toLowerCase()
+      values.set(lower, [...(values.get(lower) ?? []), value])
+    }
+    for (const [name, list] of values) flat.set(`${path}.header.${name}`, list)
+  }
+}
+
 /**
  * A reading's paths and values: `page.<scope>.<section>...` for what each
  * scope read, `network.tls.hellos` and `network.http2.starts` for every
  * distinct ClientHello and HTTP/2 start, with the first in their sorted
  * order in detail under `.first`, `requests.<target>#<n>.names` for the header names of the n-th
  * request to a target, in order, and `requests.<target>#<n>.header.<name>`
- * for each header's values, every occurrence in order.
+ * for each header's values, every occurrence in order; and the same under
+ * `proxy.<method> <target>#<n>` for what the upstream proxy received.
  */
 export const flatten = (reading: Reading): Flat => {
   const flat = new Map<string, Value>()
@@ -54,21 +81,8 @@ export const flatten = (reading: Reading): Flat => {
   flat.set("network.http2.starts", starts)
   if (hellos[0] !== undefined) flattenInto(flat, "network.tls.first", hellos[0])
   if (starts[0] !== undefined) flattenInto(flat, "network.http2.first", starts[0])
-  const seen = new Map<string, number>()
-  for (const request of reading.requests) {
-    const n = (seen.get(request.target) ?? 0) + 1
-    seen.set(request.target, n)
-    const path = `requests.${request.target}#${n}`
-    flat.set(`${path}.method`, request.method)
-    flat.set(`${path}.names`, request.headers.map(([name]) => name))
-    // Every occurrence of a repeated header, in order.
-    const values = new Map<string, Array<string>>()
-    for (const [name, value] of request.headers) {
-      const key = name.toLowerCase()
-      values.set(key, [...(values.get(key) ?? []), value])
-    }
-    for (const [name, list] of values) flat.set(`${path}.header.${name}`, list)
-  }
+  flattenRequests(flat, "requests", reading.requests, (request) => request.target)
+  flattenRequests(flat, "proxy", reading.proxied, (request) => `${request.method} ${request.target}`)
   return flat
 }
 
@@ -149,15 +163,18 @@ export interface Comparison {
   readonly compared: number
 }
 
-/** The browsers the comparison reads: Xrio Browser, and the reference in four ways. */
+/**
+ * The browsers the comparison reads: Xrio Browser, the reference it compares
+ * with, and the references that label differences, where a pass runs them.
+ */
 export interface Readings {
   readonly xrio: Reading
   /** The reference, headful, in its regular profile: what a person's Chrome shows. */
   readonly headful: Reading
-  /** The reference, headless, in its regular profile. */
-  readonly headless: Reading
-  /** The reference, headful, off the record. */
-  readonly offTheRecord: Reading
+  /** The reference, headless, in its regular profile, which labels headless tells. */
+  readonly headless?: Reading
+  /** The reference, headful, off the record, which labels incognito tells. */
+  readonly offTheRecord?: Reading
   /** The reference, headless, in its regular profile, without Chrome for Testing's information bar. */
   readonly geometry: Reading
 }
@@ -172,7 +189,7 @@ export interface Readings {
  */
 const geometryPaths = [
   /^page\.[^.]+\.geometry\.window\./,
-  /^requests\..+\.header\.(sec-ch-viewport-width|sec-ch-viewport-height|viewport-width|sec-ch-width|width)$/
+  /^(requests|proxy)\..+\.header\.(sec-ch-viewport-width|sec-ch-viewport-height|viewport-width|sec-ch-width|width)$/
 ]
 const isGeometry = (path: string) => geometryPaths.some((pattern) => pattern.test(path))
 
@@ -181,21 +198,30 @@ const isGeometry = (path: string) => geometryPaths.some((pattern) => pattern.tes
  * or with the geometry reference for geometry, labels each difference by the
  * other references, and matches it against the allowed differences.
  */
-export const compare = (readings: Readings, allowedList: ReadonlyArray<Allowed>): Comparison => {
+export const compare = (
+  readings: Readings,
+  allowedList: ReadonlyArray<Allowed>,
+  /** The paths this comparison covers, all by default; allowances outside them are not its to check. */
+  covers: (path: string) => boolean = () => true
+): Comparison => {
   const xrio = flatten(readings.xrio)
   const headful = flatten(readings.headful)
-  const headless = flatten(readings.headless)
-  const offTheRecord = flatten(readings.offTheRecord)
+  const headless = readings.headless === undefined ? undefined : flatten(readings.headless)
+  const offTheRecord = readings.offTheRecord === undefined ? undefined : flatten(readings.offTheRecord)
   const geometry = flatten(readings.geometry)
-  const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...geometry.keys()])].toSorted()
+  const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...geometry.keys()])].filter(covers).toSorted()
+  const ownList = allowedList.filter((entry) => covers(entry.path))
   const used = new Set<Allowed>()
   const differences: Array<Difference> = []
   for (const path of paths) {
     const reference = isGeometry(path) ? geometry : headful
     const found = differ(path, xrio.get(path), reference.get(path))
     if (found === undefined) continue
-    const sameAs = (other: Flat) => differ(path, xrio.get(path), other.get(path)) === undefined
-    const agrees = (other: Flat) => differ(path, reference.get(path), other.get(path)) === undefined
+    // A reference a pass did not run labels nothing, and agrees.
+    const sameAs = (other: Flat | undefined) =>
+      other !== undefined && differ(path, xrio.get(path), other.get(path)) === undefined
+    const agrees = (other: Flat | undefined) =>
+      other === undefined || differ(path, reference.get(path), other.get(path)) === undefined
     const label: Label = isGeometry(path)
       ? "Xrio's own"
       : sameAs(headless) && !agrees(headless)
@@ -205,14 +231,14 @@ export const compare = (readings: Readings, allowedList: ReadonlyArray<Allowed>)
       : agrees(headless) && agrees(offTheRecord)
       ? "Xrio's own"
       : "mixed"
-    const allowed = allowedList.find((entry) =>
+    const allowed = ownList.find((entry) =>
       entry.path === path && json(entry.xrio) === json(found.xrio) &&
       json(entry.reference) === json(found.reference)
     )
     if (allowed !== undefined) used.add(allowed)
     differences.push({ path, ...found, label, allowed })
   }
-  return { differences, stale: allowedList.filter((entry) => !used.has(entry)), compared: paths.length }
+  return { differences, stale: ownList.filter((entry) => !used.has(entry)), compared: paths.length }
 }
 
 /** Whether the comparison passes: every difference allowed, and no allowance stale. */

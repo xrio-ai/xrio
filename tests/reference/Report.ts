@@ -5,11 +5,18 @@ import { type Comparison, passes, type Readings } from "./Compare.ts"
 const cell = (value: unknown) =>
   `\`${(value === undefined ? "undefined" : JSON.stringify(value)).replaceAll("|", "\\|").replaceAll("`", "'")}\``
 
-/** The comparison as Markdown: a summary, then each difference and each stale allowance. */
-const markdown = (comparison: Comparison): string => {
+/** A comparison of one pass, with the readings it compared. */
+export interface Pass {
+  readonly name: string
+  readonly comparison: Comparison
+  readonly readings: Readings
+}
+
+/** A pass as Markdown: a summary, then each difference and each stale allowance. */
+const markdown = ({ comparison, name }: Pass): string => {
   const unexplained = comparison.differences.filter((difference) => difference.allowed === undefined)
   return [
-    "# Parity harness",
+    `## ${name}`,
     "",
     `${
       passes(comparison) ? "Passes" : "Fails"
@@ -30,12 +37,12 @@ const markdown = (comparison: Comparison): string => {
 }
 
 /**
- * Writes the comparison as `parity.json` and `parity.md`, and every browser's
- * full reading as `readings.json`, to the directory named by
+ * Writes each pass's comparison as `parity.json` and `parity.md`, and every
+ * browser's full reading as `readings.json`, to the directory named by
  * `XRIO_REFERENCE_REPORT`, which CI keeps, or else a temporary one, and
  * returns the directory.
  */
-export const write = Effect.fn("Report.write")(function*(comparison: Comparison, readings: Readings) {
+export const write = Effect.fn("Report.write")(function*(results: ReadonlyArray<Pass>) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const named = process.env["XRIO_REFERENCE_REPORT"]
@@ -43,8 +50,18 @@ export const write = Effect.fn("Report.write")(function*(comparison: Comparison,
     ? yield* fileSystem.makeTempDirectory({ prefix: "xrio-parity-report-" })
     : named
   yield* fileSystem.makeDirectory(directory, { recursive: true })
-  yield* fileSystem.writeFileString(path.join(directory, "parity.json"), JSON.stringify(comparison, null, 2))
-  yield* fileSystem.writeFileString(path.join(directory, "parity.md"), markdown(comparison))
-  yield* fileSystem.writeFileString(path.join(directory, "readings.json"), JSON.stringify(readings, null, 2))
+  const byName = <A>(value: (pass: Pass) => A) => Object.fromEntries(results.map((pass) => [pass.name, value(pass)]))
+  yield* fileSystem.writeFileString(
+    path.join(directory, "parity.json"),
+    JSON.stringify(byName((pass) => pass.comparison), null, 2)
+  )
+  yield* fileSystem.writeFileString(
+    path.join(directory, "parity.md"),
+    ["# Parity harness", "", ...results.map(markdown)].join("\n")
+  )
+  yield* fileSystem.writeFileString(
+    path.join(directory, "readings.json"),
+    JSON.stringify(byName((pass) => pass.readings), null, 2)
+  )
   return directory
 })

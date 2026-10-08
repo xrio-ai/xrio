@@ -14,6 +14,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       const server = yield* serveTls({
         hello: (hello) => hellos.push(hello),
         http2Start: () => {},
+        abandoned: () => {},
         request: () => {}
       })
       // A TLS record header and the start of a ClientHello that says it is longer.
@@ -27,17 +28,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       assert.deepStrictEqual(hellos, [{ error: "The connection closed before its ClientHello was complete" }])
     }))
 
-  it.effect("records a handshake that fails after a ClientHello as good as another connection's", () =>
+  it.effect("records a handshake that fails after a ClientHello as good as another connection's, not one abandoned", () =>
     Effect.gen(function*() {
       const hellos: Array<unknown> = []
       const records: Array<string> = []
       const starts: Array<unknown> = []
+      const abandoned: Array<string> = []
       const server = yield* serveTls({
-        hello: (hello, _peerPort, evidence) => {
+        hello: (hello, _peer, evidence) => {
           hellos.push(hello)
           records.push(evidence.records)
         },
         http2Start: (start) => starts.push(start),
+        abandoned: (when) => abandoned.push(when),
         request: () => {}
       })
       const settled = Effect.sync(server.open).pipe(
@@ -55,17 +58,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         good.on("close", () => resume(Effect.void))
       })
       yield* settled
-      // Another that sends the same ClientHello, then nothing more.
+      // Another that sends the same ClientHello, then a record no handshake accepts.
       yield* Effect.callback<void>((resume) => {
-        const failing = connect(server.port, "127.0.0.1", () => failing.end(Buffer.from(records[0] ?? "", "hex")))
+        const garbage = Buffer.from([22, 3, 3, 0, 4, 99, 0, 0, 0])
+        const failing = connect(
+          server.port,
+          "127.0.0.1",
+          () => failing.end(Buffer.concat([Buffer.from(records[0] ?? "", "hex"), garbage]))
+        )
         // Reads and drops the server's reply, without which the socket never sees the end and closes.
         failing.resume()
         failing.on("close", () => resume(Effect.void))
       })
       yield* settled
+      // The first closed cleanly once its handshake was done, as Chrome drops a connection that lost a race.
+      assert.lengthOf(abandoned, 1)
       assert.lengthOf(hellos, 2)
       assert.deepStrictEqual(hellos[1], hellos[0])
-      assert.deepInclude(starts, { error: "The TLS handshake did not complete" })
+      assert.isTrue(
+        starts.some((start) =>
+          typeof start === "object" && start !== null && "error" in start &&
+          String(start.error).startsWith("The TLS handshake failed")
+        ),
+        JSON.stringify(starts)
+      )
     }))
 
   it.effect("records an HTTP/2 connection that fails after its first HEADERS frame, beside a good one", () =>
@@ -75,6 +91,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       const server = yield* serveTls({
         hello: () => {},
         http2Start: (start) => starts.push(start),
+        abandoned: () => {},
         request: (request) => requests.push(request)
       })
       const settled = Effect.sync(server.open).pipe(
@@ -125,6 +142,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       const server = yield* serveTls({
         hello: () => {},
         http2Start: (start) => starts.push(start),
+        abandoned: () => {},
         request: (request) => requests.push(request)
       })
       yield* Effect.callback<void>((resume) => {
@@ -161,7 +179,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
   it.effect("closes when its scope does, even with a connection stuck partway through its ClientHello", () =>
     Effect.gen(function*() {
       const socketClosed = yield* Effect.scoped(Effect.gen(function*() {
-        const server = yield* serveTls({ hello: () => {}, http2Start: () => {}, request: () => {} })
+        const server = yield* serveTls({
+          hello: () => {},
+          http2Start: () => {},
+          abandoned: () => {},
+          request: () => {}
+        })
         const socket = connect(server.port, "127.0.0.1", () => socket.write(Buffer.from([22, 3, 1, 0, 200, 1])))
         const closed = Effect.callback<void>((resume) => {
           socket.on("close", () => resume(Effect.void))

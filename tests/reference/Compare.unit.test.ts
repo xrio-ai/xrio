@@ -3,19 +3,21 @@ import { assert, describe, it } from "@effect/vitest"
 import type { Reading } from "./Browsers.ts"
 import { type Allowed, compare, differ, flatten, passes } from "./Compare.ts"
 
-const noNetwork = { hellos: [], http2: [] }
+const noNetwork = { hellos: [], http2: [], abandoned: [] }
 
 const reading = (main: object, requests: Reading["requests"] = []): Reading => ({
   report: { results: { main } },
   requests,
-  network: noNetwork
+  network: noNetwork,
+  proxied: [],
+  elsewhere: []
 })
 
 describe("flatten", () => {
   it("gives each value its path, and each request its header names in order and its values", () => {
     const flat = flatten(reading({ identity: { languages: ["en-US"], webdriver: false } }, [
-      { method: "GET", target: "site/", headers: [["Host", "site"], ["Accept", "*/*"]], relayed: false },
-      { method: "GET", target: "site/", headers: [["Host", "site"]], relayed: false }
+      { method: "GET", target: "site/", headers: [["Host", "site"], ["Accept", "*/*"]], from: "browser" },
+      { method: "GET", target: "site/", headers: [["Host", "site"]], from: "browser" }
     ]))
     assert.deepStrictEqual(flat.get("page.main.identity.languages"), ["en-US"])
     assert.strictEqual(flat.get("page.main.identity.webdriver"), false)
@@ -26,14 +28,16 @@ describe("flatten", () => {
 
   it("keeps every occurrence of a repeated header, in order", () => {
     const flat = flatten(
-      reading({}, [{ method: "GET", target: "site/", headers: [["A", "1"], ["a", "2"]], relayed: false }])
+      reading({}, [{ method: "GET", target: "site/", headers: [["A", "1"], ["a", "2"]], from: "browser" }])
     )
     assert.deepStrictEqual(flat.get("requests.site/#1.header.a"), ["1", "2"])
   })
 
   it("keeps a page's error, rather than comparing nothing", () => {
     assert.strictEqual(
-      flatten({ report: { error: "boom" }, requests: [], network: noNetwork }).get("page.error"),
+      flatten({ report: { error: "boom" }, requests: [], network: noNetwork, proxied: [], elsewhere: [] }).get(
+        "page.error"
+      ),
       "boom"
     )
   })
@@ -46,18 +50,21 @@ const withHellos = (hellos: ReadonlyArray<string>): Reading => ({
   network: {
     hellos: hellos.map((text) => ({
       hello: { error: text },
-      relayed: false,
+      from: "browser",
       evidence: { records: "", extensionOrder: [] }
     })),
-    http2: []
-  }
+    http2: [],
+    abandoned: []
+  },
+  proxied: [],
+  elsewhere: []
 })
 const helloSet = (hellos: ReadonlyArray<string>) => flatten(withHellos(hellos)).get("network.tls.hellos")
 
 // A reading whose connections sent these HTTP/2 starts, told apart by their text alone.
 const withStarts = (starts: ReadonlyArray<string>): Reading => ({
   ...withHellos([]),
-  network: { hellos: [], http2: starts.map((text) => ({ start: { error: text }, relayed: false })) }
+  network: { hellos: [], http2: starts.map((text) => ({ start: { error: text }, from: "browser" })), abandoned: [] }
 })
 
 describe("network", () => {
@@ -119,7 +126,9 @@ const window = (innerHeight: number) => ({ geometry: { window: { innerHeight } }
 const scopes = (main: boolean, frame: boolean): Reading => ({
   report: { results: { main: { identity: { webdriver: main } }, frame: { identity: { webdriver: frame } } } },
   requests: [],
-  network: noNetwork
+  network: noNetwork,
+  proxied: [],
+  elsewhere: []
 })
 
 describe("compare", () => {
@@ -161,6 +170,15 @@ describe("compare", () => {
       geometry: reading(window(937))
     }, [])
     assert.deepStrictEqual(differs.differences.map((difference) => difference.label), ["Xrio's own"])
+  })
+
+  it("compares a pass that runs no labelling references, labelling its differences as Xrio's own", () => {
+    const comparison = compare({
+      xrio: reading({ identity: { ...base, languages: ["de"] } }),
+      headful: reading({ identity: base }),
+      geometry: reading({ identity: base })
+    }, [])
+    assert.deepStrictEqual(comparison.differences.map((difference) => difference.label), ["Xrio's own"])
   })
 
   it("accepts a difference only with both of its exact values, and fails an allowance nothing matches", () => {
