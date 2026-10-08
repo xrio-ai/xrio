@@ -45,8 +45,8 @@ export const colorSchemeAt = (point: number): Persona["preferences"]["colorSchem
 /**
  * A Session's Persona: a device the host can back, drawn by weight, with what
  * its Windows installs in `windowsLocale` and a drawn color scheme. Fails
- * when no device fits the host, and when Windows' voices for the locale are
- * not known yet.
+ * when no device fits the host, and when `windowsLocale` is not a language
+ * tag.
  */
 export const choose = Effect.fn("PersonaSelection.choose")(
   function*(entries: ReadonlyArray<Entry>, host: Host, windowsLocale: string) {
@@ -64,7 +64,7 @@ export const choose = Effect.fn("PersonaSelection.choose")(
     const persona = complete(entry.device, windowsLocale, colorSchemeAt(yield* Random.next))
     if (persona === undefined) {
       return yield* new PersonaUnavailable({
-        reason: `the names of Windows' voices for ${windowsLocale} are not known yet`
+        reason: `the Windows locale ${JSON.stringify(windowsLocale)} is not a language tag`
       })
     }
     return persona

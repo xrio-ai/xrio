@@ -46,10 +46,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona fro
       )
     }))
 
-  it.effect("fails for a Windows whose voices are not known yet, rather than giving it another's", () =>
+  it.effect("fails for a Windows locale that is not a language tag", () =>
     Effect.gen(function*() {
-      const error = yield* Effect.flip(choose(yield* library, server, "fi-Latn-FI"))
-      assert.include(error.reason, "fi-Latn-FI")
+      const error = yield* Effect.flip(choose(yield* library, server, "x-foo"))
+      assert.include(error.reason, `"x-foo" is not a language tag`)
     }))
 })
 

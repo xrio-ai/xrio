@@ -643,13 +643,13 @@ describe("complete", () => {
     assert.deepStrictEqual(rest, deviceRest)
   })
 
-  it("makes no Persona for a language whose Windows voices are not known yet", () => {
-    assert.isUndefined(complete(device, "fi-FI", "light"))
+  it("makes no Persona for a string that is not a language tag", () => {
+    assert.isUndefined(complete(device, "x-foo", "light"))
   })
 
   it.effect("gives a Persona the contract accepts for the running browser", () =>
     Effect.gen(function*() {
-      for (const language of ["en-US", "de-LU", "zh-TW", "fa-IR"]) {
+      for (const language of ["en-US", "de-LU", "zh-TW", "fa-IR", "nb-NO"]) {
         const persona = yield* decodePersona(complete(device, language, "light"), version)
         assert.strictEqual(persona.id, device.id)
       }

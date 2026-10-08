@@ -20,8 +20,12 @@ export interface WindowsLanguage {
  * voice names it, which is not always Windows' name for it ("Korean
  * (Korean)", "Arabic (Saudi)", plain "Swedish"). Two differ from the table:
  * Hortense is spelled with an s, and Japanese also has Sayaka
- * (https://bel-itigo.com/javascript-text-to-speech/). Windows has voices for
- * the locales in `unverified` too, but their exact names are not known yet.
+ * (https://bel-itigo.com/javascript-text-to-speech/). Norwegian's is as
+ * Chrome lists it on Windows. No source gives the language part of the names
+ * for Austrian German, Belgian Dutch, Finnish and Tamil, so theirs are
+ * assumed to be the name Microsoft's online voices give the locale, as in
+ * Edge's "Microsoft Ingrid Online (Natural) - German (Austria)". The voices
+ * here have that name in 36 of the 45 other languages.
  */
 const voiceNames: ReadonlyArray<readonly [tag: string, language: string, voices: ReadonlyArray<string>]> = [
   ["ar-EG", "Arabic (Egypt)", ["Hoda"]],
@@ -30,6 +34,7 @@ const voiceNames: ReadonlyArray<readonly [tag: string, language: string, voices:
   ["ca-ES", "Catalan (Catalan)", ["Herena"]],
   ["cs-CZ", "Czech (Czech Republic)", ["Jakub"]],
   ["da-DK", "Danish (Denmark)", ["Helle"]],
+  ["de-AT", "German (Austria)", ["Michael"]],
   ["de-CH", "German (Switzerland)", ["Karsten"]],
   ["de-DE", "German (Germany)", ["Hedda", "Katja", "Stefan"]],
   ["el-GR", "Greek (Greece)", ["Stefanos"]],
@@ -41,6 +46,7 @@ const voiceNames: ReadonlyArray<readonly [tag: string, language: string, voices:
   ["en-US", "English (United States)", ["David", "Mark", "Zira"]],
   ["es-ES", "Spanish (Spain)", ["Helena", "Laura", "Pablo"]],
   ["es-MX", "Spanish (Mexico)", ["Raul", "Sabina"]],
+  ["fi-FI", "Finnish (Finland)", ["Heidi"]],
   ["fr-CA", "French (Canada)", ["Caroline", "Claude"]],
   ["fr-CH", "French (Switzerland)", ["Guillaume"]],
   ["fr-FR", "French (France)", ["Hortense", "Julie", "Paul"]],
@@ -53,6 +59,8 @@ const voiceNames: ReadonlyArray<readonly [tag: string, language: string, voices:
   ["ja-JP", "Japanese (Japan)", ["Ayumi", "Haruka", "Ichiro", "Sayaka"]],
   ["ko-KR", "Korean (Korean)", ["Heami"]],
   ["ms-MY", "Malay (Malaysia)", ["Rizwan"]],
+  ["nb-NO", "Norwegian (Bokmål)", ["Jon"]],
+  ["nl-BE", "Dutch (Belgium)", ["Bart"]],
   ["nl-NL", "Dutch (Netherlands)", ["Frank"]],
   ["pl-PL", "Polish (Poland)", ["Adam", "Paulina"]],
   ["pt-BR", "Portuguese (Brazil)", ["Daniel", "Maria"]],
@@ -62,6 +70,7 @@ const voiceNames: ReadonlyArray<readonly [tag: string, language: string, voices:
   ["sk-SK", "Slovak (Slovakia)", ["Filip"]],
   ["sl-SI", "Slovenian (Slovenia)", ["Lado"]],
   ["sv-SE", "Swedish", ["Bengt"]],
+  ["ta-IN", "Tamil (India)", ["Valluvar"]],
   ["th-TH", "Thai (Thailand)", ["Pattara"]],
   ["tr-TR", "Turkish (Turkey)", ["Tolga"]],
   ["vi-VN", "Vietnamese (Vietnam)", ["An"]],
@@ -81,17 +90,14 @@ const voicesByTag: ReadonlyMap<string, ReadonlyArray<Voice>> = new Map(
 )
 
 /**
- * Locales with voices of their own whose exact names are not known yet:
- * Finnish (Heidi), German for Austria (Michael), Dutch for Belgium (Bart) and
- * Tamil (Valluvar); and Norwegian (Jon), whose name is not ASCII, which a
- * Persona cannot hold yet. No Persona is made for them rather than one with
- * another language's voices.
+ * Norwegian and Nynorsk have Bokmål's voices, Windows' only Norwegian ones
+ * (judgment).
  */
-const unverified = new Set(["fi", "ta", "nb", "nn", "no", "de-AT", "nl-BE"])
+const voiceLanguage = (language: string) => language === "no" || language === "nn" ? "nb" : language
 
 /**
  * The voices a language's other regions get, for languages with voices in
- * several regions: an Austrian's German Windows has Germany's voices, and
+ * several regions: a Luxembourger's German Windows has Germany's voices, and
  * Latin America's Spanish has Mexico's. Judgment, where Windows has no voices
  * for the region. A language with voices in one region gets that region's.
  */
@@ -101,6 +107,7 @@ const mainRegion: ReadonlyMap<string, string> = new Map([
   ["en", "en-US"],
   ["es", "es-MX"],
   ["fr", "fr-FR"],
+  ["nl", "nl-NL"],
   ["pt", "pt-BR"]
 ])
 const onlyRegion: ReadonlyMap<string, string> = new Map(
@@ -176,14 +183,13 @@ const maximized = (tag: string): Intl.Locale | undefined => {
  * first language: the font pack of its script, and the voices of the language
  * and region, else of the language's main region, else US English's for a
  * language Windows has no voices for, as on a Windows installed in English
- * (judgment). Undefined for a locale whose voices are not known yet, and for
- * a string that is not a language tag.
+ * (judgment). Undefined for a string that is not a language tag.
  */
 export const windowsLanguage = (tag: string): WindowsLanguage | undefined => {
   const locale = maximized(tag)
   if (locale === undefined) return undefined
-  const { language, region } = locale
-  if (unverified.has(language) || unverified.has(`${language}-${region}`)) return undefined
+  const { region } = locale
+  const language = voiceLanguage(locale.language)
   const candidates = language === "zh" || language === "yue"
     ? [chineseVoices(locale)]
     : [`${language}-${region}`, mainRegion.get(language), onlyRegion.get(language)]

@@ -21,6 +21,7 @@ const tagsWithVoices = [
   "ca-ES",
   "cs-CZ",
   "da-DK",
+  "de-AT",
   "de-CH",
   "de-DE",
   "el-GR",
@@ -32,6 +33,7 @@ const tagsWithVoices = [
   "en-US",
   "es-ES",
   "es-MX",
+  "fi-FI",
   "fr-CA",
   "fr-CH",
   "fr-FR",
@@ -44,6 +46,8 @@ const tagsWithVoices = [
   "ja-JP",
   "ko-KR",
   "ms-MY",
+  "nb-NO",
+  "nl-BE",
   "nl-NL",
   "pl-PL",
   "pt-BR",
@@ -53,6 +57,7 @@ const tagsWithVoices = [
   "sk-SK",
   "sl-SI",
   "sv-SE",
+  "ta-IN",
   "th-TH",
   "tr-TR",
   "vi-VN",
@@ -106,6 +111,12 @@ describe("windowsLanguage", () => {
     ["en-u-ca-gregory", "en-US"],
     ["en-CA-u-ca-gregory", "en-CA"],
     ["de-x-ch", "de-DE"],
+    ["de-AT", "de-AT"],
+    ["nl-BE", "nl-BE"],
+    ["nl-SR", "nl-NL"],
+    ["nl", "nl-NL"],
+    ["fi", "fi-FI"],
+    ["ta-LK", "ta-IN"],
     ["sr-Latn-RS", "en-US"]
   ])("gives %s the voices of %s", (tag, voiceTag) => {
     assert.strictEqual(known(tag).tag, voiceTag)
@@ -154,12 +165,21 @@ describe("windowsLanguage", () => {
     assert.strictEqual(known(tag).pack, pack)
   })
 
-  it.each(["fi-FI", "fi", "ta-IN", "nb-NO", "no", "de-AT", "nl-BE"])(
-    "knows no voices for %s yet, whose voices Windows has under names not yet known",
-    (tag) => {
-      assert.isUndefined(windowsLanguage(tag))
-    }
-  )
+  it.each(["nb", "no", "nn-NO"])("gives Norwegian %s Bokmål's voice, Windows' only Norwegian one", (tag) => {
+    assert.deepStrictEqual(known(tag), {
+      tag: "nb-NO",
+      pack: undefined,
+      voices: [{ name: "Microsoft Jon - Norwegian (Bokmål)", lang: "nb-NO" }]
+    })
+  })
+
+  it("gives Tamil its voice and the Tamil pack", () => {
+    assert.deepStrictEqual(known("ta-IN"), {
+      tag: "ta-IN",
+      pack: "tamil",
+      voices: [{ name: "Microsoft Valluvar - Tamil (India)", lang: "ta-IN" }]
+    })
+  })
 
   it.each<readonly [string, string]>([
     ["iw-IL", "he-IL"],
@@ -197,6 +217,12 @@ describe("windowsLanguage", () => {
   it("knows nothing for a string that is not a language tag", () => {
     assert.isUndefined(windowsLanguage("x-foo"))
     assert.isUndefined(windowsLanguage(""))
+  })
+
+  it("gives every language with voices its own in a region without any, such as Antarctica", () => {
+    for (const language of new Set(tagsWithVoices.map((tag) => tag.split("-")[0]))) {
+      assert.isTrue(known(`${language}-AQ`).tag.startsWith(`${language}-`), language)
+    }
   })
 
   it("gives every language with voices voices the Persona can hold", () => {

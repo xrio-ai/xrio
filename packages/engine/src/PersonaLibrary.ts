@@ -21,7 +21,7 @@ export type Device = typeof Device.Type
  * A library device completed into a Session's Persona: with what its Windows
  * installs in the Session's first language, its font pack and voices
  * (`WindowsLanguages.ts`), and the color scheme its user picked. Undefined
- * for a language whose Windows voices are not known yet.
+ * for a string that is not a language tag.
  */
 export const complete = (
   device: Device,
