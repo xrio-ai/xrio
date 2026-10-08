@@ -3,6 +3,7 @@ import { Persona, PersonaFonts, PersonaPreferences } from "@xrio/contract"
 import { Effect, FileSystem, Path, Schema, Struct } from "effect"
 import { gpuDeviceSets } from "./generated/gpuArchitectures.ts"
 import { packFamilies, windows10Families, windows11Families } from "./WindowsFonts.ts"
+import { windowsLanguage } from "./WindowsLanguages.ts"
 
 /**
  * A device in the library: a Persona without what a Session adds to it, which
@@ -15,6 +16,27 @@ export const Device = Persona.mapFields(Struct.omit(["speech"])).mapFields((fiel
   preferences: PersonaPreferences.mapFields(Struct.omit(["colorScheme"]))
 }))
 export type Device = typeof Device.Type
+
+/**
+ * A library device completed into a Session's Persona: with what its Windows
+ * installs in the Session's first language, its font pack and voices
+ * (`WindowsLanguages.ts`), and the color scheme its user picked. Undefined
+ * for a language whose Windows voices are not known yet.
+ */
+export const complete = (
+  device: Device,
+  language: string,
+  colorScheme: Persona["preferences"]["colorScheme"]
+): Persona | undefined => {
+  const windows = windowsLanguage(language)
+  if (windows === undefined) return undefined
+  return {
+    ...device,
+    preferences: { ...device.preferences, colorScheme },
+    fonts: { packs: windows.pack === undefined ? [] : [windows.pack], extraFamilies: device.fonts.extraFamilies },
+    speech: { voices: windows.voices }
+  }
+}
 
 /** The parts of a device a source can vouch for. */
 export const devicePartNames = [

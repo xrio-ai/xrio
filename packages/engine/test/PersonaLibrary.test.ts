@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
+import { decodePersona } from "@xrio/contract"
 import { Effect, FileSystem, Path, Schema } from "effect"
 import {
   check,
+  complete,
   type Device,
   devicePartNames,
   type Entry,
@@ -626,6 +628,31 @@ describe("check", () => {
     const exempt = { ...entry, exemptions: [{ rule: "taskbar", reason: "a test fixture" }] }
     assert.isFalse(Schema.is(EntrySchema)(exempt))
   })
+})
+
+describe("complete", () => {
+  it("adds the font pack and voices of the Session's language, and the color scheme", () => {
+    const persona = complete(device, "ja-JP", "dark")
+    assert.isDefined(persona)
+    const { fonts, speech, preferences, ...rest } = persona
+    assert.deepStrictEqual(fonts, { packs: ["japanese"], extraFamilies: device.fonts.extraFamilies })
+    assert.strictEqual(speech.voices[0]?.name, "Microsoft Ayumi - Japanese (Japan)")
+    assert.deepStrictEqual(preferences, { ...device.preferences, colorScheme: "dark" })
+    const { fonts: _fonts, preferences: _preferences, ...deviceRest } = device
+    assert.deepStrictEqual(rest, deviceRest)
+  })
+
+  it("makes no Persona for a language whose Windows voices are not known yet", () => {
+    assert.isUndefined(complete(device, "fi-FI", "light"))
+  })
+
+  it.effect("gives a Persona the contract accepts for the running browser", () =>
+    Effect.gen(function*() {
+      for (const language of ["en-US", "de-LU", "zh-TW", "fa-IR"]) {
+        const persona = yield* decodePersona(complete(device, language, "light"), version)
+        assert.strictEqual(persona.id, device.id)
+      }
+    }))
 })
 
 describe("gpuArchitecture", () => {
