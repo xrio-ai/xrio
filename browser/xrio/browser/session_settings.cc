@@ -4,7 +4,9 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/command_line.h"
 #include "content/public/browser/browser_context.h"
+#include "xrio/common/session_timezone.h"
 
 namespace xrio {
 namespace {
@@ -32,6 +34,15 @@ void SessionSettings::Attach(content::BrowserContext& context,
   CHECK(settings);
   CHECK(!Get(context));
   context.SetUserData(kSessionSettingsKey, std::move(settings));
+}
+
+void SessionSettings::AppendTimezoneSwitch(
+    const content::BrowserContext& context,
+    base::CommandLine& command_line) {
+  const auto* settings = Get(context);
+  if (settings && settings->timezone) {
+    command_line.AppendSwitchASCII(kSessionTimezoneSwitch, *settings->timezone);
+  }
 }
 
 }  // namespace xrio

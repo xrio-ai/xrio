@@ -23,3 +23,16 @@ executable("xrio_persona_validator_fixture") {
     "//third_party/re2",
   ]
 }
+
+source_set("session_timezone") {
+  sources = [ "session_timezone.h" ]
+  public_deps = [ "//base" ]
+}
+
+source_set("session_timezone_validation") {
+  sources = [
+    "session_timezone_validation.cc",
+    "session_timezone_validation.h",
+  ]
+  deps = [ "//third_party/icu" ]
+}

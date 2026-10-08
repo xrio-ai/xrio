@@ -13,6 +13,7 @@
 #include "content/browser/devtools/protocol/target_handler.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/common/persona.h"
+#include "xrio/common/session_timezone_validation.h"
 
 namespace xrio {
 namespace {
@@ -79,6 +80,12 @@ void SessionContextHandler::CreateSessionContext(
   if (decoded->browser_version != version_info::GetVersionNumber()) {
     callback->sendFailure(Response::InvalidParams(base::StrCat(
         {"browserVersion: must match ", version_info::GetVersionNumber()})));
+    return;
+  }
+
+  if (timezone && !IsValidSessionTimezone(*timezone)) {
+    callback->sendFailure(
+        Response::InvalidParams("timezone: must be an IANA time zone"));
     return;
   }
 

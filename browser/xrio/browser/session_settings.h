@@ -11,6 +11,10 @@
 #include "content/common/content_export.h"
 #include "xrio/common/persona.h"
 
+namespace base {
+class CommandLine;
+}
+
 namespace content {
 class BrowserContext;
 }
@@ -33,6 +37,10 @@ class CONTENT_EXPORT SessionSettings final
   // Attaches settings once, before returning the context to its caller.
   static void Attach(content::BrowserContext& context,
                      std::unique_ptr<SessionSettings> settings);
+
+  // Sends only the assigned zone to a renderer owned by this context.
+  static void AppendTimezoneSwitch(const content::BrowserContext& context,
+                                   base::CommandLine& command_line);
 
   const Persona persona;
   const std::optional<std::string> timezone;

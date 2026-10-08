@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Thu, 8 Oct 2026 09:08:11 +0000
+Subject: Apply Session timezone at renderer startup
+
+Pass the context-owned timezone from the content process launcher to its
+renderer. Apply it with the native Blink setter instead of subscribing to
+host updates. Unassigned renderers keep the native path.
+
+Keep IANA validation in the browser process; Blink uses only the switch
+reader. Native eager and lazy initialization preserve the assigned zone
+when a temporary DevTools override is cleared or its owner detaches.
+
+License: AGPL-3.0-only
+Verified-By: tests/persona/Locale.test.ts; tests/parity/SessionTimezone.test.ts
+---
+ content/browser/BUILD.gn                                     | 2 ++
+ content/browser/renderer_host/render_process_host_impl.cc    | 4 ++++
+ third_party/blink/renderer/core/BUILD.gn                     | 1 +
+ .../blink/renderer/core/timezone/timezone_controller.cc      | 5 +++++
+ 4 files changed, 12 insertions(+)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 04bc2ec1e16385021a778cd29b4099a7423ea764..3a090917af39fe1aacfb42eb1b0db51e85b53923 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -397,6 +397,8 @@ source_set("browser") {
+     "//ui/base/mojom:ui_base_types",
+     "//xrio/browser:proxy_lookup",
+     "//xrio/common:persona",
++    "//xrio/common:session_timezone",
++    "//xrio/common:session_timezone_validation",
+   ]
+ 
+   sources = [
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 0d96dedc4dfeb3dad37231f851af7b4c7e350cf9..51aef2edb37b40c0f4bef0ebeb448936c2f4816d 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -221,6 +221,7 @@
+ #include "ui/gl/gl_switches.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/child_process_binding_types.h"
+@@ -3792,6 +3793,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+       *base::CommandLine::ForCurrentProcess();
+   PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
+ 
++  xrio::SessionSettings::AppendTimezoneSwitch(*GetBrowserContext(),
++                                              *command_line);
++
+   // Pass on the browser locale.
+   const std::string locale =
+       GetContentClient()->browser()->GetApplicationLocale();
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index 86d0cefd4c815d1da2f4bf6e06b5657c1ce04784..c9bb5a863b968aa972e66528b7fc5aa4a472ec22 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -444,6 +444,7 @@ component("core") {
+     "//ui/gfx/geometry",
+     "//ui/gfx/geometry:geometry_skia",
+     "//ui/strings",
++    "//xrio/common:session_timezone",
+   ]
+ 
+   if (is_mac) {
+diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+index 270c78bfd0332ed53e21db79b02abac8cc1209a5..23a87ebb63d95fdd39ffc914d8e302314d8ffc04 100644
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -30,6 +30,7 @@
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
+ #include "third_party/icu/source/i18n/unicode/timezone.h"
+ #include "v8/include/v8.h"
++#include "xrio/common/session_timezone.h"
+ 
+ namespace blink {
+ 
+@@ -105,6 +106,10 @@ TimeZoneController::~TimeZoneController() = default;
+ 
+ // static
+ void TimeZoneController::Init() {
++  if (auto timezone = xrio::GetSessionTimezone()) {
++    CHECK(SetIcuTimeZoneAndNotifyV8(String::FromUtf8(*timezone)));
++    return;
++  }
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           blink::switches::kTopChromeWebUI) &&
+       base::FeatureList::IsEnabled(features::kWebUIBypassMojoConnections)) {
