@@ -1,0 +1,244 @@
+{
+  "device": {
+    "schemaVersion": 1,
+    "id": "laptop-uhd620-kbl-1080p-win10",
+    "browserVersion": "154.0.8037.97",
+    "operatingSystem": {
+      "name": "windows",
+      "platformVersion": "10.0.0",
+      "architecture": "x86",
+      "bitness": "64",
+      "wow64": false
+    },
+    "hardware": {
+      "concurrency": 8,
+      "deviceMemory": 8,
+      "cpuPerformance": 3
+    },
+    "display": {
+      "width": 1536,
+      "height": 864,
+      "availableWidth": 1536,
+      "availableHeight": 824,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "devicePixelRatio": 1.25,
+      "availableLeft": 0,
+      "availableTop": 0,
+      "colorGamut": "srgb",
+      "highDynamicRange": false
+    },
+    "input": {
+      "maxTouchPoints": 0,
+      "pointer": "fine",
+      "hover": true
+    },
+    "window": {
+      "state": "maximized",
+      "bookmarksBar": false
+    },
+    "preferences": {
+      "reducedMotion": false,
+      "reducedTransparency": false
+    },
+    "fonts": {
+      "extraFamilies": []
+    },
+    "graphics": {
+      "gpu": {
+        "vendorId": 32902,
+        "deviceId": 22807,
+        "description": "Intel(R) UHD Graphics 620"
+      },
+      "webgl": {
+        "maxSamples": 16
+      },
+      "webgpu": {
+        "subgroupMinSize": 16,
+        "subgroupMaxSize": 16,
+        "optionalFeatures": [
+          "timestamp-query",
+          "shader-f16",
+          "bgra8unorm-storage",
+          "texture-formats-tier2"
+        ]
+      }
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "maxChannelCount": 2,
+      "periodFrames": 480,
+      "outputLatencyMs": {
+        "interactive": 48,
+        "balanced": 40,
+        "playback": 48
+      }
+    },
+    "mediaDevices": {
+      "audioInput": true,
+      "videoInput": true,
+      "audioOutput": true
+    },
+    "media": {
+      "videoDecoders": [
+        {
+          "profile": "h264",
+          "maxResolution": "4096x4096",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile0",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile2",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain10",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        }
+      ],
+      "videoEncoders": []
+    }
+  },
+  "weight": 5,
+  "model": "Laptop with a Core i5-8250U (4 cores, 8 threads) and its UHD Graphics 620, 8 GB in one channel and a 1920x1080 panel at 125%, on Windows 10 22H2",
+  "commonness": "Intel Gen 9 is the largest Intel class in reference statistics of Windows Chrome devices, where UHD Graphics 620 with eight threads on a 1920x1080 panel at 125% is among its most common configurations, and Steam's Hardware Survey still lists it (0.38%, September 2026)",
+  "sources": [
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://github.com/ruffle-rs/ruffle/issues/23088"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu",
+        "graphics.webgl",
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=1513"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgl"
+      ],
+      "reason": "Intel's Direct3D 12 report for the UHD Graphics 620 with driver 31.0.101.2141, of the legacy branch Intel still updates for Gen 9, allows 16 samples for every format WebGL needs, and ANGLE reports the smallest maximum among them"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/38bc7fb0b3a024d05212958ae843e4ddf8c44ff1/src/dawn/native/Adapter.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://github.com/intel/media-driver"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "VP9 and HEVC at 16384x16384 and H.264 at 4096x4096, as Chrome 154 measured on the Windows reference device's Intel Gen 12 LP GPU, whose driver Intel's Gen 9 driver branched from; no published capture gives Gen 9's largest sizes"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://www.intel.com/content/www/us/en/products/sku/124967/intel-core-i58250u-processor-6m-cache-up-to-3-40-ghz/specifications.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware",
+        "display"
+      ],
+      "reference": "https://psref.lenovo.com/syspool/Sys/PDF/ThinkPad/ThinkPad_T480/ThinkPad_T480_Spec.PDF"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "operatingSystem",
+        "display"
+      ],
+      "reason": "Windows 10 22H2, platform version 10, with its 40-pixel taskbar at the bottom of a 1920x1080 panel at 125%, the scale most such laptops use"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "input",
+        "window",
+        "preferences",
+        "fonts"
+      ],
+      "reason": "A laptop without a touch screen used with its touchpad, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "audio"
+      ],
+      "reason": "The output device's shared-mode format and latencies measured on the Windows reference device with Chrome 154: 48 kHz stereo with a 10 ms period are Windows' defaults for common output devices"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "mediaDevices"
+      ],
+      "reason": "A laptop's built-in microphone, camera and speakers"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/38bc7fb0b3a024d05212958ae843e4ddf8c44ff1/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/media/gpu/windows/supported_profile_helpers.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "Chrome 154 reported no hardware video encoder on the Windows reference device, which has two, so no entry claims one until a capture shows otherwise"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/content/browser/cpu_performance/cpu_performance.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    }
+  ]
+}

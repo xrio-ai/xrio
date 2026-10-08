@@ -1,0 +1,268 @@
+{
+  "device": {
+    "schemaVersion": 1,
+    "id": "desktop-rtx3070-1440p-win11",
+    "browserVersion": "154.0.8037.97",
+    "operatingSystem": {
+      "name": "windows",
+      "platformVersion": "19.0.0",
+      "architecture": "x86",
+      "bitness": "64",
+      "wow64": false
+    },
+    "hardware": {
+      "concurrency": 16,
+      "deviceMemory": 16,
+      "cpuPerformance": 4
+    },
+    "display": {
+      "width": 2560,
+      "height": 1440,
+      "availableWidth": 2560,
+      "availableHeight": 1392,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "devicePixelRatio": 1,
+      "availableLeft": 0,
+      "availableTop": 0,
+      "colorGamut": "srgb",
+      "highDynamicRange": false
+    },
+    "input": {
+      "maxTouchPoints": 0,
+      "pointer": "fine",
+      "hover": true
+    },
+    "window": {
+      "state": "maximized",
+      "bookmarksBar": false
+    },
+    "preferences": {
+      "reducedMotion": false,
+      "reducedTransparency": false
+    },
+    "fonts": {
+      "extraFamilies": []
+    },
+    "graphics": {
+      "gpu": {
+        "vendorId": 4318,
+        "deviceId": 9352,
+        "description": "NVIDIA GeForce RTX 3070"
+      },
+      "webgl": {
+        "maxSamples": 8
+      },
+      "webgpu": {
+        "subgroupMinSize": 32,
+        "subgroupMaxSize": 32,
+        "optionalFeatures": [
+          "timestamp-query",
+          "shader-f16",
+          "subgroups",
+          "subgroup-size-control",
+          "bgra8unorm-storage",
+          "texture-formats-tier2"
+        ]
+      }
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "maxChannelCount": 2,
+      "periodFrames": 480,
+      "outputLatencyMs": {
+        "interactive": 48,
+        "balanced": 40,
+        "playback": 48
+      }
+    },
+    "mediaDevices": {
+      "audioInput": false,
+      "videoInput": false,
+      "audioOutput": true
+    },
+    "media": {
+      "videoDecoders": [
+        {
+          "profile": "h264",
+          "maxResolution": "4096x4096",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile0",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile2",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "av1Main",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain10",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "hevcRangeExtensions",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        }
+      ],
+      "videoEncoders": []
+    }
+  },
+  "weight": 3,
+  "model": "Desktop with a Ryzen 7 5800X (8 cores, 16 threads), a GeForce RTX 3070 (LHR), 16 GB and a 2560x1440 monitor at 100%, on Windows 11",
+  "commonness": "Ampere with sixteen threads on a 2560x1440 monitor at 100% appears in reference statistics of Windows Chrome devices; Steam's Hardware Survey lists the RTX 3070 at 1.97% and 2560x1440 as the second most common resolution (27.04%, September 2026)",
+  "sources": [
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://download.nvidia.com/XFree86/Linux-x86_64/595.91.07/README/supportedchips.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://github.com/Scirra/Construct-bugs/issues/8762"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu",
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=902"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgl"
+      ],
+      "reason": "NVIDIA's Direct3D 12 capability reports allow at most 8 samples for every format WebGL needs, and ANGLE reports the smallest maximum among them"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgl"
+      ],
+      "reference": "https://web3dsurvey.com/webgl2/parameters/MAX_SAMPLES"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://web3dsurvey.com/webgpu/features/subgroup-size-control/platform/Windows"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://issues.chromium.org/issues/352436148"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "HEVC Range Extensions at 8192x8192 as for the other profiles: Ampere decodes HEVC 4:4:4 by NVIDIA's matrix, and Chrome probes it with NVIDIA drivers from 572.16, newer than the cited capture"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://www.amd.com/en/products/processors/desktops/ryzen/5000-series/amd-ryzen-7-5800x.html"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "operatingSystem",
+        "display"
+      ],
+      "reason": "Windows 11 24H2 or later, platform version 19 as measured on the Windows reference device, with its 48-pixel taskbar at the bottom of a 2560x1440 monitor at 100%"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "input",
+        "window",
+        "preferences",
+        "fonts"
+      ],
+      "reason": "A stock desktop with a mouse and no touch screen, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "audio"
+      ],
+      "reason": "The output device's shared-mode format and latencies measured on the Windows reference device with Chrome 154: 48 kHz stereo with a 10 ms period are Windows' defaults for common output devices"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "mediaDevices"
+      ],
+      "reason": "A desktop with speakers or a headset for output and no microphone or camera"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/38bc7fb0b3a024d05212958ae843e4ddf8c44ff1/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/media/gpu/windows/supported_profile_helpers.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "Chrome 154 reported no hardware video encoder on the Windows reference device, which has two, so no entry claims one until a capture shows otherwise"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/content/browser/cpu_performance/cpu_performance.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    }
+  ]
+}
