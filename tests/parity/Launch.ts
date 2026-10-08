@@ -52,6 +52,8 @@ export const eligibilitySettings = (
  * Supply feature lists and sync through this argument, not `extraSwitches`:
  * Chromium keeps only the last feature list and cannot undo `--disable-sync`.
  * The driver's switches remain last, so extras cannot override them.
+ * `executablePath` selects a scoped copy when a fixture changes installed
+ * resources, without changing the shared build or the test environment.
  *
  * Closing the scope asks the browser to close and kills it if it has not exited
  * after five seconds. The driver's own launch also reports the browser's last
@@ -62,12 +64,12 @@ export const launch = Effect.fn("Launch.launch")(function*(
   extraSwitches: ReadonlyArray<string> = [],
   existingUserDataDir?: string,
   environmentOverrides: Readonly<Record<string, string>> = {},
-  requestSettings: Browser.RequestSettings = Browser.requestSettings
+  requestSettings: Browser.RequestSettings = Browser.requestSettings,
+  executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"]
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
-  const executablePath = process.env["XRIO_BROWSER_PATH"]
   if (executablePath === undefined) {
     return yield* new ParitySetupError({
       message: "Name a build of Xrio Browser in XRIO_BROWSER_PATH: the parity tests check its patches"

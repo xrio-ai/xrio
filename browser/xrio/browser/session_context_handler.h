@@ -6,10 +6,13 @@
 #include <optional>
 #include <string>
 
+#include "base/memory/weak_ptr.h"
 #include "content/browser/devtools/protocol/devtools_domain_handler.h"
 #include "content/browser/devtools/protocol/xrio.h"
 
 namespace xrio {
+
+class SessionSettings;
 
 // Validates the Persona before Chromium creates any context or target.
 // Uses the owning DevTools session's existing proxy and disposal path.
@@ -31,6 +34,14 @@ class SessionContextHandler final
       std::optional<std::string> timezone,
       std::unique_ptr<content::protocol::Array<std::string>> languages,
       std::unique_ptr<CreateSessionContextCallback> callback) override;
+
+ private:
+  void CreateContext(std::optional<std::string> proxy_server,
+                     std::optional<std::string> proxy_bypass_list,
+                     std::unique_ptr<CreateSessionContextCallback> callback,
+                     std::unique_ptr<SessionSettings> settings);
+
+  base::WeakPtrFactory<SessionContextHandler> weak_factory_{this};
 };
 
 }  // namespace xrio

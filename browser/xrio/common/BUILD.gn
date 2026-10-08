@@ -36,3 +36,16 @@ source_set("session_timezone_validation") {
   ]
   deps = [ "//third_party/icu" ]
 }
+
+source_set("session_locale") {
+  sources = [
+    "session_locale.h",
+    "session_locale_pack.h",
+    "session_locale_validation.h",
+  ]
+  public_deps = [
+    "//base",
+    "//base:i18n",
+    "//third_party/icu",
+  ]
+}

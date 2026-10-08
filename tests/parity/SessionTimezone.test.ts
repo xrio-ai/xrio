@@ -273,7 +273,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
       const connection = yield* launch([], undefined, { TZ: "UTC" })
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
-      const session = windowsSession(product.replace(/^[^/]*\//, ""))
+      // Keep the native Date name controls in the language they assert.
+      const session = { ...windowsSession(product.replace(/^[^/]*\//, "")), languages: ["en-US", "en"] }
       const alias = yield* BrowserContext.make(connection, { session: { ...session, timezone: "US/Eastern" } })
       assertNewYork(yield* readContext(alias, site))
       for (const zone of fixedZones) {
@@ -290,7 +291,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
       const regular = yield* openRegularPage(connection, site.url)
       const regularBefore = yield* readPage(regular)
       const { product } = yield* connection.send("Browser.getVersion", {})
-      const session = windowsSession(product.replace(/^[^/]*\//, ""))
+      // Keep the native Date name controls in the language they assert.
+      const session = { ...windowsSession(product.replace(/^[^/]*\//, "")), languages: ["en-US", "en"] }
       const berlin = yield* BrowserContext.make(connection, { session: { ...session, timezone: "Europe/Berlin" } })
       const newYork = yield* BrowserContext.make(connection, { session: { ...session, timezone: "America/New_York" } })
       const unassigned = yield* BrowserContext.make(connection, { session: { persona: session.persona } })

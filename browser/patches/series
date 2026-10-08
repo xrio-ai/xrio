@@ -13,3 +13,4 @@ Keep-Session-notification-rules-independent.patch
 Preserve-foreign-speech-on-context-destruction.patch
 Create-contexts-with-a-validated-Persona.patch
 Apply-Session-timezone-at-renderer-startup.patch
+Apply-Session-languages-through-native-paths.patch

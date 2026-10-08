@@ -49,3 +49,12 @@ source_set("session_permissions") {
     "//components/prefs",
   ]
 }
+
+source_set("session_settings") {
+  sources = [ "session_settings.h" ]
+  public_deps = [
+    "//base",
+    "//content:export",
+    "//xrio/common:persona",
+  ]
+}

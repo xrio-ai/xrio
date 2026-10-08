@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "base/files/file.h"
+#include "base/files/platform_file.h"
 #include "base/supports_user_data.h"
 #include "content/common/content_export.h"
 #include "xrio/common/persona.h"
@@ -17,7 +19,8 @@ class CommandLine;
 
 namespace content {
 class BrowserContext;
-}
+struct ChildProcessLauncherFileData;
+}  // namespace content
 
 namespace xrio {
 
@@ -28,7 +31,8 @@ class CONTENT_EXPORT SessionSettings final
   // Takes the decoded Persona and the Session's optional locale settings.
   SessionSettings(Persona persona,
                   std::optional<std::string> timezone,
-                  std::optional<std::vector<std::string>> languages);
+                  std::optional<std::vector<std::string>> languages,
+                  base::File locale_pack = base::File());
   ~SessionSettings() override;
 
   // Returns null for contexts created without Session settings.
@@ -42,9 +46,28 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendTimezoneSwitch(const content::BrowserContext& context,
                                    base::CommandLine& command_line);
 
+  // Supplies only an assigned renderer locale, after the browser's default.
+  static void AppendLanguageSwitch(const content::BrowserContext& context,
+                                   base::CommandLine& command_line);
+
+  // Returns the assigned preference list without the incognito rewrite.
+  static std::optional<std::string> GetLanguageList(
+      const content::BrowserContext& context);
+
+  // Uses native expansion and quality weights for the assigned HTTP default.
+  static std::optional<std::string> GetAcceptLanguage(
+      const content::BrowserContext& context);
+
+  // Gives the launcher an owned duplicate of the accepted native locale pack.
+  static void AppendLocaleFile(const content::BrowserContext& context,
+                               content::ChildProcessLauncherFileData& files);
+
   const Persona persona;
   const std::optional<std::string> timezone;
   const std::optional<std::vector<std::string>> languages;
+
+ private:
+  const base::ScopedPlatformFile locale_pack_;
 };
 
 }  // namespace xrio

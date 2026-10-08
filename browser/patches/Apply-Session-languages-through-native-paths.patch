@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Thu, 8 Oct 2026 11:10:06 +0000
+Subject: Apply Session languages through native paths
+
+Apply each context's ordered languages to native renderer preferences and
+HTTP defaults. Pass its accepted locale pack through the native launcher,
+reload only localized resources, and set the exact native ICU default before
+Blink starts. Unassigned contexts retain native behavior.
+
+The assigned renderer's loaded-locale marker records its primary tag, not
+the resolved pack filename. It identifies the accepted Session locale so
+startup can avoid replacing an already loaded equal pack. Pack matching
+still uses Chromium's native resolver before launch.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionLanguages.test.ts; tests/persona/Locale.test.ts
+---
+ base/i18n/icubridge/default_icu_locale.h                  | 5 +++++
+ chrome/browser/BUILD.gn                                   | 1 +
+ chrome/browser/net/profile_network_context_service.cc     | 4 ++++
+ chrome/browser/renderer_preferences_util.cc               | 4 ++++
+ content/BUILD.gn                                          | 7 +++++--
+ content/browser/BUILD.gn                                  | 3 ++-
+ content/browser/renderer_host/render_process_host_impl.cc | 3 +++
+ content/renderer/BUILD.gn                                 | 1 +
+ content/renderer/renderer_main.cc                         | 3 +++
+ ui/base/BUILD.gn                                          | 1 +
+ ui/base/resource/resource_bundle.cc                       | 7 +++++++
+ 11 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/base/i18n/icubridge/default_icu_locale.h b/base/i18n/icubridge/default_icu_locale.h
+index 9d306c837c33c6b289b2a307b828119e47e3ad27..61f0e15a646e5a690582363e27963a7c48155652 100644
+--- a/base/i18n/icubridge/default_icu_locale.h
++++ b/base/i18n/icubridge/default_icu_locale.h
+@@ -47,6 +47,10 @@ namespace l10n_util {
+ std::string GetApplicationLocale(std::string_view, bool);
+ }
+ 
++namespace xrio {
++void InitializeSessionLocale();
++}
++
+ namespace base::i18n {
+ 
+ class ScopedDefaultIcuLocale;
+@@ -67,6 +71,7 @@ class BASE_I18N_EXPORT DefaultIcuLocaleSetterKey {
+  private:
+   friend class ScopedDefaultIcuLocale;
+   friend class ::blink::LocaleController;
++  friend void ::xrio::InitializeSessionLocale();
+   friend class ::android_webview::AwMainDelegate;
+   friend void ::android_webview::InitIcuAndResourceBundleBrowserSide();
+   friend class ::WebEngineMainDelegate;
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 875a6a988bd96245fefba3664b7340f729962c00..413f4ab10954fad4ca4509db0fed023de09f3597 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1270,6 +1270,7 @@ source_set("core") {
+     "//ui/webui:buildflags",
+     "//ui/webui/tracked_element",
+     "//xrio/browser:input_preferences",
++    "//xrio/browser:session_settings",
+   ]
+ 
+   if (!is_android) {
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+index d05ae95afce359b9edd607aec4cba95f94fde6dc..048c481e298fbbcfd68d13104eb84a5375e796a5 100644
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -101,6 +101,7 @@
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "services/network/public/mojom/network_service.mojom.h"
+ #include "third_party/blink/public/common/features.h"
++#include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "ash/constants/ash_features.h"
+@@ -719,6 +720,9 @@ void ProfileNetworkContextService::OnThirdPartyCookieBlockingChanged(
+ }
+ 
+ std::string ProfileNetworkContextService::ComputeAcceptLanguage() const {
++  if (const auto assigned = xrio::SessionSettings::GetAcceptLanguage(*profile_)) {
++    return *assigned;
++  }
+   // TODO:(https://crbug.com/40224802) Return only single language without
+   // expanding the language list if the DisableReduceAcceptLanguage deprecation
+   // trial ends.
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index 2b542a4814ddc390ce3d9d093a61e83188889352..480e68204bef8d0d1552e72c90ae1d643b7ecc8f 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -39,6 +39,7 @@
+ #include "ui/base/accelerators/command.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/native_theme/native_theme.h"
++#include "xrio/browser/session_settings.h"
+ 
+ #if defined(USE_AURA) && BUILDFLAG(IS_LINUX)
+ #include "chrome/browser/themes/theme_service.h"
+@@ -100,6 +101,9 @@ std::vector<std::string> GetLocalIpsAllowedUrls(
+ 
+ std::string GetLanguageListForProfile(Profile* profile,
+                                       const std::string& language_list) {
++  if (const auto assigned = xrio::SessionSettings::GetLanguageList(*profile)) {
++    return *assigned;
++  }
+   return content::ReduceAcceptLanguageUtils::GetLanguagesWithMaxCount(
+       profile->IsOffTheRecord()
+           ? language::GetIncognitoLanguageList(language_list)
+diff --git a/content/BUILD.gn b/content/BUILD.gn
+index ee0ed008178cdfa96a4d0c58162217e481a6839c..0988da2f5000e61c08e33020d42851542f2d3823 100644
+--- a/content/BUILD.gn
++++ b/content/BUILD.gn
+@@ -103,8 +103,11 @@ grit("content_resources") {
+ # This target exists to "hold" the content_export header so we can do proper
+ # inclusion testing of it.
+ source_set("export") {
+-  # Must only be used inside of content.
+-  visibility = [ "//content/*" ]
++  # The shared Session settings header is implemented inside content too.
++  visibility = [
++    "//content/*",
++    "//xrio/browser:session_settings",
++  ]
+   sources = [ "common/content_export.h" ]
+ }
+ 
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 3a090917af39fe1aacfb42eb1b0db51e85b53923..2aca773e40d68bba2fa54b9b1742250353785ccf 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -396,7 +396,9 @@ source_set("browser") {
+     "//ui/base/dragdrop/mojom:mojom_headers",
+     "//ui/base/mojom:ui_base_types",
+     "//xrio/browser:proxy_lookup",
++    "//xrio/browser:session_settings",
+     "//xrio/common:persona",
++    "//xrio/common:session_locale",
+     "//xrio/common:session_timezone",
+     "//xrio/common:session_timezone_validation",
+   ]
+@@ -2388,7 +2390,6 @@ source_set("browser") {
+     "//xrio/browser/session_context_handler.cc",
+     "//xrio/browser/session_context_handler.h",
+     "//xrio/browser/session_settings.cc",
+-    "//xrio/browser/session_settings.h",
+     "//xrio/browser/session_speech.cc",
+     "//xrio/browser/session_speech.h",
+   ]
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 51aef2edb37b40c0f4bef0ebeb448936c2f4816d..160650a0a459b107e1a75d260490b0ff4dba5327 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -2116,6 +2116,7 @@ bool RenderProcessHostImpl::Init() {
+     auto file_data = std::make_unique<ChildProcessLauncherFileData>();
+ #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
+     file_data->files_to_preload = GetV8SnapshotFilesToPreload(*cmd_line);
++    xrio::SessionSettings::AppendLocaleFile(*GetBrowserContext(), *file_data);
+ #endif
+ 
+     // Spawn the child process asynchronously to avoid blocking the UI thread.
+@@ -3800,6 +3801,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+   const std::string locale =
+       GetContentClient()->browser()->GetApplicationLocale();
+   command_line->AppendSwitchASCII(switches::kLang, locale);
++  xrio::SessionSettings::AppendLanguageSwitch(*GetBrowserContext(),
++                                            *command_line);
+ 
+   // A non-empty RendererCmdPrefix implies that Zygote is disabled.
+   if (!base::CommandLine::ForCurrentProcess()
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index 6a40348748b0209f91abfdba7dc78a734068a266..3bd2c53d22e1236cfd9599a88e43dd2e5668be66 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -322,6 +322,7 @@ target(link_target_type, "renderer") {
+     "//ui/strings:auto_image_annotation_strings_grit",
+     "//url",
+     "//v8",
++    "//xrio/renderer:session_locale",
+   ]
+   allow_circular_includes_from = []
+ 
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+index 7cd62a5615488e539f53f974ad6753921942b339..c4b209dfd90269c6f9bab4c7ae52c3c4becaeb79 100644
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -62,6 +62,7 @@
+ #include "third_party/skia/include/core/SkFontMgr.h"
+ #include "third_party/webrtc_overrides/init_webrtc.h"  // nogncheck
+ #include "ui/base/ui_base_switches.h"
++#include "xrio/renderer/session_locale.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/library_loader/library_loader_hooks.h"
+@@ -175,6 +176,8 @@ int RendererMain(MainFunctionParams parameters) {
+   chromeos::system::EnableCoreSchedulingIfAvailable();
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++  xrio::InitializeSessionLocale();
++
+   InitializeSkia();
+ 
+ #if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
+index 0710184a81f54d1e01614cc539d25a33e6efb574..e5a0de676feed82bc9c3a61f0b7a92f8d79fd235 100644
+--- a/ui/base/BUILD.gn
++++ b/ui/base/BUILD.gn
+@@ -509,6 +509,7 @@ component("base") {
+     "//ui/strings",
+     "//ui/webui/resources:resources_grit",
+     "//url",
++    "//xrio/common:session_locale",
+   ]
+ 
+   if (is_debug || dcheck_always_on) {
+diff --git a/ui/base/resource/resource_bundle.cc b/ui/base/resource/resource_bundle.cc
+index d1ee6814618c7cdcdb7fda0faa57a94a75dd7c98..4b65889d3a403a3a6e50644a935930464eec4bab 100644
+--- a/ui/base/resource/resource_bundle.cc
++++ b/ui/base/resource/resource_bundle.cc
+@@ -61,6 +61,7 @@
+ #include "ui/gfx/image/image_skia_source.h"
+ #include "ui/strings/grit/app_locale_settings.h"
+ #include "url/gurl.h"
++#include "xrio/common/session_locale_pack.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "ui/base/resource/resource_bundle_android.h"
+@@ -504,6 +505,12 @@ base::FilePath ResourceBundle::GetLocaleFilePath(std::string_view app_locale) {
+ std::string ResourceBundle::LoadLocaleResources(const std::string& pref_locale,
+                                                 bool crash_on_failure) {
+   DCHECK_EQ(locale_resources_data_.size(), 0u) << "locale.pak already loaded";
++  if (auto assigned = xrio::TakeSessionLocalePack()) {
++    LoadAdditionalLocaleDataWithPakFileRegion(std::move(assigned->file),
++                                            assigned->region);
++    loaded_locale_ = pref_locale;
++    return loaded_locale_;
++  }
+   std::string app_locale = l10n_util::GetApplicationLocale(pref_locale);
+   base::FilePath locale_file_path = GetOverriddenPakPath();
+   if (locale_file_path.empty())

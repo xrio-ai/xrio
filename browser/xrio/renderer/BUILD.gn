@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+source_set("session_locale") {
+  sources = [
+    "session_locale.cc",
+    "session_locale.h",
+  ]
+  deps = [
+    "//base:i18n",
+    "//ui/base",
+    "//xrio/common:session_locale",
+  ]
+}
