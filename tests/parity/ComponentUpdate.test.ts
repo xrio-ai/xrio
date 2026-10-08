@@ -6,8 +6,8 @@ import { Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:https"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
 const UpdateRequest = Schema.fromJsonString(Schema.Struct({

@@ -3,6 +3,29 @@ import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { windowsGraphics } from "./Measured.ts"
 
+const DetailedScreen = Schema.Struct({
+  width: Schema.Finite,
+  height: Schema.Finite,
+  availableWidth: Schema.Finite,
+  availableHeight: Schema.Finite,
+  availableLeft: Schema.Finite,
+  availableTop: Schema.Finite,
+  colorDepth: Schema.Finite,
+  pixelDepth: Schema.Finite,
+  devicePixelRatio: Schema.Finite,
+  left: Schema.Finite,
+  top: Schema.Finite,
+  label: Schema.String,
+  internal: Schema.Boolean,
+  primary: Schema.Boolean
+})
+/** What the permissioned screen list, current screen and extended-screen status report. */
+export const ScreenDetailsReport = Schema.Struct({
+  extended: Schema.Boolean,
+  screens: Schema.Array(DetailedScreen),
+  current: DetailedScreen
+})
+
 /** What one WebGL context reports. */
 const WebGlReport = Schema.Struct({
   unmaskedVendor: Schema.String,

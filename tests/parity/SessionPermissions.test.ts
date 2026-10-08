@@ -4,8 +4,8 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, FileSystem, Schema } from "effect"
 import { createServer } from "node:http"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 
 class PermissionFixtureError extends Schema.TaggedError<PermissionFixtureError>()("PermissionFixtureError", {
   message: Schema.String

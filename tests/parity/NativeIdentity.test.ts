@@ -7,9 +7,9 @@ import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer as createHttpServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
+import { openRegularPage } from "../RegularPage.ts"
 import { assertUnmarked } from "./IdentityMarker.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 
 class NativeIdentityFixtureError extends Schema.TaggedError<NativeIdentityFixtureError>()(
   "NativeIdentityFixtureError",

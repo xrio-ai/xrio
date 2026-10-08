@@ -4,8 +4,8 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { createServer } from "node:http"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 
 class ShaderCacheTestError extends Schema.TaggedError<ShaderCacheTestError>()("ShaderCacheTestError", {
   message: Schema.String

@@ -5,8 +5,8 @@ import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Duration, Effect, Schema } from "effect"
 import { createServer, type IncomingHttpHeaders } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 import { listen } from "./Server.ts"
 
 const HardwareReading = Schema.Struct({

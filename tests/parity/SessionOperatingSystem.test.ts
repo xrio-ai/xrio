@@ -8,8 +8,8 @@ import { readFileSync } from "node:fs"
 import { createServer, type IncomingHttpHeaders } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { windowsSession } from "../persona/Sessions.ts"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 import { listen } from "./Server.ts"
 
 class FixtureFailure extends Schema.TaggedError<FixtureFailure>()("FixtureFailure", { cause: Schema.Unknown }) {}

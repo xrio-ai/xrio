@@ -4,8 +4,8 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { createServer as createTcpServer } from "node:net"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 
 // Chromium's endpoint overrides let the real GCM client reach a local service.
 // A valid AndroidCheckinResponse needs stats_ok (field 1), android_id (field 7)

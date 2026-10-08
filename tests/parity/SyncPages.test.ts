@@ -4,8 +4,8 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 import { headerValue, listen } from "./Server.ts"
 
 class SyncPageFixtureError extends Schema.TaggedError<SyncPageFixtureError>()("SyncPageFixtureError", {

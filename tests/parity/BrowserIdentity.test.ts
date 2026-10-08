@@ -4,9 +4,9 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { fileURLToPath } from "node:url"
+import { openRegularPage } from "../RegularPage.ts"
 import { assertUnmarked } from "./IdentityMarker.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 import { headerValue, serve } from "./Server.ts"
 
 const Brand = Schema.Struct({ brand: Schema.String, version: Schema.String })

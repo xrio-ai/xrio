@@ -7,8 +7,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:http"
 import { dirname } from "node:path"
 import { windowsSession } from "../persona/Sessions.ts"
+import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { openRegularPage } from "./RegularPage.ts"
 import { listen } from "./Server.ts"
 
 const LanguageReading = Schema.Struct({

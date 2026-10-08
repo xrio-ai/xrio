@@ -7,6 +7,7 @@ import {
   GeometryReport,
   MediaReport,
   Report,
+  ScreenDetailsReport,
   serve,
   type Site,
   SoundReport,
@@ -21,6 +22,34 @@ import {
 class AcceptanceError extends Schema.TaggedError<AcceptanceError>()("AcceptanceError", {
   message: Schema.String
 }) {}
+
+/** Reads the permissioned native screen list, current screen and extended-screen status. */
+export const readScreenDetails = Effect.fn("Sessions.readScreenDetails")(function*(page: Page.Page) {
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression: `(async () => {
+      const details = await getScreenDetails();
+      const read = screen => ({
+        width: screen.width, height: screen.height,
+        availableWidth: screen.availWidth, availableHeight: screen.availHeight,
+        availableLeft: screen.availLeft, availableTop: screen.availTop,
+        colorDepth: screen.colorDepth, pixelDepth: screen.pixelDepth,
+        devicePixelRatio: screen.devicePixelRatio, left: screen.left, top: screen.top,
+        label: screen.label, internal: screen.isInternal, primary: screen.isPrimary
+      });
+      return {extended: screen.isExtended, screens: details.screens.map(read), current: read(details.currentScreen)};
+    })()`,
+    awaitPromise: true,
+    returnByValue: true
+  })
+  if (evaluation.exceptionDetails !== undefined) {
+    return yield* new AcceptanceError({
+      message: `Reading screen details failed: ${
+        evaluation.exceptionDetails.exception?.description ?? evaluation.exceptionDetails.text
+      }`
+    })
+  }
+  return yield* Schema.decodeUnknownEffect(ScreenDetailsReport)(evaluation.result.value)
+})
 
 /**
  * What a host lacks for the fixtures, from the processors and memory bucket
