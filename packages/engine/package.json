@@ -9,6 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "generate:chrome-locales": "node scripts/generate-chrome-locales.ts",
     "generate:gpu-architectures": "node scripts/generate-gpu-architectures.ts"
   },
   "dependencies": {
