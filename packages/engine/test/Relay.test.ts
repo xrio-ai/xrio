@@ -137,13 +137,49 @@ describe("Relay through a Proxy Source", () => {
       assert.deepStrictEqual(result, { _tag: "Response", status: 200, body: "from upstream" })
       const received = proxy.received[0]
       assert.strictEqual(received?.line, "GET http://example.com/page?x=1 HTTP/1.1")
-      assert.deepStrictEqual(received?.headers.slice(0, 4), [
+      // Nothing else: Node's HTTP client would add `Connection: keep-alive`,
+      // which a browser talking to a proxy does not send.
+      assert.deepStrictEqual(received?.headers, [
         "Host: example.com",
         "Proxy-Connection: keep-alive",
         "User-Agent: Test",
-        "Accept: */*"
+        "Accept: */*",
+        credentials
       ])
-      assert.include(received?.headers ?? [], credentials)
+    }))
+
+  it.live("keeps a header a request repeats as separate lines, which Node would join", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open(proxySource(proxy.port))
+      const headers = ["Host", "example.com", "Proxy-Connection", "keep-alive", "X-Repeat", "1", "X-Repeat", "2"]
+      yield* getThrough(port, "http://example.com/", headers)
+      const received = proxy.received[0]?.headers ?? []
+      assert.deepStrictEqual(received.filter((line) => line.startsWith("X-Repeat")), ["X-Repeat: 1", "X-Repeat: 2"])
+    }))
+
+  it.live("keeps headers named __proto__ or with digits alone, in their place", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open(proxySource(proxy.port))
+      yield* getThrough(port, "http://example.com/a", ["Host", "example.com", "__proto__", "kept"])
+      yield* getThrough(port, "http://example.com/b", ["Host", "example.com", "10", "ten", "2", "two"])
+      const [first, second] = proxy.received.map((received) => received.headers)
+      assert.deepStrictEqual(first?.slice(0, 2), ["Host: example.com", "__proto__: kept"])
+      assert.deepStrictEqual(second?.slice(0, 3), ["Host: example.com", "10: ten", "2: two"])
+    }))
+
+  it.live("forwards a request that expects 100-continue", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open(proxySource(proxy.port))
+      const headers = ["Host", "example.com", "Proxy-Connection", "keep-alive", "Expect", "100-continue"]
+      const result = yield* getThrough(port, "http://example.com/", headers)
+      assert.deepStrictEqual(result, { _tag: "Response", status: 200, body: "from upstream" })
+      assert.include(proxy.received[0]?.headers ?? [], "Expect: 100-continue")
     }))
 
   it.live("closes a plain-HTTP request whose credentials the proxy refuses, without answering", () =>

@@ -261,7 +261,12 @@ export const getThrough = (port: number, url: string, headers: ReadonlyArray<str
     socket.on("connect", () => socket.write(getRequest(url, headers)))
     socket.on("data", (chunk: Buffer) => {
       buffered = Buffer.concat([buffered, chunk])
-      const end = buffered.indexOf("\r\n\r\n")
+      let end = buffered.indexOf("\r\n\r\n")
+      // Interim answers, such as 100 Continue, come before the one that counts.
+      while (end !== -1 && Math.floor(statusOf(buffered.subarray(0, end).toString("latin1")) / 100) === 1) {
+        buffered = buffered.subarray(end + 4)
+        end = buffered.indexOf("\r\n\r\n")
+      }
       if (end === -1) return
       const head = buffered.subarray(0, end).toString("latin1")
       const status = statusOf(head)

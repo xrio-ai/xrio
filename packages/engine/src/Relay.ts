@@ -259,6 +259,32 @@ interface Outgoing {
   readonly lookup: LookupFunction | undefined
 }
 
+/**
+ * Headers as an ordered object, for a request without a Connection header and
+ * with no name twice, or undefined. Node's HTTP client adds
+ * `Connection: keep-alive` to a request without one, which a browser talking
+ * to a proxy never sends: it sends `Proxy-Connection` instead. Node lets that
+ * header be removed only from headers given as an object, which it sends in
+ * order and as written, but joins repeated names in, so a request repeating
+ * one keeps its raw list. Chrome repeats none in HTTP/1.1. So does a request
+ * with a name made of digits, which an object would move to the front, and
+ * one with `Expect`, whose headers Node sends at once, before any can be
+ * removed. The object has no prototype, which would swallow a `__proto__`
+ * header.
+ */
+const asSent = (headers: RawHeaders): Record<string, string> | undefined => {
+  const seen = new Set<string>()
+  const ordered: Record<string, string> = Object.create(null)
+  for (let index = 0; index + 1 < headers.length; index += 2) {
+    const name = headers[index] ?? ""
+    const lower = name.toLowerCase()
+    if (lower === "connection" || lower === "expect" || seen.has(lower) || /^\d+$/.test(name)) return undefined
+    seen.add(lower)
+    ordered[name] = headers[index + 1] ?? ""
+  }
+  return ordered
+}
+
 /** Builds the Relay, which applies the Guard to every request. */
 export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}) {
   const guard = yield* Guard
@@ -425,17 +451,20 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           resume(result)
         }
         const send = (repeatable: boolean) => {
+          const ordered = asSent(outgoing.headers)
           const outbound = request({
             host: outgoing.host,
             port: outgoing.port,
             method: req.method ?? "GET",
             path: outgoing.path,
-            headers: outgoing.headers,
+            headers: ordered ?? outgoing.headers,
             lookup: outgoing.lookup,
             maxHeaderSize,
             setHost: false,
             agent
           })
+          // Only the headers the browser sent, and the Proxy Source's credentials.
+          if (ordered !== undefined) outbound.removeHeader("connection")
           current = outbound
           outbound.on("socket", trackOutward)
           outbound.on("response", (response) => {
