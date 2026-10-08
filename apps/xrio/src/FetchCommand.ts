@@ -56,6 +56,9 @@ const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): strin
   if (error._tag === "InvalidAllowEntry") {
     return `--allow ${error.entry} is not a host name, an IP address or a CIDR range (${input.allow.join(", ")})`
   }
+  if (error._tag === "PersonaLibraryError") {
+    return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
+  }
   return `XRIO_PROXY cannot be used: ${error.reason}`
 }
 

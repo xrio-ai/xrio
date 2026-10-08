@@ -17,6 +17,7 @@ import { Clock, Context, Duration, Effect, Layer, Option, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
+import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { type CountryUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Verdict from "./Verdict.ts"
@@ -110,6 +111,8 @@ const failures = () => ({
   InvalidProxySource: (error: InvalidProxySource) =>
     Effect.fail(new Internal({ message: `The Proxy Source: ${error.reason}` })),
   RelayUnavailable: (error: RelayUnavailable) => Effect.fail(new Internal({ message: `The Relay: ${error.reason}` })),
+  PersonaUnavailable: (error: PersonaUnavailable) =>
+    Effect.fail(new Internal({ message: `No Persona for the Session: ${error.reason}` })),
   CdpProtocolError: (error: CdpProtocolError) =>
     Effect.fail(new Internal({ message: `The browser: ${error.message}` })),
   CdpConnectionClosed: (error: CdpConnectionClosed) =>

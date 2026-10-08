@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
 import type { Browser } from "@xrio/driver"
-import { type FileSystem, Layer } from "effect"
+import { type FileSystem, Layer, type Path } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
 import * as LocationDatabase from "./LocationDatabase.ts"
+import type * as PersonaLibrary from "./PersonaLibrary.ts"
 import * as Relay from "./Relay.ts"
 import * as SessionPool from "./SessionPool.ts"
 
@@ -23,13 +24,14 @@ export interface EngineOptions {
   readonly allow: ReadonlyArray<string>
 }
 
-/** Why the Engine could not start: its settings, the browser, or the location database. */
+/** Why the Engine could not start: its settings, the browser, the location database, or the Persona library. */
 export type EngineUnavailable =
   | Guard.InvalidAllowEntry
   | Relay.InvalidProxySource
   | SessionPool.CountryUnavailable
   | LocationDatabase.LocationDatabaseUnavailable
   | Browser.BrowserLaunchError
+  | PersonaLibrary.PersonaLibraryError
 
 /**
  * The Engine: its Guard, its Relay, the location database,
@@ -41,7 +43,7 @@ export const layer = (
 ): Layer.Layer<
   Fetcher.Fetcher,
   EngineUnavailable,
-  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > => {
   const guard = Guard.layer({ allow: options.allow })
   const pool = SessionPool.layer({

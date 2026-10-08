@@ -546,7 +546,7 @@ export const graphicsFromOneCapture = (entry: Entry): boolean =>
   ).size <= 1
 
 /** An entry of the library cannot be used. */
-class PersonaLibraryError extends Schema.TaggedError<PersonaLibraryError>()("PersonaLibraryError", {
+export class PersonaLibraryError extends Schema.TaggedError<PersonaLibraryError>()("PersonaLibraryError", {
   /** The entry's file name. */
   entry: Schema.String,
   reason: Schema.String
@@ -558,35 +558,55 @@ const unreadable = (entry: string) => (error: { readonly message: string }) =>
 const decodeEntry = Schema.decodeUnknownEffect(Schema.fromJsonString(Entry), { onExcessProperty: "error" })
 
 /**
- * Reads every entry in a directory, one `<id>.json` file each, and checks it:
- * its structure, its file name, its browser version against
- * `browserVersion`, its sources and its rules. Fails on the first entry that
- * does not pass, with every reason it does not.
+ * Reads every entry in a directory, one `<id>.json` file each, in the order
+ * of their file names, with each file's name. Only their structure is
+ * checked: `load` checks the rest.
  */
-export const load = Effect.fn("PersonaLibrary.load")(function*(directory: string, browserVersion: string) {
+export const read = Effect.fn("PersonaLibrary.read")(function*(directory: string) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const names = yield* fs.readDirectory(directory).pipe(Effect.mapError(unreadable(directory)))
-  const entries: Array<Entry> = []
+  const entries: Array<readonly [string, Entry]> = []
   for (const name of names.filter((file) => file.endsWith(".json")).toSorted()) {
     const text = yield* fs.readFileString(path.join(directory, name)).pipe(Effect.mapError(unreadable(name)))
-    const entry = yield* decodeEntry(text).pipe(Effect.mapError(unreadable(name)))
-    const reasons = [
-      ...(name === `${entry.device.id}.json`
-        ? []
-        : [`the file is not named after the device's id, ${entry.device.id}`]),
-      ...(entry.device.browserVersion === browserVersion
-        ? []
-        : [`the device is for Chrome ${entry.device.browserVersion}, not ${browserVersion}`]),
-      ...uncovered(entry).map((part) => `no source covers ${part}`),
-      ...(gpuIdentityDocumented(entry)
-        ? []
-        : ["only judgment covers graphics.gpu, which needs a document or a capture"]),
-      ...(graphicsFromOneCapture(entry) ? [] : ["the measured graphics values come from more than one capture"]),
-      ...check(entry).map((breach) => `${breach.rule}: ${breach.message}`)
-    ]
-    if (reasons.length > 0) return yield* new PersonaLibraryError({ entry: name, reason: reasons.join("; ") })
-    entries.push(entry)
+    entries.push([name, yield* decodeEntry(text).pipe(Effect.mapError(unreadable(name)))])
   }
   return entries
+})
+
+/** Why an entry, read from the file `name`, cannot be used with the browser at `browserVersion`. */
+const reasons = (name: string, entry: Entry, browserVersion: string): ReadonlyArray<string> => [
+  ...(name === `${entry.device.id}.json` ? [] : [`the file is not named after the device's id, ${entry.device.id}`]),
+  ...(entry.device.browserVersion === browserVersion
+    ? []
+    : [`the device is for Chrome ${entry.device.browserVersion}, not ${browserVersion}`]),
+  ...uncovered(entry).map((part) => `no source covers ${part}`),
+  ...(gpuIdentityDocumented(entry) ? [] : ["only judgment covers graphics.gpu, which needs a document or a capture"]),
+  ...(graphicsFromOneCapture(entry) ? [] : ["the measured graphics values come from more than one capture"]),
+  ...check(entry).map((breach) => `${breach.rule}: ${breach.message}`)
+]
+
+/**
+ * Reads every entry in a directory and checks it: its structure, its file
+ * name, its browser version against `browserVersion`, its sources and its
+ * rules. Fails on the first entry that does not pass, with every reason it
+ * does not.
+ */
+export const load = Effect.fn("PersonaLibrary.load")(function*(directory: string, browserVersion: string) {
+  const entries = yield* read(directory)
+  for (const [name, entry] of entries) {
+    const found = reasons(name, entry, browserVersion)
+    if (found.length > 0) return yield* new PersonaLibraryError({ entry: name, reason: found.join("; ") })
+  }
+  return entries.map(([, entry]) => entry)
+})
+
+/**
+ * A device of the library, to probe the browser with. The library ships with
+ * the Engine, so an empty one is a broken install, and fails.
+ */
+export const anyDevice = Effect.fn("PersonaLibrary.anyDevice")(function*(directory: string) {
+  const [first] = yield* read(directory)
+  if (first === undefined) return yield* new PersonaLibraryError({ entry: directory, reason: "it holds no entries" })
+  return first[1].device
 })

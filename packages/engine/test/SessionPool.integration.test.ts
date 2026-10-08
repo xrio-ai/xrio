@@ -5,10 +5,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
-import { Browser, Page } from "@xrio/driver"
-import { Effect, Layer, Schema } from "effect"
+import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Effect, Layer, Path, Schema } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
+import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
@@ -67,12 +68,33 @@ const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">) =>
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
 const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(`${user}:secret`).toString("base64")}`
 
-/** The timezone and offset a Session's page shows. */
-const timezoneShown = (session: SessionPool.Session, origin: string) =>
+/** The timezone and offset `page` shows. */
+const timezoneIn = (page: Page.Page, origin: string) =>
   Effect.gen(function*() {
-    const page = yield* session.openPage
     yield* Page.navigate(page, `${origin}/timezone`, { maxWait })
     return /<p id="timezone">([^<]*)<\/p>/.exec(yield* Page.content(page))?.[1]
+  })
+
+/** The timezone and offset a Session's page shows. */
+const timezoneShown = (session: SessionPool.Session, origin: string) =>
+  Effect.flatMap(session.openPage, (page) => timezoneIn(page, origin))
+
+/**
+ * Whether the browser is Xrio Browser, asked here rather than of the Session
+ * Pool: Xrio Browser refuses a Persona for another browser version, where any
+ * other Chrome does not know the command.
+ */
+const isXrioBrowser = (connection: Connection.Connection) =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    const [first] = yield* PersonaLibrary.read(path.join(import.meta.dirname, "..", "personas"))
+    const persona = first === undefined ? undefined : PersonaLibrary.complete(first[1].device, "en-US", "light")
+    if (persona === undefined) return false
+    return yield* connection.send("Xrio.createSessionContext", { persona: { ...persona, browserVersion: "1.0.0.0" } })
+      .pipe(
+        Effect.as(true),
+        Effect.catchTag("CdpProtocolError", (error) => Effect.succeed(!error.message.includes("wasn't found")))
+      )
   })
 
 layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a browser", (it) => {
@@ -88,6 +110,66 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.deepStrictEqual(session.location, { country: germany, city: "Berlin", timezone: "Europe/Berlin" })
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
         assert.isAbove(yield* session.transferred, 0)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "presents a Windows Persona in Xrio Browser on Linux, and the machine in any other browser",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const session = yield* pool.fresh()
+        const personas = process.platform === "linux" && (yield* isXrioBrowser(session.browserContext.connection))
+        assert.strictEqual(pool.presentsPersonas, personas)
+        const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+        assert.strictEqual(session.os, personas ? "windows" : machine)
+        assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
+        if (personas) {
+          // Without the Session Pool's per-page override: the browser sets it for the whole BrowserContext.
+          const page = yield* Page.open(session.browserContext)
+          assert.strictEqual(yield* timezoneIn(page, origin), "Europe/Berlin -60")
+        }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+    "keeps a Session's Persona when Xrio Browser refuses its timezone, on the browser's own timezone",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const { connection } = (yield* pool.fresh()).browserContext
+        if (!(yield* isXrioBrowser(connection))) return
+        const path = yield* Path.Path
+        const device = yield* PersonaLibrary.anyDevice(path.join(import.meta.dirname, "..", "personas"))
+        const persona = PersonaLibrary.complete(device, "en-US", "light")
+        assert.isDefined(persona)
+        // The connection, recording each Session command it sends.
+        const sent: Array<unknown> = []
+        const recording: Connection.Connection = {
+          ...connection,
+          send: (method, ...args) => {
+            if (method === "Xrio.createSessionContext") sent.push(args[0])
+            return connection.send(method, ...args)
+          }
+        }
+        const warnings: Array<string> = []
+        const settings = { persona, timezone: "Mars/Olympus", languages: ["en-US", "en"] }
+        const browserContext = yield* SessionPool.makeSessionContext(
+          recording,
+          undefined,
+          settings,
+          (message, reason) => Effect.sync(() => warnings.push(`${message}: ${reason}`))
+        )
+        assert.lengthOf(warnings, 1)
+        assert.include(warnings[0], "timezone")
+        // Retried with the same Persona and languages, without the refused timezone.
+        assert.deepStrictEqual(sent, [settings, { persona, languages: ["en-US", "en"] }])
+        const shown = yield* Effect.flatMap(Page.open(browserContext), (page) => timezoneIn(page, origin))
+        const plain = yield* BrowserContext.make(connection)
+        const own = yield* Effect.flatMap(Page.open(plain), (page) => timezoneIn(page, origin))
+        assert.strictEqual(shown, own)
       })
   )
 

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
 import type { CountryCode, PersonaOs } from "@xrio/contract"
-import { Browser, BrowserContext, type CdpError, Page, Scopes } from "@xrio/driver"
+import { Browser, BrowserContext, type CdpError, type Connection, Page, Scopes } from "@xrio/driver"
 import { Context, type Duration, Effect, Layer, Schema, type Scope } from "effect"
 import { randomBytes } from "node:crypto"
+import { availableParallelism } from "node:os"
+import { fileURLToPath } from "node:url"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
+import * as PersonaLibrary from "./PersonaLibrary.ts"
+import { choose, type Host, type PersonaUnavailable } from "./PersonaSelection.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayUnavailable, type Route } from "./Relay.ts"
+import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
 
 /**
  * A Proxy Source: one proxy, of any kind, whose user name
@@ -47,7 +52,7 @@ export interface FreshOptions {
 export interface Session {
   /** The Session's own name, which is also the `-session-` value in its proxy's user name. */
   readonly id: string
-  /** The operating system its Persona presents: until Personas exist, the machine's own. */
+  /** The operating system its Persona presents, or the machine's own in a browser that applies no Persona. */
   readonly os: PersonaOs
   /** Where the Session's pages live. A page opened here directly, rather than with `openPage`, keeps the browser's own timezone. */
   readonly browserContext: BrowserContext.BrowserContext
@@ -76,6 +81,8 @@ export class CountryUnavailable extends Schema.TaggedError<CountryUnavailable>()
 
 /** Hands out Sessions. */
 export class SessionPool extends Context.Service<SessionPool, {
+  /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
+  readonly presentsPersonas: boolean
   /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
@@ -87,7 +94,11 @@ export class SessionPool extends Context.Service<SessionPool, {
    */
   readonly fresh: (
     options?: FreshOptions
-  ) => Effect.Effect<Session, CountryUnavailable | InvalidProxySource | RelayUnavailable | CdpError, Scope.Scope>
+  ) => Effect.Effect<
+    Session,
+    CountryUnavailable | InvalidProxySource | RelayUnavailable | PersonaUnavailable | CdpError,
+    Scope.Scope
+  >
 }>()("xrio/engine/SessionPool") {}
 
 /**
@@ -166,6 +177,98 @@ const machineOs: PersonaOs = process.platform === "win32"
 
 const nowhere: Location = { country: undefined, city: undefined, timezone: undefined }
 
+// The library's entries, beside the Engine's sources.
+const personasDirectory = fileURLToPath(new URL("../personas", import.meta.url))
+
+// The machine the browser runs on, which a Session's device never outclasses.
+const host: Host = { threads: availableParallelism(), architecture: process.arch === "arm64" ? "arm" : "x86" }
+
+// JSON-RPC's code for a method the browser does not know.
+const methodNotFound = -32601
+
+/**
+ * The Persona library, when the browser applies Personas: on Linux, where a
+ * Session presents Windows, and in Xrio Browser. Xrio Browser refuses a
+ * Persona for another browser version and creates nothing, where any other
+ * Chrome does not know the command, so a probe with such a Persona tells
+ * them apart. In Xrio Browser, every entry must then pass the library's
+ * checks for `runningVersion`.
+ */
+const personaLibrary = Effect.fn("SessionPool.personaLibrary")(
+  function*(connection: Connection.Connection, runningVersion: string) {
+    if (process.platform !== "linux") return undefined
+    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personasDirectory), "en-US", "light")
+    if (probe === undefined) return undefined
+    const applies = yield* connection.send("Xrio.createSessionContext", {
+      persona: { ...probe, browserVersion: "1.0.0.0" }
+    }).pipe(
+      Effect.flatMap(({ browserContextId }) =>
+        Effect.as(Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId })), true)
+      ),
+      Effect.catchTag("CdpProtocolError", (error) => Effect.succeed(error.code !== methodNotFound)),
+      Effect.catchTags({
+        CdpConnectionClosed: (error) =>
+          Effect.fail(new Browser.BrowserLaunchError({ message: error.reason, stderr: "", cause: error })),
+        CdpTimeout: (error) =>
+          Effect.fail(
+            new Browser.BrowserLaunchError({
+              message: `The browser did not answer ${error.method}`,
+              stderr: "",
+              cause: error
+            })
+          )
+      })
+    )
+    return applies ? yield* PersonaLibrary.load(personasDirectory, runningVersion) : undefined
+  }
+)
+
+/**
+ * The Session's BrowserContext, with its settings. The browser refuses a
+ * timezone its ICU does not know, which this machine's may know: the Session
+ * then keeps the browser's own timezone, with its Persona and languages, and a
+ * warning.
+ */
+export const makeSessionContext = Effect.fn("SessionPool.makeSessionContext")(function*(
+  connection: Connection.Connection,
+  proxyServer: string | undefined,
+  settings: BrowserContext.SessionSettings,
+  warn: (message: string, reason: string) => Effect.Effect<void>
+) {
+  const proxy = proxyServer === undefined ? {} : { proxyServer }
+  return yield* BrowserContext.make(connection, { ...proxy, session: settings }).pipe(
+    Effect.catchTag("CdpProtocolError", (error) => {
+      if (settings.timezone === undefined || !error.message.includes("timezone")) return Effect.fail(error)
+      const { timezone: _refused, ...withoutTimezone } = settings
+      return Effect.andThen(
+        warn("The Session keeps the browser's own timezone", error.message),
+        BrowserContext.make(connection, { ...proxy, session: withoutTimezone })
+      )
+    })
+  )
+})
+
+/**
+ * What a Session presents: a Persona from the library for the Windows of its
+ * Exit IP's country, and that country's timezone and languages. A Session
+ * whose country is unknown presents a US English Windows.
+ */
+const sessionSettings = Effect.fn("SessionPool.sessionSettings")(
+  function*(
+    library: ReadonlyArray<PersonaLibrary.Entry>,
+    country: CountryCode | undefined,
+    timezone: string | undefined
+  ) {
+    const persona = yield* choose(library, host, country === undefined ? "en-US" : windowsLocale(country))
+    const settings: BrowserContext.SessionSettings = {
+      persona,
+      languages: country === undefined ? ["en-US", "en"] : sessionLanguages(country),
+      ...(timezone === undefined ? {} : { timezone })
+    }
+    return settings
+  }
+)
+
 /** Builds the Session Pool and starts its browser, which stops when the scope closes. */
 export const make = Effect.fn("SessionPool.make")(function*(options: SessionPoolOptions) {
   const relay = yield* Relay
@@ -178,7 +281,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     yield* routeFor(proxySource, "check", undefined)
   }
 
-  const { connection } = yield* Browser.launch({ ...options.browser, webRtcPolicy: "disable_non_proxied_udp" })
+  const { connection, version } = yield* Browser.launch({
+    ...options.browser,
+    webRtcPolicy: "disable_non_proxied_udp"
+  })
+  const library = yield* personaLibrary(connection, version.product.replace(/^[^/]*\//, ""))
+  yield* library === undefined
+    ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
+    : Effect.logInfo(`Sessions present Personas from a library of ${library.length} devices`)
 
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
@@ -226,10 +336,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
             )
         )
       )
-      const browserContext = yield* BrowserContext.make(connection, { proxyServer })
-
       const requested = freshOptions.country
       const exitCountry = location.country ?? exitIp?.country
+      const settings = library === undefined
+        ? undefined
+        : yield* sessionSettings(library, exitCountry, location.timezone)
+      const browserContext = settings === undefined
+        ? yield* BrowserContext.make(connection, { proxyServer })
+        : yield* makeSessionContext(connection, proxyServer, settings, warn)
       if (requested !== undefined && exitCountry !== requested) {
         yield* exitCountry === undefined
           ? warn("The Session's country could not be confirmed", `asked for ${requested}`)
@@ -247,7 +361,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const { timezone } = location
       const openPage = Scopes.releaseOnFailure(Effect.gen(function*() {
         const page = yield* Page.open(browserContext)
-        if (timezone !== undefined) {
+        // Xrio Browser sets a Session's timezone for its whole BrowserContext.
+        if (timezone !== undefined && settings === undefined) {
           // A name this machine's ICU knows that the browser's older one may not.
           yield* Page.setTimezone(page, timezone).pipe(
             Effect.catchTag(
@@ -261,7 +376,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
       const session: Session = {
         id,
-        os: machineOs,
+        os: settings === undefined ? machineOs : settings.persona.operatingSystem.name,
         browserContext,
         exitIp,
         location,
@@ -275,7 +390,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     (effect) => Scopes.releaseOnFailure(effect)
   )
 
-  return SessionPool.of({ fresh })
+  return SessionPool.of({ presentsPersonas: library !== undefined, fresh })
 })
 
 /** The Session Pool as a Layer, for the Engine to provide. */

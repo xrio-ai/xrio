@@ -4,6 +4,7 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { decodePersona } from "@xrio/contract"
 import { Effect, FileSystem, Path, Schema } from "effect"
 import {
+  anyDevice,
   check,
   complete,
   type Device,
@@ -850,6 +851,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
       const error = yield* Effect.flip(load(directory, version))
       assert.strictEqual(error._tag, "PersonaLibraryError")
       assert.include(error.reason, reason)
+    }))
+
+  it.effect("finds a device to probe the browser with, and fails for an empty library", () =>
+    Effect.gen(function*() {
+      const found = yield* anyDevice(yield* libraryWith({ "test-laptop.json": json(entry) }))
+      assert.strictEqual(found.id, device.id)
+      const error = yield* Effect.flip(anyDevice(yield* libraryWith({ "README.md": "not an entry" })))
+      assert.strictEqual(error._tag, "PersonaLibraryError")
+      assert.include(error.reason, "no entries")
     }))
 
   it.effect("fails without its directory", () =>
