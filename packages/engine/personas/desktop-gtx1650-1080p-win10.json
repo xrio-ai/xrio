@@ -1,0 +1,248 @@
+{
+  "device": {
+    "schemaVersion": 1,
+    "id": "desktop-gtx1650-1080p-win10",
+    "browserVersion": "154.0.8037.97",
+    "operatingSystem": {
+      "name": "windows",
+      "platformVersion": "10.0.0",
+      "architecture": "x86",
+      "bitness": "64",
+      "wow64": false
+    },
+    "hardware": {
+      "concurrency": 12,
+      "deviceMemory": 16,
+      "cpuPerformance": 4
+    },
+    "display": {
+      "width": 1920,
+      "height": 1080,
+      "availableWidth": 1920,
+      "availableHeight": 1040,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "devicePixelRatio": 1,
+      "availableLeft": 0,
+      "availableTop": 0,
+      "colorGamut": "srgb",
+      "highDynamicRange": false
+    },
+    "input": {
+      "maxTouchPoints": 0,
+      "pointer": "fine",
+      "hover": true
+    },
+    "window": {
+      "state": "maximized",
+      "bookmarksBar": false
+    },
+    "preferences": {
+      "reducedMotion": false,
+      "reducedTransparency": false
+    },
+    "fonts": {
+      "extraFamilies": []
+    },
+    "graphics": {
+      "gpu": {
+        "vendorId": 4318,
+        "deviceId": 8066,
+        "description": "NVIDIA GeForce GTX 1650"
+      },
+      "webgl": {
+        "maxSamples": 8
+      },
+      "webgpu": {
+        "subgroupMinSize": 32,
+        "subgroupMaxSize": 32,
+        "optionalFeatures": [
+          "timestamp-query",
+          "shader-f16",
+          "subgroups",
+          "subgroup-size-control",
+          "bgra8unorm-storage",
+          "texture-formats-tier2"
+        ]
+      }
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "maxChannelCount": 2,
+      "periodFrames": 480,
+      "outputLatencyMs": {
+        "interactive": 48,
+        "balanced": 40,
+        "playback": 48
+      }
+    },
+    "mediaDevices": {
+      "audioInput": false,
+      "videoInput": false,
+      "audioOutput": true
+    },
+    "media": {
+      "videoDecoders": [
+        {
+          "profile": "h264",
+          "maxResolution": "4096x4096",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile0",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile2",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain10",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        },
+        {
+          "profile": "hevcRangeExtensions",
+          "maxResolution": "8192x8192",
+          "portrait": false
+        }
+      ],
+      "videoEncoders": []
+    }
+  },
+  "weight": 4,
+  "model": "Desktop with a Core i5-10400F (6 cores, 12 threads), a GeForce GTX 1650, 16 GB and a 1920x1080 monitor at 100%, on Windows 10 22H2",
+  "commonness": "The GTX 1650 is among the ten most common GPUs in Steam's Hardware Survey (2.19%, September 2026), mostly in budget desktops with a six-core, twelve-thread CPU and a 1920x1080 monitor, the most common screen; checked against reference statistics of Windows Chrome devices at review",
+  "sources": [
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://download.nvidia.com/XFree86/Linux-x86_64/595.91.07/README/supportedchips.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://github.com/ruffle-rs/ruffle/issues/24144"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=605"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://www.intel.com/content/www/us/en/products/sku/199278/intel-core-i510400f-processor-12m-cache-up-to-4-30-ghz/specifications.html"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "operatingSystem",
+        "display"
+      ],
+      "reason": "Windows 10 22H2, platform version 10, with its 40-pixel taskbar at the bottom of a 1920x1080 monitor at 100%"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "input",
+        "window",
+        "preferences",
+        "fonts"
+      ],
+      "reason": "A stock desktop with a mouse and no touch screen, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "audio"
+      ],
+      "reason": "The output device's shared-mode format and latencies measured on the Windows reference device with Chrome 154: 48 kHz stereo with a 10 ms period are Windows' defaults for common output devices"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "mediaDevices"
+      ],
+      "reason": "A desktop with speakers or a headset for output and no microphone or camera"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgl"
+      ],
+      "reason": "NVIDIA's Direct3D 12 capability reports allow at most 8 samples for every format WebGL needs, and ANGLE reports the smallest maximum among them"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgl"
+      ],
+      "reference": "https://web3dsurvey.com/webgl2/parameters/MAX_SAMPLES"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://web3dsurvey.com/webgpu/features/subgroup-size-control/platform/Windows"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/38bc7fb0b3a024d05212958ae843e4ddf8c44ff1/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/media/gpu/windows/supported_profile_helpers.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "Chrome 154 reported no hardware video encoder on the Windows reference device, which has two, so no entry claims one until a capture shows otherwise"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/content/browser/cpu_performance/cpu_performance.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    }
+  ]
+}

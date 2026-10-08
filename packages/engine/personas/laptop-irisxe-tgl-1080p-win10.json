@@ -1,0 +1,261 @@
+{
+  "device": {
+    "schemaVersion": 1,
+    "id": "laptop-irisxe-tgl-1080p-win10",
+    "browserVersion": "154.0.8037.97",
+    "operatingSystem": {
+      "name": "windows",
+      "platformVersion": "10.0.0",
+      "architecture": "x86",
+      "bitness": "64",
+      "wow64": false
+    },
+    "hardware": {
+      "concurrency": 8,
+      "deviceMemory": 16,
+      "cpuPerformance": 3
+    },
+    "display": {
+      "width": 1536,
+      "height": 864,
+      "availableWidth": 1536,
+      "availableHeight": 824,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "devicePixelRatio": 1.25,
+      "availableLeft": 0,
+      "availableTop": 0,
+      "colorGamut": "srgb",
+      "highDynamicRange": false
+    },
+    "input": {
+      "maxTouchPoints": 0,
+      "pointer": "fine",
+      "hover": true
+    },
+    "window": {
+      "state": "maximized",
+      "bookmarksBar": false
+    },
+    "preferences": {
+      "reducedMotion": false,
+      "reducedTransparency": false
+    },
+    "fonts": {
+      "extraFamilies": []
+    },
+    "graphics": {
+      "gpu": {
+        "vendorId": 32902,
+        "deviceId": 39497,
+        "description": "Intel(R) Iris(R) Xe Graphics"
+      },
+      "webgl": {
+        "maxSamples": 8
+      },
+      "webgpu": {
+        "subgroupMinSize": 8,
+        "subgroupMaxSize": 16,
+        "optionalFeatures": [
+          "timestamp-query",
+          "shader-f16",
+          "subgroups",
+          "subgroup-size-control",
+          "bgra8unorm-storage",
+          "texture-formats-tier2"
+        ]
+      }
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "maxChannelCount": 2,
+      "periodFrames": 480,
+      "outputLatencyMs": {
+        "interactive": 48,
+        "balanced": 40,
+        "playback": 48
+      }
+    },
+    "mediaDevices": {
+      "audioInput": true,
+      "videoInput": true,
+      "audioOutput": true
+    },
+    "media": {
+      "videoDecoders": [
+        {
+          "profile": "h264",
+          "maxResolution": "4096x4096",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile0",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile2",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "av1Main",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain10",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcRangeExtensions",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        }
+      ],
+      "videoEncoders": []
+    }
+  },
+  "weight": 10,
+  "model": "Laptop with a Core i5-1135G7 (4 cores, 8 threads) and its Iris Xe graphics, 16 GB in two channels and a 1920x1080 panel at 125%, on Windows 10 22H2",
+  "commonness": "Iris Xe with eight threads on a 1920x1080 panel at 125% is among the most common laptop configurations in reference statistics of Windows Chrome devices, and Steam's Hardware Survey still lists Intel Iris Xe Graphics among its top GPUs (1.52%, September 2026)",
+  "sources": [
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://dgpu-docs.intel.com/overview/supported-hardware/i915-driver-gpus.html"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgl"
+      ],
+      "reason": "Intel's Gen 12 LP drivers from 32.0.101.5972 allow at most 8 samples for every format in their Direct3D 12 reports, where older ones allowed 16, and the Windows reference device's Gen 12 LP GPU reported 8 with Chrome 154"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/38bc7fb0b3a024d05212958ae843e4ddf8c44ff1/src/dawn/native/Adapter.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://github.com/Scirra/Construct-bugs/issues/8626"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://github.com/intel/media-driver"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://github.com/ruffle-rs/ruffle/issues/24020"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=959"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://www.intel.com/content/www/us/en/products/sku/208658/intel-core-i51135g7-processor-8m-cache-up-to-4-20-ghz/specifications.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware",
+        "display"
+      ],
+      "reference": "https://psref.lenovo.com/syspool/Sys/PDF/IdeaPad/IdeaPad_5_14ITL05/IdeaPad_5_14ITL05_Spec.pdf"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "operatingSystem",
+        "display"
+      ],
+      "reason": "Windows 10 22H2, platform version 10, with its 40-pixel taskbar at the bottom of the 1920x1080 panel at 125%, the scale most such laptops use"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "input",
+        "window",
+        "preferences",
+        "fonts"
+      ],
+      "reason": "A laptop without a touch screen used with its touchpad, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "audio"
+      ],
+      "reason": "The output device's shared-mode format and latencies measured on the Windows reference device with Chrome 154: 48 kHz stereo with a 10 ms period are Windows' defaults for common output devices"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "mediaDevices"
+      ],
+      "reason": "A laptop's built-in microphone, camera and speakers"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/38bc7fb0b3a024d05212958ae843e4ddf8c44ff1/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/media/gpu/windows/supported_profile_helpers.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "Chrome 154 reported no hardware video encoder on the Windows reference device, which has two, so no entry claims one until a capture shows otherwise"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/content/browser/cpu_performance/cpu_performance.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    }
+  ]
+}
