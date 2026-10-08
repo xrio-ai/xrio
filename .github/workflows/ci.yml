@@ -47,6 +47,18 @@ jobs:
           echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
           test -x "$build/xrio_persona_validator_fixture"
           echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
+      # Chrome for Testing of the same Chromium version, in the runner image,
+      # which the parity harness compares Xrio Browser with.
+      - name: Find the reference browser
+        run: |
+          version=$(cat browser/chromium_version.txt)
+          reference=/opt/chrome-for-testing/$version/chrome-linux64/chrome
+          if [[ ! -x $reference ]]; then
+            echo "::error::The runner image has no Chrome for Testing $version. Update REFERENCE_VERSION and REFERENCE_SHA256 in infra/ci-runner/Dockerfile, then redeploy the runner."
+            exit 1
+          fi
+          "$reference" --version | grep -F " $version"
+          echo "XRIO_REFERENCE_PATH=$reference" >>"$GITHUB_ENV"
       - name: Check generated native Persona artifacts
         run: pnpm --filter @xrio/driver generate:persona --check
       - run: pnpm test:integration

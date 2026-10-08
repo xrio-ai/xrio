@@ -9,6 +9,10 @@ ARG NODE_SHA256=ca70e9e349de048b9522abb3adc05b3bd6f43c5ffd3ec57916c7da292f59f022
 ARG PNPM_VERSION=11.22.0
 ARG SHELLCHECK_VERSION=0.11.0
 ARG SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+# Chrome for Testing of Xrio Browser's Chromium version, the parity harness's
+# reference (tests/reference/). Update both with each rebase.
+ARG REFERENCE_VERSION=154.0.8037.97
+ARG REFERENCE_SHA256=487c3b0e89f786d9257a6265a29bacf18b893e90f29c0ef6f7be9706ecc8c7a2
 
 USER root
 
@@ -57,6 +61,22 @@ RUN set -eu; \
   rm -f "${archive}" shellcheck; \
   shellcheck --version
 
+# The parity harness's reference browser, from Google's storage, checked
+# against the checksum pinned above. Xvfb gives its headful run a screen, and
+# iproute2 brings loopback up in the network namespace the harness runs in.
+# Xvfb is pinned to the version the harness was measured with.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends xvfb=2:21.1.12-1ubuntu1.8 iproute2=6.1.0-1ubuntu6.4 unzip \
+  && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+  cd /tmp; \
+  curl -fsSLo reference.zip \
+    "https://storage.googleapis.com/chrome-for-testing-public/${REFERENCE_VERSION}/linux64/chrome-linux64.zip"; \
+  echo "${REFERENCE_SHA256}  reference.zip" | sha256sum -c -; \
+  mkdir -p "/opt/chrome-for-testing/${REFERENCE_VERSION}"; \
+  unzip -q reference.zip -d "/opt/chrome-for-testing/${REFERENCE_VERSION}"; \
+  rm -f reference.zip; \
+  "/opt/chrome-for-testing/${REFERENCE_VERSION}/chrome-linux64/chrome" --version
 COPY entrypoint.sh /usr/local/bin/xrio-runner-start
 COPY register.sh /usr/local/bin/xrio-runner-register
 
