@@ -32,7 +32,7 @@ export const eligibilitySettings = (
 })
 
 /**
- * Starts the browser headless, as the Engine does: with the driver's
+ * Starts the browser, normally headless as the Engine does: with the driver's
  * switches and request settings plus `extraSwitches`, and
  * controlled over the pipe. The browser is the build of Xrio Browser named by
  * `XRIO_BROWSER_PATH`; without it the tests fail
@@ -51,9 +51,11 @@ export const eligibilitySettings = (
  * control may change the setting it measures and keep the others.
  * Supply feature lists and sync through this argument, not `extraSwitches`:
  * Chromium keeps only the last feature list and cannot undo `--disable-sync`.
- * The driver's switches remain last, so extras cannot override them.
+ * The driver's switches remain last. Native display controls may replace
+ * only the default headless screen snapshot through `--screen-info`.
  * `executablePath` selects a scoped copy when a fixture changes installed
  * resources, without changing the shared build or the test environment.
+ * Set `headless` to false to test a headed launch.
  *
  * Closing the scope asks the browser to close and kills it if it has not exited
  * after five seconds. The driver's own launch also reports the browser's last
@@ -65,7 +67,8 @@ export const launch = Effect.fn("Launch.launch")(function*(
   existingUserDataDir?: string,
   environmentOverrides: Readonly<Record<string, string>> = {},
   requestSettings: Browser.RequestSettings = Browser.requestSettings,
-  executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"]
+  executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"],
+  headless = true
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -77,13 +80,16 @@ export const launch = Effect.fn("Launch.launch")(function*(
   }
   const options: Browser.LaunchOptions = {
     executablePath,
-    headless: true,
+    headless,
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
     environment: Browser.environmentFrom({ ...process.env, ...environmentOverrides })
   }
   const userDataDir = existingUserDataDir ?? (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" }))
-  const driverSwitches = Browser.switches(options, userDataDir)
+  const nativeScreen = extraSwitches.some((argument) => argument.startsWith("--screen-info="))
+  const driverSwitches = Browser.switches(options, userDataDir).filter((argument) =>
+    !nativeScreen || !argument.startsWith("--screen-info=")
+  )
   const switches = [...extraSwitches, ...Browser.requestSwitches(requestSettings), ...driverSwitches]
 
   const handle = yield* spawner.spawn(

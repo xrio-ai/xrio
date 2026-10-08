@@ -33,5 +33,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "timezone",
   "languages",
   "hardware",
-  "operatingSystem"
+  "operatingSystem",
+  "display"
 ])

@@ -23,6 +23,10 @@ class BrowserContext;
 struct ChildProcessLauncherFileData;
 }  // namespace content
 
+namespace display {
+struct ScreenInfos;
+}
+
 namespace xrio {
 
 // The BrowserContext owns these settings so other Sessions cannot read them.
@@ -70,6 +74,15 @@ class CONTENT_EXPORT SessionSettings final
   // An omitted tier keeps the browser's native preference and measurement.
   static std::optional<int> GetCpuPerformance(
       const content::BrowserContext& context);
+
+  // Keeps native rendering and screen APIs on one assigned display snapshot.
+  static display::ScreenInfos GetScreenInfos(
+      const content::BrowserContext& context,
+      display::ScreenInfos native_value);
+
+  // Browser requests use the same scale as the renderer, before page zoom.
+  static double GetDeviceScaleFactor(const content::BrowserContext& context,
+                                     double native_value);
 
   // Supplies only an assigned renderer locale, after the browser's default.
   static void AppendLanguageSwitch(const content::BrowserContext& context,

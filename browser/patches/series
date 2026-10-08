@@ -16,3 +16,4 @@ Apply-Session-timezone-at-renderer-startup.patch
 Apply-Session-languages-through-native-paths.patch
 Apply-Session-hardware-through-native-paths.patch
 Apply-Session-operating-system-identity.patch
+Apply-Session-display-through-native-snapshots.patch

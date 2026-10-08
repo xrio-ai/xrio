@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/session_context_handler.h"
 
+#include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,6 +30,9 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/data_pack.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/display/display.h"
+#include "ui/display/util/display_util.h"
+#include "ui/gfx/switches.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/common/persona.h"
 #include "xrio/common/session_locale_validation.h"
@@ -36,6 +41,33 @@
 namespace xrio {
 namespace {
 using content::protocol::Response;
+
+std::optional<std::string_view> ValidateDisplay(const PersonaDisplay& display) {
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kHeadless)) {
+    return "display: assigned Sessions require a headless launch";
+  }
+  if (display.high_dynamic_range) {
+    return "display/highDynamicRange: HDR output is not supported";
+  }
+  if (display.text_scale.value_or(1.0) != 1.0) {
+    return "display/textScale: non-default text size is not supported";
+  }
+  if (display.available_left + display.available_width > display.width ||
+      display.available_top + display.available_height > display.height) {
+    return "display: the work area must fit inside the screen";
+  }
+  // The codec requires equal color and pixel depths. The measured SDR path
+  // has three 8-bit color components.
+  if (display.color_depth != 24) {
+    return "display/colorDepth: only 24-bit SDR is supported";
+  }
+  if (display::Display::HasForceRasterColorProfile() ||
+      display::HasForceDisplayColorProfile()) {
+    return "display/colorGamut: conflicts with the browser's forced color "
+           "profile";
+  }
+  return std::nullopt;
+}
 
 std::optional<std::string_view> ValidateHardware(
     const PersonaHardware& hardware) {
@@ -200,6 +232,11 @@ void SessionContextHandler::CreateSessionContext(
   }
 
   if (const auto error = ValidateHardware(decoded->hardware)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+
+  if (const auto error = ValidateDisplay(decoded->display)) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }

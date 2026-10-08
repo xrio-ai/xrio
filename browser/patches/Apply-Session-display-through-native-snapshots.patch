@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 8 Oct 2026 16:54:28 +0000
+Subject: Apply Session display through native snapshots
+
+Keep assigned display metadata and rendering scale in the native screen
+snapshot. Supply the assigned scale to the browser's native DPR producer.
+
+Co-Authored-By: Codex <noreply@openai.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionDisplay.test.ts
+---
+ content/browser/client_hints/client_hints.cc                 | 3 ++-
+ .../browser/renderer_host/render_widget_host_view_base.cc    | 5 +++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index 888e63e18f627b68d117dc4b5d4c7cccf70bf3c0..3c5d4c195c541895fa7b16595f9746cf1a87ea1a 100644
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -257,7 +257,8 @@ void AddDPRHeader(net::HttpRequestHeaders* headers,
+                   bool use_deprecated_version = false) {
+   DCHECK(headers);
+   DCHECK(context);
+-  double device_scale_factor = GetDeviceScaleFactor();
++  double device_scale_factor = xrio::SessionSettings::GetDeviceScaleFactor(
++      *context, GetDeviceScaleFactor());
+   double zoom_factor = GetZoomFactor(context, url);
+   SetHeaderToDouble(headers,
+                     use_deprecated_version ? WebClientHintsType::kDpr_DEPRECATED
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
+index e636ae0c6205c03414d562775194deabb7760ad8..30bd58586a99acaea6f2150eea3689d9ef2db37e 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -56,6 +56,7 @@
+ #include "ui/gfx/geometry/point_conversions.h"
+ #include "ui/gfx/geometry/size_conversions.h"
+ #include "ui/gfx/geometry/size_f.h"
++#include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_OZONE)
+ #include "ui/ozone/public/ozone_platform.h"
+@@ -936,6 +937,10 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
+   // display.
+   screen_infos.system_cursor_size = system_cursor_size_;
+ 
++  if (host()) {
++    return xrio::SessionSettings::GetScreenInfos(
++        *host()->GetProcess()->GetBrowserContext(), std::move(screen_infos));
++  }
+   return screen_infos;
+ }
+ 

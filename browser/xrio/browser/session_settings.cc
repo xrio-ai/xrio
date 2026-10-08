@@ -16,6 +16,10 @@
 #include "net/http/http_util.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "ui/base/ui_base_switches.h"
+#include "ui/display/screen_infos.h"
+#include "ui/gfx/color_space.h"
+#include "ui/gfx/display_color_spaces.h"
+#include "ui/gfx/geometry/rect.h"
 #include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
 #include "xrio/common/session_locale_pack.h"
@@ -76,6 +80,16 @@ blink::UserAgentMetadata UserAgentMetadata(
   metadata.wow64 = operating_system.wow64;
   metadata.form_factors = {blink::kDesktopFormFactor};
   return metadata;
+}
+
+gfx::DisplayColorSpaces DisplayColorSpaces(const PersonaDisplay& display) {
+  const auto sdr = display.color_gamut == "p3"
+                       ? gfx::ColorSpace::CreateDisplayP3D65()
+                   : display.color_gamut == "rec2020"
+                       ? gfx::ColorSpace(gfx::ColorSpace::PrimaryID::BT2020,
+                                         gfx::ColorSpace::TransferID::BT2020_10)
+                       : gfx::ColorSpace::CreateSRGB();
+  return gfx::DisplayColorSpaces(sdr);
 }
 }  // namespace
 
@@ -192,6 +206,49 @@ std::optional<int> SessionSettings::GetCpuPerformance(
         std::get<double>(*settings->persona.hardware.cpu_performance));
   }
   return std::nullopt;
+}
+
+display::ScreenInfos SessionSettings::GetScreenInfos(
+    const content::BrowserContext& context,
+    display::ScreenInfos native_value) {
+  const auto* settings = Get(context);
+  if (!settings) {
+    return native_value;
+  }
+  const auto& display = settings->persona.display;
+  // Keep the native ID for internal Screen lookups, but do not retain the
+  // host's screen list, labels, cursor size or other unassigned properties.
+  display::ScreenInfo screen;
+  screen.display_id = native_value.current_display_id;
+  screen.rect = gfx::Rect(0, 0, static_cast<int>(display.width),
+                          static_cast<int>(display.height));
+  screen.available_rect = gfx::Rect(static_cast<int>(display.available_left),
+                                    static_cast<int>(display.available_top),
+                                    static_cast<int>(display.available_width),
+                                    static_cast<int>(display.available_height));
+  screen.device_scale_factor = static_cast<float>(display.device_pixel_ratio);
+  screen.text_scale_multiplier = 1.0f;
+  screen.depth = static_cast<int>(display.color_depth);
+  // Admission requires three 8-bit SDR components.
+  screen.depth_per_component = 8;
+  screen.display_color_spaces = DisplayColorSpaces(display);
+  screen.orientation_type =
+      display.width > display.height
+          ? display::mojom::ScreenOrientation::kLandscapePrimary
+          : display::mojom::ScreenOrientation::kPortraitPrimary;
+  screen.is_primary = true;
+  return display::ScreenInfos(screen);
+}
+
+double SessionSettings::GetDeviceScaleFactor(
+    const content::BrowserContext& context,
+    double native_value) {
+  const auto* settings = Get(context);
+  // ScreenInfo carries a float. Match its precision in browser-generated
+  // hints so a double-only value cannot disagree with the renderer's DPR.
+  return settings
+             ? static_cast<float>(settings->persona.display.device_pixel_ratio)
+             : native_value;
 }
 
 std::optional<std::string> SessionSettings::GetLanguageList(
