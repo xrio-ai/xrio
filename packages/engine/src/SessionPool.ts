@@ -44,6 +44,11 @@ export interface SessionPoolOptions {
 export interface FreshOptions {
   /** The country its Exit IP should be in. Its timezone follows the Exit IP. */
   readonly country?: CountryCode
+  /**
+   * The operating system it presents. Without one, Windows where Sessions
+   * present Personas, and otherwise the machine's own.
+   */
+  readonly os?: PersonaOs
   /** How long the check of its Exit IP may take; 20 seconds if not given. Past it, the Session goes on without one. */
   readonly checkMaxWait?: Duration.Input
 }
@@ -52,7 +57,7 @@ export interface FreshOptions {
 export interface Session {
   /** The Session's own name, which is also the `-session-` value in its proxy's user name. */
   readonly id: string
-  /** The operating system its Persona presents, or the machine's own in a browser that applies no Persona. */
+  /** The operating system it presents: its Persona's, or the machine's own when it presents the machine. */
   readonly os: PersonaOs
   /** Where the Session's pages live. A page opened here directly, rather than with `openPage`, keeps the browser's own timezone. */
   readonly browserContext: BrowserContext.BrowserContext
@@ -79,6 +84,12 @@ export class CountryUnavailable extends Schema.TaggedError<CountryUnavailable>()
   reason: Schema.String
 }) {}
 
+/** No Session here can present the operating system asked for. */
+export class OsUnavailable extends Schema.TaggedError<OsUnavailable>()("OsUnavailable", {
+  os: Schema.String,
+  reason: Schema.String
+}) {}
+
 /** Hands out Sessions. */
 export class SessionPool extends Context.Service<SessionPool, {
   /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
@@ -96,7 +107,7 @@ export class SessionPool extends Context.Service<SessionPool, {
     options?: FreshOptions
   ) => Effect.Effect<
     Session,
-    CountryUnavailable | InvalidProxySource | RelayUnavailable | PersonaUnavailable | CdpError,
+    CountryUnavailable | OsUnavailable | InvalidProxySource | RelayUnavailable | PersonaUnavailable | CdpError,
     Scope.Scope
   >
 }>()("xrio/engine/SessionPool") {}
@@ -168,12 +179,57 @@ export const routeFor = Effect.fn("SessionPool.routeFor")(function*(
   return { _tag: "ProxySource", url: url.href } satisfies Route
 })
 
-// What a browser on this machine presents, before Personas.
+// What a browser on this machine presents without a Persona.
 const machineOs: PersonaOs = process.platform === "win32"
   ? "windows"
   : process.platform === "darwin"
   ? "macos"
   : "linux"
+
+const osNames: Record<PersonaOs, string> = { windows: "Windows", macos: "macOS", linux: "Linux" }
+
+/** How a Session presents an operating system: with a Persona from the library, or as the machine itself. */
+export interface Presentation {
+  readonly os: PersonaOs
+  readonly persona: boolean
+}
+
+/**
+ * How a Session presents `asked`, on a `machine` whose browser presents
+ * Personas of `personas` (none when it applies no Persona): with a Persona of
+ * it, or else as the machine when it is the machine's own. Without `asked`,
+ * a Windows Persona where there are some, and otherwise the machine.
+ * Fails for an operating system it can present neither way, rather than
+ * presenting another.
+ */
+export const presentation = (
+  asked: PersonaOs | undefined,
+  machine: PersonaOs,
+  personas: ReadonlyArray<PersonaOs>
+): Effect.Effect<Presentation, OsUnavailable> => {
+  const os = asked ?? (personas.includes("windows") ? "windows" : machine)
+  if (personas.includes(os)) return Effect.succeed({ os, persona: true })
+  if (os === machine) return Effect.succeed({ os, persona: false })
+  const here = `this ${osNames[machine]} machine`
+  return Effect.fail(
+    new OsUnavailable({
+      os,
+      reason: personas.length > 0
+        ? `the Persona library has no ${osNames[os]} devices yet`
+        : machine === "linux"
+        ? `the browser is not Xrio Browser, so Sessions present ${here}`
+        : `Sessions present other operating systems only on Linux for now, so here they present ${here}`
+    })
+  )
+}
+
+/**
+ * Refuses, before the browser starts, an operating system that no browser on
+ * this machine can present: on macOS and Windows, any but the machine's own.
+ * On Linux, it depends on the browser.
+ */
+export const checkOs = (asked: PersonaOs | undefined): Effect.Effect<void, OsUnavailable> =>
+  machineOs === "linux" ? Effect.void : Effect.asVoid(presentation(asked, machineOs, []))
 
 const nowhere: Location = { country: undefined, city: undefined, timezone: undefined }
 
@@ -249,17 +305,22 @@ export const makeSessionContext = Effect.fn("SessionPool.makeSessionContext")(fu
 })
 
 /**
- * What a Session presents: a Persona from the library for the Windows of its
- * Exit IP's country, and that country's timezone and languages. A Session
- * whose country is unknown presents a US English Windows.
+ * What a Session presents: a Persona of `os` from the library, its Windows
+ * that of its Exit IP's country, and that country's timezone and languages.
+ * A Session whose country is unknown presents a US English Windows.
  */
 const sessionSettings = Effect.fn("SessionPool.sessionSettings")(
   function*(
     library: ReadonlyArray<PersonaLibrary.Entry>,
+    os: PersonaOs,
     country: CountryCode | undefined,
     timezone: string | undefined
   ) {
-    const persona = yield* choose(library, host, country === undefined ? "en-US" : windowsLocale(country))
+    const persona = yield* choose(
+      library.filter((entry) => entry.device.operatingSystem.name === os),
+      host,
+      country === undefined ? "en-US" : windowsLocale(country)
+    )
     const settings: BrowserContext.SessionSettings = {
       persona,
       languages: country === undefined ? ["en-US", "en"] : sessionLanguages(country),
@@ -289,9 +350,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   yield* library === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
     : Effect.logInfo(`Sessions present Personas from a library of ${library.length} devices`)
+  const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
 
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
+      // First, so that a refusal costs no Exit IP.
+      const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
       // Random, so that each Session leaves from an exit of its own.
       const id = randomBytes(8).toString("hex")
       const warn = (message: string, reason: string) =>
@@ -338,9 +402,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       )
       const requested = freshOptions.country
       const exitCountry = location.country ?? exitIp?.country
-      const settings = library === undefined
+      const settings = library === undefined || !presented.persona
         ? undefined
-        : yield* sessionSettings(library, exitCountry, location.timezone)
+        : yield* sessionSettings(library, presented.os, exitCountry, location.timezone)
       const browserContext = settings === undefined
         ? yield* BrowserContext.make(connection, { proxyServer })
         : yield* makeSessionContext(connection, proxyServer, settings, warn)
@@ -376,7 +440,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
       const session: Session = {
         id,
-        os: settings === undefined ? machineOs : settings.persona.operatingSystem.name,
+        os: presented.os,
         browserContext,
         exitIp,
         location,

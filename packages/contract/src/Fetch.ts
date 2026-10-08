@@ -9,6 +9,17 @@ const defaultMode = Effect.succeed<Mode>("auto")
 const defaultFullPage = Effect.succeed(false)
 const defaultTimeoutMs = Effect.succeed(60_000)
 
+/** What a request asks its Session to present. */
+export const PersonaRequest = Schema.Struct({
+  /**
+   * The operating system. Without one, a Session presents Windows on Linux
+   * in Xrio Browser, and otherwise the machine's own. One the Session cannot
+   * present fails the request rather than presenting another.
+   */
+  os: Schema.optionalKey(PersonaOs)
+})
+export type PersonaRequest = typeof PersonaRequest.Type
+
 /** Retrieve one URL and return its content in the requested Formats. */
 export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   url: HttpUrl,
@@ -18,6 +29,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   mode: Mode.pipe(Schema.withDecodingDefault(defaultMode), Schema.withConstructorDefault(defaultMode)),
   /** Where the Exit IP should be. Timezone and language follow it. */
   country: Schema.optionalKey(CountryCode),
+  persona: Schema.optionalKey(PersonaRequest),
   /** Markdown and text of the whole page instead of its main content. */
   fullPage: Schema.Boolean.pipe(
     Schema.withDecodingDefault(defaultFullPage),

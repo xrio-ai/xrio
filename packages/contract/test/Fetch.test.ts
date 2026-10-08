@@ -14,6 +14,7 @@ describe("FetchRequest", () => {
       assert.strictEqual(request.fullPage, false)
       assert.strictEqual(request.timeoutMs, 60_000)
       assert.isUndefined(request.country)
+      assert.isUndefined(request.persona)
       // A decoded request always has them, so its type says so: this does
       // not compile if they are typed as possibly missing.
       const filled: {
@@ -40,11 +41,13 @@ describe("FetchRequest", () => {
         formats: ["html", "links"],
         mode: "headless",
         country: "DE",
+        persona: { os: "macos" },
         fullPage: true,
         timeoutMs: 5_000
       })
       assert.deepStrictEqual(request.formats, ["html", "links"])
       assert.strictEqual(request.country, "DE")
+      assert.deepStrictEqual(request.persona, { os: "macos" })
       assert.strictEqual(request.timeoutMs, 5_000)
     }))
 
@@ -65,6 +68,8 @@ describe("FetchRequest", () => {
     ["an unknown format", { url: "https://example.com/", formats: ["pdf"] }],
     ["a repeated format", { url: "https://example.com/", formats: ["markdown", "markdown"] }],
     ["a lower-case country", { url: "https://example.com/", country: "us" }],
+    ["an unknown operating system", { url: "https://example.com/", persona: { os: "android" } }],
+    ["an upper-case operating system", { url: "https://example.com/", persona: { os: "Windows" } }],
     ["a timeout below one second", { url: "https://example.com/", timeoutMs: 10 }],
     ["a timeout above five minutes", { url: "https://example.com/", timeoutMs: 300_001 }],
     ["a fractional timeout", { url: "https://example.com/", timeoutMs: 1_500.5 }]

@@ -410,7 +410,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         }))
 
       it.effect(
-        "refuses a private address, a file to download, a Mode not available yet, and a country the route cannot choose",
+        "refuses a private address, a file to download, a Mode not available yet, a country the route cannot choose and an operating system no Session can present",
         () =>
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
@@ -419,7 +419,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               [{ url: "http://10.0.0.1/" }, "ForbiddenTarget"],
               [{ url: `${origin}/data.csv` }, "InvalidRequest"],
               [{ url: `${origin}/article`, mode: "http" }, "InvalidRequest"],
-              [{ url: `${origin}/article`, country: "FR" }, "InvalidRequest"]
+              [{ url: `${origin}/article`, country: "FR" }, "InvalidRequest"],
+              // No Persona library holds macOS devices yet, and Linux is no other machine's own.
+              [
+                { url: `${origin}/article`, persona: { os: process.platform === "linux" ? "macos" : "linux" } },
+                "InvalidRequest"
+              ]
             ] as const
             for (const [input, tag] of cases) {
               const error = yield* Effect.flip(fetcher.fetch(yield* request(input)))

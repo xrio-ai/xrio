@@ -71,6 +71,12 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["http://10.0.0.1/"], exitCodes.forbidden_target],
         [["https://example.com/", "--mode", "http"], exitCodes.invalid_request],
         [["https://example.com/", "--country", "de"], exitCodes.invalid_request],
+        [["https://example.com/", "--os", "android"], usageError],
+        // Elsewhere than on Linux, only the machine's own; on Linux, it depends on the browser.
+        [
+          ["https://example.com/", "--os", "linux"],
+          process.platform === "linux" ? engineUnavailable : exitCodes.invalid_request
+        ],
         [["https://example.com/", "--allow", "bad entry!"], exitCodes.invalid_request],
         [["https://example.com/", "--timeout", "0"], usageError],
         [["https://example.com/", "--echo-endpoint", "not a url"], usageError]

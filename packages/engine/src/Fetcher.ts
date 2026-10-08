@@ -19,7 +19,7 @@ import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
-import { type CountryUnavailable, type Session, SessionPool } from "./SessionPool.ts"
+import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Verdict from "./Verdict.ts"
 
 /** The errors a Fetch can end with. */
@@ -103,11 +103,16 @@ export const checkRequest = Effect.fn("Fetcher.checkRequest")(
 export const countryRefused = (error: CountryUnavailable) =>
   new InvalidRequest({ message: `Cannot fetch from ${error.country}: ${error.reason}` })
 
+/** The error for a Session that cannot present the operating system asked for. */
+export const osRefused = (error: OsUnavailable) =>
+  new InvalidRequest({ message: `Cannot present ${error.os}: ${error.reason}` })
+
 /** The browser's error name without its `net::` prefix, as the contract writes it. */
 const errorName = (reason: string) => reason.replace(/^net::/, "")
 
 const failures = () => ({
   CountryUnavailable: (error: CountryUnavailable) => Effect.fail(countryRefused(error)),
+  OsUnavailable: (error: OsUnavailable) => Effect.fail(osRefused(error)),
   InvalidProxySource: (error: InvalidProxySource) =>
     Effect.fail(new Internal({ message: `The Proxy Source: ${error.reason}` })),
   RelayUnavailable: (error: RelayUnavailable) => Effect.fail(new Internal({ message: `The Relay: ${error.reason}` })),
@@ -189,6 +194,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     const fetched = Effect.scoped(Effect.gen(function*() {
       const session = yield* pool.fresh({
         ...(request.country === undefined ? {} : { country: request.country }),
+        ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
         checkMaxWait: Duration.millis(timeoutMs * checkShare)
       })
       const maxWait = timeoutMs * (1 - renderShare) - ((yield* Clock.currentTimeMillis) - startedAt)
@@ -263,6 +269,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const notes: Array<string> = []
       const session = yield* pool.fresh({
         ...(request.country === undefined ? {} : { country: request.country }),
+        ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
         checkMaxWait: Duration.millis(request.timeoutMs * checkShare)
       })
       const page = yield* session.openPage

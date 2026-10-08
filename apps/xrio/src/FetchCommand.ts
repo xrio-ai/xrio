@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { FetchRequest, Format, InvalidRequest, Mode, XrioError } from "@xrio/contract"
+import { FetchRequest, Format, InvalidRequest, Mode, PersonaOs, XrioError } from "@xrio/contract"
 import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -23,6 +23,12 @@ const fetchFlags = {
     Flag.map((country) => country.toUpperCase()),
     Flag.optional,
     Flag.withDescription("Where the Exit IP should be, such as US; needs a Proxy Source that can choose")
+  ),
+  os: Flag.Literals("os", PersonaOs.literals).pipe(
+    Flag.optional,
+    Flag.withDescription(
+      "The operating system the Session presents: by default Windows on Linux in Xrio Browser, and otherwise this machine's own"
+    )
   ),
   timeout: Flag.Int("timeout").pipe(
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300 }))),
@@ -71,7 +77,8 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     mode: input.mode,
     fullPage: input.fullPage,
     timeoutMs: input.timeout * 1000,
-    ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) })
+    ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
+    ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) })
   }).pipe(Effect.catch((error) => refuse(new InvalidRequest({ message: error.message }))))
   const [format, ...more] = request.formats
   if (more.length > 0 && !input.json) {
@@ -95,6 +102,9 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
       CountryUnavailable: (error) => refuse(Fetcher.countryRefused(error)),
       InvalidProxySource: (error) => failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)
     })
+  )
+  yield* SessionPool.checkOs(request.persona?.os).pipe(
+    Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
   )
 
   // Written while the Engine still runs: stopping the browser takes a moment.

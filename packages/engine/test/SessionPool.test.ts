@@ -19,6 +19,67 @@ const proxy = "http://user-country-us-session-abc123:secret@proxy.example:8000"
 const flags = (countryFirst: boolean, country: string, session: string) =>
   countryFirst ? `-country-${country}-session-${session}` : `-session-${session}-country-${country}`
 
+describe("presentation", () => {
+  it.effect("presents Windows by default where there are Windows Personas, and otherwise the machine", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* SessionPool.presentation(undefined, "linux", ["windows"]), {
+        os: "windows",
+        persona: true
+      })
+      for (const machine of ["linux", "macos", "windows"] as const) {
+        assert.deepStrictEqual(yield* SessionPool.presentation(undefined, machine, []), {
+          os: machine,
+          persona: false
+        })
+      }
+    }))
+
+  it.effect("presents what is asked for: with a Persona of it, or as the machine when it is the machine's own", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* SessionPool.presentation("windows", "linux", ["windows"]), {
+        os: "windows",
+        persona: true
+      })
+      assert.deepStrictEqual(yield* SessionPool.presentation("linux", "linux", ["windows"]), {
+        os: "linux",
+        persona: false
+      })
+      assert.deepStrictEqual(yield* SessionPool.presentation("macos", "macos", []), { os: "macos", persona: false })
+    }))
+
+  it.effect.each<readonly [string, Parameters<typeof SessionPool.presentation>, string]>([
+    [
+      "a Persona the library has none of",
+      ["macos", "linux", ["windows"]],
+      "the Persona library has no macOS devices yet"
+    ],
+    [
+      "a Persona in a browser that applies none",
+      ["windows", "linux", []],
+      "the browser is not Xrio Browser, so Sessions present this Linux machine"
+    ],
+    [
+      "another operating system on macOS",
+      ["windows", "macos", []],
+      "Sessions present other operating systems only on Linux for now, so here they present this macOS machine"
+    ]
+  ])("refuses %s rather than presenting another", ([, [asked, machine, personas], reason]) =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(SessionPool.presentation(asked, machine, personas))
+      assert.deepStrictEqual([error._tag, error.os, error.reason], ["OsUnavailable", asked, reason])
+    }))
+
+  it.effect("refuses before the browser starts only what no browser on this machine can present", () =>
+    Effect.gen(function*() {
+      const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+      yield* SessionPool.checkOs(undefined)
+      yield* SessionPool.checkOs(machine)
+      const other = yield* Effect.exit(SessionPool.checkOs(machine === "windows" ? "macos" : "windows"))
+      // On Linux, Xrio Browser may present it.
+      assert.strictEqual(other._tag, machine === "linux" ? "Success" : "Failure")
+    }))
+})
+
 describe("routeFor", () => {
   it.effect("goes Direct without a Proxy Source, which cannot choose a country", () =>
     Effect.gen(function*() {

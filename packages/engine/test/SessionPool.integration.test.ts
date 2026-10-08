@@ -133,6 +133,33 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
       })
   )
 
+  it.effect.skipIf(executablePath === undefined)(
+    "presents the machine's own operating system as the machine, and refuses one it cannot present",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+        const session = yield* pool.fresh({ os: machine })
+        assert.strictEqual(session.os, machine)
+        // As the machine: the timezone only in the Session's own pages, not for its whole BrowserContext.
+        assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
+        const page = yield* Page.open(session.browserContext)
+        const own = yield* Effect.flatMap(
+          Page.open(yield* BrowserContext.make(session.browserContext.connection)),
+          (p) => timezoneIn(p, origin)
+        )
+        assert.strictEqual(yield* timezoneIn(page, origin), own)
+        // No library holds macOS devices yet, and Linux is no other machine's own.
+        const unavailable = machine === "linux" ? "macos" : "linux"
+        const error = yield* Effect.flip(pool.fresh({ os: unavailable }))
+        assert.deepStrictEqual([error._tag, error._tag === "OsUnavailable" ? error.os : ""], [
+          "OsUnavailable",
+          unavailable
+        ])
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
     "keeps a Session's Persona when Xrio Browser refuses its timezone, on the browser's own timezone",
     () =>
