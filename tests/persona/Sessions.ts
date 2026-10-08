@@ -291,7 +291,7 @@ export const readSessions = Effect.fn("Sessions.readSessions")(function*(
   return sessionsRead
 })
 
-/** Reads a Windows Session and a Mac Session at once. Every value of one differs from the other's. */
+/** Reads Windows and Mac Sessions with distinct identity, locale, hardware and geometry at once. */
 export const readBothSessions = readSessions((version) => [windowsSession(version), macSession(version)])
 
 const display: Persona["display"] = {
@@ -308,7 +308,7 @@ const display: Persona["display"] = {
   highDynamicRange: false
 }
 
-/** A Windows desktop, Berlin. Every value differs from the Mac Session's. */
+/** A Windows desktop in Berlin, with separate identity, hardware and screen geometry from the Mac. */
 export const windowsSession = (browserVersion: string): BrowserContext.SessionSettings => ({
   persona: {
     schemaVersion: 1,
@@ -372,9 +372,9 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
 })
 
 /**
- * A Mac, New York. Every value differs from the Windows Session's, which is
- * why its pointer is a touch screen's: the values are chosen to tell the
- * Sessions apart, not to be a likely device.
+ * A Mac in New York with separate identity, locale, hardware and geometry,
+ * and a touch-screen pointer. These fixtures separate Session values; they are
+ * not library devices. SDR keeps unrelated surface tests independent of HDR.
  */
 const macSession = (browserVersion: string): BrowserContext.SessionSettings => ({
   persona: {
@@ -388,13 +388,13 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
       height: 982,
       availableWidth: 1512,
       availableHeight: 944,
-      colorDepth: 30,
-      pixelDepth: 30,
+      colorDepth: 24,
+      pixelDepth: 24,
       devicePixelRatio: 2,
       availableLeft: 0,
       availableTop: 25,
       colorGamut: "p3",
-      highDynamicRange: true
+      highDynamicRange: false
     },
     input: { maxTouchPoints: 5, pointer: "coarse", hover: false },
     window: { state: "normal", bookmarksBar: true, screenX: 120, screenY: 60, outerWidth: 1280, outerHeight: 860 },
@@ -444,11 +444,9 @@ const windowsVariant = (
 }
 
 /**
- * Screens that differ in every value the display surface holds: Windows
- * work areas above a bottom taskbar, beside a left taskbar and below a top
- * one, on a P3 screen, on an SDR Rec.2020 screen, on an HDR screen with a P3
- * gamut and on a 1920x1080 panel at 125% display scale; and the Mac's, below
- * its menu bar.
+ * SDR screens with independent dimensions, work areas, gamut and scale:
+ * Windows taskbars at the bottom, left and top, P3 and Rec.2020 displays,
+ * a 1920x1080 panel at 125% display scale, and the Mac below its menu bar.
  */
 export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -470,10 +468,6 @@ export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext
       ...persona,
       display: { ...persona.display, colorGamut: "rec2020" }
     })),
-    variant(windows, "acceptance-windows-hdr", (persona) => ({
-      ...persona,
-      display: { ...persona.display, colorGamut: "p3", highDynamicRange: true, colorDepth: 30, pixelDepth: 30 }
-    })),
     variant(windows, "acceptance-windows-scaled", (persona) => ({
       ...persona,
       display: {
@@ -489,7 +483,24 @@ export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext
   ]
 }
 
-/** A Windows Session in a measured window configuration, with its text scale when given. */
+/** HDR variants of Windows and Mac Sessions beside the SDR Windows Session they differ from. */
+export const hdrScreenSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  windowsSession(version),
+  ...[windowsSession(version), macSession(version)].map((session) =>
+    variant(session, `${session.persona.id}-hdr`, (persona) => ({
+      ...persona,
+      display: { ...persona.display, colorGamut: "p3", highDynamicRange: true, colorDepth: 30, pixelDepth: 30 }
+    }))
+  )
+]
+
+/**
+ * A Windows Session using captured geometry with an SDR display, assuming
+ * color depth does not change window geometry. This SDR configuration was not
+ * itself captured. Non-default text size remains a separate acceptance case.
+ * Native GetClientAreaInsets and CalculateTopContainerLayout use frame state,
+ * DPI and view sizes rather than screen color depth.
+ */
 export const measuredWindowSession = (
   browserVersion: string,
   measured: MeasuredWindow,
@@ -500,7 +511,13 @@ export const measuredWindowSession = (
     textScale === undefined ? measured.id : `${measured.id}-text-scale`,
     (persona) => ({
       ...persona,
-      display: textScale === undefined ? measured.display : { ...measured.display, textScale },
+      display: {
+        ...measured.display,
+        colorDepth: 24,
+        pixelDepth: 24,
+        highDynamicRange: false,
+        ...(textScale === undefined ? {} : { textScale })
+      },
       window: measured.window
     })
   )

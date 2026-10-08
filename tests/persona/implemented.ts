@@ -6,6 +6,8 @@ export type Surface =
   | "hardware"
   | "operatingSystem"
   | "display"
+  | "displayHighDynamicRange"
+  | "textScale"
   | "input"
   | "window"
   | "preferences"
@@ -22,7 +24,9 @@ export type Surface =
 /**
  * The surfaces Xrio Browser applies. A surface's acceptance tests run only
  * once it is listed here: the pull request that implements a surface in the
- * browser adds it, and its tests must then pass.
+ * browser adds it, and its tests must then pass. HDR display and non-default
+ * text size have separate cases so ordinary display and window acceptance
+ * does not claim either capability. Window acceptance assumes display delivery.
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",

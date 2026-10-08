@@ -136,36 +136,45 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
       }).pipe(Effect.scoped)
   )
 
-  run(
-    "a page that declares the text-scale meta tag sees sizes times the Session's text scale",
-    () =>
-      Effect.gen(function*() {
-        const browser = yield* launch()
-        const site = yield* serve()
-        // Windows windows at 125% display scale with and without 125% text
-        // size, so the text scale cannot be taken for the display scale, and
-        // a normal window at 100%.
-        const cases = [
-          [measured("measured-125-maximized"), undefined],
-          [measured("measured-125-maximized"), 1.25],
-          [measured("measured-100-normal"), undefined]
-        ] as const
-        for (const [window, textScale] of cases) {
-          const session = measuredWindowSession(runningVersion(browser), window, textScale)
-          const scale = textScale ?? 1
-          const { display, geometry } = window
-          const report = yield* readTextScaled(browser, site, session)
-          assert.deepStrictEqual(report, {
-            width: Math.round(display.width * scale),
-            height: Math.round(display.height * scale),
-            availWidth: Math.round(display.availableWidth * scale),
-            availHeight: Math.round(display.availableHeight * scale),
-            screenX: Math.round(geometry.screenX * scale),
-            screenY: Math.round(geometry.screenY * scale),
-            outerWidth: Math.round(geometry.outerWidth * scale),
-            outerHeight: Math.round(geometry.outerHeight * scale)
-          }, session.persona.id)
-        }
-      }).pipe(Effect.scoped)
-  )
+  for (
+    const { surface, name, cases } of [
+      {
+        surface: "window",
+        name: "the text-scale meta tag preserves window sizes with default text size",
+        cases: [["measured-125-maximized", undefined], ["measured-100-normal", undefined]]
+      },
+      {
+        surface: "textScale",
+        name: "the text-scale meta tag applies the Session's non-default text size",
+        cases: [["measured-125-maximized", 1.25]]
+      }
+    ] as const
+  ) {
+    // Non-default text size also requires the ordinary window surface.
+    it.effect.skipIf(!implemented.has("window") || !implemented.has(surface))(
+      name,
+      () =>
+        Effect.gen(function*() {
+          const browser = yield* launch()
+          const site = yield* serve()
+          for (const [id, textScale] of cases) {
+            const window = measured(id)
+            const session = measuredWindowSession(runningVersion(browser), window, textScale)
+            const scale = textScale ?? 1
+            const { display, geometry } = window
+            const report = yield* readTextScaled(browser, site, session)
+            assert.deepStrictEqual(report, {
+              width: Math.round(display.width * scale),
+              height: Math.round(display.height * scale),
+              availWidth: Math.round(display.availableWidth * scale),
+              availHeight: Math.round(display.availableHeight * scale),
+              screenX: Math.round(geometry.screenX * scale),
+              screenY: Math.round(geometry.screenY * scale),
+              outerWidth: Math.round(geometry.outerWidth * scale),
+              outerHeight: Math.round(geometry.outerHeight * scale)
+            }, session.persona.id)
+          }
+        }).pipe(Effect.scoped)
+    )
+  }
 })
