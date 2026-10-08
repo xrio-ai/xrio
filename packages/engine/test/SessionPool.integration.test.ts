@@ -27,12 +27,18 @@ document.getElementById("timezone").textContent =
   Intl.DateTimeFormat().resolvedOptions().timeZone + " " + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()
 </script>`
 
-// A local IP echo endpoint, and a page that shows its timezone.
+// The processors and memory a page's scripts see.
+const hardwarePage = `<!DOCTYPE html><p id="hardware"></p><script>
+document.getElementById("hardware").textContent = navigator.hardwareConcurrency + " " + navigator.deviceMemory
+</script>`
+
+// A local IP echo endpoint, and pages that show their timezone and hardware.
 const site = makeTextSite({
   "/trace": { status: 200, body: "h=127.0.0.1\nip=93.184.216.34\nloc=de\n" },
   "/broken": { status: 500, body: "failed" },
   "/trace-with-cookie": { status: 200, body: "ip=93.184.216.34\n", headers: { "set-cookie": "seen=1; Max-Age=3600" } },
-  "/timezone": { status: 200, body: timezonePage, type: "text/html" }
+  "/timezone": { status: 200, body: timezonePage, type: "text/html" },
+  "/hardware": { status: 200, body: hardwarePage, type: "text/html" }
 })
 
 /**
@@ -157,6 +163,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           "OsUnavailable",
           unavailable
         ])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "sees the machine as the browser does: no more threads, and the same memory bucket",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        // The machine's own operating system draws no Persona, so this runs on a machine no device fits.
+        const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+        const { connection } = (yield* pool.fresh({ os: machine })).browserContext
+        // A BrowserContext without a Persona shows the machine's own values.
+        const page = yield* Page.open(yield* BrowserContext.make(connection))
+        yield* Page.navigate(page, `${origin}/hardware`, { maxWait })
+        const shown = /<p id="hardware">([^<]*)<\/p>/.exec(yield* Page.content(page))?.[1]
+        const [threads, memory] = (shown ?? "").split(" ").map(Number)
+        assert.isAtMost(SessionPool.host.threads, threads ?? 0)
+        assert.strictEqual(SessionPool.host.memory, memory)
       })
   )
 

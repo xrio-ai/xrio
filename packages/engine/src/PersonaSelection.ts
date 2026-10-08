@@ -12,6 +12,24 @@ export interface Host {
    * arithmetic, which differs between x86 and ARM, so a device's must match.
    */
   readonly architecture: "x86" | "arm"
+  /**
+   * The memory bucket the browser reports for it, in GiB: the browser refuses
+   * a Persona that claims more (`memoryBucket`).
+   */
+  readonly memory: number
+}
+
+/**
+ * The memory bucket Chrome reports for `bytes` of physical memory, as
+ * `navigator.deviceMemory`: the nearer power of two in MiB, the lower one on
+ * a tie, in GiB, from 2 to 32 on desktops. Chromium's
+ * `third_party/blink/common/device_memory/approximated_device_memory.cc`.
+ */
+export const memoryBucket = (bytes: number): number => {
+  const mib = Math.floor(bytes / 2 ** 20)
+  const lower = 2 ** (31 - Math.clz32(Math.max(1, mib)))
+  const nearer = mib - lower <= lower * 2 - mib ? lower : lower * 2
+  return Math.min(32, Math.max(2, nearer / 1024))
 }
 
 /** No library device fits the Session. */
@@ -19,10 +37,15 @@ export class PersonaUnavailable extends Schema.TaggedError<PersonaUnavailable>()
   reason: Schema.String
 }) {}
 
+// A device's memory, or more than any host has where its API is unavailable,
+// which the browser refuses to present.
+const memoryOf = (entry: Entry) => entry.device.hardware.deviceMemory ?? Number.POSITIVE_INFINITY
+
 /** The entries whose device the host can back. */
 export const eligible = (entries: ReadonlyArray<Entry>, host: Host): ReadonlyArray<Entry> =>
   entries.filter((entry) =>
-    entry.device.hardware.concurrency <= host.threads && entry.device.operatingSystem.architecture === host.architecture
+    entry.device.hardware.concurrency <= host.threads &&
+    entry.device.operatingSystem.architecture === host.architecture && memoryOf(entry) <= host.memory
   )
 
 /** The entry at `point`, from 0 to 1, when each takes a share of the line as large as its weight. */
@@ -54,11 +77,11 @@ export const choose = Effect.fn("PersonaSelection.choose")(
     if (entry === undefined) {
       const otherArchitecture = entries.filter((e) => e.device.operatingSystem.architecture !== host.architecture)
       const moreThreads = entries.filter((e) => e.device.hardware.concurrency > host.threads)
+      const moreMemory = entries.filter((e) => memoryOf(e) > host.memory)
       return yield* new PersonaUnavailable({
-        reason:
-          `no device in the Persona library fits this ${host.architecture} machine with ${host.threads} threads: ` +
-          `${otherArchitecture.length} of ${entries.length} have another CPU architecture and ` +
-          `${moreThreads.length} more threads`
+        reason: `no device in the Persona library fits this ${host.architecture} machine with ${host.threads} ` +
+          `threads and memory bucket ${host.memory}: ${otherArchitecture.length} of ${entries.length} have ` +
+          `another CPU architecture, ${moreThreads.length} more threads and ${moreMemory.length} more memory`
       })
     }
     const persona = complete(entry.device, windowsLocale, colorSchemeAt(yield* Random.next))

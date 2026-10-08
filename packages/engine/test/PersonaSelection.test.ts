@@ -5,9 +5,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Path, Random, Schema } from "effect"
 import { load } from "../src/PersonaLibrary.ts"
-import { atPoint, choose, colorSchemeAt, eligible, type Host } from "../src/PersonaSelection.ts"
+import { atPoint, choose, colorSchemeAt, eligible, type Host, memoryBucket } from "../src/PersonaSelection.ts"
 
-const server: Host = { threads: 32, architecture: "x86" }
+const server: Host = { threads: 32, architecture: "x86", memory: 32 }
 
 layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona from the library", (it) => {
   const library = Effect.gen(function*() {
@@ -15,14 +15,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona fro
     return yield* load(path.join(import.meta.dirname, "..", "personas"), "154.0.8037.97")
   })
 
-  it.effect("leaves out devices with more threads than the machine, or another CPU architecture", () =>
+  it.effect("leaves out devices with more threads or memory than the machine, or another CPU architecture", () =>
     Effect.gen(function*() {
       const entries = yield* library
-      assert.isTrue(
-        eligible(entries, { threads: 8, architecture: "x86" }).every((e) => e.device.hardware.concurrency <= 8)
-      )
-      assert.isBelow(eligible(entries, { threads: 8, architecture: "x86" }).length, entries.length)
-      assert.deepStrictEqual(eligible(entries, { threads: 32, architecture: "arm" }), [])
+      const fewThreads = eligible(entries, { ...server, threads: 8 })
+      assert.isTrue(fewThreads.every((e) => e.device.hardware.concurrency <= 8))
+      assert.isBelow(fewThreads.length, entries.length)
+      const littleMemory = eligible(entries, { ...server, memory: 8 })
+      assert.isTrue(littleMemory.every((e) => (e.device.hardware.deviceMemory ?? 64) <= 8))
+      assert.isBelow(littleMemory.length, entries.length)
+      assert.deepStrictEqual(eligible(entries, server), entries)
+      assert.deepStrictEqual(eligible(entries, { ...server, architecture: "arm" }), [])
     }))
 
   it.effect("draws a device and completes it for the Session's Windows", () =>
@@ -37,12 +40,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona fro
   it.effect("fails for a machine no device fits", () =>
     Effect.gen(function*() {
       const entries = yield* library
-      const error = yield* Effect.flip(choose(entries, { threads: 2, architecture: "x86" }, "en-US"))
+      const error = yield* Effect.flip(choose(entries, { threads: 2, architecture: "x86", memory: 2 }, "en-US"))
       assert.strictEqual(error._tag, "PersonaUnavailable")
-      assert.include(error.reason, "x86 machine with 2 threads")
+      assert.include(error.reason, "x86 machine with 2 threads and memory bucket 2")
       assert.include(
         error.reason,
-        `0 of ${entries.length} have another CPU architecture and ${entries.length} more threads`
+        `0 of ${entries.length} have another CPU architecture, ${entries.length} more threads and ${entries.length} more memory`
       )
     }))
 
@@ -76,6 +79,24 @@ describe("atPoint", () => {
       assert.include(entries, atPoint(entries, point))
     }
   )
+})
+
+describe("memoryBucket", () => {
+  const gib = 2 ** 30
+  const mib = 2 ** 20
+
+  it.each<readonly [string, number, number]>([
+    ["8 GiB", 8 * gib, 8],
+    ["a 16 GB machine's 15.6 GiB", 15_974 * mib, 16],
+    ["12 GiB, halfway, rounded down", 12 * gib, 8],
+    ["just over 12 GiB", 12 * gib + mib, 16],
+    ["24 GiB, halfway, rounded down", 24 * gib, 16],
+    ["1 GiB, below the least", gib, 2],
+    ["128 GiB, above the most", 128 * gib, 32],
+    ["a byte short of 2 GiB", 2 * gib - 1, 2]
+  ])("buckets %s as Chrome does: %d", (_, bytes, bucket) => {
+    assert.strictEqual(memoryBucket(bytes), bucket)
+  })
 })
 
 describe("colorSchemeAt", () => {

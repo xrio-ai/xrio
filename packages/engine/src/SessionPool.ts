@@ -4,12 +4,12 @@ import type { CountryCode, PersonaOs } from "@xrio/contract"
 import { Browser, BrowserContext, type CdpError, type Connection, Page, Scopes } from "@xrio/driver"
 import { Context, type Duration, Effect, Layer, Schema, type Scope } from "effect"
 import { randomBytes } from "node:crypto"
-import { availableParallelism } from "node:os"
+import { availableParallelism, totalmem } from "node:os"
 import { fileURLToPath } from "node:url"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
-import { choose, type Host, type PersonaUnavailable } from "./PersonaSelection.ts"
+import { choose, type Host, memoryBucket, type PersonaUnavailable } from "./PersonaSelection.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayUnavailable, type Route } from "./Relay.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
 
@@ -236,8 +236,17 @@ const nowhere: Location = { country: undefined, city: undefined, timezone: undef
 // The library's entries, beside the Engine's sources.
 const personasDirectory = fileURLToPath(new URL("../personas", import.meta.url))
 
-// The machine the browser runs on, which a Session's device never outclasses.
-const host: Host = { threads: availableParallelism(), architecture: process.arch === "arm64" ? "arm" : "x86" }
+/**
+ * The machine the browser runs on, which a Session's device never outclasses,
+ * as the browser admits it: Node's processor count applies the CPU affinity
+ * mask the browser's does, and Node's total memory is the physical memory
+ * the browser buckets.
+ */
+export const host: Host = {
+  threads: availableParallelism(),
+  architecture: process.arch === "arm64" ? "arm" : "x86",
+  memory: memoryBucket(totalmem())
+}
 
 // JSON-RPC's code for a method the browser does not know.
 const methodNotFound = -32601
