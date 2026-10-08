@@ -446,8 +446,9 @@ const windowsVariant = (
 /**
  * Screens that differ in every value the display surface holds: Windows
  * work areas above a bottom taskbar, beside a left taskbar and below a top
- * one, on a wide-gamut screen, on an HDR screen and on a 1920x1080 panel at
- * 125% display scale; and the Mac's, below its menu bar.
+ * one, on a P3 screen, on an SDR Rec.2020 screen, on an HDR screen with a P3
+ * gamut and on a 1920x1080 panel at 125% display scale; and the Mac's, below
+ * its menu bar.
  */
 export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -465,9 +466,13 @@ export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext
       ...persona,
       display: { ...persona.display, colorGamut: "p3" }
     })),
+    variant(windows, "acceptance-windows-rec2020", (persona) => ({
+      ...persona,
+      display: { ...persona.display, colorGamut: "rec2020" }
+    })),
     variant(windows, "acceptance-windows-hdr", (persona) => ({
       ...persona,
-      display: { ...persona.display, colorGamut: "rec2020", highDynamicRange: true, colorDepth: 30, pixelDepth: 30 }
+      display: { ...persona.display, colorGamut: "p3", highDynamicRange: true, colorDepth: 30, pixelDepth: 30 }
     })),
     variant(windows, "acceptance-windows-scaled", (persona) => ({
       ...persona,
