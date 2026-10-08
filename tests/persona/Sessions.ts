@@ -23,9 +23,49 @@ class AcceptanceError extends Schema.TaggedError<AcceptanceError>()("AcceptanceE
 }) {}
 
 /**
+ * What a host lacks for the fixtures, from the processors and memory bucket
+ * its browser reports without a Persona, or undefined when it has enough. The
+ * browser presents a Persona only within those, and the fixtures claim up to
+ * 10 processors and 16 GiB.
+ */
+export const hostShortfall = (processors: number, memoryBucket: number): string | undefined =>
+  processors >= 10 && memoryBucket >= 16
+    ? undefined
+    : "The acceptance tests need a host with at least 10 processors and memory bucket 16, which their fixture " +
+      `devices claim; this one has ${processors} processors and memory bucket ${memoryBucket}`
+
+/** What the browser reports for its host: its processors and memory bucket. */
+const HostReport = Schema.Tuple([Schema.Int, Schema.Number])
+
+/**
+ * The processors and memory bucket the browser reports for its host, in a
+ * BrowserContext without a Persona, on a page of the probe site, since only a
+ * secure context such as loopback reports memory.
+ */
+const hostOf = Effect.fn("Sessions.hostOf")(function*(browser: Browser.Browser) {
+  const site = yield* serve()
+  const page = yield* Page.open(yield* BrowserContext.make(browser.connection))
+  yield* Page.navigate(page, new URL("/plain", site.url).href, { maxWait: "10 seconds" })
+  const { result, exceptionDetails } = yield* page.send("Runtime.evaluate", {
+    expression: "[navigator.hardwareConcurrency, navigator.deviceMemory]",
+    returnByValue: true
+  })
+  if (exceptionDetails !== undefined) {
+    return yield* new AcceptanceError({ message: `Reading the host failed: ${exceptionDetails.text}` })
+  }
+  const [processors, memoryBucket] = yield* Schema.decodeUnknownEffect(HostReport)(result.value).pipe(
+    Effect.mapError(() =>
+      new AcceptanceError({ message: `The browser reported no processors and memory: ${JSON.stringify(result.value)}` })
+    )
+  )
+  return { processors, memoryBucket }
+}, Effect.scoped)
+
+/**
  * Starts the browser as the Engine does, through the driver. It is the build
- * of Xrio Browser named by `XRIO_BROWSER_PATH`; without one the tests fail
- * rather than skip, since a run that checked nothing must not pass.
+ * of Xrio Browser named by `XRIO_BROWSER_PATH`; without one, or on a host
+ * smaller than the fixtures need, the tests fail rather than skip, since a run
+ * that checked nothing must not pass.
  */
 export const launch = Effect.fn("Sessions.launch")(function*() {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -34,13 +74,17 @@ export const launch = Effect.fn("Sessions.launch")(function*() {
       message: "Name a build of Xrio Browser in XRIO_BROWSER_PATH: the acceptance tests check what it applies"
     })
   }
-  return yield* Browser.launch({
+  const browser = yield* Browser.launch({
     executablePath,
     headless: true,
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
     environment: Browser.environmentFrom(process.env)
   })
+  const host = yield* hostOf(browser)
+  const shortfall = hostShortfall(host.processors, host.memoryBucket)
+  if (shortfall !== undefined) return yield* new AcceptanceError({ message: shortfall })
+  return browser
 })
 
 /** The address of `path` on the probe site for a Session, unique to its Persona so that its requests are its own. */

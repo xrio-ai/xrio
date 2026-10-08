@@ -8,7 +8,8 @@ import { defineConfig } from "vitest/config"
 // they need a build of Xrio Browser in XRIO_BROWSER_PATH: they fail without
 // it, and other browsers fail them. Persona tests check what Xrio Browser
 // applies of a Session's Persona; each surface's tests run once the browser
-// implements it (tests/persona/implemented.ts). CI runs all four, against the
+// implements it (tests/persona/implemented.ts), on a host whose browser reports
+// at least 10 processors and memory bucket 16. CI runs all four, against the
 // build of Xrio Browser staged on the build server.
 export default defineConfig({
   test: {
