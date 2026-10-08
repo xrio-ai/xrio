@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# The server side of deploy.sh. Run on the build server, from this directory:
+# The server side of deploy.sh. Run on the build server, from this directory,
+# for the runner numbered N, whose container is xrio-ci-runner-N and whose
+# registration is kept in the volume xrio-ci-runner-N-state:
 #
 #   bash remote.sh build
-#   bash remote.sh is-registered      exits 0 when a registration is saved
-#   bash remote.sh register NAME      reads a registration token on stdin
-#   bash remote.sh start
+#   bash remote.sh is-registered N      exits 0 when a registration is saved
+#   bash remote.sh register N NAME      reads a registration token on stdin
+#   bash remote.sh start N
+#   bash remote.sh retire-legacy        removes the container and state volume
+#                                       of the unnumbered runner of earlier
+#                                       deployments, where they are still here
 set -euo pipefail
 
 readonly image=xrio-ci-runner
-readonly container=xrio-ci-runner
-readonly state_volume=xrio-ci-runner-state
+readonly usage="usage: remote.sh build | is-registered N | register N NAME | start N | retire-legacy"
+# The single runner of earlier deployments, which was not numbered.
+readonly legacy_container=xrio-ci-runner
+readonly legacy_volume=xrio-ci-runner-state
 readonly repo_url=https://github.com/xrio-dev/xrio
 readonly labels=xrio-bench
 # The browser build and the location database the integration tests use,
@@ -21,15 +28,27 @@ readonly seccomp
 # The Docker version whose default profile seccomp.json is.
 readonly seccomp_docker_version=29.1.3
 
+# The runner's container and state volume, from its number.
+runner() {
+  [[ ${1:-} =~ ^[1-9][0-9]*$ ]] || {
+    echo "$usage" >&2
+    exit 2
+  }
+  container=xrio-ci-runner-$1
+  state_volume=xrio-ci-runner-$1-state
+}
+
 case "${1:-}" in
   build)
     docker build --quiet --tag "$image" "$(dirname "$0")" >/dev/null
     ;;
   is-registered)
+    runner "${2:-}"
     docker run --rm --volume "$state_volume:/state" --entrypoint test "$image" -f /state/.runner
     ;;
   register)
-    name="${2:?missing runner name}"
+    runner "${2:-}"
+    name="${3:?missing runner name}"
     # The token arrives on stdin and goes into an env file only this user can
     # read, used by a container that is removed as soon as it exits.
     env_file="$(mktemp)"
@@ -46,6 +65,7 @@ case "${1:-}" in
       "$image"
     ;;
   start)
+    runner "${2:-}"
     mkdir -p "$ci_dir"
     # The runner's own user in the container reads it, whatever the umask here.
     chmod 755 "$ci_dir"
@@ -55,7 +75,8 @@ case "${1:-}" in
     fi
     docker rm --force "$container" >/dev/null 2>&1 || true
     # Docker's own seccomp profile plus user namespaces, which Chromium's
-    # sandbox needs; and room in /dev/shm, where Chromium keeps shared memory.
+    # sandbox needs; room in /dev/shm, where Chromium keeps shared memory; and
+    # limits for each runner, since the server is shared.
     docker run --detach \
       --name "$container" \
       --restart unless-stopped \
@@ -66,10 +87,19 @@ case "${1:-}" in
       --volume "$state_volume:/state" \
       --volume "$ci_dir:/opt/xrio:ro" \
       "$image" >/dev/null
-    docker ps --filter "name=$container" --format '{{.Names}} {{.Status}}'
+    docker ps --filter "name=^$container\$" --format '{{.Names}} {{.Status}}'
+    ;;
+  retire-legacy)
+    # A part Docker lists as gone is fine. One that is there and cannot be
+    # removed, or a Docker that cannot list them, stops the retirement before
+    # the registration goes.
+    containers=$(docker ps --all --quiet --filter "name=^$legacy_container\$")
+    [[ -z $containers ]] || docker rm --force "$legacy_container" >/dev/null
+    volumes=$(docker volume ls --quiet --filter "name=^$legacy_volume\$")
+    [[ -z $volumes ]] || docker volume rm "$legacy_volume" >/dev/null
     ;;
   *)
-    echo "usage: remote.sh build | is-registered | register NAME | start" >&2
+    echo "$usage" >&2
     exit 2
     ;;
 esac
