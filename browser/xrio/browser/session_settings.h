@@ -11,6 +11,7 @@
 #include "base/files/platform_file.h"
 #include "base/supports_user_data.h"
 #include "content/common/content_export.h"
+#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #include "xrio/common/persona.h"
 
 namespace base {
@@ -47,6 +48,17 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendTimezoneSwitch(const content::BrowserContext& context,
                                    base::CommandLine& command_line);
 
+  // Delivers the frozen desktop platform before any renderer code runs.
+  static void AppendPlatformSwitch(const content::BrowserContext& context,
+                                   base::CommandLine& command_line);
+
+  // Native defaults for pages, workers and requests; explicit overrides win.
+  static std::string GetUserAgent(const content::BrowserContext& context,
+                                  std::string native_value);
+  static blink::UserAgentMetadata GetUserAgentMetadata(
+      const content::BrowserContext& context,
+      blink::UserAgentMetadata native_value);
+
   // Supplies native hardware and isolate sizing before renderer startup.
   static void AppendHardwareSwitches(const content::BrowserContext& context,
                                      base::CommandLine& command_line);
@@ -81,6 +93,9 @@ class CONTENT_EXPORT SessionSettings final
 
  private:
   const base::ScopedPlatformFile locale_pack_;
+  const std::string navigator_platform_;
+  const std::string user_agent_;
+  const blink::UserAgentMetadata user_agent_metadata_;
 };
 
 }  // namespace xrio

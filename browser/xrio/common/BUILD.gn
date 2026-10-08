@@ -54,3 +54,8 @@ source_set("session_locale") {
     "//third_party/icu",
   ]
 }
+
+source_set("session_platform") {
+  sources = [ "session_platform.h" ]
+  public_deps = [ "//base" ]
+}

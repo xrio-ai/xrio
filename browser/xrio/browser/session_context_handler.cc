@@ -16,6 +16,7 @@
 #include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/embedder_support/user_agent_utils.h"
 #include "components/version_info/version_info.h"
 #include "content/browser/devtools/devtools_session.h"
 #include "content/browser/devtools/protocol/browser_handler.h"
@@ -23,6 +24,7 @@
 #include "content/public/browser/reduce_accept_language_utils.h"
 #include "services/network/public/cpp/features.h"
 #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+#include "third_party/blink/public/common/features.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/data_pack.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -183,6 +185,17 @@ void SessionContextHandler::CreateSessionContext(
   if (decoded->browser_version != version_info::GetVersionNumber()) {
     callback->sendFailure(Response::InvalidParams(base::StrCat(
         {"browserVersion: must match ", version_info::GetVersionNumber()})));
+    return;
+  }
+
+  // The supported desktop identity is Chrome's reduced default. Custom launch
+  // identity is left available to ordinary contexts, not silently ignored.
+  if (embedder_support::GetUserAgentFromCommandLine().has_value() ||
+      !base::FeatureList::IsEnabled(
+          blink::features::kReduceUserAgentMinorVersion)) {
+    callback->sendFailure(Response::InvalidParams(
+        "operatingSystem: assigned identity requires the reduced native "
+        "User-Agent without a custom launch override"));
     return;
   }
 

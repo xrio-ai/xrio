@@ -8,6 +8,8 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
+#include "components/embedder_support/user_agent_utils.h"
+#include "components/version_info/version_info.h"
 #include "content/browser/child_process_launcher.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
@@ -17,6 +19,7 @@
 #include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
 #include "xrio/common/session_locale_pack.h"
+#include "xrio/common/session_platform.h"
 #include "xrio/common/session_timezone.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -28,6 +31,52 @@
 namespace xrio {
 namespace {
 constexpr char kSessionSettingsKey[] = "xrio::SessionSettings";
+
+std::string NavigatorPlatform(const PersonaOperatingSystem& operating_system) {
+  if (operating_system.name == "windows") {
+    return kWindowsNavigatorPlatform;
+  }
+  if (operating_system.name == "macos") {
+    return kMacNavigatorPlatform;
+  }
+  // Chromium freezes desktop Linux to this platform on every architecture.
+  return kLinuxNavigatorPlatform;
+}
+
+std::string UserAgent(const PersonaOperatingSystem& operating_system) {
+  const std::string os_info =
+      operating_system.name == "windows" ? "Windows NT 10.0; Win64; x64"
+      : operating_system.name == "macos" ? "Macintosh; Intel Mac OS X 10_15_7"
+                                         : "X11; Linux x86_64";
+  return embedder_support::BuildUserAgentFromOSAndProduct(
+      os_info, version_info::GetProductNameAndVersionForReducedUserAgent());
+}
+
+blink::UserAgentMetadata UserAgentMetadata(
+    const PersonaOperatingSystem& operating_system) {
+  blink::UserAgentMetadata metadata;
+  const auto major = version_info::GetMajorVersionNumber();
+  const auto full = std::string(version_info::GetVersionNumber());
+  const int seed = version_info::GetMajorVersionNumberAsInt();
+  // Chromium omits the Chrome brand in nonofficial builds. Assigned Sessions
+  // use the headed Chrome target with its existing GREASE and shuffle.
+  metadata.brand_version_list = embedder_support::GenerateBrandVersionList(
+      seed, "Google Chrome", major,
+      blink::UserAgentBrandVersionType::kMajorVersion);
+  metadata.brand_full_version_list = embedder_support::GenerateBrandVersionList(
+      seed, "Google Chrome", full,
+      blink::UserAgentBrandVersionType::kFullVersion);
+  metadata.full_version = full;
+  metadata.platform = operating_system.name == "windows" ? "Windows"
+                      : operating_system.name == "macos" ? "macOS"
+                                                         : "Linux";
+  metadata.platform_version = operating_system.platform_version;
+  metadata.architecture = operating_system.architecture;
+  metadata.bitness = operating_system.bitness;
+  metadata.wow64 = operating_system.wow64;
+  metadata.form_factors = {blink::kDesktopFormFactor};
+  return metadata;
+}
 }  // namespace
 
 SessionSettings::SessionSettings(
@@ -38,7 +87,10 @@ SessionSettings::SessionSettings(
     : persona(std::move(persona)),
       timezone(std::move(timezone)),
       languages(std::move(languages)),
-      locale_pack_(locale_pack.TakePlatformFile()) {}
+      locale_pack_(locale_pack.TakePlatformFile()),
+      navigator_platform_(NavigatorPlatform(this->persona.operating_system)),
+      user_agent_(UserAgent(this->persona.operating_system)),
+      user_agent_metadata_(UserAgentMetadata(this->persona.operating_system)) {}
 
 SessionSettings::~SessionSettings() = default;
 
@@ -53,13 +105,39 @@ void SessionSettings::Attach(content::BrowserContext& context,
   CHECK(settings);
   CHECK(!Get(context));
   context.SetUserData(kSessionSettingsKey, std::move(settings));
-  if (const auto header = GetAcceptLanguage(context)) {
-    // Native profile initialization can create partitions before attachment.
-    context.ForEachLoadedStoragePartition(
-        [&](content::StoragePartition* partition) {
-          partition->GetNetworkContext()->SetAcceptLanguage(*header);
-        });
+  // Native profile initialization creates network contexts before attachment.
+  // Keep their existing factories and update the native header defaults.
+  context.ForEachLoadedStoragePartition(
+      [&](content::StoragePartition* partition) {
+        auto* network = partition->GetNetworkContext();
+        network->SetUserAgent(Get(context)->user_agent_);
+        if (const auto header = GetAcceptLanguage(context)) {
+          network->SetAcceptLanguage(*header);
+        }
+      });
+}
+
+void SessionSettings::AppendPlatformSwitch(
+    const content::BrowserContext& context,
+    base::CommandLine& command_line) {
+  if (const auto* settings = Get(context)) {
+    command_line.AppendSwitchASCII(kSessionPlatformSwitch,
+                                   settings->navigator_platform_);
   }
+}
+
+std::string SessionSettings::GetUserAgent(
+    const content::BrowserContext& context,
+    std::string native_value) {
+  const auto* settings = Get(context);
+  return settings ? settings->user_agent_ : std::move(native_value);
+}
+
+blink::UserAgentMetadata SessionSettings::GetUserAgentMetadata(
+    const content::BrowserContext& context,
+    blink::UserAgentMetadata native_value) {
+  const auto* settings = Get(context);
+  return settings ? settings->user_agent_metadata_ : std::move(native_value);
 }
 
 void SessionSettings::AppendTimezoneSwitch(
