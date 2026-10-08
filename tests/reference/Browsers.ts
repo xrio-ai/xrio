@@ -175,6 +175,22 @@ const start = Effect.fn("Browsers.start")(function*(
   return connection
 })
 
+/**
+ * One browser's run, logged as it starts and with how long it took, and
+ * failed by name after two minutes: a run that hangs then names itself,
+ * rather than running out the test's time with nothing to say where.
+ */
+const logged = <A, E, R>(run: string, effect: Effect.Effect<A, E, R>) =>
+  Effect.logInfo(`${run} starts`).pipe(
+    Effect.andThen(Effect.timed(effect)),
+    Effect.tap(([duration]) => Effect.logInfo(`${run} read in ${Duration.format(duration)}`)),
+    Effect.map(([, result]) => result),
+    Effect.timeoutOrElse({
+      duration: Duration.minutes(2),
+      orElse: () => Effect.fail(new ReferenceSetupError({ message: `${run} took more than two minutes` }))
+    })
+  )
+
 /** The switch by which a browser trusts the HTTPS fixture's certificate, and no other. */
 const trustFixture = (fixture: Fixture) => `--ignore-certificate-errors-spki-list=${fixture.spkiPin}`
 
@@ -186,7 +202,7 @@ const trustFixture = (fixture: Fixture) => `--ignore-certificate-errors-spki-lis
  * driver opens and navigates.
  */
 export const readXrio = Effect.fn("Browsers.readXrio")(function*(fixture: Fixture, run: string, route: Route) {
-  const report = yield* Effect.scoped(browseXrio(fixture, run, route))
+  const report = yield* logged(run, Effect.scoped(browseXrio(fixture, run, route)))
   return yield* finish(fixture, run, report, true, route)
 }, (effect) =>
   effect.pipe(
@@ -301,7 +317,7 @@ export const readReference = Effect.fn("Browsers.readReference")(function*(
   run: string,
   mode: ReferenceMode
 ) {
-  const report = yield* Effect.scoped(browseReference(fixture, run, mode))
+  const report = yield* logged(run, Effect.scoped(browseReference(fixture, run, mode)))
   return yield* finish(fixture, run, report, false, mode.route)
 })
 

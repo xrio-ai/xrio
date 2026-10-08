@@ -5,8 +5,11 @@
  * and dedicated, shared and service workers. Each scope sends its reading
  * back by messages and the page posts them all to the fixture server, so the
  * harness reads nothing through DevTools. The function is source text, since
- * it runs in the browsers, and adds no global of its own.
+ * it runs in the browsers, and adds no global of its own. Fonts, graphics,
+ * media and sound are read by the Persona acceptance tests' own code, so the
+ * two read the same values.
  */
+import { readMedia, readScope, readSound } from "../persona/Site.ts"
 
 // The constructors whose prototypes' own property names make up the API
 // surface, where they exist in a scope.
@@ -86,8 +89,132 @@ const hints = [
   "wow64"
 ]
 
+// Permissions a page may query, each answered with its state or the name of
+// the error that refused it.
+const permissionNames = [
+  "accelerometer",
+  "background-fetch",
+  "background-sync",
+  "camera",
+  "captured-surface-control",
+  "clipboard-read",
+  "clipboard-write",
+  "display-capture",
+  "fullscreen",
+  "geolocation",
+  "gyroscope",
+  "idle-detection",
+  "keyboard-lock",
+  "local-fonts",
+  "local-network-access",
+  "magnetometer",
+  "microphone",
+  "midi",
+  "nfc",
+  "notifications",
+  "payment-handler",
+  "periodic-background-sync",
+  "persistent-storage",
+  "pointer-lock",
+  "push",
+  "screen-wake-lock",
+  "speaker-selection",
+  "storage-access",
+  "system-wake-lock",
+  "top-level-storage-access",
+  "web-app-installation",
+  "window-management"
+]
+
+// Key systems a page may ask for, Widevine and Clear Key among them, each
+// answered with the configuration it grants, as one JSON value, or the name
+// of the error that refused it.
+const keySystemNames = [
+  "com.widevine.alpha",
+  "org.w3.clearkey",
+  "com.microsoft.playready",
+  "com.microsoft.playready.recommendation",
+  "com.apple.fps"
+]
+
+// CSS a window may support, recent or behind flags, so that features turned
+// on or off show.
+const cssFeatures = [
+  "anchor-name: --a",
+  "position-area: top",
+  "field-sizing: content",
+  "text-wrap: pretty",
+  "interpolate-size: allow-keywords",
+  "reading-flow: grid-order",
+  "corner-shape: squircle",
+  "view-transition-class: a",
+  "scroll-marker-group: after",
+  "scroll-target-group: auto",
+  "timeline-scope: --a",
+  "animation-timeline: scroll()",
+  "overlay: auto",
+  "transition-behavior: allow-discrete",
+  "font-size-adjust: from-font",
+  "text-box: trim-both cap alphabetic",
+  "dynamic-range-limit: standard",
+  "color: contrast-color(red)",
+  "color: color-mix(in srgb, red, blue)",
+  "width: calc-size(auto, size)",
+  "width: calc(sibling-index() * 1px)",
+  "width: if(media(width > 1px): 1px)",
+  "width: progress(1px from 0px to 2px)",
+  "selector(:has(a))",
+  "selector(::scroll-button(*))",
+  "selector(:open)",
+  "selector(::picker(select))",
+  "selector(:state(a))",
+  "selector(::details-content)",
+  "selector(:heading)"
+]
+
+/**
+ * What getUserMedia answers, as source text: a function of a scope's media
+ * devices, constraints and a bound in milliseconds, which resolves to the
+ * name of the error it rejects with, to "allowed", or to "pending" once the
+ * bound passes without an answer, as when a headful window waits for a person
+ * to allow a device.
+ */
+export const askUserMedia = `(mediaDevices, constraints, bound) =>
+  Promise.race([
+    mediaDevices.getUserMedia(constraints).then((stream) => {
+      stream.getTracks().forEach((track) => track.stop())
+      return "allowed"
+    }, (error) => error.name),
+    new Promise((resolve) => setTimeout(() => resolve("pending"), bound))
+  ])`
+
+/**
+ * A battery's state as the probe compares it, as source text: a function of a
+ * battery manager. Whether it charges is kept, and its measurements, which a
+ * host on battery changes between one browser's run and the next, are kept
+ * as their kinds: a level of 1 or partial, and each time 0, Infinity or an
+ * estimate. A host on mains power reads 1, 0 and Infinity, as every browser
+ * reports without a battery.
+ */
+export const batteryState = `(battery) => {
+  const time = (value) => value === 0 ? 0 : value === Infinity ? "Infinity" : "estimate"
+  return {
+    charging: battery.charging,
+    level: battery.level === 1 ? 1 : "partial",
+    chargingTime: time(battery.chargingTime),
+    dischargingTime: time(battery.dischargingTime)
+  }
+}`
+
 /** The reading function, as source text: an async function that returns what its scope sees. */
 const read = `async () => {
+  ${readScope}
+  ${readSound}
+  ${readMedia}
+  // A window's sound, started first and collected last. Its voices are read
+  // once they stop changing for a second, or after three seconds, which a
+  // host without a speech service waits out in every window.
+  const sound = typeof document === "undefined" ? null : readSound(false, 3000)
   const g = globalThis
   const n = g.navigator
   const names = (list) => list.filter((name) => !/^\\d+$/.test(name)).sort()
@@ -199,7 +326,117 @@ const read = `async () => {
       media: Object.fromEntries(${JSON.stringify(queries)}.map((query) => [query, g.matchMedia(query).matches]))
     }
     : null
-  return { identity, surface, locale, native, stack, geometry }
+  const inWindow = typeof document !== "undefined"
+  const permissions = {}
+  for (const name of n.permissions ? ${JSON.stringify(permissionNames)} : []) {
+    try {
+      permissions[name] = (await n.permissions.query(name === "push" ? { name, userVisibleOnly: true } : { name })).state
+    } catch (error) {
+      permissions[name] = error.name
+    }
+  }
+  const features = inWindow
+    ? Object.fromEntries(${JSON.stringify(cssFeatures)}.map((feature) => [feature, CSS.supports(feature)]))
+    : null
+  const keySystems = {}
+  for (const keySystem of typeof n.requestMediaKeySystemAccess === "function" ? ${
+  JSON.stringify(keySystemNames)
+} : []) {
+    try {
+      const access = await n.requestMediaKeySystemAccess(keySystem, [{
+        initDataTypes: ["cenc"],
+        audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }],
+        videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }]
+      }])
+      keySystems[keySystem] = "granted " + JSON.stringify(access.getConfiguration())
+    } catch (error) {
+      keySystems[keySystem] = error.name
+    }
+  }
+  // What getUserMedia answers for audio and for video, asked within five
+  // seconds in each window, the cross-site frame included, to which the page
+  // delegates no device.
+  const askUserMedia = ${askUserMedia}
+  const userMedia = inWindow
+    ? { audio: await askUserMedia(n.mediaDevices, { audio: true }, 5000), video: await askUserMedia(n.mediaDevices, { video: true }, 5000) }
+    : null
+  const battery = typeof n.getBattery === "function" ? await n.getBattery() : null
+  const surfaceOf = (width, height) =>
+    inWindow ? Object.assign(document.createElement("canvas"), { width, height }) : new OffscreenCanvas(width, height)
+  // A canvas with text in two families, an emoji, a gradient and a blend,
+  // and a WebGL triangle shaded by position, each as a hash of its pixels.
+  const render = {}
+  {
+    const context = surfaceOf(280, 60).getContext("2d")
+    context.fillStyle = "#f60"
+    context.fillRect(125, 1, 62, 20)
+    context.fillStyle = "#069"
+    context.font = "15px sans-serif"
+    context.fillText("Xrio parity, \\u00e9 \\u{1F600}", 2, 15)
+    context.fillStyle = "rgba(102, 204, 0, 0.7)"
+    context.font = "18px serif"
+    context.fillText("Cwm fjordbank glyphs vext quiz", 4, 45)
+    const gradient = context.createRadialGradient(240, 30, 2, 240, 30, 28)
+    gradient.addColorStop(0, "#ff0")
+    gradient.addColorStop(1, "#00f")
+    context.fillStyle = gradient
+    context.beginPath()
+    context.arc(240, 30, 28, 0, Math.PI * 2)
+    context.fill()
+    context.globalCompositeOperation = "multiply"
+    context.fillStyle = "#f2f"
+    context.fillRect(200, 10, 60, 40)
+    render.canvas = await hash(context.getImageData(0, 0, 280, 60).data)
+  }
+  {
+    const gl = surfaceOf(64, 64).getContext("webgl", { preserveDrawingBuffer: true })
+    render.webgl = null
+    if (gl) {
+      const shader = (kind, source) => {
+        const compiled = gl.createShader(kind)
+        gl.shaderSource(compiled, source)
+        gl.compileShader(compiled)
+        return compiled
+      }
+      const program = gl.createProgram()
+      gl.attachShader(program, shader(gl.VERTEX_SHADER, "attribute vec2 p;varying vec2 v;void main(){v=p;gl_Position=vec4(p,0.,1.);}"))
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision highp float;varying vec2 v;void main(){gl_FragColor=vec4(sin(v.x*7.),cos(v.y*5.),fract(v.x*v.y*3.),1.);}"))
+      gl.linkProgram(program)
+      gl.useProgram(program)
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.9, -0.8, 0.85, -0.6, 0.1, 0.95]), gl.STATIC_DRAW)
+      const position = gl.getAttribLocation(program, "p")
+      gl.enableVertexAttribArray(position)
+      gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0)
+      gl.clearColor(0.1, 0.2, 0.3, 1)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      const pixels = new Uint8Array(64 * 64 * 4)
+      gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      render.webgl = await hash(pixels)
+      gl.getExtension("WEBGL_lose_context")?.loseContext()
+    }
+  }
+  const values = {
+    fonts: await readFonts(),
+    elementFonts: inWindow ? readElementFonts() : null,
+    graphics: { webgl: readWebGl("webgl"), webgl2: readWebGl("webgl2"), webgpu: await readWebGpu() },
+    accentColor: inWindow ? accentColor() : null,
+    render,
+    media: await readMedia(false),
+    userMedia,
+    // Encrypted Media Extensions exist only in windows.
+    keySystems: typeof n.requestMediaKeySystemAccess === "function" ? keySystems : null,
+    // The settled voices, without how many there were at first and how many
+    // changes brought them, which depend on how fast the speech service starts.
+    sound: await (sound && sound.then(({ voices, ...rest }) => ({ ...rest, voices: voices.list }))),
+    permissions: n.permissions ? permissions : null,
+    notification: typeof Notification === "function" ? Notification.permission : null,
+    features,
+    battery: battery ? (${batteryState})(battery) : null,
+    connection: n.connection ? { saveData: n.connection.saveData, type: n.connection.type ?? null } : null
+  }
+  return { identity, surface, locale, native, stack, geometry, values }
 }`
 
 // Waits for the document to finish loading, so that its geometry is settled.

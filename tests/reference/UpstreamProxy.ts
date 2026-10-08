@@ -50,7 +50,9 @@ export const serveProxy = Effect.fn("UpstreamProxy.serveProxy")(function*(receiv
     if (socket.connecting) socket.once("connect", add)
     else add()
   }
+  // Once for each socket: a connection kept alive carries one request after another.
   const track = <S extends Socket | Duplex>(socket: S) => {
+    if (sockets.has(socket)) return socket
     sockets.add(socket)
     socket.once("close", () => sockets.delete(socket))
     return socket

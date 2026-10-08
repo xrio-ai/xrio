@@ -32,7 +32,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
             context: "offTheRecord",
             route: "Direct"
           }),
-          geometry: yield* readReference(fixture, "geometry", {
+          withoutInfobar: yield* readReference(fixture, "without-infobar", {
             headless: true,
             context: "regular",
             route: "Direct",
@@ -44,7 +44,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
           context: "regular",
           route: "ProxySource"
         })
-        const proxiedGeometry = yield* readReference(fixture, "geometry-proxied", {
+        const proxiedWithoutInfobar = yield* readReference(fixture, "without-infobar-proxied", {
           headless: true,
           context: "regular",
           route: "ProxySource",
@@ -54,7 +54,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
         const proxied = {
           xrio: yield* readXrio(fixture, "xrio-proxied", "ProxySource"),
           headful: proxiedHeadful,
-          geometry: proxiedGeometry
+          withoutInfobar: proxiedWithoutInfobar
         }
         const results: ReadonlyArray<Report.Pass> = [
           { name: "Direct", comparison: compare(direct, allowed), readings: direct },

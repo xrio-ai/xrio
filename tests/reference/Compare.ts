@@ -161,6 +161,8 @@ export interface Comparison {
   readonly stale: ReadonlyArray<Allowed>
   /** Paths compared. */
   readonly compared: number
+  /** Probes that read nothing in Xrio Browser and its reference alike, which this host did not exercise. */
+  readonly uncovered: ReadonlyArray<string>
 }
 
 /**
@@ -175,28 +177,60 @@ export interface Readings {
   readonly headless?: Reading
   /** The reference, headful, off the record, which labels incognito tells. */
   readonly offTheRecord?: Reading
-  /** The reference, headless, in its regular profile, without Chrome for Testing's information bar. */
-  readonly geometry: Reading
+  /**
+   * The reference, headless, in its regular profile, without Chrome for
+   * Testing's information bar: the one for values the harness itself would
+   * decide in a headful window.
+   */
+  readonly withoutInfobar: Reading
 }
 
 /**
- * Paths compared with the geometry reference rather than the headful one:
- * the window and viewport, as pages read them and as client hints send
- * them. Under Xvfb, which has no window manager, the headful window is
- * neither maximized nor placed as on a desktop, and Chrome for Testing's
- * information bar takes content height. So the headful reference measures
- * the harness, and only the headless one without the bar measures Chrome.
+ * Paths compared with the headless reference without the information bar
+ * rather than the headful one, since in a headful window the harness would
+ * decide them, its host or the person it lacks, not Chrome:
+ * - The window and viewport, as pages read them and as client hints send
+ *   them. Under Xvfb, which has no window manager, the headful window is
+ *   neither maximized nor placed as on a desktop, and Chrome for Testing's
+ *   information bar takes content height.
+ * - WebGL. On a host without a GPU, headful Chrome turns WebGL off, while
+ *   headless Chrome renders it with SwiftShader. A person's Chrome has a
+ *   GPU, which a Persona presents and its own tests check; here, Xrio
+ *   Browser's WebGL must be Chrome's.
+ * - What getUserMedia answers. On a host with a camera or a microphone, a
+ *   headful window asks a person, and waits.
  */
-const geometryPaths = [
+const harnessPaths = [
   /^page\.[^.]+\.geometry\.window\./,
-  /^(requests|proxy)\..+\.header\.(sec-ch-viewport-width|sec-ch-viewport-height|viewport-width|sec-ch-width|width)$/
+  /^(requests|proxy)\..+\.header\.(sec-ch-viewport-width|sec-ch-viewport-height|viewport-width|sec-ch-width|width)$/,
+  /^page\.[^.]+\.values\.graphics\.webgl2?($|\.)/,
+  /^page\.[^.]+\.values\.render\.webgl$/,
+  /^page\.[^.]+\.values\.userMedia\./
 ]
-const isGeometry = (path: string) => geometryPaths.some((pattern) => pattern.test(path))
+const decidedByHarness = (path: string) => harnessPaths.some((pattern) => pattern.test(path))
+
+/**
+ * Probes a host may give nothing to read, as null or an empty list: WebGPU
+ * without the API or an adapter, WebGL and its rendering without a GPU, media devices
+ * without any, and voices without a speech service. Where Xrio Browser and
+ * its reference both read nothing, their values still compare, since what is
+ * available is a value too, but the probe is listed as uncovered.
+ */
+const hostProbes = [
+  /^page\.[^.]+\.values\.graphics\.webgpu(\.adapters\.[^.]+)?$/,
+  /^page\.[^.]+\.values\.graphics\.webgl2?$/,
+  /^page\.[^.]+\.values\.render\.webgl$/,
+  // Only windows list devices.
+  /^page\.(main|sameSiteFrame|crossSiteFrame)\.values\.media\.devices$/,
+  /^page\.[^.]+\.values\.sound\.voices$/
+]
+const readNothing = (value: Value) => value === null || (Array.isArray(value) && value.length === 0)
 
 /**
  * Compares Xrio Browser with the headful reference at every path either has,
- * or with the geometry reference for geometry, labels each difference by the
- * other references, and matches it against the allowed differences.
+ * or with the headless reference without the information bar where the
+ * harness would decide the headful value, labels each difference by the other references,
+ * and matches it against the allowed differences.
  */
 export const compare = (
   readings: Readings,
@@ -208,13 +242,18 @@ export const compare = (
   const headful = flatten(readings.headful)
   const headless = readings.headless === undefined ? undefined : flatten(readings.headless)
   const offTheRecord = readings.offTheRecord === undefined ? undefined : flatten(readings.offTheRecord)
-  const geometry = flatten(readings.geometry)
-  const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...geometry.keys()])].filter(covers).toSorted()
+  const withoutInfobar = flatten(readings.withoutInfobar)
+  const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...withoutInfobar.keys()])].filter(covers).toSorted()
   const ownList = allowedList.filter((entry) => covers(entry.path))
   const used = new Set<Allowed>()
   const differences: Array<Difference> = []
+  const uncovered: Array<string> = []
   for (const path of paths) {
-    const reference = isGeometry(path) ? geometry : headful
+    const reference = decidedByHarness(path) ? withoutInfobar : headful
+    if (
+      hostProbes.some((pattern) => pattern.test(path)) && readNothing(xrio.get(path)) &&
+      readNothing(reference.get(path))
+    ) uncovered.push(path)
     const found = differ(path, xrio.get(path), reference.get(path))
     if (found === undefined) continue
     // A reference a pass did not run labels nothing, and agrees.
@@ -222,7 +261,7 @@ export const compare = (
       other !== undefined && differ(path, xrio.get(path), other.get(path)) === undefined
     const agrees = (other: Flat | undefined) =>
       other === undefined || differ(path, reference.get(path), other.get(path)) === undefined
-    const label: Label = isGeometry(path)
+    const label: Label = decidedByHarness(path)
       ? "Xrio's own"
       : sameAs(headless) && !agrees(headless)
       ? "headless tell"
@@ -238,7 +277,7 @@ export const compare = (
     if (allowed !== undefined) used.add(allowed)
     differences.push({ path, ...found, label, allowed })
   }
-  return { differences, stale: ownList.filter((entry) => !used.has(entry)), compared: paths.length }
+  return { differences, stale: ownList.filter((entry) => !used.has(entry)), compared: paths.length, uncovered }
 }
 
 /** Whether the comparison passes: every difference allowed, and no allowance stale. */

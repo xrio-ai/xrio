@@ -1,16 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Allowed } from "./Compare.ts"
 
+/** What Chrome for Testing grants a page that asks for Widevine with the probe's configuration. */
+const widevineGranted = `granted ${
+  JSON.stringify({
+    audioCapabilities: [{ contentType: "audio/mp4; codecs=\"mp4a.40.2\"", encryptionScheme: null, robustness: "" }],
+    distinctiveIdentifier: "not-allowed",
+    initDataTypes: ["cenc"],
+    label: "",
+    persistentState: "not-allowed",
+    sessionTypes: ["temporary"],
+    videoCapabilities: [{ contentType: "video/mp4; codecs=\"avc1.42E01E\"", encryptionScheme: null, robustness: "" }]
+  })
+}`
+
 /**
  * The differences between Xrio Browser and the reference that the harness
  * accepts, each at one path, with its category and reason. An entry no
  * difference matches fails the run, so the list never outlives its reasons.
  */
-export const allowed: ReadonlyArray<Allowed> = ["main", "sameSiteFrame", "crossSiteFrame"].map((scope) => ({
-  path: `page.${scope}.identity.webdriver`,
-  xrio: false,
-  reference: true,
-  category: "reference",
-  reason: "Stock Chromium reports automation when it is controlled over a pipe, as the harness controls the " +
-    "reference; a person's Chrome reports false, and Xrio Browser does so on purpose"
-}))
+export const allowed: ReadonlyArray<Allowed> = [
+  ...["main", "sameSiteFrame", "crossSiteFrame"].map((scope): Allowed => ({
+    path: `page.${scope}.identity.webdriver`,
+    xrio: false,
+    reference: true,
+    category: "reference",
+    reason: "Stock Chromium reports automation when it is controlled over a pipe, as the harness controls the " +
+      "reference; a person's Chrome reports false, and Xrio Browser does so on purpose"
+  })),
+  // A cross-site frame may not ask for any key system, in either browser.
+  ...["main", "sameSiteFrame"].map((scope): Allowed => ({
+    path: `page.${scope}.values.keySystems.com.widevine.alpha`,
+    xrio: "NotSupportedError",
+    reference: widevineGranted,
+    category: "tell",
+    reason: "Chrome for Testing ships Widevine's CDM, as Google Chrome installs it, and Xrio Browser has none: " +
+      "a page that asks for Widevine is refused until Xrio Browser can load a CDM its user supplies"
+  }))
+]

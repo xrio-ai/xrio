@@ -97,7 +97,23 @@ const ScopeReading = Schema.Struct({
   locale: Schema.Record(Schema.String, Schema.Unknown),
   native: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
   stack: Schema.NullOr(Schema.Array(Schema.String)),
-  geometry: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))
+  geometry: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+  values: Schema.Struct({
+    fonts: Schema.Record(Schema.String, Schema.Unknown),
+    elementFonts: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+    graphics: Schema.Record(Schema.String, Schema.Unknown),
+    accentColor: Schema.NullOr(Schema.String),
+    render: Schema.Struct({ canvas: Schema.String, webgl: Schema.NullOr(Schema.String) }),
+    media: Schema.Record(Schema.String, Schema.Unknown),
+    userMedia: Schema.NullOr(Schema.Struct({ audio: Schema.String, video: Schema.String })),
+    keySystems: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+    sound: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+    permissions: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+    notification: Schema.NullOr(Schema.String),
+    features: Schema.NullOr(Schema.Record(Schema.String, Schema.Boolean)),
+    battery: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+    connection: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))
+  })
 })
 
 /** What a probe page reports: every scope's reading, or the error that stopped it. */

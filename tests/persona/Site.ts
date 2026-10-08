@@ -539,11 +539,16 @@ export class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeS
   message: Schema.String
 }) {}
 
-// Runs in every scope. Screen, window and pointer input exist only in
-// windows. The accent color is read from CSS AccentColor, as #rrggbb. A
-// family is found by measurement when text set in it, before a generic
-// family, is wider or narrower than in the generic alone, for any of three.
-const readScope = `const measuredFamilies = ${JSON.stringify(measuredFamilies)}
+/**
+ * Runs in every scope. Screen, window and pointer input exist only in
+ * windows. The accent color is read from CSS AccentColor, as #rrggbb. A
+ * family is found by measurement when text set in it, before a generic
+ * family, is wider or narrower than in the generic alone, for any of three.
+ * Declares `readScope` and the functions it calls, `readFonts`,
+ * `readElementFonts`, `readWebGl`, `readWebGpu` and `accentColor`, which the
+ * parity harness's probe calls too.
+ */
+export const readScope = `const measuredFamilies = ${JSON.stringify(measuredFamilies)}
 const loadedFamilies = ${JSON.stringify(loadedFamilies)}
 const genericFamilies = ${JSON.stringify(genericFamilies)}
 const fontSample = "mmmmmmmmmmlli WwQ@#0123456789"
@@ -797,14 +802,18 @@ window.report = (async () => {
 })()
 </script>`
 
-// Reads a window's audio and speech. The offline graphs are FingerprintJS's
-// compressor and a sine wave through an analyser, written as the Windows
-// capture wrote them, so their hashes compare. Voices are read once they stop
-// changing for a second, or after eight seconds.
-const readSound = `async function hash(bytes) {
+/**
+ * Reads a window's audio and speech. The offline graphs are FingerprintJS's
+ * compressor and a sine wave through an analyser, written as the Windows
+ * capture wrote them, so their hashes compare. Voices are read once they stop
+ * changing for a second, or after `voiceWait` milliseconds, eight seconds
+ * unless the caller asks for less. Declares `readSound` and `hash`, a SHA-256
+ * of bytes in hexadecimal.
+ */
+export const readSound = `async function hash(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (value) => value.toString(16).padStart(2, "0")).join("")
 }
-async function readSound(running) {
+async function readSound(running, voiceWait = 8000) {
   const contexts = {}
   for (const latencyHint of ["interactive", "balanced", "playback"]) {
     const context = new AudioContext({ latencyHint })
@@ -870,7 +879,7 @@ async function readSound(running) {
   let count = -1
   let stableSince = performance.now()
   const started = performance.now()
-  while (performance.now() - started < 8000) {
+  while (performance.now() - started < voiceWait) {
     await new Promise((resolve) => setTimeout(resolve, 100))
     const current = speechSynthesis.getVoices().length
     if (current !== count) {
@@ -899,9 +908,14 @@ async function readSound(running) {
   }
 }`
 
-// Reads a scope's media answers. Device lists, getUserMedia, canPlayType
-// and decodingInfo exist or are asked only where the comments in the report say.
-const readMedia = `const mediaTypes = ${JSON.stringify(mediaTypes)}
+/**
+ * Reads a scope's media answers. Device lists, getUserMedia, canPlayType and
+ * decodingInfo exist or are asked only where the comments in the report say,
+ * and each other API is read where the scope has it: Media Source and
+ * WebCodecs in windows and dedicated workers, Media Capabilities in every
+ * scope. Declares `readMedia`.
+ */
+export const readMedia = `const mediaTypes = ${JSON.stringify(mediaTypes)}
 const decodeCodecs = ${JSON.stringify(decodeCodecs)}
 const decodeSizes = ${JSON.stringify(decodeSizes)}
 const decodingInfoSizes = ${JSON.stringify(decodingInfoSizes)}
@@ -919,12 +933,14 @@ async function readMedia(askUser) {
       ? { audio: await errorName(navigator.mediaDevices.getUserMedia({ audio: true })), video: await errorName(navigator.mediaDevices.getUserMedia({ video: true })) }
       : null,
     canPlayType: video ? Object.fromEntries(mediaTypes.map((type) => [type, video.canPlayType(type)])) : null,
-    isTypeSupported: Object.fromEntries(mediaTypes.map((type) => [type, MediaSource.isTypeSupported(type)])),
+    isTypeSupported: typeof MediaSource === "function"
+      ? Object.fromEntries(mediaTypes.map((type) => [type, MediaSource.isTypeSupported(type)]))
+      : {},
     decodingInfo: {},
     hardwareDecoding: {},
     hardwareEncoding: {}
   }
-  {
+  if (navigator.mediaCapabilities) {
     for (const [name, codec] of Object.entries(decodeCodecs)) {
       for (const [width, height] of decodingInfoSizes) {
         const info = await navigator.mediaCapabilities.decodingInfo({
@@ -935,12 +951,12 @@ async function readMedia(askUser) {
       }
     }
   }
-  for (const [name, codec] of Object.entries(decodeCodecs)) {
+  for (const [name, codec] of typeof VideoDecoder === "function" ? Object.entries(decodeCodecs) : []) {
     for (const [width, height] of decodeSizes) {
       report.hardwareDecoding[name + " " + width + "x" + height] = (await VideoDecoder.isConfigSupported({ codec, codedWidth: width, codedHeight: height, hardwareAcceleration: "prefer-hardware" })).supported
     }
   }
-  for (const [name, codec] of Object.entries(encodeCodecs)) {
+  for (const [name, codec] of typeof VideoEncoder === "function" ? Object.entries(encodeCodecs) : []) {
     for (const [width, height, framerate] of encodeModes) {
       report.hardwareEncoding[name + " " + width + "x" + height + "@" + framerate] = (await VideoEncoder.isConfigSupported({ codec, width, height, framerate, bitrate: 8000000, hardwareAcceleration: "prefer-hardware" })).supported
     }

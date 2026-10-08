@@ -12,7 +12,7 @@ export interface Pass {
   readonly readings: Readings
 }
 
-/** A pass as Markdown: a summary, then each difference and each stale allowance. */
+/** A pass as Markdown: a summary, then each difference, each stale allowance and each probe left uncovered. */
 const markdown = ({ comparison, name }: Pass): string => {
   const unexplained = comparison.differences.filter((difference) => difference.allowed === undefined)
   return [
@@ -32,6 +32,14 @@ const markdown = ({ comparison, name }: Pass): string => {
     ...(comparison.stale.length === 0
       ? []
       : ["", "Stale allowed differences:", "", ...comparison.stale.map((entry) => `- ${entry.path}: ${entry.reason}`)]),
+    ...(comparison.uncovered.length === 0
+      ? []
+      : [
+        "",
+        "Not exercised on this host, since both browsers read nothing:",
+        "",
+        ...comparison.uncovered.map((path) => `- ${path}`)
+      ]),
     ""
   ].join("\n")
 }

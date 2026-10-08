@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schedule, Schema } from "effect"
-import { createServer as createHttpServer } from "node:http"
+import { Agent, createServer as createHttpServer, request as httpRequest } from "node:http"
 import { connect, createServer, type Server, type Socket } from "node:net"
 import { type Ends, endsOf, key } from "./Connection.ts"
 import { authority, serveProxy } from "./UpstreamProxy.ts"
@@ -106,5 +106,36 @@ describe("serveProxy", () => {
         })
       }
       assert.deepStrictEqual(known, [true, true])
+    }))
+
+  it.live("tracks a connection kept alive once, however many requests it carries", () =>
+    Effect.gen(function*() {
+      const peers = new Set<string>()
+      const proxy = yield* serveProxy((request) => peers.add(key(request.peer)))
+      const server = createHttpServer((_request, response) => response.end())
+      yield* Effect.addFinalizer(() => Effect.sync(() => server.closeAllConnections()))
+      const port = yield* listening(server)
+      const warnings: Array<string> = []
+      const warned = (warning: Error) => warnings.push(warning.name)
+      process.on("warning", warned)
+      yield* Effect.addFinalizer(() => Effect.sync(() => process.off("warning", warned)))
+      const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+      yield* Effect.addFinalizer(() => Effect.sync(() => agent.destroy()))
+      // More requests than Node's default limit of ten listeners an event.
+      for (let index = 0; index < 12; index++) {
+        yield* Effect.callback<void>((resume) => {
+          httpRequest(
+            { host: "127.0.0.1", port: proxy.port, path: `http://127.0.0.1:${port}/${index}`, agent },
+            (answer) => {
+              answer.resume()
+              answer.on("end", () => resume(Effect.void))
+            }
+          ).end()
+        })
+      }
+      // Node emits its warnings on the next turn.
+      yield* Effect.sleep("50 millis")
+      assert.strictEqual(peers.size, 1)
+      assert.notInclude(warnings, "MaxListenersExceededWarning")
     }))
 })

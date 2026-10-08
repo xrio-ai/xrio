@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { runInNewContext } from "node:vm"
+import { askUserMedia, batteryState } from "./Probe.ts"
+
+/** Asks through the probe's own source, with `getUserMedia` answering as `answer` does. */
+const ask = (answer: () => Promise<unknown>, bound: number): Promise<unknown> =>
+  Promise.resolve(evaluated(askUserMedia)({ getUserMedia: answer }, { audio: true }, bound))
+
+/** The probe's own function `source`, as a page runs it. */
+const evaluated = (source: string): (...parameters: ReadonlyArray<unknown>) => unknown => {
+  const result: unknown = runInNewContext(source, { setTimeout })
+  if (typeof result !== "function") throw new TypeError("The source is not a function")
+  return (...parameters) => Reflect.apply(result, undefined, parameters)
+}
+
+describe("askUserMedia", () => {
+  it("answers pending once its bound passes, when getUserMedia never answers", async () => {
+    assert.strictEqual(await ask(() => new Promise(() => {}), 20), "pending")
+  })
+
+  it("answers the name of the error getUserMedia rejects with", async () => {
+    assert.strictEqual(
+      await ask(() => Promise.reject(Object.assign(new Error("no device"), { name: "NotFoundError" })), 1000),
+      "NotFoundError"
+    )
+  })
+
+  it("answers allowed, and stops the tracks it was given", async () => {
+    const stopped: Array<string> = []
+    const stream = {
+      getTracks: () => ["audio", "video"].map((kind) => ({ stop: () => stopped.push(kind) }))
+    }
+    assert.strictEqual(await ask(() => Promise.resolve(stream), 1000), "allowed")
+    assert.deepStrictEqual(stopped, ["audio", "video"])
+  })
+})
+
+describe("batteryState", () => {
+  const state = evaluated(batteryState)
+
+  it("reads a battery's changing measurements alike from one browser's run to the next", () => {
+    const before = state({ charging: false, level: 0.81, chargingTime: Infinity, dischargingTime: 5400 })
+    const after = state({ charging: false, level: 0.8, chargingTime: Infinity, dischargingTime: 5160 })
+    assert.deepStrictEqual(after, before)
+    assert.deepStrictEqual(before, {
+      charging: false,
+      level: "partial",
+      chargingTime: "Infinity",
+      dischargingTime: "estimate"
+    })
+  })
+
+  it("keeps a host on mains power as every browser reports it, and whether a battery charges", () => {
+    assert.deepStrictEqual(state({ charging: true, level: 1, chargingTime: 0, dischargingTime: Infinity }), {
+      charging: true,
+      level: 1,
+      chargingTime: 0,
+      dischargingTime: "Infinity"
+    })
+    assert.notDeepEqual(
+      state({ charging: true, level: 0.5, chargingTime: 1800, dischargingTime: Infinity }),
+      state({ charging: false, level: 0.5, chargingTime: Infinity, dischargingTime: 1800 })
+    )
+  })
+})

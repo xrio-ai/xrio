@@ -117,10 +117,14 @@ const readings = (xrio: object, headful: object, headless: object, offTheRecord:
   headful: reading({ identity: headful }),
   headless: reading({ identity: headless }),
   offTheRecord: reading({ identity: offTheRecord }),
-  geometry: reading({ identity: headful })
+  withoutInfobar: reading({ identity: headful })
 })
 
 const window = (innerHeight: number) => ({ geometry: { window: { innerHeight } } })
+
+const adapters = (adapter: unknown) => ({ graphics: { webgpu: { adapters: { default: adapter } } } })
+
+const answered = (audio: string) => ({ userMedia: { audio, video: "NotFoundError" } })
 
 // A reading with `webdriver` in a page and in a frame.
 const scopes = (main: boolean, frame: boolean): Reading => ({
@@ -159,7 +163,7 @@ describe("compare", () => {
       headful: reading(window(936)),
       headless: reading(window(937)),
       offTheRecord: reading(window(936)),
-      geometry: reading(window(993))
+      withoutInfobar: reading(window(993))
     }, [])
     assert.isTrue(passes(comparison))
     const differs = compare({
@@ -167,16 +171,79 @@ describe("compare", () => {
       headful: reading(window(993)),
       headless: reading(window(993)),
       offTheRecord: reading(window(993)),
-      geometry: reading(window(937))
+      withoutInfobar: reading(window(937))
     }, [])
     assert.deepStrictEqual(differs.differences.map((difference) => difference.label), ["Xrio's own"])
+  })
+
+  it("compares WebGL with the headless reference without the information bar, as a headful window without a GPU has none", () => {
+    const swiftShader = {
+      graphics: { webgl: { unmaskedRenderer: "SwiftShader" }, webgl2: null },
+      render: { webgl: "1a" }
+    }
+    const none = { graphics: { webgl: null, webgl2: null }, render: { webgl: null } }
+    const comparison = compare({
+      xrio: reading({ values: swiftShader }),
+      headful: reading({ values: none }),
+      headless: reading({ values: swiftShader }),
+      offTheRecord: reading({ values: none }),
+      withoutInfobar: reading({ values: swiftShader })
+    }, [])
+    assert.isTrue(passes(comparison))
+    const differs = compare({
+      xrio: reading({ values: swiftShader }),
+      headful: reading({ values: none }),
+      withoutInfobar: reading({ values: { ...swiftShader, render: { webgl: "2b" } } })
+    }, [])
+    assert.deepStrictEqual(differs.differences.map((difference) => difference.path), ["page.main.values.render.webgl"])
+  })
+
+  it("compares what getUserMedia answers with the headless reference, as a headful window waits for a person", () => {
+    const comparison = compare({
+      xrio: reading({ values: answered("NotAllowedError") }),
+      headful: reading({ values: answered("pending") }),
+      withoutInfobar: reading({ values: answered("NotAllowedError") })
+    }, [])
+    assert.isTrue(passes(comparison))
+    const differs = compare({
+      xrio: reading({ values: answered("NotAllowedError") }),
+      headful: reading({ values: answered("NotAllowedError") }),
+      withoutInfobar: reading({ values: answered("pending") })
+    }, [])
+    assert.deepStrictEqual(differs.differences.map((difference) => difference.path), [
+      "page.main.values.userMedia.audio"
+    ])
+  })
+
+  it("lists a probe that reads nothing in Xrio Browser and its reference alike as uncovered, and still compares it", () => {
+    const nothing = compare({
+      xrio: reading({ values: adapters(null) }),
+      headful: reading({ values: adapters(null) }),
+      withoutInfobar: reading({ values: adapters(null) })
+    }, [])
+    assert.deepStrictEqual(nothing.uncovered, ["page.main.values.graphics.webgpu.adapters.default"])
+    assert.isTrue(passes(nothing))
+    const one = compare({
+      xrio: reading({ values: adapters({ features: ["f16"] }) }),
+      headful: reading({ values: adapters(null) }),
+      withoutInfobar: reading({ values: adapters(null) })
+    }, [])
+    assert.deepStrictEqual(one.uncovered, [])
+    assert.isFalse(passes(one))
+    const withoutApi = { graphics: { webgpu: null } }
+    const absent = compare({
+      xrio: reading({ values: withoutApi }),
+      headful: reading({ values: withoutApi }),
+      withoutInfobar: reading({ values: withoutApi })
+    }, [])
+    assert.deepStrictEqual(absent.uncovered, ["page.main.values.graphics.webgpu"])
   })
 
   it("compares a pass that runs no labelling references, labelling its differences as Xrio's own", () => {
     const comparison = compare({
       xrio: reading({ identity: { ...base, languages: ["de"] } }),
       headful: reading({ identity: base }),
-      geometry: reading({ identity: base })
+      withoutInfobar: reading({ identity: base })
     }, [])
     assert.deepStrictEqual(comparison.differences.map((difference) => difference.label), ["Xrio's own"])
   })
@@ -211,7 +278,7 @@ describe("compare", () => {
     const reference = scopes(true, true)
     const run = (xrio: Reading) =>
       compare(
-        { xrio, headful: reference, headless: reference, offTheRecord: reference, geometry: reference },
+        { xrio, headful: reference, headless: reference, offTheRecord: reference, withoutInfobar: reference },
         allowances
       )
     assert.isTrue(passes(run(scopes(false, false))))
