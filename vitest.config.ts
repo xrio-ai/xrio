@@ -9,7 +9,10 @@ import { defineConfig } from "vitest/config"
 // it, and other browsers fail them. Persona tests check what Xrio Browser
 // applies of a Session's Persona; each surface's tests run once the browser
 // implements it (tests/persona/implemented.ts), on a host whose browser reports
-// at least 10 processors and memory bucket 16. CI runs all four, against the
+// at least 10 processors and memory bucket 16. The parity harness compares
+// Xrio Browser with Chrome for Testing of the same version, named by
+// XRIO_REFERENCE_PATH, in a network namespace with loopback alone
+// (tests/reference/isolated.sh). CI runs all five, against the
 // build of Xrio Browser staged on the build server.
 export default defineConfig({
   test: {
@@ -17,7 +20,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["{apps,packages}/*/test/**/*.test.ts"],
+          include: ["{apps,packages}/*/test/**/*.test.ts", "tests/reference/**/*.unit.test.ts"],
           exclude: ["**/*.integration.test.ts", "**/node_modules/**"]
         }
       },
@@ -35,6 +38,15 @@ export default defineConfig({
           name: "parity",
           include: ["tests/parity/**/*.test.ts"],
           testTimeout: 120_000,
+          hookTimeout: 120_000
+        }
+      },
+      {
+        test: {
+          name: "reference",
+          include: ["tests/reference/**/*.test.ts"],
+          exclude: ["tests/reference/**/*.unit.test.ts", "**/node_modules/**"],
+          testTimeout: 300_000,
           hookTimeout: 120_000
         }
       },

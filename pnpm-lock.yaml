@@ -267,6 +267,9 @@ importers:
       '@xrio/driver':
         specifier: workspace:*
         version: link:../packages/driver
+      '@xrio/engine':
+        specifier: workspace:*
+        version: link:../packages/engine
       effect:
         specifier: 'catalog:'
         version: 4.0.0

@@ -65,4 +65,18 @@ jobs:
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
       - run: pnpm test:parity
+      # The parity harness, in a network namespace with loopback alone, so
+      # that no browser reaches outside the host. Its report is kept either way.
+      - name: Compare Xrio Browser with Chrome for Testing
+        run: bash tests/reference/isolated.sh pnpm test:reference
+        env:
+          XRIO_REFERENCE_REPORT: ${{ runner.temp }}/parity
+      - name: Keep the parity report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parity-report
+          path: ${{ runner.temp }}/parity
+          if-no-files-found: ignore
+          retention-days: 30
       - run: pnpm test:persona

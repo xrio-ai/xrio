@@ -12,6 +12,7 @@
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:parity": "vitest run --project parity",
+    "test:reference": "vitest run --project reference",
     "test:persona": "vitest run --project persona",
     "test:watch": "vitest --project unit",
     "knip": "knip",

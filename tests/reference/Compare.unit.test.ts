@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import type { Reading } from "./Browsers.ts"
+import { type Allowed, compare, differ, flatten, passes } from "./Compare.ts"
+
+const reading = (main: object, requests: Reading["requests"] = []): Reading => ({
+  report: { results: { main } },
+  requests
+})
+
+describe("flatten", () => {
+  it("gives each value its path, and each request its header names in order and its values", () => {
+    const flat = flatten(reading({ identity: { languages: ["en-US"], webdriver: false } }, [
+      { method: "GET", target: "site/", headers: [["Host", "site"], ["Accept", "*/*"]], relayed: false },
+      { method: "GET", target: "site/", headers: [["Host", "site"]], relayed: false }
+    ]))
+    assert.deepStrictEqual(flat.get("page.main.identity.languages"), ["en-US"])
+    assert.strictEqual(flat.get("page.main.identity.webdriver"), false)
+    assert.deepStrictEqual(flat.get("requests.site/#1.names"), ["Host", "Accept"])
+    assert.deepStrictEqual(flat.get("requests.site/#1.header.accept"), ["*/*"])
+    assert.deepStrictEqual(flat.get("requests.site/#2.names"), ["Host"])
+  })
+
+  it("keeps every occurrence of a repeated header, in order", () => {
+    const flat = flatten(
+      reading({}, [{ method: "GET", target: "site/", headers: [["A", "1"], ["a", "2"]], relayed: false }])
+    )
+    assert.deepStrictEqual(flat.get("requests.site/#1.header.a"), ["1", "2"])
+  })
+
+  it("keeps a page's error, rather than comparing nothing", () => {
+    assert.strictEqual(flatten({ report: { error: "boom" }, requests: [] }).get("page.error"), "boom")
+  })
+})
+
+describe("differ", () => {
+  it("compares the API surface by membership, giving what only each side has", () => {
+    assert.isUndefined(differ("page.main.surface.global", ["a", "b"], ["b", "a"]))
+    assert.deepStrictEqual(differ("page.main.surface.global", ["a", "c"], ["a", "b"]), {
+      xrio: ["c"],
+      reference: ["b"]
+    })
+  })
+
+  it("compares other lists in order, and a value one side lacks", () => {
+    assert.deepStrictEqual(differ("page.main.identity.languages", ["en", "de"], ["de", "en"]), {
+      xrio: ["en", "de"],
+      reference: ["de", "en"]
+    })
+    assert.deepStrictEqual(differ("requests.site/favicon.ico#1.method", undefined, "GET"), {
+      xrio: undefined,
+      reference: "GET"
+    })
+  })
+})
+
+const readings = (xrio: object, headful: object, headless: object, offTheRecord: object) => ({
+  xrio: reading({ identity: xrio }),
+  headful: reading({ identity: headful }),
+  headless: reading({ identity: headless }),
+  offTheRecord: reading({ identity: offTheRecord }),
+  geometry: reading({ identity: headful })
+})
+
+const window = (innerHeight: number) => ({ geometry: { window: { innerHeight } } })
+
+// A reading with `webdriver` in a page and in a frame.
+const scopes = (main: boolean, frame: boolean): Reading => ({
+  report: { results: { main: { identity: { webdriver: main } }, frame: { identity: { webdriver: frame } } } },
+  requests: []
+})
+
+describe("compare", () => {
+  const base = { webdriver: false, languages: ["en-US"] }
+
+  it("passes when every path is equal", () => {
+    const comparison = compare(readings(base, base, base, base), [])
+    assert.isTrue(passes(comparison))
+    assert.strictEqual(comparison.compared, 2)
+  })
+
+  it("labels a difference by the other references", () => {
+    const headlessTell = compare(readings({ ...base, webdriver: true }, base, { ...base, webdriver: true }, base), [])
+    assert.strictEqual(headlessTell.differences[0]?.label, "headless tell")
+    const incognitoTell = compare(
+      readings({ ...base, languages: ["en"] }, base, base, { ...base, languages: ["en"] }),
+      []
+    )
+    assert.strictEqual(incognitoTell.differences[0]?.label, "incognito tell")
+    const own = compare(readings({ ...base, languages: ["de"] }, base, base, base), [])
+    assert.strictEqual(own.differences[0]?.label, "Xrio's own")
+    assert.isFalse(passes(own))
+  })
+
+  it("compares geometry with the headless reference without the information bar", () => {
+    const comparison = compare({
+      xrio: reading(window(993)),
+      headful: reading(window(936)),
+      headless: reading(window(937)),
+      offTheRecord: reading(window(936)),
+      geometry: reading(window(993))
+    }, [])
+    assert.isTrue(passes(comparison))
+    const differs = compare({
+      xrio: reading(window(993)),
+      headful: reading(window(993)),
+      headless: reading(window(993)),
+      offTheRecord: reading(window(993)),
+      geometry: reading(window(937))
+    }, [])
+    assert.deepStrictEqual(differs.differences.map((difference) => difference.label), ["Xrio's own"])
+  })
+
+  it("accepts a difference only with both of its exact values, and fails an allowance nothing matches", () => {
+    const entry: Allowed = {
+      path: "page.main.identity.languages",
+      xrio: ["de"],
+      reference: ["en-US"],
+      category: "intended",
+      reason: "test"
+    }
+    assert.isTrue(passes(compare(readings({ ...base, languages: ["de"] }, base, base, base), [entry])))
+    // Another value at the same path is not the reviewed difference.
+    const other = compare(readings({ ...base, languages: ["fr"] }, base, base, base), [entry])
+    assert.isUndefined(other.differences[0]?.allowed)
+    assert.isFalse(passes(other))
+    // Once Xrio Browser agrees, the allowance is stale.
+    const stale = compare(readings(base, base, base, base), [entry])
+    assert.deepStrictEqual(stale.stale, [entry])
+    assert.isFalse(passes(stale))
+  })
+
+  it("fails when one of several scopes with the same allowed difference regresses to the reference's value", () => {
+    const allowances = ["main", "frame"].map((scope): Allowed => ({
+      path: `page.${scope}.identity.webdriver`,
+      xrio: false,
+      reference: true,
+      category: "reference",
+      reason: "test"
+    }))
+    const reference = scopes(true, true)
+    const run = (xrio: Reading) =>
+      compare(
+        { xrio, headful: reference, headless: reference, offTheRecord: reference, geometry: reference },
+        allowances
+      )
+    assert.isTrue(passes(run(scopes(false, false))))
+    const regressed = run(scopes(true, false))
+    assert.isFalse(passes(regressed))
+    assert.deepStrictEqual(regressed.stale.map((entry) => entry.path), ["page.main.identity.webdriver"])
+  })
+})

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { Reading } from "./Browsers.ts"
+
+/** A value as JSON writes it; `undefined` where one browser has no value at a path. */
+type Value = unknown
+
+/** Every path of a reading, with its value. */
+export type Flat = ReadonlyMap<string, Value>
+
+/**
+ * Paths whose values are lists of names in no meaningful order, which compare
+ * by membership: the API surface.
+ */
+const setPaths = [/^page\.[^.]+\.surface\./]
+const isSet = (path: string) => setPaths.some((pattern) => pattern.test(path))
+
+const flattenInto = (into: Map<string, Value>, path: string, value: Value) => {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    for (const [key, inner] of Object.entries(value)) flattenInto(into, `${path}.${key}`, inner)
+    return
+  }
+  into.set(path, value)
+}
+
+/**
+ * A reading's paths and values: `page.<scope>.<section>...` for what each
+ * scope read, `requests.<target>#<n>.names` for the header names of the n-th
+ * request to a target, in order, and `requests.<target>#<n>.header.<name>`
+ * for each header's values, every occurrence in order.
+ */
+export const flatten = (reading: Reading): Flat => {
+  const flat = new Map<string, Value>()
+  const report = reading.report
+  if (report !== null && typeof report === "object" && "results" in report) {
+    flattenInto(flat, "page", report.results)
+  } else {
+    flat.set("page.error", report !== null && typeof report === "object" && "error" in report ? report.error : report)
+  }
+  const seen = new Map<string, number>()
+  for (const request of reading.requests) {
+    const n = (seen.get(request.target) ?? 0) + 1
+    seen.set(request.target, n)
+    const path = `requests.${request.target}#${n}`
+    flat.set(`${path}.method`, request.method)
+    flat.set(`${path}.names`, request.headers.map(([name]) => name))
+    // Every occurrence of a repeated header, in order.
+    const values = new Map<string, Array<string>>()
+    for (const [name, value] of request.headers) {
+      const key = name.toLowerCase()
+      values.set(key, [...(values.get(key) ?? []), value])
+    }
+    for (const [name, list] of values) flat.set(`${path}.header.${name}`, list)
+  }
+  return flat
+}
+
+const json = (value: Value) => (value === undefined ? "undefined" : JSON.stringify(value))
+
+/**
+ * How the values at a path differ, or undefined when they are equal. Lists
+ * compared by membership give the names only each side has; other values
+ * are themselves.
+ */
+export const differ = (
+  path: string,
+  xrio: Value,
+  reference: Value
+): { readonly xrio: Value; readonly reference: Value } | undefined => {
+  if (isSet(path) && Array.isArray(xrio) && Array.isArray(reference)) {
+    const theirs = new Set(reference.map(json))
+    const ours = new Set(xrio.map(json))
+    const onlyXrio = xrio.filter((item) => !theirs.has(json(item)))
+    const onlyReference = reference.filter((item) => !ours.has(json(item)))
+    return onlyXrio.length === 0 && onlyReference.length === 0
+      ? undefined
+      : { xrio: onlyXrio, reference: onlyReference }
+  }
+  return json(xrio) === json(reference) ? undefined : { xrio, reference }
+}
+
+/** What the other references say about a difference from the headful regular profile. */
+type Label =
+  /** Xrio Browser shows what headless Chrome does, not headful. */
+  | "headless tell"
+  /** Xrio Browser shows what an off-the-record context does, not the regular profile. */
+  | "incognito tell"
+  /** The references agree with each other, and Xrio Browser differs from them. */
+  | "Xrio's own"
+  /** Neither of those. */
+  | "mixed"
+
+/** Why a difference is allowed, in one closed category. */
+type Category =
+  /** Xrio Browser differs on purpose, such as a correction of a headless value. */
+  | "intended"
+  /** A known tell, waiting for the plan task that fixes it. */
+  | "tell"
+  /** The reference's own: its control or its build, not anything of Xrio Browser's. */
+  | "reference"
+
+/**
+ * A difference the harness accepts, at one exact path: one allowance for
+ * several paths would stay in use while one of them stopped differing, as a
+ * page that regressed to the reference's value would. Its values are both
+ * sides' exact values after normalization, as `differ` gives them: never a
+ * wildcard, which would also pass a later, unrelated value at the path.
+ */
+export interface Allowed {
+  readonly path: string
+  readonly xrio: Value
+  readonly reference: Value
+  readonly category: Category
+  readonly reason: string
+}
+
+/** A difference the comparison found, with its label and the allowance that accepts it, if any. */
+interface Difference {
+  readonly path: string
+  readonly xrio: Value
+  readonly reference: Value
+  readonly label: Label
+  readonly allowed: Allowed | undefined
+}
+
+/** The comparison of Xrio Browser with the references. */
+export interface Comparison {
+  readonly differences: ReadonlyArray<Difference>
+  /** Allowed differences that no path differs by any more. */
+  readonly stale: ReadonlyArray<Allowed>
+  /** Paths compared. */
+  readonly compared: number
+}
+
+/** The browsers the comparison reads: Xrio Browser, and the reference in four ways. */
+export interface Readings {
+  readonly xrio: Reading
+  /** The reference, headful, in its regular profile: what a person's Chrome shows. */
+  readonly headful: Reading
+  /** The reference, headless, in its regular profile. */
+  readonly headless: Reading
+  /** The reference, headful, off the record. */
+  readonly offTheRecord: Reading
+  /** The reference, headless, in its regular profile, without Chrome for Testing's information bar. */
+  readonly geometry: Reading
+}
+
+/**
+ * Paths compared with the geometry reference rather than the headful one:
+ * the window and viewport, as pages read them and as client hints send
+ * them. Under Xvfb, which has no window manager, the headful window is
+ * neither maximized nor placed as on a desktop, and Chrome for Testing's
+ * information bar takes content height. So the headful reference measures
+ * the harness, and only the headless one without the bar measures Chrome.
+ */
+const geometryPaths = [
+  /^page\.[^.]+\.geometry\.window\./,
+  /^requests\..+\.header\.(sec-ch-viewport-width|sec-ch-viewport-height|viewport-width|sec-ch-width|width)$/
+]
+const isGeometry = (path: string) => geometryPaths.some((pattern) => pattern.test(path))
+
+/**
+ * Compares Xrio Browser with the headful reference at every path either has,
+ * or with the geometry reference for geometry, labels each difference by the
+ * other references, and matches it against the allowed differences.
+ */
+export const compare = (readings: Readings, allowedList: ReadonlyArray<Allowed>): Comparison => {
+  const xrio = flatten(readings.xrio)
+  const headful = flatten(readings.headful)
+  const headless = flatten(readings.headless)
+  const offTheRecord = flatten(readings.offTheRecord)
+  const geometry = flatten(readings.geometry)
+  const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...geometry.keys()])].toSorted()
+  const used = new Set<Allowed>()
+  const differences: Array<Difference> = []
+  for (const path of paths) {
+    const reference = isGeometry(path) ? geometry : headful
+    const found = differ(path, xrio.get(path), reference.get(path))
+    if (found === undefined) continue
+    const sameAs = (other: Flat) => differ(path, xrio.get(path), other.get(path)) === undefined
+    const agrees = (other: Flat) => differ(path, reference.get(path), other.get(path)) === undefined
+    const label: Label = isGeometry(path)
+      ? "Xrio's own"
+      : sameAs(headless) && !agrees(headless)
+      ? "headless tell"
+      : sameAs(offTheRecord) && !agrees(offTheRecord)
+      ? "incognito tell"
+      : agrees(headless) && agrees(offTheRecord)
+      ? "Xrio's own"
+      : "mixed"
+    const allowed = allowedList.find((entry) =>
+      entry.path === path && json(entry.xrio) === json(found.xrio) &&
+      json(entry.reference) === json(found.reference)
+    )
+    if (allowed !== undefined) used.add(allowed)
+    differences.push({ path, ...found, label, allowed })
+  }
+  return { differences, stale: allowedList.filter((entry) => !used.has(entry)), compared: paths.length }
+}
+
+/** Whether the comparison passes: every difference allowed, and no allowance stale. */
+export const passes = (comparison: Comparison) =>
+  comparison.differences.every((difference) => difference.allowed !== undefined) && comparison.stale.length === 0

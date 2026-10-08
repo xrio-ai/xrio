@@ -2,7 +2,7 @@
   "name": "xrio-tests",
   "version": "0.0.0",
   "private": true,
-  "description": "Suites that span packages: the parity tier, which checks that Xrio Browser behaves as Chrome of the same version does, and the persona tier, which checks that it applies each Session's Persona",
+  "description": "Suites that span packages: the parity tier, which checks that Xrio Browser behaves as Chrome of the same version does, the persona tier, which checks that it applies each Session's Persona, and the parity harness, which compares it with Chrome for Testing of the same version",
   "license": "AGPL-3.0-only",
   "type": "module",
   "devDependencies": {
@@ -11,6 +11,7 @@
     "@types/node": "catalog:",
     "@xrio/contract": "workspace:*",
     "@xrio/driver": "workspace:*",
+    "@xrio/engine": "workspace:*",
     "effect": "catalog:",
     "vitest": "catalog:"
   }
