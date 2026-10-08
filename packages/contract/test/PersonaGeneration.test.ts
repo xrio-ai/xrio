@@ -185,13 +185,20 @@ describe("Persona JSON Schema generation", () => {
     [
       Schema.Struct({ nested: Schema.String.check(Schema.isPattern(/^.$/)) }),
       "$/nested/checks/0",
-      "pattern requires a supported ASCII expression"
+      "pattern requires a supported expression"
     ],
     [
       Schema.Struct({ nested: Schema.String.check(Schema.isPattern(/^[^a]$/)) }),
       "$/nested/checks/0",
-      "pattern requires a supported ASCII expression"
+      "pattern requires a supported expression"
     ],
+    ...["^\u{1F600}$", "^[a-\u{1F600}]$", "^\u0085$", "^\u0007$", "^[\uD7FF-\uE000]{2}$", "^[a-z\uD7FF-\uE000]$"].map((
+      source
+    ): readonly [Schema.Top, string, string] => [
+      Schema.Struct({ nested: Schema.String.check(Schema.isPattern(new RegExp(source, ""))) }),
+      "$/nested/checks/0",
+      "pattern requires a supported expression"
+    ]),
     ...["]", "}", "a{b}", "a{1,"].map((source): readonly [Schema.Top, string, string] => [
       Schema.Struct({ nested: Schema.String.check(Schema.isPattern(new RegExp(source))) }),
       "$/nested/checks/0",
@@ -301,6 +308,21 @@ describe("Persona JSON Schema generation", () => {
       for (const value of [`${literal}x`, `${literal}\n`, `${String.fromCodePoint(0x1f600)}${literal}`]) {
         assert.isFalse(validate(value))
         assert.isFalse(Schema.is(definition)(value))
+      }
+    }))
+
+  it.effect.prop("preserves the semantics of Basic Multilingual Plane characters", [
+    Schema.String.check(Schema.isPattern(/^[A-Za-zÀ-ÖØ-öø-ɏ ]{0,12}$/))
+  ], ([text]) =>
+    Effect.gen(function*() {
+      const definition = Schema.String.check(Schema.isPattern(/^[A-Za-zÀ-ÖØ-öø-ɏ ]{1,12}$/))
+      const document = yield* generatePersonaJsonSchema(definition)
+      const validator = new Ajv2020({ strict: true })
+      validator.addKeyword(propertyRelationsKeyword)
+      validator.addMetaSchema(document.dialect)
+      const validate = validator.compile(document.schema)
+      for (const value of [text, `${text}×`, `${text}\u{1F600}`, `${text}ɐ`, "Bokmål", "naïve"]) {
+        assert.strictEqual(validate(value), Schema.is(definition)(value), JSON.stringify(value))
       }
     }))
 

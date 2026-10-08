@@ -264,7 +264,12 @@ export const PersonaSpeech = Schema.Struct({
   /** In the order the operating system lists them; the first is the default. */
   voices: Schema.Array(
     Schema.Struct({
-      name: Schema.String.check(Schema.isPattern(/^[!-~](?:[ -~]{0,126}[!-~])?$/)),
+      /**
+       * 1 to 128 characters: printable ASCII and Latin letters with
+       * diacritics (U+00C0 to U+024F, without × and ÷), as in "Microsoft Jon -
+       * Norwegian (Bokmål)", without a space at either end.
+       */
+      name: Schema.String.check(Schema.isPattern(/^[!-~À-ÖØ-öø-ɏ](?:[ -~À-ÖØ-öø-ɏ]{0,126}[!-~À-ÖØ-öø-ɏ])?$/)),
       lang: Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(?:-[A-Z][a-z]{3})?-(?:[A-Z]{2}|[0-9]{3})$/))
     })
   ).check(Schema.isMaxLength(64))

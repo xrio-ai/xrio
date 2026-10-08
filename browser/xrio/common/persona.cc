@@ -36,7 +36,7 @@ base::expected<std::string, PersonaValidationError> Decode2(const base::Value& i
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^[a-z0-9][a-z0-9._-]{0,63}$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 64 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 64 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -49,7 +49,7 @@ base::expected<std::string, PersonaValidationError> Decode3(const base::Value& i
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^[1-9][0-9]{0,3}\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 22 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 22 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -73,7 +73,7 @@ base::expected<std::string, PersonaValidationError> Decode7(const base::Value& i
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -179,7 +179,7 @@ base::expected<std::string, PersonaValidationError> Decode13(const base::Value& 
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -260,7 +260,7 @@ base::expected<std::string, PersonaValidationError> Decode19(const base::Value& 
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -341,7 +341,7 @@ base::expected<std::string, PersonaValidationError> Decode25(const base::Value& 
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})\\.(?:0|[1-9][0-9]{0,4})$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 17 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -1884,7 +1884,7 @@ base::expected<std::string, PersonaValidationError> Decode135(const base::Value&
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^[A-Za-z0-9](?:[A-Za-z0-9 ._&'+-]{0,62}[A-Za-z0-9.])?$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 64 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 64 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -2023,7 +2023,7 @@ base::expected<std::string, PersonaValidationError> Decode144(const base::Value&
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^[!-+.-~-](?:[ -+.-~-]{0,125}[!-+.-~-])?$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 127 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 127 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -2819,9 +2819,9 @@ base::Value Encode178(const PersonaAudio& value) {
 base::expected<std::string, PersonaValidationError> Decode200(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
-  static const base::NoDestructor<re2::RE2> pattern0("^[!-~](?:[ -~]{0,126}[!-~])?$", PatternOptions());
+  static const base::NoDestructor<re2::RE2> pattern0("^[!-~\\x{C0}-\\x{D6}\\x{D8}-\\x{F6}\\x{F8}-\\x{24F}](?:[ -~\\x{C0}-\\x{D6}\\x{D8}-\\x{F6}\\x{F8}-\\x{24F}]{0,126}[!-~\\x{C0}-\\x{D6}\\x{D8}-\\x{F6}\\x{F8}-\\x{24F}])?$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 128 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 256 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -2834,7 +2834,7 @@ base::expected<std::string, PersonaValidationError> Decode201(const base::Value&
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^[a-z]{2,3}(?:-[A-Z][a-z]{3})?-(?:[A-Z]{2}|[0-9]{3})$", PatternOptions());
   if (!pattern0->ok()) return base::unexpected(PersonaValidationError{path, "The generated pattern is unavailable"});
-  if (value.size() > 12 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded ASCII expression"});
+  if (value.size() > 12 || !re2::RE2::FullMatch(value, *pattern0)) return base::unexpected(PersonaValidationError{path, "The string does not match its bounded expression"});
   return value;
 }
 
@@ -3634,5 +3634,5 @@ base::Value Encode0(const Persona& value) {
 }  // namespace
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input) { return Decode0(input, "$"); }
 base::Value EncodePersona(const Persona& value) { return Encode0(value); }
-std::string_view PersonaSchemaIdentity() { return "29710b8254db84f370385193d92fe3f16af55c480b0ff463941958c3d6d6fa71"; }
+std::string_view PersonaSchemaIdentity() { return "d2ab7cb2bb95d8fc3f929be430e8855c49bdc42aea65569452901403657fef9d"; }
 }  // namespace xrio

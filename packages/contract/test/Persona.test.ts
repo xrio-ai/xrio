@@ -129,7 +129,8 @@ describe("Persona core", () => {
         { name: "Microsoft Pavel - Russian (Russia)", lang: "ru-RU" },
         { name: "Microsoft Sabina - Spanish (Mexico)", lang: "es-MX" },
         { name: "Microsoft Raul - Spanish (Latin America)", lang: "es-419" },
-        { name: "Microsoft Dragan - Serbian (Latin, Serbia)", lang: "sr-Latn-RS" }
+        { name: "Microsoft Dragan - Serbian (Latin, Serbia)", lang: "sr-Latn-RS" },
+        { name: "Microsoft Jon - Norwegian (Bokmål)", lang: "nb-NO" }
       ]
       assert.deepStrictEqual((yield* decode({ ...fixture, speech: { voices } })).speech.voices, voices)
       assert.deepStrictEqual((yield* decode({ ...fixture, speech: { voices: [] } })).speech.voices, [])
@@ -310,6 +311,10 @@ describe("Persona core", () => {
     ["a voice name with a leading space", {
       ...fixture,
       speech: { voices: [{ name: " Microsoft David", lang: "en-US" }] }
+    }],
+    ["a voice name with a character other than a Latin letter", {
+      ...fixture,
+      speech: { voices: [{ name: "Microsoft Jon \u{1F600}", lang: "nb-NO" }] }
     }],
     ["a voice language without a region", {
       ...fixture,

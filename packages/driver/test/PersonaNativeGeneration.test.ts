@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { Persona } from "@xrio/contract"
 import { Effect, Schema } from "effect"
 import { readFileSync } from "node:fs"
+import { nativePattern } from "../scripts/NativePattern.ts"
 import { generatePersonaNative } from "../scripts/PersonaNativeGeneration.ts"
 
 it.effect("refuses unbounded native string patterns instead of narrowing their meaning", () =>
@@ -206,3 +207,28 @@ it.effect.prop("admits generated finite ASCII definitions without changing their
     const first = yield* generatePersonaNative(definition)
     assert.deepStrictEqual(yield* generatePersonaNative(definition), first)
   }))
+
+it.effect.each<readonly [string, string, number]>([
+  ["^[a-z]{0,4}$", "^[a-z]{0,4}$", 4],
+  ["^[À-ɏ]{0,4}$", "^[\\x{C0}-\\x{24F}]{0,4}$", 8],
+  ["^Bokmål$", "^Bokm\\x{E5}l$", 7],
+  ["^[a-zÀ]€$", "^[a-z\\x{C0}]\\x{20AC}$", 5]
+])("writes %s for RE2 in ASCII, bounding it in UTF-8 bytes", ([source, re2, bytes]) =>
+  Effect.gen(function*() {
+    assert.deepStrictEqual(yield* nativePattern(source, "$"), { source: re2, maximumBytes: bytes })
+  }))
+
+it.effect("refuses a class range that spans the surrogates", () =>
+  Effect.gen(function*() {
+    const error = yield* Effect.flip(nativePattern("^[\uD7FF-\uE000]{2}$", "$"))
+    assert.include(error.construct, "surrogates")
+  }))
+
+it.effect.each(["^\u{1F600}$", "^a\u0085$", "^\u0007$", "^\uFFFE$"])(
+  "refuses a pattern with a character outside the printable Basic Multilingual Plane: %j",
+  (source) =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(nativePattern(source, "$"))
+      assert.include(error.construct, "Basic Multilingual Plane")
+    })
+)

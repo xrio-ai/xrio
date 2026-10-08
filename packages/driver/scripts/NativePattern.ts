@@ -2,11 +2,28 @@
 import { UnsupportedPersonaSchema } from "@xrio/contract"
 import { Effect } from "effect"
 
-/** An admitted finite ASCII expression and its maximum encoded input length. */
+/**
+ * An admitted finite expression, in RE2's syntax, and the most UTF-8 bytes an
+ * input it matches can have.
+ */
 export interface NativePattern {
   readonly source: string
   readonly maximumBytes: number
 }
+
+/** The UTF-8 length of a character of the Basic Multilingual Plane. */
+const utf8Bytes = (code: number) => code < 0x80 ? 1 : code < 0x800 ? 2 : 3
+
+/** Printable ASCII, or a Basic Multilingual Plane character beyond the controls that is not a surrogate. */
+const isPatternCharacter = (code: number) =>
+  (code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xfffd && (code < 0xd800 || code > 0xdfff))
+
+/** The expression with each non-ASCII character as RE2's `\x{...}`, so that the generated source stays ASCII. */
+const re2Source = (source: string) =>
+  source.split("").map((character) => {
+    const code = character.charCodeAt(0)
+    return code > 0x7e ? `\\x{${code.toString(16).toUpperCase()}}` : character
+  }).join("")
 
 interface Extent {
   readonly maximum: number
@@ -16,9 +33,11 @@ interface Extent {
 
 /**
  * Admit the subset whose language is unchanged by native full matching. The
- * JSON compiler already rejects Unicode/classes/escapes with different semantics;
- * this additional grammar admits finite whole-string expressions and bounds the
- * expansion before RE2 sees it. Unsupported definitions are never narrowed.
+ * JSON compiler already rejects characters, classes and escapes with
+ * different semantics; this additional grammar admits finite whole-string
+ * expressions of printable ASCII and single-unit Basic Multilingual Plane
+ * characters, and bounds the expansion before RE2 sees it. Unsupported
+ * definitions are never narrowed.
  */
 export const nativePattern = Effect.fn("PersonaNativeGeneration.nativePattern")(
   function*(source: string, path: string) {
@@ -26,6 +45,9 @@ export const nativePattern = Effect.fn("PersonaNativeGeneration.nativePattern")(
     if (source.length > 4096) return yield* fail("native expression exceeds 4096 source bytes")
     if (!source.startsWith("^") || !source.endsWith("$")) {
       return yield* fail("native pattern requires whole-string anchors")
+    }
+    if (source.split("").some((character) => !isPatternCharacter(character.charCodeAt(0)))) {
+      return yield* fail("native pattern requires printable characters of the Basic Multilingual Plane")
     }
     const expression = source.slice(1, -1)
     let position = 0
@@ -60,7 +82,7 @@ export const nativePattern = Effect.fn("PersonaNativeGeneration.nativePattern")(
       let result: Extent = { maximum: 0, cost: 1, repetitions: 1 }
       while (position < expression.length && expression[position] !== "|" && expression[position] !== ")") {
         const character = expression[position++]
-        let atom: Extent = { maximum: 1, cost: 2, repetitions: 1 }
+        let atom: Extent = { maximum: utf8Bytes(character?.charCodeAt(0) ?? 0), cost: 2, repetitions: 1 }
         if (character === "(") {
           if (expression.slice(position, position + 2) === "?:") position += 2
           else if (expression[position] === "?") return yield* fail("unsupported native pattern group")
@@ -69,15 +91,25 @@ export const nativePattern = Effect.fn("PersonaNativeGeneration.nativePattern")(
           atom = { ...atom, cost: atom.cost + 2 }
         } else if (character === "[") {
           const start = position
+          // The widest member, a range's upper end included, bounds the bytes it matches.
+          let widest = 1
           while (position < expression.length && expression[position] !== "]") {
             if (expression[position] === "\\") {
               position++
               if (expression[position] !== ".") return yield* fail("unsupported native class escape")
             }
+            if (
+              expression[position] === "-" && position > start && expression[position + 1] !== "]" &&
+              expression.charCodeAt(position - 1) < 0xd800 && expression.charCodeAt(position + 1) > 0xdfff
+            ) {
+              return yield* fail("native class range spans the surrogates")
+            }
+            widest = Math.max(widest, utf8Bytes(expression.charCodeAt(position)))
             position++
           }
-          if (position === start) return yield* fail("empty native ASCII class")
-          if (expression[position++] !== "]") return yield* fail("unterminated native ASCII class")
+          if (position === start) return yield* fail("empty native class")
+          if (expression[position++] !== "]") return yield* fail("unterminated native class")
+          atom = { ...atom, maximum: widest }
         } else if (character === "\\") {
           if (expression[position++] !== ".") return yield* fail("unsupported native pattern escape")
         } else if (character === undefined || "^$.*+?{}]".includes(character)) {
@@ -85,7 +117,7 @@ export const nativePattern = Effect.fn("PersonaNativeGeneration.nativePattern")(
         }
         const quantifier = expression[position]
         if (quantifier === "*" || quantifier === "+") {
-          return yield* fail("unbounded native ASCII pattern")
+          return yield* fail("unbounded native pattern")
         }
         if (quantifier === "?") {
           position++
@@ -96,7 +128,7 @@ export const nativePattern = Effect.fn("PersonaNativeGeneration.nativePattern")(
           let maximum = minimum
           if (expression[position] === ",") {
             position++
-            if (expression[position] === "}") return yield* fail("unbounded native ASCII pattern")
+            if (expression[position] === "}") return yield* fail("unbounded native pattern")
             maximum = yield* decimal()
           }
           if (minimum > maximum || expression[position++] !== "}") {
@@ -142,6 +174,6 @@ export const nativePattern = Effect.fn("PersonaNativeGeneration.nativePattern")(
       return yield* fail("native anchors must enclose the complete expression")
     }
     if (position !== expression.length) return yield* fail("unsupported native pattern suffix")
-    return { source, maximumBytes: extent.maximum } satisfies NativePattern
+    return { source: re2Source(source), maximumBytes: extent.maximum } satisfies NativePattern
   }
 )

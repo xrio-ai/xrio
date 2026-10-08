@@ -415,7 +415,7 @@ const decoder = (node: NativeNode): string => {
         append(`if (!pattern${index}->ok()) ${error("The generated pattern is unavailable")}`)
         append(
           `if (value.size() > ${pattern.maximumBytes} || !re2::RE2::FullMatch(value, *pattern${index})) ${
-            error("The string does not match its bounded ASCII expression")
+            error("The string does not match its bounded expression")
           }`
         )
       }

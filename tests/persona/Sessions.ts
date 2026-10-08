@@ -665,6 +665,11 @@ export const speechSessionsFor = (version: string): ReadonlyArray<BrowserContext
       { name: "Microsoft Stefan - German (Germany)", lang: "de-DE" },
       { name: "Microsoft David - English (United States)", lang: "en-US" }
     ]),
+    // A name beyond ASCII, which every scope must list exactly as written.
+    speaking("acceptance-windows-norwegian", [
+      { name: "Microsoft Jon - Norwegian (Bokmål)", lang: "nb-NO" },
+      { name: "Microsoft David - English (United States)", lang: "en-US" }
+    ]),
     speaking("acceptance-windows-no-voices", []),
     macSession(version)
   ]

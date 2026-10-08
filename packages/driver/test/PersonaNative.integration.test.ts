@@ -180,6 +180,34 @@ it.live.skipIf(validatorPath === "")(
     })
 )
 
+/** The fixture with one voice named `name`. */
+const withVoice = (name: string) => ({ ...fixture, speech: { voices: [{ name, lang: "nb-NO" }] } })
+
+it.live.skipIf(validatorPath === "")(
+  "agrees on voice names with Latin letters, up to 128 of them in 256 bytes, and refuses other characters",
+  () =>
+    Effect.gen(function*() {
+      const accepted = [
+        "Microsoft Jon - Norwegian (Bokmål)",
+        "Microsoft Hélène - French (Ça)",
+        "\u0180".repeat(128),
+        `À${"a".repeat(126)}ɏ`
+      ].map(withVoice)
+      const refused = [
+        "Microsoft Jon × 2",
+        "Microsoft Jon ÷ 2",
+        "Voice \u{1F600}",
+        "Voice \u0085",
+        "Voice \u0250",
+        "\u0180".repeat(129),
+        "Bokmål "
+      ].map(withVoice)
+      for (const input of accepted) assert.isTrue(Schema.is(Persona)(input), JSON.stringify(input.speech))
+      for (const input of refused) assert.isFalse(Schema.is(Persona)(input), JSON.stringify(input.speech))
+      yield* verify([...accepted, ...refused])
+    })
+)
+
 it.live.skipIf(validatorPath === "")(
   "rejects missing, unknown, mistyped, out-of-bounds and contradictory core values",
   () =>

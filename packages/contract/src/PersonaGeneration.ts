@@ -23,17 +23,33 @@ const listLength = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096
 const maxLengthPayload = Schema.Struct({ maxLength: listLength })
 const minLengthPayload = Schema.Struct({ minLength: listLength })
 
-const supportsAsciiPattern = (source: string): boolean => {
+/**
+ * A character a pattern may hold: printable ASCII, or a character of the
+ * Basic Multilingual Plane beyond the controls that is not a surrogate. Each
+ * is one UTF-16 unit and one code point, so it means the same with and without
+ * Unicode regex mode, and in a UTF-8 matcher such as RE2.
+ */
+const isPatternCharacter = (character: string): boolean => {
+  const code = character.charCodeAt(0)
+  return (code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xfffd && (code < 0xd800 || code > 0xdfff))
+}
+
+const supportsPattern = (source: string): boolean => {
   let inClass = false
   for (let index = 0; index < source.length; index++) {
     const character = source[index]
-    // Printable ASCII: each such character means the same in both regex modes.
-    if (character === undefined || !/[ -~]/.test(character)) return false
+    if (character === undefined || !isPatternCharacter(character)) return false
     if (character === "\\") {
       if (source[++index] !== ".") return false
     } else if (character === "[") {
       if (inClass || source[index + 1] === "^") return false
       inClass = true
+    } else if (character === "-" && inClass && source[index - 1] !== "[" && source[index + 1] !== "]") {
+      // A range between two allowed characters can still span the surrogates,
+      // which only some validators read as halves of one character.
+      const from = source.charCodeAt(index - 1)
+      const to = source.charCodeAt(index + 1)
+      if (from < 0xd800 && to > 0xdfff) return false
     } else if (character === "]") {
       inClass = false
     } else if (character === "." && !inClass) {
@@ -137,11 +153,12 @@ const compileCheck: (
       case "effect/schema/isPattern": {
         if (node._tag !== "String") return yield* unsupported(path, "pattern on a non-string")
         const pattern = yield* decodePayload(patternPayload)
-        // Positive ASCII classes and escaped dots have the same interpretation
-        // with and without Unicode regex mode. Wildcards and negated classes
-        // can consume a surrogate pair differently in another validator.
-        if (!supportsAsciiPattern(pattern.source)) {
-          return yield* unsupported(path, "pattern requires a supported ASCII expression")
+        // Positive classes and escaped dots of single-unit characters have the
+        // same interpretation with and without Unicode regex mode. Wildcards
+        // and negated classes can consume a surrogate pair differently in
+        // another validator.
+        if (!supportsPattern(pattern.source)) {
+          return yield* unsupported(path, "pattern requires a supported expression")
         }
         yield* Effect.try({
           try: () => new RegExp(pattern.source),
