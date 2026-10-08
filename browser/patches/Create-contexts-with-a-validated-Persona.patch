@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Wed, 7 Oct 2026 22:19:56 +0000
+Subject: Create contexts with a validated Persona
+
+Decode and check the Persona before using the native context creator.
+Accepted settings are owned by the context before it is returned.
+
+License: AGPL-3.0-only
+Verified-By: pnpm test:persona (SessionContext); pnpm test:parity (SessionContext); content_unittests --gtest_filter=SessionContextTest.*
+---
+ content/browser/BUILD.gn                                   | 7 +++++++
+ content/browser/devtools/BUILD.gn                          | 2 ++
+ content/browser/devtools/browser_devtools_agent_host.cc    | 3 +++
+ content/browser/devtools/devtools_manager_unittest.cc      | 2 ++
+ content/browser/devtools/protocol_config.json              | 4 ++++
+ content/test/BUILD.gn                                      | 3 +++
+ third_party/blink/public/devtools_protocol/BUILD.gn        | 1 +
+ .../blink/public/devtools_protocol/browser_protocol.pdl    | 2 ++
+ 8 files changed, 24 insertions(+)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 89f1a0bb91dc5f2f934007b66bc89adcce7ff349..04bc2ec1e16385021a778cd29b4099a7423ea764 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -396,6 +396,7 @@ source_set("browser") {
+     "//ui/base/dragdrop/mojom:mojom_headers",
+     "//ui/base/mojom:ui_base_types",
+     "//xrio/browser:proxy_lookup",
++    "//xrio/common:persona",
+   ]
+ 
+   sources = [
+@@ -461,6 +462,8 @@ source_set("browser") {
+     "$target_gen_dir/devtools/protocol/tracing.h",
+     "$target_gen_dir/devtools/protocol/web_mcp.cc",
+     "$target_gen_dir/devtools/protocol/web_mcp.h",
++    "$target_gen_dir/devtools/protocol/xrio.cc",
++    "$target_gen_dir/devtools/protocol/xrio.h",
+     "about_url_loader_factory.cc",
+     "about_url_loader_factory.h",
+     "accessibility/accessibility_tree_formatter_blink.cc",
+@@ -2380,6 +2383,10 @@ source_set("browser") {
+ 
+   # A public browser dependency would cycle back to this implementation.
+   sources += [
++    "//xrio/browser/session_context_handler.cc",
++    "//xrio/browser/session_context_handler.h",
++    "//xrio/browser/session_settings.cc",
++    "//xrio/browser/session_settings.h",
+     "//xrio/browser/session_speech.cc",
+     "//xrio/browser/session_speech.h",
+   ]
+diff --git a/content/browser/devtools/BUILD.gn b/content/browser/devtools/BUILD.gn
+index 28c88bf4c17c8b211b79a94260e321055cd94dc2..3abfd172be0f8b8023c2a3cb0e7cf79c859f2d73 100644
+--- a/content/browser/devtools/BUILD.gn
++++ b/content/browser/devtools/BUILD.gn
+@@ -166,6 +166,8 @@ inspector_protocol_generate("protocol_sources") {
+     "protocol/tracing.h",
+     "protocol/web_mcp.cc",
+     "protocol/web_mcp.h",
++    "protocol/xrio.cc",
++    "protocol/xrio.h",
+     "protocol/web_authn.cc",
+     "protocol/web_authn.h",
+   ]
+diff --git a/content/browser/devtools/browser_devtools_agent_host.cc b/content/browser/devtools/browser_devtools_agent_host.cc
+index 74c5da008596406618be2c6213f2a1d38c98c3ed..a4cb46040871b37738fbe7514050c64df9b1680a 100644
+--- a/content/browser/devtools/browser_devtools_agent_host.cc
++++ b/content/browser/devtools/browser_devtools_agent_host.cc
+@@ -32,6 +32,7 @@
+ #include "content/browser/devtools/shared_worker_devtools_manager.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
++#include "xrio/browser/session_context_handler.h"
+ 
+ #ifdef ENABLE_BLUETOOTH_EMULATION
+ #include "content/browser/devtools/protocol/bluetooth_emulation_handler.h"
+@@ -231,6 +232,8 @@ bool BrowserDevToolsAgentHost::AttachSession(DevToolsSession* session) {
+   if (only_discovery_)
+     return true;
+ 
++  session->CreateAndAddHandler<xrio::SessionContextHandler>();
++
+ #ifdef ENABLE_BLUETOOTH_EMULATION
+   session->CreateAndAddHandler<protocol::BluetoothEmulationHandler>();
+ #endif
+diff --git a/content/browser/devtools/devtools_manager_unittest.cc b/content/browser/devtools/devtools_manager_unittest.cc
+index 719a5c9ad689706b0c1c447e08c6743e8e34d4bb..aa79b27cfee846d81dcdf590ce171a801e1f97d9 100644
+--- a/content/browser/devtools/devtools_manager_unittest.cc
++++ b/content/browser/devtools/devtools_manager_unittest.cc
+@@ -81,3 +81,5 @@ TEST_F(DevToolsManagerTest, OnMemoryDump) {
+ }
+ 
+ }  // namespace content
++
++#include "xrio/browser/session_context_tests.inc"
+diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
+index b2ad87773a02b5617351840d51826749739d60f6..33cf0b02014633010668ee3ab9db61e42eb5f3ab 100644
+--- a/content/browser/devtools/protocol_config.json
++++ b/content/browser/devtools/protocol_config.json
+@@ -194,6 +194,10 @@
+                 "include": ["getInfo", "getProcessInfo", "getFeatureState"],
+                 "async": ["getInfo", "getProcessInfo"]
+             },
++            {
++                "domain": "Xrio",
++                "async": ["createSessionContext"]
++            },
+             {
+                 "domain": "Target",
+                 "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated", "exposeDevToolsProtocol" ]
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 68ca209654c5a74d95526ef4c5ac37450af23a3a..bd22593c28acec9aab218e200583e99828a92f28 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3027,6 +3027,7 @@ test("content_unittests") {
+     "../renderer/skia_benchmarking_extension_unittest.cc",
+     "../renderer/v8_value_converter_impl_unittest.cc",
+     "../renderer/worker/worker_thread_registry_unittest.cc",
++    "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_speech_tests.inc",
+     "navigation_simulator_unittest.cc",
+     "test_page_unittest.cc",
+@@ -3225,6 +3226,7 @@ test("content_unittests") {
+     "//components/variations",
+     "//components/variations:test_support",
+     "//components/variations/net",
++    "//components/version_info",
+     "//components/viz/client",
+     "//components/viz/common",
+     "//components/viz/host",
+@@ -3349,6 +3351,7 @@ test("content_unittests") {
+     "//ui/shell_dialogs",
+     "//ui/webui:test_support",
+     "//url",
++    "//xrio/common:persona",
+   ]
+ 
+   if (is_chromeos) {
+diff --git a/third_party/blink/public/devtools_protocol/BUILD.gn b/third_party/blink/public/devtools_protocol/BUILD.gn
+index accd4d91cf3d65ccc0339848ba31f64e25c38e63..0df7eb47c1b62dd3c5e57bdf61eec4f255c280b3 100644
+--- a/third_party/blink/public/devtools_protocol/BUILD.gn
++++ b/third_party/blink/public/devtools_protocol/BUILD.gn
+@@ -5,6 +5,7 @@ _inspector_protocol_dir = "//third_party/inspector_protocol"
+ _protocol_out_dir = "$root_gen_dir/third_party/blink/public/devtools_protocol"
+ 
+ domains = [
++  "//xrio/protocol/Xrio.pdl",
+   "domains/Accessibility.pdl",
+   "domains/Ads.pdl",
+   "domains/Animation.pdl",
+diff --git a/third_party/blink/public/devtools_protocol/browser_protocol.pdl b/third_party/blink/public/devtools_protocol/browser_protocol.pdl
+index 18484072a76f3f73f7540dff954e568d4461dba6..0b31c99f527d5b1b9142747a018e675108f53619 100644
+--- a/third_party/blink/public/devtools_protocol/browser_protocol.pdl
++++ b/third_party/blink/public/devtools_protocol/browser_protocol.pdl
+@@ -8,6 +8,8 @@ version
+   major 1
+   minor 3
+ 
++include ../../../../xrio/protocol/Xrio.pdl
++
+ include domains/Accessibility.pdl
+ include domains/Ads.pdl
+ include domains/Animation.pdl

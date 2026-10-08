@@ -37,4 +37,22 @@ convert() {
 mkdir -p "$out"
 convert "$src/third_party/blink/public/devtools_protocol/browser_protocol.pdl" "$out/browser_protocol.json"
 convert "$src/v8/include/js_protocol.pdl" "$out/js_protocol.json"
+# Our domain has one authoritative definition, separate from stock Chromium's.
+convert "$browser_dir/xrio/protocol/Xrio.pdl" "$out/xrio_protocol.json"
+python3 - "$out/browser_protocol.json" "$out/xrio_protocol.json" <<'PY'
+import json
+import pathlib
+import sys
+
+output = pathlib.Path(sys.argv[1])
+protocol = json.loads(output.read_text())
+protocol["domains"] = [domain for domain in protocol["domains"] if domain["domain"] != "Xrio"]
+output.write_text(json.dumps(protocol, indent=4))
+own_output = pathlib.Path(sys.argv[2])
+own_protocol = json.loads(own_output.read_text())
+# A domain-only PDL has no version block. The existing driver interface
+# defines this standalone wrapper as 1.0; converting it must not change that.
+own_protocol["version"] = {"major": "1", "minor": "0"}
+own_output.write_text(json.dumps(own_protocol, indent=2) + "\n")
+PY
 echo "Exported the protocol of Chromium $version to $out"

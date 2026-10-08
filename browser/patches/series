@@ -11,3 +11,4 @@ Reject-prefetch-after-proxy-lookup-failure.patch
 Scope-WebGL-shader-cache-reads-to-the-renderer.patch
 Keep-Session-notification-rules-independent.patch
 Preserve-foreign-speech-on-context-destruction.patch
+Create-contexts-with-a-validated-Persona.patch

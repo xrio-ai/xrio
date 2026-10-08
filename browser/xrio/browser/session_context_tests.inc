@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "components/version_info/version_info.h"
+#include "content/public/browser/devtools_manager_delegate.h"
+#include "content/public/test/test_browser_context.h"
+#include "content/public/test/test_devtools_protocol_client.h"
+#include "xrio/browser/session_settings.h"
+
+namespace content {
+namespace {
+
+// The embedder supplies real test BrowserContexts; the protocol handlers and
+// settings store run unchanged through Chromium's normal browser agent.
+class SessionContextDelegate final : public DevToolsManagerDelegate {
+ public:
+  SessionContextDelegate();
+  ~SessionContextDelegate() override;
+  BrowserContext* CreateBrowserContext() override;
+  std::vector<base::WeakPtr<BrowserContext>> GetBrowserContexts() override;
+  BrowserContext* GetBrowserContext(const std::string& id) override;
+  void DisposeBrowserContext(BrowserContext* context,
+                             DisposeCallback callback) override;
+
+ private:
+  std::vector<std::unique_ptr<TestBrowserContext>> contexts_;
+};
+
+SessionContextDelegate::SessionContextDelegate() = default;
+SessionContextDelegate::~SessionContextDelegate() = default;
+
+BrowserContext* SessionContextDelegate::CreateBrowserContext() {
+  contexts_.push_back(std::make_unique<TestBrowserContext>());
+  return contexts_.back().get();
+}
+
+std::vector<base::WeakPtr<BrowserContext>>
+SessionContextDelegate::GetBrowserContexts() {
+  std::vector<base::WeakPtr<BrowserContext>> result;
+  for (const auto& context : contexts_) {
+    result.push_back(context->GetWeakPtr());
+  }
+  return result;
+}
+
+BrowserContext* SessionContextDelegate::GetBrowserContext(
+    const std::string& id) {
+  for (const auto& context : contexts_) {
+    if (context->UniqueId() == id) {
+      return context.get();
+    }
+  }
+  return nullptr;
+}
+
+void SessionContextDelegate::DisposeBrowserContext(BrowserContext* context,
+                                                   DisposeCallback callback) {
+  std::erase_if(contexts_, [context](const auto& owned) {
+    return owned.get() == context;
+  });
+  std::move(callback).Run(true, "");
+}
+
+class SessionContextBrowserClient final : public ContentBrowserClient {
+ public:
+  std::unique_ptr<DevToolsManagerDelegate> CreateDevToolsManagerDelegate()
+      override;
+};
+
+std::unique_ptr<DevToolsManagerDelegate>
+SessionContextBrowserClient::CreateDevToolsManagerDelegate() {
+  return std::make_unique<SessionContextDelegate>();
+}
+
+class SessionContextTest : public DevToolsManagerTest {
+ public:
+  void SetUp() override;
+  void TearDown() override;
+
+ private:
+  SessionContextBrowserClient browser_client_;
+  raw_ptr<ContentBrowserClient> old_client_ = nullptr;
+};
+
+void SessionContextTest::SetUp() {
+  DevToolsManagerTest::SetUp();
+  old_client_ = SetBrowserClientForTesting(&browser_client_);
+}
+
+void SessionContextTest::TearDown() {
+  DevToolsManager::ShutdownForTests();
+  SetBrowserClientForTesting(old_client_);
+  DevToolsManagerTest::TearDown();
+}
+
+// A deliberate local copy of the schema-valid Windows acceptance fixture.
+// Values are independent of the TypeScript fixture; update this copy when the
+// schema changes. The running version is supplied below so a version update
+// does not turn this ownership check into a refusal check. Numbers use the
+// generated C++ codec's double representation.
+constexpr char kSessionPersona[] = R"json({
+  "schemaVersion": 1.0,
+  "id": "acceptance-windows",
+  "browserVersion": "1.0.0.0",
+  "operatingSystem": {
+    "name": "windows",
+    "platformVersion": "19.0.0",
+    "architecture": "x86",
+    "bitness": "64",
+    "wow64": false
+  },
+  "hardware": {
+    "concurrency": 8.0,
+    "deviceMemory": 8.0,
+    "cpuPerformance": 2.0
+  },
+  "display": {
+    "width": 1920.0,
+    "height": 1080.0,
+    "availableWidth": 1920.0,
+    "availableHeight": 1032.0,
+    "colorDepth": 24.0,
+    "pixelDepth": 24.0,
+    "devicePixelRatio": 1.0,
+    "availableLeft": 0.0,
+    "availableTop": 0.0,
+    "colorGamut": "srgb",
+    "highDynamicRange": false
+  },
+  "input": {
+    "maxTouchPoints": 0.0,
+    "pointer": "fine",
+    "hover": true
+  },
+  "window": {
+    "state": "maximized",
+    "bookmarksBar": false
+  },
+  "preferences": {
+    "colorScheme": "light",
+    "reducedMotion": false,
+    "reducedTransparency": false
+  },
+  "fonts": {
+    "packs": [],
+    "extraFamilies": []
+  },
+  "graphics": {
+    "gpu": {
+      "vendorId": 32902.0,
+      "deviceId": 18056.0,
+      "description": "Intel(R) UHD Graphics"
+    },
+    "webgl": {
+      "maxSamples": 8.0
+    },
+    "webgpu": {
+      "subgroupMinSize": 8.0,
+      "subgroupMaxSize": 16.0,
+      "optionalFeatures": [
+        "timestamp-query",
+        "shader-f16",
+        "subgroups",
+        "subgroup-size-control",
+        "bgra8unorm-storage",
+        "texture-formats-tier2"
+      ]
+    }
+  },
+  "audio": {
+    "sampleRate": 48000.0,
+    "maxChannelCount": 2.0,
+    "periodFrames": 480.0,
+    "outputLatencyMs": {
+      "interactive": 48.0,
+      "balanced": 40.0,
+      "playback": 48.0
+    }
+  },
+  "speech": {
+    "voices": [
+      {
+        "name": "Microsoft David - English (United States)",
+        "lang": "en-US"
+      },
+      {
+        "name": "Microsoft Mark - English (United States)",
+        "lang": "en-US"
+      },
+      {
+        "name": "Microsoft Zira - English (United States)",
+        "lang": "en-US"
+      }
+    ]
+  },
+  "mediaDevices": {
+    "audioInput": true,
+    "videoInput": true,
+    "audioOutput": true
+  },
+  "media": {
+    "videoDecoders": [
+      {
+        "profile": "h264",
+        "maxResolution": "4096x4096",
+        "portrait": false
+      },
+      {
+        "profile": "vp9Profile0",
+        "maxResolution": "16384x16384",
+        "portrait": false
+      },
+      {
+        "profile": "vp9Profile2",
+        "maxResolution": "16384x16384",
+        "portrait": false
+      },
+      {
+        "profile": "av1Main",
+        "maxResolution": "16384x16384",
+        "portrait": false
+      },
+      {
+        "profile": "hevcMain",
+        "maxResolution": "16384x16384",
+        "portrait": false
+      },
+      {
+        "profile": "hevcMain10",
+        "maxResolution": "16384x16384",
+        "portrait": false
+      },
+      {
+        "profile": "hevcRangeExtensions",
+        "maxResolution": "16384x16384",
+        "portrait": false
+      }
+    ],
+    "videoEncoders": []
+  }
+})json";
+
+TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
+  auto persona =
+      base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(persona);
+  persona->Set("browserVersion", version_info::GetVersionNumber());
+  TestDevToolsProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+
+  base::DictValue params;
+  params.Set("persona", persona->Clone());
+  params.Set("timezone", "Europe/Berlin");
+  params.Set("languages", base::ListValue().Append("de-DE").Append("en-US"));
+  const auto* result =
+      client.SendCommandSync("Xrio.createSessionContext", std::move(params));
+  ASSERT_TRUE(result);
+  const auto* id = result->FindString("browserContextId");
+  ASSERT_TRUE(id);
+  const std::string first_id = *id;
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
+  auto* context = delegate->GetBrowserContext(first_id);
+  ASSERT_TRUE(context);
+  const auto* settings = xrio::SessionSettings::Get(*context);
+  ASSERT_TRUE(settings);
+  EXPECT_EQ(xrio::EncodePersona(settings->persona),
+            base::Value(persona->Clone()));
+  EXPECT_EQ(settings->timezone, "Europe/Berlin");
+  ASSERT_TRUE(settings->languages);
+  EXPECT_EQ(*settings->languages, (std::vector<std::string>{"de-DE", "en-US"}));
+
+  persona->Set("id", "native-other-session");
+  params = base::DictValue().Set("persona", persona->Clone());
+  result =
+      client.SendCommandSync("Xrio.createSessionContext", std::move(params));
+  ASSERT_TRUE(result);
+  id = result->FindString("browserContextId");
+  ASSERT_TRUE(id);
+  const std::string other_id = *id;
+  auto* other_context = delegate->GetBrowserContext(other_id);
+  ASSERT_TRUE(other_context);
+  const auto* other_settings = xrio::SessionSettings::Get(*other_context);
+  ASSERT_TRUE(other_settings);
+  EXPECT_EQ(xrio::EncodePersona(other_settings->persona),
+            base::Value(persona->Clone()));
+  EXPECT_FALSE(other_settings->timezone);
+  EXPECT_FALSE(other_settings->languages);
+
+  result = client.SendCommandSync("Target.createBrowserContext");
+  ASSERT_TRUE(result);
+  id = result->FindString("browserContextId");
+  ASSERT_TRUE(id);
+  const std::string ordinary_id = *id;
+  auto* ordinary = delegate->GetBrowserContext(ordinary_id);
+  ASSERT_TRUE(ordinary);
+  EXPECT_FALSE(xrio::SessionSettings::Get(*ordinary));
+
+  const auto disposed = other_context->GetWeakPtr();
+  EXPECT_TRUE(client.SendCommandSync(
+      "Target.disposeBrowserContext",
+      base::DictValue().Set("browserContextId", other_id)));
+  EXPECT_FALSE(disposed);
+  EXPECT_EQ(xrio::SessionSettings::Get(*context), settings);
+  EXPECT_EQ(settings->timezone, "Europe/Berlin");
+  EXPECT_EQ(settings->persona.id, "acceptance-windows");
+  for (const auto& owned_id : {first_id, ordinary_id}) {
+    EXPECT_TRUE(client.SendCommandSync(
+        "Target.disposeBrowserContext",
+        base::DictValue().Set("browserContextId", owned_id)));
+  }
+}
+
+}  // namespace
+}  // namespace content
