@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { allowed } from "./Allowed.ts"
-import { readReference, readXrio } from "./Browsers.ts"
+import { readReference, readXrio, sameVersion } from "./Browsers.ts"
 import { compare, passes } from "./Compare.ts"
 import { serve } from "./Fixture.ts"
 import * as Report from "./Report.ts"
@@ -56,6 +56,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
           headful: proxiedHeadful,
           withoutInfobar: proxiedWithoutInfobar
         }
+        yield* sameVersion([...Object.entries(direct), ...Object.entries(proxied)])
         const results: ReadonlyArray<Report.Pass> = [
           { name: "Direct", comparison: compare(direct, allowed), readings: direct },
           { name: "Through a Proxy Source", comparison: compare(proxied, allowed, network), readings: proxied }

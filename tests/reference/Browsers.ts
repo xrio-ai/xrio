@@ -12,6 +12,8 @@ import { executable, ReferenceSetupError } from "./Setup.ts"
  * it went through one.
  */
 export interface Reading {
+  /** The browser's version, as `Browser.getVersion` names its product, without the name. */
+  readonly version: string
   readonly report: unknown
   readonly requests: ReadonlyArray<RecordedRequest>
   readonly network: Network
@@ -92,7 +94,7 @@ const browse = Effect.fn("Browsers.browse")(function*<E, R>(
 const finish = Effect.fn("Browsers.finish")(function*(
   fixture: Fixture,
   run: string,
-  report: unknown,
+  { report, version }: { readonly report: unknown; readonly version: string },
   xrio: boolean,
   route: Route
 ) {
@@ -128,6 +130,7 @@ const finish = Effect.fn("Browsers.finish")(function*(
     })
   }
   const reading: Reading = {
+    version,
     report,
     requests: [...fixture.requests(run)],
     network,
@@ -139,7 +142,8 @@ const finish = Effect.fn("Browsers.finish")(function*(
 
 /**
  * Starts a browser over its DevTools pipe with `switches`, and returns its
- * connection, which closes the browser when the scope closes.
+ * connection, which closes the browser when the scope closes, and its
+ * version.
  */
 const start = Effect.fn("Browsers.start")(function*(
   executablePath: string,
@@ -171,8 +175,8 @@ const start = Effect.fn("Browsers.start")(function*(
       Effect.ignore
     )
   )
-  yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
-  return connection
+  const { product } = yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
+  return { connection, version: product.replace(/^[^/]*\//, "") }
 })
 
 /**
@@ -222,7 +226,7 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, 
     environment: Browser.environmentFrom(process.env)
   }
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-xrio-" })
-  const connection = yield* start(executablePath, [
+  const { connection, version } = yield* start(executablePath, [
     trustFixture(fixture),
     ...Browser.requestSwitches(Browser.requestSettings),
     ...Browser.switches(options, userDataDir)
@@ -238,7 +242,8 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, 
   fixture.begin(run)
   const navigate = (url: string) => Page.navigate(page, url, { maxWait: Duration.seconds(30) })
   yield* navigate(fixture.url(run))
-  return yield* browse(fixture, run, navigate(fixture.criticalUrl(run)), navigate(fixture.tlsUrl(run)))
+  const report = yield* browse(fixture, run, navigate(fixture.criticalUrl(run)), navigate(fixture.tlsUrl(run)))
+  return { report, version }
 })
 
 /**
@@ -335,7 +340,11 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
     ...process.env,
     ...(display === undefined ? {} : { DISPLAY: display })
   })
-  const connection = yield* start(executablePath, referenceSwitches(userDataDir, mode, fixture), environment)
+  const { connection, version } = yield* start(
+    executablePath,
+    referenceSwitches(userDataDir, mode, fixture),
+    environment
+  )
   // In a window of its own, as each Session's page is: new windows cascade
   // from the first one's position.
   const browserContextId = mode.context === "regular"
@@ -348,5 +357,24 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
     )
   fixture.begin(run)
   yield* open(fixture.url(run))
-  return yield* browse(fixture, run, open(fixture.criticalUrl(run)), open(fixture.tlsUrl(run)))
+  const report = yield* browse(fixture, run, open(fixture.criticalUrl(run)), open(fixture.tlsUrl(run)))
+  return { report, version }
 })
+
+/**
+ * Fails unless every browser read is the same version as Xrio Browser, the
+ * first: a reference of another version differs everywhere, which compares
+ * nothing.
+ */
+export const sameVersion = (readings: ReadonlyArray<readonly [run: string, reading: Reading]>) => {
+  const [first, ...others] = readings
+  const other = others.find(([, reading]) => reading.version !== first?.[1].version)
+  return first === undefined || other === undefined
+    ? Effect.void
+    : Effect.fail(
+      new ReferenceSetupError({
+        message: `${first[0]} is version ${first[1].version} and ${other[0]} ${other[1].version}: ` +
+          "the harness compares only browsers of the same version"
+      })
+    )
+}

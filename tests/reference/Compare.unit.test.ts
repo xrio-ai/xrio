@@ -6,6 +6,7 @@ import { type Allowed, compare, differ, flatten, passes } from "./Compare.ts"
 const noNetwork = { hellos: [], http2: [], abandoned: [] }
 
 const reading = (main: object, requests: Reading["requests"] = []): Reading => ({
+  version: "154.0.8037.97",
   report: { results: { main } },
   requests,
   network: noNetwork,
@@ -35,7 +36,14 @@ describe("flatten", () => {
 
   it("keeps a page's error, rather than comparing nothing", () => {
     assert.strictEqual(
-      flatten({ report: { error: "boom" }, requests: [], network: noNetwork, proxied: [], elsewhere: [] }).get(
+      flatten({
+        version: "154.0.8037.97",
+        report: { error: "boom" },
+        requests: [],
+        network: noNetwork,
+        proxied: [],
+        elsewhere: []
+      }).get(
         "page.error"
       ),
       "boom"
@@ -45,6 +53,7 @@ describe("flatten", () => {
 
 // A reading whose connections sent these ClientHellos, told apart by their text alone.
 const withHellos = (hellos: ReadonlyArray<string>): Reading => ({
+  version: "154.0.8037.97",
   report: { results: { main: {} } },
   requests: [],
   network: {
@@ -100,6 +109,18 @@ describe("differ", () => {
     })
   })
 
+  it("leaves the cache probe's requests out, whose number the probe reads already", () => {
+    const flat = flatten(reading({}, [
+      { method: "GET", target: "site/cache/8", headers: [["Host", "site"]], from: "browser" },
+      { method: "GET", target: "site/fetch", headers: [["Host", "site"]], from: "browser" }
+    ]))
+    assert.deepStrictEqual([...flat.keys()].filter((path) => path.startsWith("requests.")), [
+      "requests.site/fetch#1.method",
+      "requests.site/fetch#1.names",
+      "requests.site/fetch#1.header.host"
+    ])
+  })
+
   it("compares other lists in order, and a value one side lacks", () => {
     assert.deepStrictEqual(differ("page.main.identity.languages", ["en", "de"], ["de", "en"]), {
       xrio: ["en", "de"],
@@ -124,10 +145,13 @@ const window = (innerHeight: number) => ({ geometry: { window: { innerHeight } }
 
 const adapters = (adapter: unknown) => ({ graphics: { webgpu: { adapters: { default: adapter } } } })
 
+const pushing = (push: string): Reading => ({ ...reading({}), report: { results: { profile: { push } } } })
+
 const answered = (audio: string) => ({ userMedia: { audio, video: "NotFoundError" } })
 
 // A reading with `webdriver` in a page and in a frame.
 const scopes = (main: boolean, frame: boolean): Reading => ({
+  version: "154.0.8037.97",
   report: { results: { main: { identity: { webdriver: main } }, frame: { identity: { webdriver: frame } } } },
   requests: [],
   network: noNetwork,
@@ -212,6 +236,19 @@ describe("compare", () => {
     }, [])
     assert.deepStrictEqual(differs.differences.map((difference) => difference.path), [
       "page.main.values.userMedia.audio"
+    ])
+  })
+
+  it("compares a push subscription with the headless reference, labelling it an incognito tell where it is one", () => {
+    const comparison = compare({
+      xrio: pushing("AbortError"),
+      headful: pushing("pending"),
+      headless: pushing("NotAllowedError"),
+      offTheRecord: pushing("AbortError"),
+      withoutInfobar: pushing("NotAllowedError")
+    }, [])
+    assert.deepStrictEqual(comparison.differences.map(({ label, path, reference }) => ({ label, path, reference })), [
+      { label: "incognito tell", path: "page.profile.push", reference: "NotAllowedError" }
     ])
   })
 

@@ -206,6 +206,44 @@ export const batteryState = `(battery) => {
   }
 }`
 
+// The public half of a P-256 key pair made once for the probe, whose private
+// half was never kept: a push subscription needs an application server's key,
+// and none is ever used.
+const applicationServerKey = "BAza77Fs56m3GqYqlyBILTSUyYV-23EUPZGTkI1vVeJTtRLcK8hxF3D2lYASXdWz2kNWCqTDgmK_JGHDuI4_oXw"
+
+/** The sizes of the cacheable responses the probe loads twice, in MiB. */
+const cacheSizes = [1, 4, 8, 16, 32]
+
+/**
+ * What the profile shows a page, which an off-the-record one shows
+ * differently: its storage quota and persistence, what a push subscription
+ * attempt answers within five seconds, and which sizes of a cacheable
+ * response its HTTP cache keeps, each loaded twice and kept when the second
+ * load is the first's response, by the number the fixture gave it.
+ */
+const readProfile = (run: string) =>
+  `async () => {
+  const estimate = await navigator.storage.estimate()
+  const registration = await navigator.serviceWorker.ready
+  const push = await Promise.race([
+    registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: ${
+    JSON.stringify(applicationServerKey)
+  } })
+      .then((subscription) => subscription.unsubscribe().then(() => "subscribed"), (error) => error.name),
+    new Promise((resolve) => setTimeout(() => resolve("pending"), 5000))
+  ])
+  const cache = {}
+  for (const size of ${JSON.stringify(cacheSizes)}) {
+    const load = async () => {
+      const response = await fetch("/cache/" + size + "?run=${run}")
+      await response.arrayBuffer()
+      return response.headers.get("x-serial")
+    }
+    cache[size + " MiB"] = (await load()) === (await load())
+  }
+  return { quota: estimate.quota, persisted: await navigator.storage.persisted(), push, cache }
+}`
+
 /** The reading function, as source text: an async function that returns what its scope sees. */
 const read = `async () => {
   ${readScope}
@@ -502,6 +540,7 @@ export const page = (run: string) =>
     socket.onopen = () => socket.close()
     socket.onclose = resolve
   })
+  results.profile = await (${readProfile(run)})()
   return results
 })().then(
   (results) => fetch("/report?run=${run}", { method: "POST", body: JSON.stringify({ results }) }),

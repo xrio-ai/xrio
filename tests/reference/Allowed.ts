@@ -36,5 +36,21 @@ export const allowed: ReadonlyArray<Allowed> = [
     category: "tell",
     reason: "Chrome for Testing ships Widevine's CDM, as Google Chrome installs it, and Xrio Browser has none: " +
       "a page that asks for Widevine is refused until Xrio Browser can load a CDM its user supplies"
-  }))
+  })),
+  ...[8, 16, 32].map((size): Allowed => ({
+    path: `page.profile.cache.${size} MiB`,
+    xrio: false,
+    reference: true,
+    category: "tell",
+    reason: "A Session's BrowserContext is off the record, and its HTTP cache, held in memory, keeps no response " +
+      "this large, where a regular profile's keeps it: an incognito tell until Sessions have disk-backed storage"
+  })),
+  {
+    path: "page.profile.push",
+    xrio: "AbortError",
+    reference: "NotAllowedError",
+    category: "tell",
+    reason: "Off the record, Chrome has no push service and aborts a subscription, where a regular profile asks " +
+      "for permission, which headless Chrome denies: an incognito tell until Sessions answer as a regular profile does"
+  }
 ]

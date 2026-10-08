@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit } from "effect"
-import { checkRoute, type Reading, type Route } from "./Browsers.ts"
+import { checkRoute, type Reading, type Route, sameVersion } from "./Browsers.ts"
 import type { From } from "./Fixture.ts"
 
 /** A reading with one request and one TLS connection to the fixtures, from `from`, and `proxied` to the proxy. */
 const reading = (from: ReadonlyArray<From>, proxied: Reading["proxied"] = []): Reading => ({
+  version: "154.0.8037.97",
   report: {},
   requests: from.map((one) => ({ method: "GET", target: "site/", headers: [], from: one })),
   network: {
@@ -65,5 +66,18 @@ describe("checkRoute", () => {
       assert.isFalse(yield* passes(reading(["proxy"], [tunnel("harness", false)]), true, "ProxySource"))
       assert.isFalse(yield* passes(reading(["proxy"], [tunnel("harness", false)]), false, "ProxySource"))
       assert.isFalse(yield* passes(reading(["browser"], [tunnel("browser", false)]), false, "Direct"))
+    }))
+})
+
+const at = (version: string): Reading => ({ ...reading(["browser"]), version })
+
+describe("sameVersion", () => {
+  it.effect("passes browsers of one version, and fails naming the first of another", () =>
+    Effect.gen(function*() {
+      yield* sameVersion([["xrio", at("154.0.8037.97")], ["headful", at("154.0.8037.97")]])
+      const error = yield* Effect.flip(
+        sameVersion([["xrio", at("154.0.8037.97")], ["headful", at("154.0.8037.97")], ["headless", at("155.0.1.2")]])
+      )
+      assert.include(error.message, "xrio is version 154.0.8037.97 and headless 155.0.1.2")
     }))
 })

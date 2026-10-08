@@ -125,7 +125,13 @@ const ProbeReport = Schema.Union([
       crossSiteFrame: ScopeReading,
       dedicatedWorker: ScopeReading,
       sharedWorker: ScopeReading,
-      serviceWorker: ScopeReading
+      serviceWorker: ScopeReading,
+      profile: Schema.Struct({
+        quota: Schema.Number,
+        persisted: Schema.Boolean,
+        push: Schema.String,
+        cache: Schema.Record(Schema.String, Schema.Boolean)
+      })
     })
   }),
   Schema.Struct({ error: Schema.String })
@@ -279,6 +285,8 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
   }
   let port = 0
   let tlsPort = 0
+  // How many cacheable responses the fixture has served.
+  let served = 0
   let active = "none"
   const networks = new Map<
     string,
@@ -401,6 +409,18 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
         reportFor(run).resolve(Buffer.concat(chunks).toString("utf8"))
         response.writeHead(204).end()
       })
+      return
+    }
+    // A cacheable response of the size its path names, in MiB, numbered, so
+    // that a page tells a second load the cache answered from one this did.
+    const cacheable = /^\/cache\/(\d+)$/.exec(url.pathname)
+    if (cacheable !== null) {
+      served += 1
+      response.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "cache-control": "max-age=3600",
+        "x-serial": String(served)
+      }).end(Buffer.alloc(Number(cacheable[1]) * 1024 * 1024, 120))
       return
     }
     const file = files[url.pathname]

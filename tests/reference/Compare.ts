@@ -30,6 +30,13 @@ const flattenInto = (into: Map<string, Value>, path: string, value: Value) => {
   into.set(path, value)
 }
 
+/**
+ * The cache probe's requests, which a page makes twice for each size and the
+ * HTTP cache answers some of: how many reach a server is what the probe reads
+ * already, and their headers are a fetch's, compared at `site/fetch`.
+ */
+const cacheProbe = /^site\/cache\//
+
 /** Each request's header names in order, and each header's values, under `<prefix>.<key>#<n>`. */
 const flattenRequests = <A extends RecordedRequest>(
   flat: Map<string, Value>,
@@ -38,7 +45,7 @@ const flattenRequests = <A extends RecordedRequest>(
   keyOf: (request: A) => string
 ) => {
   const seen = new Map<string, number>()
-  for (const request of requests) {
+  for (const request of requests.filter((one) => !cacheProbe.test(one.target))) {
     const key = keyOf(request)
     const n = (seen.get(key) ?? 0) + 1
     seen.set(key, n)
@@ -187,8 +194,8 @@ export interface Readings {
 
 /**
  * Paths compared with the headless reference without the information bar
- * rather than the headful one, since in a headful window the harness would
- * decide them, its host or the person it lacks, not Chrome:
+ * rather than the headful one, since in a headful window the harness's host
+ * decides them, not Chrome:
  * - The window and viewport, as pages read them and as client hints send
  *   them. Under Xvfb, which has no window manager, the headful window is
  *   neither maximized nor placed as on a desktop, and Chrome for Testing's
@@ -197,17 +204,24 @@ export interface Readings {
  *   headless Chrome renders it with SwiftShader. A person's Chrome has a
  *   GPU, which a Persona presents and its own tests check; here, Xrio
  *   Browser's WebGL must be Chrome's.
- * - What getUserMedia answers. On a host with a camera or a microphone, a
- *   headful window asks a person, and waits.
  */
-const harnessPaths = [
+const hostPaths = [
   /^page\.[^.]+\.geometry\.window\./,
   /^(requests|proxy)\..+\.header\.(sec-ch-viewport-width|sec-ch-viewport-height|viewport-width|sec-ch-width|width)$/,
   /^page\.[^.]+\.values\.graphics\.webgl2?($|\.)/,
-  /^page\.[^.]+\.values\.render\.webgl$/,
-  /^page\.[^.]+\.values\.userMedia\./
+  /^page\.[^.]+\.values\.render\.webgl$/
 ]
-const decidedByHarness = (path: string) => harnessPaths.some((pattern) => pattern.test(path))
+
+/**
+ * Paths compared with the headless reference without the information bar
+ * too, since a headful window asks a person, whom the harness lacks, and
+ * waits: what getUserMedia answers, on a host with a camera or a microphone,
+ * and what a push subscription answers. Off the record, Chrome asks too, or
+ * answers at once, so the off-the-record reference still labels them.
+ */
+const promptPaths = [/^page\.[^.]+\.values\.userMedia\./, /^page\.profile\.push$/]
+const asksPerson = (path: string) => promptPaths.some((pattern) => pattern.test(path))
+const decidedByHarness = (path: string) => asksPerson(path) || hostPaths.some((pattern) => pattern.test(path))
 
 /**
  * Probes a host may give nothing to read, as null or an empty list: WebGPU
@@ -261,8 +275,11 @@ export const compare = (
       other !== undefined && differ(path, xrio.get(path), other.get(path)) === undefined
     const agrees = (other: Flat | undefined) =>
       other === undefined || differ(path, reference.get(path), other.get(path)) === undefined
+    // Where the harness would decide the headful value, the headless
+    // reference is the one compared with, and only off the record labels a
+    // prompt, which the harness's host does not decide.
     const label: Label = decidedByHarness(path)
-      ? "Xrio's own"
+      ? asksPerson(path) && sameAs(offTheRecord) && !agrees(offTheRecord) ? "incognito tell" : "Xrio's own"
       : sameAs(headless) && !agrees(headless)
       ? "headless tell"
       : sameAs(offTheRecord) && !agrees(offTheRecord)
