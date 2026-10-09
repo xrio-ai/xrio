@@ -16,7 +16,8 @@ import { defineConfig } from "vitest/config"
 // (tests/reference/isolated.sh). CI runs all five, against the
 // build of Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,
 // the Persona tests keep each browser's stderr there, for CI's check of native
-// assertions; XRIO_BROWSER_VARIANT=dcheck adds that check's DCHECK case.
+// assertions; XRIO_BROWSER_VARIANT names the build's variant, dcheck or asan,
+// which that check's own test follows.
 export default defineConfig({
   test: {
     projects: [

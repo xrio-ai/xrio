@@ -8,10 +8,14 @@ import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import type * as Connection from "../src/Connection.ts"
 import * as Page from "../src/Page.ts"
+import { type CheckResult, passesForBuild } from "./LogCheck.ts"
 
 const executablePath = process.env["XRIO_BROWSER_PATH"]
-// Only a DCHECK build has the intentional DCHECK; CI's dcheck job names its build's variant.
-const dcheckBuild = process.env["XRIO_BROWSER_VARIANT"] === "dcheck"
+// The build's variant, which CI's dcheck job and the ASan run name. Only the
+// DCHECK build runs the intentional DCHECK: an ASan run counts every native
+// assertion it did not expect.
+const variant = process.env["XRIO_BROWSER_VARIANT"]
+const dcheckBuild = variant === "dcheck"
 const checker = fileURLToPath(new URL("../../../infra/ci-runner/check-browser-logs.sh", import.meta.url))
 
 /**
@@ -52,7 +56,7 @@ const stderrAfter = (act: (connection: Connection.Connection) => Effect.Effect<u
   })
 
 /** What `check-browser-logs.sh` says of `directory`, and whether it passes. */
-const check = (directory: string) => {
+const check = (directory: string): CheckResult => {
   const run = spawnSync("bash", [checker, directory, "driver"], { encoding: "utf8" })
   return { passed: run.status === 0, output: `${run.stdout}${run.stderr}` }
 }
@@ -67,7 +71,8 @@ describe.skipIf(executablePath === undefined)("A browser's stderr file", () => {
         assert.match(product, /Chrome\//)
         assert.include(stderr, "Intentionally terminating current process")
         const result = check(directory)
-        assert.isTrue(result.passed, result.output)
+        // On an ASan build, the check can still fail, on the recorded shutdown baseline alone.
+        assert.isTrue(passesForBuild(result, variant), result.output)
       }))
 
     it.effect.skipIf(!dcheckBuild)(
