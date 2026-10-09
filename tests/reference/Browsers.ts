@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Browser, BrowserContext, Connection, Page, PipeTransport } from "@xrio/driver"
 import { Guard, Relay } from "@xrio/engine"
-import { Duration, Effect, FileSystem, Layer, Stream } from "effect"
+import { Duration, Effect, FileSystem, Layer } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { detectorNames, summarize } from "./Detectors.ts"
 import { fieldTrialSwitches } from "./FieldTrials.ts"
@@ -311,34 +311,6 @@ export interface ReferenceMode {
 }
 
 /**
- * An X server of its own for the headful reference, on the display it chose,
- * stopped when the scope closes.
- */
-const startXvfb = Effect.fn("Browsers.startXvfb")(function*() {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const handle = yield* spawner.spawn(
-    ChildProcess.make("Xvfb", ["-displayfd", "3", "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "-noreset"], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      forceKillAfter: Duration.seconds(5),
-      additionalFds: { fd3: { type: "output" } }
-    })
-  )
-  const display = yield* handle.getOutputFd(3).pipe(
-    Stream.decodeText(),
-    Stream.splitLines,
-    Stream.runHead,
-    Effect.timeoutOrElse({
-      duration: Duration.seconds(10),
-      orElse: () => Effect.fail(new ReferenceSetupError({ message: "Xvfb did not start in ten seconds" }))
-    })
-  )
-  if (display._tag === "None") return yield* new ReferenceSetupError({ message: "Xvfb exited without a display" })
-  return `:${display.value.trim()}`
-})
-
-/**
  * The reference's launch: only what control needs, Chromium's feature
  * defaults as Xrio Browser's build has them, except the field-trial state
  * Xrio Browser presents (`FieldTrials.ts`), Xrio Browser's screen and window
@@ -383,7 +355,8 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
 ) {
   const executablePath = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
   const fileSystem = yield* FileSystem.FileSystem
-  const display = mode.headless ? undefined : yield* startXvfb()
+  // Headful on an X server of its own, as the driver starts one for Xrio Browser, with no switch for its graphics.
+  const display = mode.headless ? undefined : yield* Browser.virtualDisplay(screen)
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-" })
   if (mode.languages !== undefined) {
     yield* fileSystem.makeDirectory(`${userDataDir}/Default`)
@@ -392,13 +365,10 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
       JSON.stringify({ intl: { accept_languages: mode.languages.join(",") } })
     )
   }
-  const environment = Browser.environmentFrom({
-    ...process.env,
-    ...(display === undefined ? {} : { DISPLAY: display })
-  })
+  const environment = { ...Browser.environmentFrom(process.env), ...display?.environment }
   const { connection, version } = yield* start(
     executablePath,
-    referenceSwitches(userDataDir, mode, fixture),
+    [...(display?.switches ?? []), ...referenceSwitches(userDataDir, mode, fixture)],
     environment
   )
   // In a window of its own, as each Session's page is: new windows cascade

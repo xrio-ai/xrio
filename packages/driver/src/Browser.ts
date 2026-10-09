@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { randomBytes } from "node:crypto"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
@@ -28,7 +29,10 @@ export type WebRtcPolicy = "default" | "disable_non_proxied_udp"
 export interface LaunchOptions {
   /** The browser to run: a build of Xrio Browser, or Chrome in tests. */
   readonly executablePath: string
-  /** Run without windows. */
+  /**
+   * Run without windows. With windows on Linux, the browser gets an X server
+   * of its own: see `virtualDisplay`.
+   */
   readonly headless: boolean
   /** The screen and window size presented to pages. */
   readonly screen: { readonly width: number; readonly height: number }
@@ -102,6 +106,10 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
     })
   )
 
+/** Whether the browser runs on an X server of its own: with windows, on Linux, where a server has no screen. */
+const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
+  !options.headless && platform === "linux"
+
 /**
  * The command-line switches Xrio starts the browser with. Each one is here for
  * a reason, because switches can change what pages observe:
@@ -124,8 +132,21 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
  *   belongs to content_shell and is ignored by Chrome.
  * - `--window-size`, `--screen-info`: the screen pages see, instead of the
  *   800x600 headless default.
+ * - With windows on Linux, on the X server `virtualDisplay` starts, as
+ *   headless Chrome has it, so that pages read the same either way (the
+ *   switch for the X server itself comes with it):
+ *   - `--use-angle=swiftshader-webgl`: WebGL on SwiftShader, which headless
+ *     Chrome chooses by itself. On an X server without a GPU, Chrome would
+ *     otherwise turn WebGL off.
+ *   - `--ui-toolkit=fallback`: neither GTK nor Qt, which headless Chrome
+ *     does not load. Where the host has one, it would give pages the X
+ *     server's keyboard layout, and its desktop settings to the browser.
  */
-export const switches = (options: LaunchOptions, userDataDir: string): ReadonlyArray<string> => {
+export const switches = (
+  options: LaunchOptions,
+  userDataDir: string,
+  platform: NodeJS.Platform = process.platform
+): ReadonlyArray<string> => {
   const { height, width } = options.screen
   return [
     "--remote-debugging-pipe",
@@ -139,9 +160,137 @@ export const switches = (options: LaunchOptions, userDataDir: string): ReadonlyA
     ...(options.webRtcPolicy === "default" ? [] : [`--webrtc-ip-handling-policy=${options.webRtcPolicy}`]),
     `--window-size=${width},${height}`,
     ...(options.headless ? ["--headless", `--screen-info={${width}x${height}}`] : []),
+    ...(onVirtualDisplay(options, platform) ? ["--use-angle=swiftshader-webgl", "--ui-toolkit=fallback"] : []),
     "about:blank"
   ]
 }
+
+/**
+ * An X authority file with one cookie, for any address and display, since
+ * Xvfb chooses its display only once started.
+ */
+export const xauthority = (cookie: Uint8Array): Uint8Array =>
+  Uint8Array.from([
+    // FamilyWild: any address.
+    0xff,
+    0xff,
+    ...field(new Uint8Array()),
+    // No display number: any display.
+    ...field(new Uint8Array()),
+    ...field(new TextEncoder().encode("MIT-MAGIC-COOKIE-1")),
+    ...field(cookie)
+  ])
+
+/** A field of an X authority file: its two-byte big-endian length, then its bytes. */
+const field = (bytes: Uint8Array) => [bytes.length >> 8, bytes.length & 0xff, ...bytes]
+
+/**
+ * How `virtualDisplay` starts Xvfb, each argument for a reason:
+ *
+ * - `-displayfd 3`: the first free display, which Xvfb writes to the pipe.
+ * - `-screen 0 <width>x<height>x24`: the screen pages see, 24 bits deep as
+ *   headless Chrome reports it. Pages read Xvfb's depth: at 30, `colorDepth`
+ *   is 30.
+ * - `-auth`: only clients with the cookie connect. Xvfb otherwise accepts
+ *   every local user, who could then watch and type into the browser's windows.
+ * - `-nolisten tcp`: no listener on the network.
+ * - `-noreset`: the server stays as it is when its last client disconnects.
+ */
+export const xvfbArguments = (screen: LaunchOptions["screen"], authority: string): ReadonlyArray<string> => [
+  "-displayfd",
+  "3",
+  "-screen",
+  "0",
+  `${screen.width}x${screen.height}x24`,
+  "-auth",
+  authority,
+  "-nolisten",
+  "tcp",
+  "-noreset"
+]
+
+/** A launch error caused by `cause`. */
+const failed = (message: string, stderr = "") => (cause: unknown) => new BrowserLaunchError({ message, stderr, cause })
+
+/** How long Xvfb gets to tell its display. */
+const displayTimeout = Duration.seconds(10)
+
+/** Reads a process's stderr, which must be read, logging it and keeping its last lines. */
+const keepStderr = Effect.fnUntraced(function*(stderr: Stream.Stream<Uint8Array, unknown>, source: string) {
+  const recent = yield* Ref.make<ReadonlyArray<string>>([])
+  const reader = yield* stderr.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runForEach((line) =>
+      Effect.andThen(
+        Ref.update(recent, (lines) => [...lines.slice(1 - stderrLines), line]),
+        Effect.logDebug(line).pipe(Effect.annotateLogs("source", source))
+      )
+    ),
+    Effect.ignore,
+    Effect.forkScoped
+  )
+  // A process that failed has usually just exited: its last words get a moment to arrive.
+  return Effect.andThen(
+    Fiber.await(reader).pipe(Effect.timeout("1 second"), Effect.ignore),
+    Ref.get(recent).pipe(Effect.map((lines) => lines.join("\n")))
+  )
+})
+
+/** An X server for a browser, and what puts a browser on it. */
+export interface VirtualDisplay {
+  readonly environment: { readonly DISPLAY: string; readonly XAUTHORITY: string }
+  /**
+   * `--ozone-platform=x11`: the X server, even in a Wayland session. Chromium
+   * would otherwise choose Wayland there, from `XDG_SESSION_TYPE` or a
+   * `wayland-0` socket in `XDG_RUNTIME_DIR`, before it considers `DISPLAY`.
+   */
+  readonly switches: ReadonlyArray<string>
+}
+
+/**
+ * Starts an X server for a browser with windows on Linux: Xvfb, with a screen
+ * of the given size (`xvfbArguments`). The server stops when the scope closes.
+ */
+export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(screen: LaunchOptions["screen"]) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  // Only this process's user can read the directory, and so the cookie.
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-display-" }).pipe(
+    Effect.mapError(failed("Could not create the X server's directory"))
+  )
+  const authority = `${directory}/Xauthority`
+  yield* fileSystem.writeFile(authority, xauthority(randomBytes(16)), { mode: 0o600 }).pipe(
+    Effect.mapError(failed("Could not write the X server's cookie"))
+  )
+  const handle = yield* spawner.spawn(
+    ChildProcess.make("Xvfb", xvfbArguments(screen, authority), {
+      stdin: "ignore",
+      stdout: "ignore",
+      forceKillAfter: closeTimeout,
+      additionalFds: { fd3: { type: "output" } }
+    })
+  ).pipe(Effect.mapError(failed("Could not start Xvfb, which a browser with windows needs on Linux")))
+  const lastWords = yield* keepStderr(handle.stderr, "xvfb")
+
+  const display = yield* handle.getOutputFd(3).pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runHead,
+    Effect.timeoutOrElse({ duration: displayTimeout, orElse: () => Effect.fail("no display within 10 seconds") }),
+    Effect.flatMap((line) =>
+      line._tag === "Some" ? Effect.succeed(line.value.trim()) : Effect.fail("exited without a display")
+    ),
+    Effect.catch((cause) =>
+      Effect.flatMap(lastWords, (stderr) => Effect.fail(failed("Xvfb did not start", stderr)(cause)))
+    )
+  )
+  const virtual: VirtualDisplay = {
+    environment: { DISPLAY: `:${display}`, XAUTHORITY: authority },
+    switches: ["--ozone-platform=x11"]
+  }
+  return virtual
+})
 
 /** Features and sync settings that stop requests the browser makes on its own. */
 export interface RequestSettings {
@@ -200,6 +349,8 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
+  const display = onVirtualDisplay(options, process.platform) ? yield* virtualDisplay(options.screen) : undefined
+
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-browser-" }).pipe(
     Effect.mapError((cause) =>
       new BrowserLaunchError({ message: "Could not create the browser's profile directory", stderr: "", cause })
@@ -210,9 +361,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const handle = yield* spawner.spawn(
     ChildProcess.make(
       options.executablePath,
-      [...requestSwitches(requestSettings), ...switches(options, userDataDir)],
+      [...requestSwitches(requestSettings), ...(display?.switches ?? []), ...switches(options, userDataDir)],
       {
-        env: options.environment,
+        env: { ...options.environment, ...display?.environment },
         extendEnv: false,
         stdin: "ignore",
         stdout: "ignore",
@@ -230,29 +381,15 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   )
 
   // stderr must be read: a browser whose stderr pipe fills up stops working.
-  const recentStderr = yield* Ref.make<ReadonlyArray<string>>([])
-  const stderrReader = yield* handle.stderr.pipe(
-    Stream.decodeText(),
-    Stream.splitLines,
-    Stream.runForEach((line) =>
-      Effect.andThen(
-        Ref.update(recentStderr, (lines) => [...lines.slice(1 - stderrLines), line]),
-        Effect.logDebug(line).pipe(Effect.annotateLogs("source", "browser"))
-      )
-    ),
-    Effect.ignore,
-    Effect.forkScoped
-  )
+  const lastWords = yield* keepStderr(handle.stderr, "browser")
 
   const browser = yield* connect(handle, options.startTimeout ?? "30 seconds").pipe(
     Effect.catch((cause) =>
-      Effect.gen(function*() {
-        // A browser that failed to start has usually just exited: give its
-        // last words a moment to arrive.
-        yield* Fiber.await(stderrReader).pipe(Effect.timeout("1 second"), Effect.ignore)
-        const stderr = (yield* Ref.get(recentStderr)).join("\n")
-        return yield* new BrowserLaunchError({ message: "The browser did not answer after starting", stderr, cause })
-      })
+      Effect.flatMap(
+        lastWords,
+        (stderr) =>
+          Effect.fail(new BrowserLaunchError({ message: "The browser did not answer after starting", stderr, cause }))
+      )
     )
   )
 

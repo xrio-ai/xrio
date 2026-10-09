@@ -19,6 +19,14 @@ const webRtcSwitches = (webRtcPolicy: Browser.WebRtcPolicy) =>
     value.startsWith("--webrtc-ip-handling-policy")
   )
 
+const virtualDisplaySwitches = ["--use-angle=swiftshader-webgl", "--ui-toolkit=fallback"]
+
+/** The switches for a browser on the X server of its own, of those started on `platform`. */
+const onVirtualDisplay = (headless: boolean, platform: NodeJS.Platform) =>
+  Browser.switches({ ...options, headless }, "/tmp/p", platform).filter((value) =>
+    virtualDisplaySwitches.includes(value)
+  )
+
 describe("switches", () => {
   it("sizes the window, and the screen when headless", () => {
     assert.includeMembers([...Browser.switches(options, "/tmp/p")], [
@@ -28,6 +36,14 @@ describe("switches", () => {
     ])
     const headed = Browser.switches({ ...options, headless: false }, "/tmp/p")
     assert.isFalse(headed.some((value) => value.startsWith("--headless") || value.startsWith("--screen-info")))
+  })
+
+  it("draws WebGL and leaves the desktop toolkit out as headless Chrome does, with windows on Linux", () => {
+    assert.deepStrictEqual(onVirtualDisplay(false, "linux"), virtualDisplaySwitches)
+    // Headless Chrome does both itself, and a desktop has its own graphics and toolkit.
+    assert.deepStrictEqual(onVirtualDisplay(true, "linux"), [])
+    assert.deepStrictEqual(onVirtualDisplay(false, "darwin"), [])
+    assert.deepStrictEqual(onVirtualDisplay(false, "win32"), [])
   })
 
   it("sets the WebRTC policy only when it differs from Chrome's default", () => {
@@ -44,6 +60,43 @@ describe("switches", () => {
     ) {
       assert.isFalse(all.some((value) => value.startsWith(forbidden)), forbidden)
     }
+  })
+})
+
+describe("xvfbArguments", () => {
+  it("makes the screen 24 bits deep, with a cookie, and no network listener", () => {
+    assert.deepStrictEqual(Browser.xvfbArguments({ width: 1366, height: 768 }, "/tmp/d/Xauthority"), [
+      "-displayfd",
+      "3",
+      "-screen",
+      "0",
+      "1366x768x24",
+      "-auth",
+      "/tmp/d/Xauthority",
+      "-nolisten",
+      "tcp",
+      "-noreset"
+    ])
+  })
+})
+
+describe("xauthority", () => {
+  it("holds one cookie, for any address and display", () => {
+    const cookie = Uint8Array.from({ length: 16 }, (_, index) => index)
+    assert.deepStrictEqual([...Browser.xauthority(cookie)], [
+      0xff,
+      0xff,
+      0,
+      0,
+      0,
+      0,
+      0,
+      18,
+      ...new TextEncoder().encode("MIT-MAGIC-COOKIE-1"),
+      0,
+      16,
+      ...cookie
+    ])
   })
 })
 
