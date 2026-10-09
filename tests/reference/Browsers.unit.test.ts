@@ -19,7 +19,8 @@ const reading = (from: ReadonlyArray<From>, proxied: Reading["proxied"] = []): R
     abandoned: []
   },
   proxied,
-  elsewhere: []
+  elsewhere: [],
+  detectors: {}
 })
 
 const tunnel = (from: From, credentials: boolean) => ({

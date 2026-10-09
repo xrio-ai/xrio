@@ -93,5 +93,20 @@ export const allowed: ReadonlyArray<Allowed> = [
     category: "tell",
     reason: "Chrome's stable configuration denies unload handlers on a list of hosts the fixture's 127.0.0.1 is on, " +
       "for every user, and Chromium's default allows them, until Xrio Browser presents that state"
+  })),
+  // The fingerprinting libraries read the reference's automation flag, as the webdriver entries above do.
+  ...([
+    ["botd.detections.detectWebDriver", false, true],
+    ["creepjs.headless.webDriverIsOn", false, true],
+    ["fpscanner.checks.hasWebdriver", false, true],
+    ["fpscanner.checks.hasWebdriverIframe", false, true],
+    ["fpscanner.checks.hasWebdriverWritable", false, true]
+  ] as const).map(([path, xrio, reference]): Allowed => ({
+    path: `detectors.${path}`,
+    xrio,
+    reference,
+    category: "reference",
+    reason: "Stock Chromium reports automation when it is controlled over a pipe, as the harness controls the " +
+      "reference, and the libraries read that flag; a person's Chrome reports false, and so does Xrio Browser"
   }))
 ]

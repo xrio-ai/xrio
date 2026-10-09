@@ -15,5 +15,5 @@
     "typescript/no-misused-promises": "error",
     "import/no-cycle": "error"
   },
-  "ignorePatterns": ["**/dist/**", "**/.tsbuild/**", "**/generated/**"]
+  "ignorePatterns": ["**/dist/**", "**/.tsbuild/**", "**/generated/**", "tests/reference/detectors/**"]
 }

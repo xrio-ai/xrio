@@ -3,6 +3,7 @@ import { Browser, BrowserContext, Connection, Page, PipeTransport } from "@xrio/
 import { Guard, Relay } from "@xrio/engine"
 import { Duration, Effect, FileSystem, Layer, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { detectorNames, summarize } from "./Detectors.ts"
 import { fieldTrialSwitches } from "./FieldTrials.ts"
 import type { Fixture, From, Network, ProxiedRequest, RecordedRequest } from "./Fixture.ts"
 import { executable, ReferenceSetupError } from "./Setup.ts"
@@ -21,6 +22,8 @@ export interface Reading {
   readonly proxied: ReadonlyArray<ProxiedRequest>
   /** What the upstream proxy was asked for that was not the fixtures': evidence only. */
   readonly elsewhere: ReadonlyArray<string>
+  /** What each fingerprinting library concluded, on a run that loads them, by library. */
+  readonly detectors: Readonly<Record<string, unknown>>
 }
 
 /**
@@ -66,23 +69,32 @@ export const checkRoute = (run: string, reading: Reading, xrio: boolean, route: 
 }
 
 /**
- * The probe page's report for `run`, once it has reported, `openCritical`
- * has opened the critical-hints page and the browser has retried it,
- * `openTls` has opened the HTTPS page, and the requests have settled.
+ * The probe page's report for `run`, once it has reported, `open` has opened
+ * the critical-hints page and the browser has retried it, then the HTTPS
+ * page, then, `withDetectors`, each fingerprinting library's page until it
+ * posts, and the requests have settled. With what each library concluded.
  */
 const browse = Effect.fn("Browsers.browse")(function*<E, R>(
   fixture: Fixture,
   run: string,
-  openCritical: Effect.Effect<unknown, E, R>,
-  openTls: Effect.Effect<unknown, E, R>
+  open: (url: string) => Effect.Effect<unknown, E, R>,
+  withDetectors: boolean
 ) {
   const report = yield* fixture.report(run)
-  yield* openCritical
+  yield* open(fixture.criticalUrl(run))
   yield* fixture.awaitRequests(run, "fresh-site/critical", 2)
-  yield* openTls
+  yield* open(fixture.tlsUrl(run))
   yield* fixture.awaitRequests(run, "tls-site/tls", 1)
+  // Each fingerprinting library in turn, its page opened as the others are.
+  const detectors: Record<string, unknown> = {}
+  if (withDetectors) {
+    for (const name of detectorNames) {
+      yield* open(fixture.detectorUrl(run, name))
+      detectors[name] = summarize(name, yield* fixture.detector(run, name))
+    }
+  }
   yield* fixture.settle(run)
-  return report
+  return { report, detectors }
 })
 
 /**
@@ -95,7 +107,11 @@ const browse = Effect.fn("Browsers.browse")(function*<E, R>(
 const finish = Effect.fn("Browsers.finish")(function*(
   fixture: Fixture,
   run: string,
-  { report, version }: { readonly report: unknown; readonly version: string },
+  { report, version, detectors }: {
+    readonly report: unknown
+    readonly version: string
+    readonly detectors: Readonly<Record<string, unknown>>
+  },
   xrio: boolean,
   route: Route
 ) {
@@ -136,7 +152,8 @@ const finish = Effect.fn("Browsers.finish")(function*(
     requests: [...fixture.requests(run)],
     network,
     proxied,
-    elsewhere: [...fixture.elsewhere(run)]
+    elsewhere: [...fixture.elsewhere(run)],
+    detectors
   }
   return yield* checkRoute(run, reading, xrio, route)
 })
@@ -265,8 +282,9 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(
   fixture.begin(run)
   const navigate = (url: string) => Page.navigate(page, url, { maxWait: Duration.seconds(30) })
   yield* navigate(fixture.url(run))
-  const report = yield* browse(fixture, run, navigate(fixture.criticalUrl(run)), navigate(fixture.tlsUrl(run)))
-  return { report, version }
+  // The libraries run in a Session that presents the machine and goes Direct, as the reference does.
+  const read = yield* browse(fixture, run, navigate, route === "Direct" && persona === undefined)
+  return { ...read, version }
 })
 
 /**
@@ -395,8 +413,11 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
     )
   fixture.begin(run)
   yield* open(fixture.url(run))
-  const report = yield* browse(fixture, run, open(fixture.criticalUrl(run)), open(fixture.tlsUrl(run)))
-  return { report, version }
+  // Only the references the libraries' flags are compared with: headful, and headless without the bar for the
+  // host's and a person's flags. The others would only label differences.
+  const compared = mode.context === "regular" && (!mode.headless || mode.withoutInfobar === true)
+  const read = yield* browse(fixture, run, open, mode.route === "Direct" && compared)
+  return { ...read, version }
 })
 
 /**

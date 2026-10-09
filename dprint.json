@@ -23,7 +23,11 @@
     "infra/ci-runner/seccomp.json",
     "pnpm-lock.yaml",
     "LICENSE",
-    "**/LICENSE"
+    "**/LICENSE",
+    "tests/reference/detectors/creepjs/TRADEMARKS.md",
+    "tests/reference/detectors/creepjs/creep.js",
+    "tests/reference/detectors/botd/botd.esm.js",
+    "tests/reference/detectors/fpscanner/fpScanner.es.js"
   ],
   "plugins": [
     "npm:@dprint/typescript@0.96.1",

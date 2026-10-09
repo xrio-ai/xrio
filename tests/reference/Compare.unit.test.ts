@@ -11,7 +11,8 @@ const reading = (main: object, requests: Reading["requests"] = []): Reading => (
   requests,
   network: noNetwork,
   proxied: [],
-  elsewhere: []
+  elsewhere: [],
+  detectors: {}
 })
 
 describe("flatten", () => {
@@ -42,7 +43,8 @@ describe("flatten", () => {
         requests: [],
         network: noNetwork,
         proxied: [],
-        elsewhere: []
+        elsewhere: [],
+        detectors: {}
       }).get(
         "page.error"
       ),
@@ -66,7 +68,8 @@ const withHellos = (hellos: ReadonlyArray<string>): Reading => ({
     abandoned: []
   },
   proxied: [],
-  elsewhere: []
+  elsewhere: [],
+  detectors: {}
 })
 const helloSet = (hellos: ReadonlyArray<string>) => flatten(withHellos(hellos)).get("network.tls.hellos")
 
@@ -166,7 +169,8 @@ const scopes = (main: boolean, frame: boolean): Reading => ({
   requests: [],
   network: noNetwork,
   proxied: [],
-  elsewhere: []
+  elsewhere: [],
+  detectors: {}
 })
 
 describe("compare", () => {

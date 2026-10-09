@@ -11,7 +11,8 @@ const reading = (main: object, requests: Reading["requests"] = []): Reading => (
   requests,
   network: { hellos: [], http2: [], abandoned: [] },
   proxied: [],
-  elsewhere: []
+  elsewhere: [],
+  detectors: {}
 })
 
 const brands = (major: string, full: string) => ({

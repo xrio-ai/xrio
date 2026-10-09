@@ -15,7 +15,7 @@ import { checkIsolated } from "./Setup.ts"
 
 // What a page reads does not depend on the route, so the pass through the
 // upstream proxy compares what servers, the proxy and TLS saw.
-const network = (path: string) => !path.startsWith("page.")
+const network = (path: string) => !path.startsWith("page.") && !path.startsWith("detectors.")
 
 layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (it) => {
   it.effect(
@@ -116,6 +116,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
           )
         }
       }),
-    { timeout: 300_000 }
+    { timeout: 600_000 }
   )
 })

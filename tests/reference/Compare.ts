@@ -89,6 +89,8 @@ export const flatten = (reading: Reading): Flat => {
   if (hellos[0] !== undefined) flattenInto(flat, "network.tls.first", hellos[0])
   if (starts[0] !== undefined) flattenInto(flat, "network.http2.first", starts[0])
   flattenRequests(flat, "requests", reading.requests, (request) => request.target)
+  // What each fingerprinting library concluded, on a run that loads them.
+  for (const [name, summary] of Object.entries(reading.detectors)) flattenInto(flat, `detectors.${name}`, summary)
   flattenRequests(flat, "proxy", reading.proxied, (request) => `${request.method} ${request.target}`)
   return flat
 }
@@ -229,7 +231,11 @@ const hostPaths = [
   /^page\.[^.]+\.geometry\.window\./,
   /^(requests|proxy)\..+\.header\.(sec-ch-viewport-width|sec-ch-viewport-height|viewport-width|sec-ch-width|width)$/,
   /^page\.[^.]+\.values\.graphics\.webgl2?($|\.)/,
-  /^page\.[^.]+\.values\.render\.webgl$/
+  /^page\.[^.]+\.values\.render\.webgl$/,
+  // The fingerprinting libraries' flags that read the host's GPU and window.
+  /^detectors\.creepjs\.likeHeadless\.(hasSwiftShader|hasVvpScreenRes)$/,
+  /^detectors\.creepjs\.stealth\.hasBadWebGL$/,
+  /^detectors\.fpscanner\.checks\.hasSwiftshaderRenderer$/
 ]
 
 /**
@@ -239,7 +245,13 @@ const hostPaths = [
  * and what a notification permission request and a push subscription answer. Off the record, Chrome asks too, or
  * answers at once, so the off-the-record reference still labels them.
  */
-const promptPaths = [/^page\.[^.]+\.values\.userMedia\./, /^page\.profile\.push$/, /^page\.profile\.notification\./]
+const promptPaths = [
+  /^page\.[^.]+\.values\.userMedia\./,
+  /^page\.profile\.push$/,
+  /^page\.profile\.notification\./,
+  // A library's flag that reads the notification permission, which a headful window would ask a person for.
+  /^detectors\.creepjs\.likeHeadless\.notificationIsDenied$/
+]
 const asksPerson = (path: string) => promptPaths.some((pattern) => pattern.test(path))
 const decidedByHarness = (path: string) => asksPerson(path) || hostPaths.some((pattern) => pattern.test(path))
 

@@ -1,0 +1,59 @@
+{
+  "creepjs": {
+    "source": "https://github.com/abrahamjuliot/creepjs at 10aa6724cd33a1015db1574211890518cd04f0cc, docs/",
+    "license": "MIT",
+    "changes": [
+      "creep.js: the one post-fingerprint call getWebRTCData() is Promise.resolve(null), so the page contacts no outside STUN server; the fingerprint is computed unchanged.",
+      "index.html: a script tag for capture.js before </body>."
+    ]
+  },
+  "botd": {
+    "source": "npm @fingerprintjs/botd 2.0.0, dist/botd.esm.js, integrity sha512-yhuz23NKEcBDTHmGz/ULrXlGnbHenO+xZmVwuBkuqHUkqvaZ5TAA0kAgcRy4Wyo5dIBdkIf57UXX8/c9UlMLJg==",
+    "license": "MIT",
+    "changes": []
+  },
+  "fpscanner": {
+    "source": "https://github.com/antoinevastel/fpscanner at 4255cfd8a23fef5ea714147518d8c6ae1e5426d3, dist/fpScanner.es.js built with its lockfile",
+    "license": "MIT",
+    "changes": [],
+    "served with": "Permissions-Policy: summarizer=(), so that it reads the Summarizer API as unavailable rather than downloading a model"
+  },
+  "files": {
+    "creepjs/LICENSE": {
+      "bytes": 1070,
+      "sha256": "f6653ea45a373c2fed73f6a2a6b4b18d51b70b37d7fe110e4d579a61b1dba173"
+    },
+    "creepjs/TRADEMARKS.md": {
+      "bytes": 2320,
+      "sha256": "2a16b0d3cd416a9a77922eb994cc63e671a24f354e1735b156fa4a5545bc1d8f"
+    },
+    "creepjs/creep.js": {
+      "bytes": 550123,
+      "sha256": "dd3ee46d2d648bb29c20c618a7927a558886d9c57708f1a61f6a631b653eb295"
+    },
+    "creepjs/index.html": {
+      "bytes": 8371,
+      "sha256": "2713cf5aab2a4bfda6c45880798e7b2998790f992f5e64d1e99b5534d2d62d22"
+    },
+    "creepjs/style.min.css": {
+      "bytes": 217563,
+      "sha256": "6756a37800b6050c73d799a5099da121b3498d75ed01577d84f3e182e105cbd3"
+    },
+    "botd/LICENSE": {
+      "bytes": 1075,
+      "sha256": "dda20c4ba0799b22561763c4263f7584b1d366887b05a547afc6935fd467ce13"
+    },
+    "botd/botd.esm.js": {
+      "bytes": 27519,
+      "sha256": "f438ed251dc7414ece9d4a2b6941441ad9ffae1a1905817f5f0c7366e701dd86"
+    },
+    "fpscanner/LICENSE": {
+      "bytes": 1107,
+      "sha256": "5da8e8f0e061bb36b581ca6412f17c049095f6ec95f0f8e0a989923c75c63030"
+    },
+    "fpscanner/fpScanner.es.js": {
+      "bytes": 47174,
+      "sha256": "75abba497a00625ed053ce7a0bc9353fa5d5c9859cc67438141fe83d8d0946b2"
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { Duplex } from "node:stream"
 import { type Ends, endsOf, key, ownedHere } from "./Connection.ts"
+import { detectorFiles, type DetectorName, detectorPaths } from "./Detectors.ts"
 import * as Probe from "./Probe.ts"
 import { ReferenceSetupError } from "./Setup.ts"
 import type { ClientHello, Http2Start } from "./Tls.ts"
@@ -159,6 +160,10 @@ export interface Fixture {
   readonly criticalUrl: (run: string) => string
   /** What the probe page of `run` reported, all its scopes' readings. */
   readonly report: (run: string) => Effect.Effect<ProbeReport, ReferenceSetupError>
+  /** The page of the fingerprinting library `name`, for `run`. */
+  readonly detectorUrl: (run: string, name: DetectorName) => string
+  /** What the library `name`'s page posted for `run`, once it has. */
+  readonly detector: (run: string, name: DetectorName) => Effect.Effect<unknown, ReferenceSetupError>
   /** Waits until `run` has made `count` requests to `target`. */
   readonly awaitRequests: (run: string, target: string, count: number) => Effect.Effect<void, ReferenceSetupError>
   /**
@@ -288,6 +293,14 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
     reports.set(run, created)
     return created
   }
+  const detectorPosts = new Map<string, PromiseWithResolvers<string>>()
+  const detectorFor = (run: string, name: string) => {
+    const existing = detectorPosts.get(`${run} ${name}`)
+    if (existing !== undefined) return existing
+    const created = Promise.withResolvers<string>()
+    detectorPosts.set(`${run} ${name}`, created)
+    return created
+  }
   let port = 0
   let tlsPort = 0
   // How many cacheable responses the fixture has served.
@@ -406,7 +419,32 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
   }
 
   const handle = (request: IncomingMessage, response: ServerResponse) => {
-    const { run, url } = record(request)
+    // The fingerprinting libraries' own requests are not what the harness
+    // compares, and not every pass loads them, so they are served unrecorded.
+    const parsed = new URL(request.url ?? "/", "http://fixture")
+    const forDetector = parsed.pathname === "/detectors" ||
+      Object.values(detectorPaths).some((path) => parsed.pathname.startsWith(path))
+    const { run, url } = forDetector ? { run: parsed.searchParams.get("run") ?? active, url: parsed } : record(request)
+    if (request.method === "POST" && url.pathname === "/detectors") {
+      const chunks: Array<Buffer> = []
+      request.on("data", (chunk: Buffer) => chunks.push(chunk))
+      request.on("end", () => {
+        detectorFor(run, url.searchParams.get("detector") ?? "").resolve(Buffer.concat(chunks).toString("utf8"))
+        response.writeHead(204).end()
+      })
+      return
+    }
+    const detectorFile = detectorFiles[url.pathname]
+    if (detectorFile !== undefined) {
+      const [type, body] = detectorFile
+      response.writeHead(200, {
+        "content-type": type,
+        "cache-control": "no-store",
+        // fpscanner reads the Summarizer API as unavailable rather than downloading its model.
+        ...(url.pathname.startsWith(detectorPaths.fpscanner) ? { "permissions-policy": "summarizer=()" } : {})
+      }).end(body)
+      return
+    }
     if (request.method === "POST" && url.pathname === "/report") {
       const chunks: Array<Buffer> = []
       request.on("data", (chunk: Buffer) => chunks.push(chunk))
@@ -484,6 +522,23 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
     },
     url: (run) => `http://127.0.0.1:${port}/?run=${run}`,
     criticalUrl: (run) => `http://${freshAddress}:${port}/critical?run=${run}`,
+    // Another origin than the probe page's, outside its service worker's scope, which navigating within would update.
+    detectorUrl: (run, name) => `http://${freshAddress}:${port}${detectorPaths[name]}?run=${run}`,
+    detector: (run, name) =>
+      Effect.promise(() => detectorFor(run, name).promise).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(90),
+          orElse: () =>
+            Effect.fail(new ReferenceSetupError({ message: `The ${name} page of ${run} posted nothing in 90 seconds` }))
+        }),
+        Effect.map((text): unknown => {
+          try {
+            return JSON.parse(text)
+          } catch {
+            return { error: `${name} posted no JSON` }
+          }
+        })
+      ),
     report: (run) =>
       Effect.promise(() => reportFor(run).promise).pipe(
         Effect.timeoutOrElse({
