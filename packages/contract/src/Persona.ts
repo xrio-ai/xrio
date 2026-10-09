@@ -355,6 +355,20 @@ export const PersonaMedia = Schema.Struct({
 export type PersonaMedia = typeof PersonaMedia.Type
 
 /**
+ * The field-trial groups Chrome assigns per installation whose effects pages
+ * can see. Chrome denies `unload` handlers by default on a listed set of
+ * hosts for every installation, and on a share of other hosts that depends on
+ * the installation: a host is in the share when the hash of it and
+ * `unloadBucket` falls below `unloadRolloutPercent`. On Chrome 154, nine
+ * installations in ten have 80 and the rest 100, and the bucket is uniform.
+ */
+export const PersonaFieldTrials = Schema.Struct({
+  unloadBucket: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 99 })),
+  unloadRolloutPercent: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
+})
+export type PersonaFieldTrials = typeof PersonaFieldTrials.Type
+
+/**
  * Version 1 of the authoritative Persona core. The battery and resource
  * eligibility are not implemented in this initial definition.
  * Decode through decodePersona to reject undeclared fields and version drift.
@@ -375,7 +389,8 @@ export const Persona = Schema.Struct({
   audio: PersonaAudio,
   speech: PersonaSpeech,
   mediaDevices: PersonaMediaDevices,
-  media: PersonaMedia
+  media: PersonaMedia,
+  fieldTrials: PersonaFieldTrials
 })
 export type Persona = typeof Persona.Type
 

@@ -58,6 +58,7 @@ const persona: Persona = {
       { name: "Microsoft Zira - English (United States)", lang: "en-US" }
     ]
   },
+  fieldTrials: { unloadBucket: 2, unloadRolloutPercent: 80 },
   mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
   media: {
     videoDecoders: [

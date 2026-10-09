@@ -382,6 +382,7 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
       ]
     },
     // The media devices and hardware decoders of the same laptop, which has no hardware encoder.
+    fieldTrials: { unloadBucket: 2, unloadRolloutPercent: 80 },
     mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
     media: {
       videoDecoders: [
@@ -444,6 +445,7 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
     speech: {
       voices: [{ name: "Samantha", lang: "en-US" }, { name: "Daniel", lang: "en-GB" }]
     },
+    fieldTrials: { unloadBucket: 0, unloadRolloutPercent: 100 },
     mediaDevices: { audioInput: true, videoInput: false, audioOutput: true },
     media: {
       videoDecoders: [{ profile: "h264", maxResolution: "1920x1088", portrait: false }],
@@ -571,6 +573,22 @@ export const preferenceSessionsFor = (version: string): ReadonlyArray<BrowserCon
     preferring("acceptance-windows-motion", { reducedMotion: true }),
     preferring("acceptance-windows-transparency", { reducedTransparency: true }),
     macSession(version)
+  ]
+}
+
+/**
+ * Windows Sessions whose installations have different `unload` groups: two
+ * buckets at 80%, one of which leaves the frame's host, localhost, out of the
+ * rollout, and one at 100%.
+ */
+export const fieldTrialSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
+  const windows = windowsSession(version)
+  const grouped = (id: string, unloadBucket: number, unloadRolloutPercent: number) =>
+    variant(windows, id, (persona) => ({ ...persona, fieldTrials: { unloadBucket, unloadRolloutPercent } }))
+  return [
+    grouped("acceptance-windows-unload-2-80", 2, 80),
+    grouped("acceptance-windows-unload-0-80", 0, 80),
+    grouped("acceptance-windows-unload-2-100", 2, 100)
   ]
 }
 

@@ -3516,11 +3516,70 @@ base::Value Encode207(const PersonaMedia& value) {
   return base::Value(std::move(object));
 }
 
+base::expected<double, PersonaValidationError> Decode247(const base::Value& input, const std::string& path) {
+  if (!input.is_int() && !input.is_double()) return base::unexpected(PersonaValidationError{path, "Expected a number"});
+  const double value = input.GetDouble();
+  if (!std::isfinite(value)) return base::unexpected(PersonaValidationError{path, "Expected a finite number"});
+  if (std::floor(value) != value) return base::unexpected(PersonaValidationError{path, "Expected an integer"});
+  if (value < 0.0) return base::unexpected(PersonaValidationError{path, "The number is below its minimum"});
+  if (value > 99.0) return base::unexpected(PersonaValidationError{path, "The number exceeds its maximum"});
+  return value;
+}
+
+base::Value Encode247(const double& value) {
+  return base::Value(value);
+}
+
+base::expected<double, PersonaValidationError> Decode248(const base::Value& input, const std::string& path) {
+  if (!input.is_int() && !input.is_double()) return base::unexpected(PersonaValidationError{path, "Expected a number"});
+  const double value = input.GetDouble();
+  if (!std::isfinite(value)) return base::unexpected(PersonaValidationError{path, "Expected a finite number"});
+  if (std::floor(value) != value) return base::unexpected(PersonaValidationError{path, "Expected an integer"});
+  if (value < 0.0) return base::unexpected(PersonaValidationError{path, "The number is below its minimum"});
+  if (value > 100.0) return base::unexpected(PersonaValidationError{path, "The number exceeds its maximum"});
+  return value;
+}
+
+base::Value Encode248(const double& value) {
+  return base::Value(value);
+}
+
+base::expected<PersonaFieldTrials, PersonaValidationError> Decode246(const base::Value& input, const std::string& path) {
+  if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
+  const auto& object = input.GetDict();
+  for (const auto entry : object) {
+    if (entry.first != "unloadBucket" && entry.first != "unloadRolloutPercent") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
+  }
+  PersonaFieldTrials value{};
+  const auto* field_unload_bucket = object.Find("unloadBucket");
+  if (field_unload_bucket == nullptr) return base::unexpected(PersonaValidationError{path + "/unloadBucket", "A required property is absent"});
+  if (field_unload_bucket != nullptr) {
+    auto decoded = Decode247(*field_unload_bucket, path + "/unloadBucket");
+    if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
+    value.unload_bucket = std::move(*decoded);
+  }
+  const auto* field_unload_rollout_percent = object.Find("unloadRolloutPercent");
+  if (field_unload_rollout_percent == nullptr) return base::unexpected(PersonaValidationError{path + "/unloadRolloutPercent", "A required property is absent"});
+  if (field_unload_rollout_percent != nullptr) {
+    auto decoded = Decode248(*field_unload_rollout_percent, path + "/unloadRolloutPercent");
+    if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
+    value.unload_rollout_percent = std::move(*decoded);
+  }
+  return value;
+}
+
+base::Value Encode246(const PersonaFieldTrials& value) {
+  base::DictValue object;
+  object.Set("unloadBucket", Encode247(value.unload_bucket));
+  object.Set("unloadRolloutPercent", Encode248(value.unload_rollout_percent));
+  return base::Value(std::move(object));
+}
+
 base::expected<Persona, PersonaValidationError> Decode0(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
-    if (entry.first != "schemaVersion" && entry.first != "id" && entry.first != "browserVersion" && entry.first != "operatingSystem" && entry.first != "hardware" && entry.first != "display" && entry.first != "input" && entry.first != "window" && entry.first != "preferences" && entry.first != "fonts" && entry.first != "graphics" && entry.first != "audio" && entry.first != "speech" && entry.first != "mediaDevices" && entry.first != "media") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
+    if (entry.first != "schemaVersion" && entry.first != "id" && entry.first != "browserVersion" && entry.first != "operatingSystem" && entry.first != "hardware" && entry.first != "display" && entry.first != "input" && entry.first != "window" && entry.first != "preferences" && entry.first != "fonts" && entry.first != "graphics" && entry.first != "audio" && entry.first != "speech" && entry.first != "mediaDevices" && entry.first != "media" && entry.first != "fieldTrials") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
   Persona value{};
   const auto* field_schema_version = object.Find("schemaVersion");
@@ -3628,6 +3687,13 @@ base::expected<Persona, PersonaValidationError> Decode0(const base::Value& input
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.media = std::move(*decoded);
   }
+  const auto* field_field_trials = object.Find("fieldTrials");
+  if (field_field_trials == nullptr) return base::unexpected(PersonaValidationError{path + "/fieldTrials", "A required property is absent"});
+  if (field_field_trials != nullptr) {
+    auto decoded = Decode246(*field_field_trials, path + "/fieldTrials");
+    if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
+    value.field_trials = std::move(*decoded);
+  }
   return value;
 }
 
@@ -3648,11 +3714,12 @@ base::Value Encode0(const Persona& value) {
   object.Set("speech", Encode198(value.speech));
   object.Set("mediaDevices", Encode203(value.media_devices));
   object.Set("media", Encode207(value.media));
+  object.Set("fieldTrials", Encode246(value.field_trials));
   return base::Value(std::move(object));
 }
 
 }  // namespace
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input) { return Decode0(input, "$"); }
 base::Value EncodePersona(const Persona& value) { return Encode0(value); }
-std::string_view PersonaSchemaIdentity() { return "4b061efe071e58305f0c0764a9fa76f715631a6ca5b7376f5892ec4addaedab8"; }
+std::string_view PersonaSchemaIdentity() { return "3c33b8af2936f626306b63e552757c21777d90fbfcf8859041aea0ac2f194499"; }
 }  // namespace xrio

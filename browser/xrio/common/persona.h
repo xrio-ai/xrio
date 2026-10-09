@@ -143,6 +143,11 @@ struct PersonaMedia {
   std::vector<PersonaMediaVideoEncodersItem> video_encoders{};
 };
 
+struct PersonaFieldTrials {
+  double unload_bucket{};
+  double unload_rollout_percent{};
+};
+
 struct Persona {
   double schema_version{};
   std::string id{};
@@ -159,6 +164,7 @@ struct Persona {
   PersonaSpeech speech{};
   PersonaMediaDevices media_devices{};
   PersonaMedia media{};
+  PersonaFieldTrials field_trials{};
 };
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);

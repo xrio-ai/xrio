@@ -8,9 +8,10 @@ import { windowsLanguage } from "./WindowsLanguages.ts"
 /**
  * A device in the library: a Persona without what a Session adds to it, which
  * is the font packs and voices of the language its Windows is installed in,
- * and the color scheme its user picked.
+ * the color scheme its user picked, and its Chrome installation's field-trial
+ * groups.
  */
-export const Device = Persona.mapFields(Struct.omit(["speech"])).mapFields((fields) => ({
+export const Device = Persona.mapFields(Struct.omit(["speech", "fieldTrials"])).mapFields((fields) => ({
   ...fields,
   fonts: PersonaFonts.mapFields(Struct.omit(["packs"])),
   preferences: PersonaPreferences.mapFields(Struct.omit(["colorScheme"]))
@@ -20,13 +21,15 @@ export type Device = typeof Device.Type
 /**
  * A library device completed into a Session's Persona: with what its Windows
  * installs in the Session's first language, its font pack and voices
- * (`WindowsLanguages.ts`), and the color scheme its user picked. Undefined
- * for a string that is not a language tag.
+ * (`WindowsLanguages.ts`), the color scheme its user picked, and its Chrome
+ * installation's field-trial groups. Undefined for a string that is not a
+ * language tag.
  */
 export const complete = (
   device: Device,
   language: string,
-  colorScheme: Persona["preferences"]["colorScheme"]
+  colorScheme: Persona["preferences"]["colorScheme"],
+  fieldTrials: Persona["fieldTrials"]
 ): Persona | undefined => {
   const windows = windowsLanguage(language)
   if (windows === undefined) return undefined
@@ -34,7 +37,8 @@ export const complete = (
     ...device,
     preferences: { ...device.preferences, colorScheme },
     fonts: { packs: windows.pack === undefined ? [] : [windows.pack], extraFamilies: device.fonts.extraFamilies },
-    speech: { voices: windows.voices }
+    speech: { voices: windows.voices },
+    fieldTrials
   }
 }
 

@@ -5,7 +5,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Path, Random, Schema } from "effect"
 import { load } from "../src/PersonaLibrary.ts"
-import { atPoint, choose, colorSchemeAt, eligible, type Host, memoryBucket } from "../src/PersonaSelection.ts"
+import {
+  atPoint,
+  choose,
+  colorSchemeAt,
+  eligible,
+  fieldTrialsAt,
+  type Host,
+  memoryBucket
+} from "../src/PersonaSelection.ts"
 
 const server: Host = { threads: 32, architecture: "x86", memory: 32 }
 
@@ -103,5 +111,18 @@ describe("colorSchemeAt", () => {
   it("is dark for 3 users in 10", () => {
     assert.strictEqual(colorSchemeAt(0.29), "dark")
     assert.strictEqual(colorSchemeAt(0.3), "light")
+  })
+})
+
+describe("fieldTrialsAt", () => {
+  it("spreads the unload bucket over 0 to 99", () => {
+    assert.strictEqual(fieldTrialsAt(0, 0.5).unloadBucket, 0)
+    assert.strictEqual(fieldTrialsAt(0.505, 0.5).unloadBucket, 50)
+    assert.strictEqual(fieldTrialsAt(0.999_999, 0.5).unloadBucket, 99)
+  })
+
+  it("gives 100% of other hosts to one installation in 10, and 80% to the rest", () => {
+    assert.strictEqual(fieldTrialsAt(0, 0.09).unloadRolloutPercent, 100)
+    assert.strictEqual(fieldTrialsAt(0, 0.1).unloadRolloutPercent, 80)
   })
 })

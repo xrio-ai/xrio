@@ -20,6 +20,7 @@ export type Surface =
   | "battery"
   | "timezone"
   | "languages"
+  | "fieldTrials"
 
 /**
  * The surfaces Xrio Browser applies. A surface's acceptance tests run only

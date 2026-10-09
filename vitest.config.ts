@@ -20,7 +20,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["{apps,packages}/*/test/**/*.test.ts", "tests/reference/**/*.unit.test.ts"],
+          include: ["{apps,packages}/*/test/**/*.test.ts", "tests/{reference,persona}/**/*.unit.test.ts"],
           exclude: ["**/*.integration.test.ts", "**/node_modules/**"]
         }
       },
@@ -62,6 +62,7 @@ export default defineConfig({
         test: {
           name: "persona",
           include: ["tests/persona/**/*.test.ts"],
+          exclude: ["tests/persona/**/*.unit.test.ts", "**/node_modules/**"],
           testTimeout: 120_000,
           hookTimeout: 120_000
         }

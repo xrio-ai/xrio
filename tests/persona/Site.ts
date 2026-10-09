@@ -124,6 +124,8 @@ const ScopeReport = Schema.Struct({
     deviceSizeMatches: Schema.Boolean,
     resolutionMatches: Schema.Boolean,
     colorBits: Schema.NullOr(Schema.Number),
+    /** Whether the window's origin may run unload handlers, by its permissions policy. */
+    unload: Schema.Boolean,
     /** The battery, with Infinity as the string "Infinity". */
     battery: Schema.Struct({
       charging: Schema.Boolean,
@@ -738,6 +740,7 @@ async function readScope() {
     deviceSizeMatches: matchMedia("(device-width: " + screen.width + "px) and (device-height: " + screen.height + "px)").matches,
     resolutionMatches: matchMedia("(resolution: " + devicePixelRatio + "dppx)").matches,
     colorBits: [8, 10, 12, 6, 5].find((bits) => matchMedia("(color: " + bits + ")").matches) ?? null,
+    unload: document.featurePolicy.allowsFeature("unload"),
     fonts: readElementFonts()
   }
   return {

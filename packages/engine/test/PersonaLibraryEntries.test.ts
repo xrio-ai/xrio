@@ -30,7 +30,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the Persona library", 
       const { entries, version } = yield* library
       for (const entry of entries) {
         for (const language of ["en-US", "de-DE", "ja-JP", "zh-TW", "ar-SA"]) {
-          const persona = complete(entry.device, language, "dark")
+          const persona = complete(entry.device, language, "dark", { unloadBucket: 0, unloadRolloutPercent: 100 })
           assert.isDefined(persona, `${entry.device.id} in ${language}`)
           yield* decodePersona(persona, version)
         }

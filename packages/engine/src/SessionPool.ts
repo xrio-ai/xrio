@@ -262,7 +262,10 @@ const methodNotFound = -32601
 const personaLibrary = Effect.fn("SessionPool.personaLibrary")(
   function*(connection: Connection.Connection, runningVersion: string) {
     if (process.platform !== "linux") return undefined
-    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personasDirectory), "en-US", "light")
+    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personasDirectory), "en-US", "light", {
+      unloadBucket: 0,
+      unloadRolloutPercent: 80
+    })
     if (probe === undefined) return undefined
     const applies = yield* connection.send("Xrio.createSessionContext", {
       persona: { ...probe, browserVersion: "1.0.0.0" }

@@ -632,25 +632,27 @@ describe("check", () => {
 })
 
 describe("complete", () => {
-  it("adds the font pack and voices of the Session's language, and the color scheme", () => {
-    const persona = complete(device, "ja-JP", "dark")
+  const fieldTrials = { unloadBucket: 37, unloadRolloutPercent: 80 }
+  it("adds the font pack and voices of the Session's language, the color scheme and the field-trial groups", () => {
+    const persona = complete(device, "ja-JP", "dark", fieldTrials)
     assert.isDefined(persona)
-    const { fonts, speech, preferences, ...rest } = persona
+    const { fonts, speech, preferences, fieldTrials: groups, ...rest } = persona
     assert.deepStrictEqual(fonts, { packs: ["japanese"], extraFamilies: device.fonts.extraFamilies })
     assert.strictEqual(speech.voices[0]?.name, "Microsoft Ayumi - Japanese (Japan)")
     assert.deepStrictEqual(preferences, { ...device.preferences, colorScheme: "dark" })
+    assert.deepStrictEqual(groups, fieldTrials)
     const { fonts: _fonts, preferences: _preferences, ...deviceRest } = device
     assert.deepStrictEqual(rest, deviceRest)
   })
 
   it("makes no Persona for a string that is not a language tag", () => {
-    assert.isUndefined(complete(device, "x-foo", "light"))
+    assert.isUndefined(complete(device, "x-foo", "light", fieldTrials))
   })
 
   it.effect("gives a Persona the contract accepts for the running browser", () =>
     Effect.gen(function*() {
       for (const language of ["en-US", "de-LU", "zh-TW", "fa-IR", "nb-NO"]) {
-        const persona = yield* decodePersona(complete(device, language, "light"), version)
+        const persona = yield* decodePersona(complete(device, language, "light", fieldTrials), version)
         assert.strictEqual(persona.id, device.id)
       }
     }))

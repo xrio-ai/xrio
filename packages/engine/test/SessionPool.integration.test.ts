@@ -94,7 +94,9 @@ const isXrioBrowser = (connection: Connection.Connection) =>
   Effect.gen(function*() {
     const path = yield* Path.Path
     const [first] = yield* PersonaLibrary.read(path.join(import.meta.dirname, "..", "personas"))
-    const persona = first === undefined ? undefined : PersonaLibrary.complete(first[1].device, "en-US", "light")
+    const persona = first === undefined
+      ? undefined
+      : PersonaLibrary.complete(first[1].device, "en-US", "light", { unloadBucket: 0, unloadRolloutPercent: 80 })
     if (persona === undefined) return false
     return yield* connection.send("Xrio.createSessionContext", { persona: { ...persona, browserVersion: "1.0.0.0" } })
       .pipe(
@@ -195,7 +197,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         if (!(yield* isXrioBrowser(connection))) return
         const path = yield* Path.Path
         const device = yield* PersonaLibrary.anyDevice(path.join(import.meta.dirname, "..", "personas"))
-        const persona = PersonaLibrary.complete(device, "en-US", "light")
+        const persona = PersonaLibrary.complete(device, "en-US", "light", { unloadBucket: 0, unloadRolloutPercent: 80 })
         assert.isDefined(persona)
         // The connection, recording each Session command it sends.
         const sent: Array<unknown> = []

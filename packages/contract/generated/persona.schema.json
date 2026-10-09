@@ -940,6 +940,40 @@
         "videoEncoders"
       ],
       "additionalProperties": false
+    },
+    "fieldTrials": {
+      "type": "object",
+      "properties": {
+        "unloadBucket": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 0,
+              "maximum": 99
+            }
+          ]
+        },
+        "unloadRolloutPercent": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 0,
+              "maximum": 100
+            }
+          ]
+        }
+      },
+      "required": [
+        "unloadBucket",
+        "unloadRolloutPercent"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -957,7 +991,8 @@
     "audio",
     "speech",
     "mediaDevices",
-    "media"
+    "media",
+    "fieldTrials"
   ],
   "additionalProperties": false,
   "$defs": {
