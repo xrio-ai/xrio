@@ -20,12 +20,15 @@ USER root
 # then what Xrio Browser needs to run for the integration
 # and parity tests: the libraries Chromium links against that the base image
 # lacks, and one font family. The browser itself is mounted from the build
-# server (stage-browser.sh).
+# server (stage-browser.sh). The ASan build and its native tests also link
+# libpci, PangoCairo and libXtst, and binutils' addr2line symbolizes their
+# sanitizer reports.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 rsync xz-utils \
     fontconfig fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
     libcairo2 libcups2t64 libgbm1 libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 \
     libxkbcommon0 libxrandr2 \
+    libpci3 libpangocairo-1.0-0 libxtst6 binutils \
   && rm -rf /var/lib/apt/lists/*
 
 # Speech Dispatcher with its eSpeak NG module, which the speech parity tests
