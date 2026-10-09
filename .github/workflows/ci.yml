@@ -18,10 +18,18 @@ concurrency:
 
 jobs:
   check:
-    name: check
     # Every job runs on our own runner while the repository is private. It must
     # never run code from a fork, so pull requests from forks are skipped, and
     # drafts are too, which would hold the runner for pushes yet to come.
+    # A skipped job still reports under its name, and GitHub counts it as
+    # passing. So only a job that runs is named check. GitHub shows a skipped
+    # job's name expression unevaluated, and evaluated it would read "check
+    # (not run)": either way a draft's run, recorded after the run for the same
+    # commit marked ready, or a fork's, can never stand for the required check.
+    name: >-
+      ${{ (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
+      && 'check' || 'check (not run)' }}
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
@@ -92,7 +100,11 @@ jobs:
   # checked too; integration stays on release. Other pull requests pass it
   # without running a browser.
   dcheck:
-    name: dcheck
+    # Named apart when it does not run, as check is.
+    name: >-
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+      && 'dcheck' || 'dcheck (not run)' }}
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
