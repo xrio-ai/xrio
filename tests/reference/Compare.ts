@@ -96,6 +96,26 @@ export const flatten = (reading: Reading): Flat => {
 const json = (value: Value) => (value === undefined ? "undefined" : JSON.stringify(value))
 
 /**
+ * Byte accounting the same browser reports a few bytes apart on different
+ * hosts, with its tolerance in bytes: IndexedDB's usage, which varied by 2
+ * bytes between two hosts' regular profiles, where an off-the-record one
+ * differs by tens of kilobytes. A difference within it is no difference,
+ * and an allowance at such a path accepts values within it.
+ */
+const tolerances: ReadonlyArray<readonly [pattern: RegExp, bytes: number]> = [[
+  /^page\.profile\.storage\.indexedDb$/,
+  1024
+]]
+
+/** Whether two values at a path are the same, within the path's tolerance if it has one. */
+const same = (path: string, a: Value, b: Value) => {
+  const tolerance = tolerances.find(([pattern]) => pattern.test(path))?.[1]
+  return tolerance !== undefined && typeof a === "number" && typeof b === "number"
+    ? Math.abs(a - b) <= tolerance
+    : json(a) === json(b)
+}
+
+/**
  * How the values at a path differ, or undefined when they are equal. Lists
  * compared by membership give the names only each side has; other values
  * are themselves.
@@ -114,7 +134,7 @@ export const differ = (
       ? undefined
       : { xrio: onlyXrio, reference: onlyReference }
   }
-  return json(xrio) === json(reference) ? undefined : { xrio, reference }
+  return same(path, xrio, reference) ? undefined : { xrio, reference }
 }
 
 /** What the other references say about a difference from the headful regular profile. */
@@ -216,10 +236,10 @@ const hostPaths = [
  * Paths compared with the headless reference without the information bar
  * too, since a headful window asks a person, whom the harness lacks, and
  * waits: what getUserMedia answers, on a host with a camera or a microphone,
- * and what a push subscription answers. Off the record, Chrome asks too, or
+ * and what a notification permission request and a push subscription answer. Off the record, Chrome asks too, or
  * answers at once, so the off-the-record reference still labels them.
  */
-const promptPaths = [/^page\.[^.]+\.values\.userMedia\./, /^page\.profile\.push$/]
+const promptPaths = [/^page\.[^.]+\.values\.userMedia\./, /^page\.profile\.push$/, /^page\.profile\.notification\./]
 const asksPerson = (path: string) => promptPaths.some((pattern) => pattern.test(path))
 const decidedByHarness = (path: string) => asksPerson(path) || hostPaths.some((pattern) => pattern.test(path))
 
@@ -288,8 +308,7 @@ export const compare = (
       ? "Xrio's own"
       : "mixed"
     const allowed = ownList.find((entry) =>
-      entry.path === path && json(entry.xrio) === json(found.xrio) &&
-      json(entry.reference) === json(found.reference)
+      entry.path === path && same(path, entry.xrio, found.xrio) && same(path, entry.reference, found.reference)
     )
     if (allowed !== undefined) used.add(allowed)
     differences.push({ path, ...found, label, allowed })

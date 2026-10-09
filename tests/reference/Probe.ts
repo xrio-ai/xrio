@@ -216,13 +216,32 @@ const cacheSizes = [1, 4, 8, 16, 32]
 
 /**
  * What the profile shows a page, which an off-the-record one shows
- * differently: its storage quota and persistence, what a push subscription
- * attempt answers within five seconds, and which sizes of a cacheable
- * response its HTTP cache keeps, each loaded twice and kept when the second
- * load is the first's response, by the number the fixture gave it.
+ * differently:
+ * - what a notification permission request answers, and whether at once,
+ *   within half a second, or after a delay, asked first, while the origin's
+ *   permission is fresh; or "pending" after five seconds without an answer;
+ * - its storage quota and persistence;
+ * - what a push subscription attempt answers within five seconds;
+ * - which sizes of a cacheable response its HTTP cache keeps, each loaded
+ *   twice and kept when the second load is the first's response, by the
+ *   number the fixture gave it;
+ * - how many bytes of usage 5 MiB of random bytes add in Cache Storage, and
+ *   in 20 IndexedDB values, which compare exactly, since the same browser
+ *   and host account for them the same way each time;
+ * - whether 2000 synchronous OPFS writes of 4 KiB take less than 100 ms, and
+ *   as many reads less than 20 ms, in a dedicated worker. A regular profile
+ *   writes them in about 20 to 35 ms and reads them in under 5; an
+ *   off-the-record one, kept in memory, takes hundreds.
  */
 const readProfile = (run: string) =>
   `async () => {
+  const bounded = (promise) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve("pending"), 5000))])
+  const asked = performance.now()
+  const permission = await bounded(Notification.requestPermission())
+  const notification = {
+    answer: permission,
+    when: permission === "pending" ? "pending" : performance.now() - asked < 500 ? "at once" : "after a delay"
+  }
   const estimate = await navigator.storage.estimate()
   const registration = await navigator.serviceWorker.ready
   const push = await Promise.race([
@@ -241,7 +260,49 @@ const readProfile = (run: string) =>
     }
     cache[size + " MiB"] = (await load()) === (await load())
   }
-  return { quota: estimate.quota, persisted: await navigator.storage.persisted(), push, cache }
+  const random = (size) => {
+    const bytes = new Uint8Array(size)
+    for (let at = 0; at < size; at += 65536) crypto.getRandomValues(bytes.subarray(at, at + 65536))
+    return bytes
+  }
+  const usage = async () => (await navigator.storage.estimate()).usage
+  const beforeCache = await usage()
+  await (await caches.open("probe")).put("/cached-entry", new Response(random(5 * 1024 * 1024)))
+  const afterCache = await usage()
+  const database = await new Promise((resolve, reject) => {
+    const opening = indexedDB.open("probe", 1)
+    opening.onupgradeneeded = () => opening.result.createObjectStore("values")
+    opening.onsuccess = () => resolve(opening.result)
+    opening.onerror = () => reject(opening.error)
+  })
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction("values", "readwrite")
+    for (let index = 0; index < 20; index++) transaction.objectStore("values").put(random(256 * 1024), index)
+    transaction.oncomplete = resolve
+    transaction.onerror = () => reject(transaction.error)
+  })
+  database.close()
+  const storage = { cacheStorage: afterCache - beforeCache, indexedDb: (await usage()) - afterCache }
+  const file = await (await navigator.storage.getDirectory()).getFileHandle("probe", { create: true })
+  const opfs = await new Promise((resolve, reject) => {
+    const worker = new Worker(URL.createObjectURL(new Blob([\`onmessage = async (event) => {
+      const handle = await event.data.createSyncAccessHandle()
+      const block = new Uint8Array(4096).fill(1)
+      let started = performance.now()
+      for (let index = 0; index < 2000; index++) handle.write(block, { at: index * 4096 })
+      handle.flush()
+      const writes = performance.now() - started
+      started = performance.now()
+      for (let index = 0; index < 2000; index++) handle.read(block, { at: index * 4096 })
+      const reads = performance.now() - started
+      handle.close()
+      postMessage({ writesWithin100ms: writes < 100, readsWithin20ms: reads < 20 })
+    }\`])))
+    worker.onmessage = (event) => resolve(event.data)
+    worker.onerror = (event) => reject(new Error(event.message))
+    worker.postMessage(file)
+  })
+  return { notification, quota: estimate.quota, persisted: await navigator.storage.persisted(), push, cache, storage, opfs }
 }`
 
 /** The reading function, as source text: an async function that returns what its scope sees. */

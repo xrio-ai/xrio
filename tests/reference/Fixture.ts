@@ -127,10 +127,13 @@ const ProbeReport = Schema.Union([
       sharedWorker: ScopeReading,
       serviceWorker: ScopeReading,
       profile: Schema.Struct({
+        notification: Schema.Struct({ answer: Schema.String, when: Schema.String }),
         quota: Schema.Number,
         persisted: Schema.Boolean,
         push: Schema.String,
-        cache: Schema.Record(Schema.String, Schema.Boolean)
+        cache: Schema.Record(Schema.String, Schema.Boolean),
+        storage: Schema.Struct({ cacheStorage: Schema.Number, indexedDb: Schema.Number }),
+        opfs: Schema.Struct({ writesWithin100ms: Schema.Boolean, readsWithin20ms: Schema.Boolean })
       })
     })
   }),

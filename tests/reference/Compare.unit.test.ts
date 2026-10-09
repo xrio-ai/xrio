@@ -147,6 +147,16 @@ const adapters = (adapter: unknown) => ({ graphics: { webgpu: { adapters: { defa
 
 const pushing = (push: string): Reading => ({ ...reading({}), report: { results: { profile: { push } } } })
 
+const using = (indexedDb: number): Reading => ({
+  ...reading({}),
+  report: { results: { profile: { storage: { cacheStorage: 5_243_392, indexedDb } } } }
+})
+
+const asking = (when: string): Reading => ({
+  ...reading({}),
+  report: { results: { profile: { notification: { answer: "denied", when } } } }
+})
+
 const answered = (audio: string) => ({ userMedia: { audio, video: "NotFoundError" } })
 
 // A reading with `webdriver` in a page and in a frame.
@@ -249,6 +259,41 @@ describe("compare", () => {
     }, [])
     assert.deepStrictEqual(comparison.differences.map(({ label, path, reference }) => ({ label, path, reference })), [
       { label: "incognito tell", path: "page.profile.push", reference: "NotAllowedError" }
+    ])
+  })
+
+  it("compares IndexedDB's usage within its tolerance, and matches an allowance within it too", () => {
+    const near = compare({ xrio: using(5_252_913), headful: using(5_252_911), withoutInfobar: using(5_252_911) }, [])
+    assert.isTrue(passes(near))
+    const entry: Allowed = {
+      path: "page.profile.storage.indexedDb",
+      xrio: 5_328_896,
+      reference: 5_252_913,
+      category: "tell",
+      reason: "test"
+    }
+    const far = compare({ xrio: using(5_328_896), headful: using(5_252_911), withoutInfobar: using(5_252_911) }, [
+      entry
+    ])
+    assert.deepStrictEqual(far.differences.map((difference) => difference.allowed), [entry])
+    assert.isTrue(passes(far))
+    // Cache Storage has no tolerance.
+    assert.deepStrictEqual(differ("page.profile.storage.cacheStorage", 5_242_974, 5_243_392), {
+      xrio: 5_242_974,
+      reference: 5_243_392
+    })
+  })
+
+  it("compares when a notification request is answered with the headless reference, as a headful window asks", () => {
+    const comparison = compare({
+      xrio: asking("after a delay"),
+      headful: asking("pending"),
+      headless: asking("at once"),
+      offTheRecord: asking("after a delay"),
+      withoutInfobar: asking("at once")
+    }, [])
+    assert.deepStrictEqual(comparison.differences.map(({ label, path, reference }) => ({ label, path, reference })), [
+      { label: "incognito tell", path: "page.profile.notification.when", reference: "at once" }
     ])
   })
 

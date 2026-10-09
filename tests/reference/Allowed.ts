@@ -52,5 +52,27 @@ export const allowed: ReadonlyArray<Allowed> = [
     category: "tell",
     reason: "Off the record, Chrome has no push service and aborts a subscription, where a regular profile asks " +
       "for permission, which headless Chrome denies: an incognito tell until Sessions answer as a regular profile does"
-  }
+  },
+  {
+    path: "page.profile.notification.when",
+    xrio: "after a delay",
+    reference: "at once",
+    category: "tell",
+    reason: "Off the record, Chrome denies a notification permission request after a delay, where headless " +
+      "Chrome's regular profile denies it at once: an incognito tell until Sessions answer as a regular profile does"
+  },
+  ...([
+    ["storage.cacheStorage", 5_242_974, 5_243_392],
+    ["storage.indexedDb", 5_328_896, 5_252_913],
+    ["opfs.writesWithin100ms", false, true],
+    ["opfs.readsWithin20ms", false, true]
+  ] as const).map(([path, xrio, reference]): Allowed => ({
+    path: `page.profile.${path}`,
+    xrio,
+    reference,
+    category: "tell",
+    reason: "A Session's BrowserContext is off the record, and keeps its storage in memory, which accounts for " +
+      "Cache Storage and IndexedDB differently and makes synchronous OPFS access many times slower than a regular " +
+      "profile's on disk: an incognito tell until Sessions have disk-backed storage"
+  }))
 ]
