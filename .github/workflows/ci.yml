@@ -86,3 +86,55 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - run: pnpm test:persona
+
+  # Parity and Persona against the DCHECK build of a pull request whose browser
+  # inputs change, beside the release job, so that what DCHECKs assert is
+  # checked too; integration stays on release. Other pull requests pass it
+  # without running a browser.
+  dcheck:
+    name: dcheck
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its parents, the base among them.
+          fetch-depth: 2
+      # Whether this pull request changes what the DCHECK build is made from,
+      # compared by the hash of the inputs here and on the base the merge
+      # commit was made on, its first parent.
+      - name: Find whether the browser's inputs change
+        id: inputs
+        run: |
+          base=$RUNNER_TEMP/base
+          rm -rf "$base" && mkdir -p "$base"
+          git archive HEAD^1 browser | tar -x -C "$base"
+          before=$(infra/ci-runner/browser-inputs.sh "$base" dcheck)
+          after=$(infra/ci-runner/browser-inputs.sh . dcheck)
+          echo "DCHECK inputs: $before on the base, $after here"
+          if [[ $before == "$after" ]]; then echo "changed=false" >>"$GITHUB_OUTPUT"; else echo "changed=true" >>"$GITHUB_OUTPUT"; fi
+      - if: steps.inputs.outputs.changed == 'true'
+        run: pnpm install --frozen-lockfile
+      # The DCHECK build of this commit's browser/, staged under the hash of
+      # its inputs beside the release build.
+      - name: Find this commit's DCHECK build of Xrio Browser
+        if: steps.inputs.outputs.changed == 'true'
+        run: |
+          inputs=$(infra/ci-runner/browser-inputs.sh . dcheck)
+          build=/opt/xrio/builds/$inputs
+          if [[ ! -f $build/STAGED.txt ]] || ! grep -qx "variant dcheck" "$build/STAGED.txt"; then
+            echo "::error::No DCHECK build of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build the dcheck variant on the build server, then run infra/ci-runner/stage-browser.sh --variant dcheck."
+            exit 1
+          fi
+          cat "$build/STAGED.txt"
+          echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
+          test -x "$build/xrio_persona_validator_fixture"
+          echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
+      - if: steps.inputs.outputs.changed == 'true'
+        run: pnpm test:parity
+      - if: steps.inputs.outputs.changed == 'true'
+        run: pnpm test:persona
