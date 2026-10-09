@@ -146,7 +146,7 @@ const finish = Effect.fn("Browsers.finish")(function*(
  * connection, which closes the browser when the scope closes, and its
  * version.
  */
-const start = Effect.fn("Browsers.start")(function*(
+export const start = Effect.fn("Browsers.start")(function*(
   executablePath: string,
   switches: ReadonlyArray<string>,
   environment: Readonly<Record<string, string>>

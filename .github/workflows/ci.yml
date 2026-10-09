@@ -93,6 +93,10 @@ jobs:
           path: ${{ runner.temp }}/parity
           if-no-files-found: ignore
           retention-days: 30
+      # The leak tests, in a network namespace with addresses and resolvers
+      # that a leak outside a Session's proxy would reach.
+      - name: Check that a Session leaks nothing outside its proxy
+        run: bash tests/leaks/network.sh pnpm exec vitest run --project leaks
       - run: pnpm test:persona
 
   # Parity and Persona against the DCHECK build of a pull request whose browser

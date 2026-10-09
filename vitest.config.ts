@@ -20,7 +20,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["{apps,packages}/*/test/**/*.test.ts", "tests/{reference,persona}/**/*.unit.test.ts"],
+          include: ["{apps,packages}/*/test/**/*.test.ts", "tests/{reference,persona,leaks}/**/*.unit.test.ts"],
           exclude: ["**/*.integration.test.ts", "**/node_modules/**"]
         }
       },
@@ -54,6 +54,15 @@ export default defineConfig({
           name: "reference",
           include: ["tests/reference/**/*.test.ts"],
           exclude: ["tests/reference/**/*.unit.test.ts", "**/node_modules/**"],
+          testTimeout: 300_000,
+          hookTimeout: 120_000
+        }
+      },
+      {
+        test: {
+          name: "leaks",
+          include: ["tests/leaks/**/*.test.ts"],
+          exclude: ["tests/leaks/**/*.unit.test.ts", "**/node_modules/**"],
           testTimeout: 300_000,
           hookTimeout: 120_000
         }
