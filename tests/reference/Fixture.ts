@@ -112,7 +112,9 @@ const ScopeReading = Schema.Struct({
     notification: Schema.NullOr(Schema.String),
     features: Schema.NullOr(Schema.Record(Schema.String, Schema.Boolean)),
     battery: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
-    connection: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))
+    connection: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+    unload: Schema.NullOr(Schema.Boolean),
+    xslt: Schema.NullOr(Schema.String)
   })
 })
 

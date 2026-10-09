@@ -516,6 +516,19 @@ const read = `async () => {
       gl.getExtension("WEBGL_lose_context")?.loseContext()
     }
   }
+  // The first element of an XSLT result, which Chromium's default precedes
+  // with a warning banner and Chrome's stable configuration does not.
+  const xsltFirst = () => {
+    const parser = new DOMParser()
+    const processor = new XSLTProcessor()
+    processor.importStylesheet(parser.parseFromString(
+      '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="html"/>' +
+        '<xsl:template match="/"><html><body><p>result</p></body></html></xsl:template></xsl:stylesheet>',
+      "application/xml"
+    ))
+    return processor.transformToDocument(parser.parseFromString("<root/>", "application/xml")).body?.firstElementChild
+      ?.localName ?? null
+  }
   const values = {
     fonts: await readFonts(),
     elementFonts: inWindow ? readElementFonts() : null,
@@ -533,7 +546,10 @@ const read = `async () => {
     notification: typeof Notification === "function" ? Notification.permission : null,
     features,
     battery: battery ? (${batteryState})(battery) : null,
-    connection: n.connection ? { saveData: n.connection.saveData, type: n.connection.type ?? null } : null
+    connection: n.connection ? { saveData: n.connection.saveData, type: n.connection.type ?? null } : null,
+    // Whether the page's origin may run unload handlers, and an XSLT result.
+    unload: inWindow && document.featurePolicy ? document.featurePolicy.allowsFeature("unload") : null,
+    xslt: typeof XSLTProcessor === "function" ? xsltFirst() : null
   }
   return { identity, surface, locale, native, stack, geometry, values }
 }`

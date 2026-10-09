@@ -74,5 +74,24 @@ export const allowed: ReadonlyArray<Allowed> = [
     reason: "A Session's BrowserContext is off the record, and keeps its storage in memory, which accounts for " +
       "Cache Storage and IndexedDB differently and makes synchronous OPFS access many times slower than a regular " +
       "profile's on disk: an incognito tell until Sessions have disk-backed storage"
+  })),
+  // The reference has the field-trial state Chrome's stable configuration
+  // gives every user (FieldTrials.ts), which Xrio Browser is yet to present.
+  ...["main", "sameSiteFrame", "crossSiteFrame"].map((scope): Allowed => ({
+    path: `page.${scope}.values.xslt`,
+    xrio: "div",
+    reference: "p",
+    category: "tell",
+    reason: "Chromium's default puts a warning banner before an XSLT result, which Chrome's stable configuration " +
+      "turns off for every user, until Xrio Browser presents that state"
+  })),
+  // The cross-site frame is on localhost, which is not on the list.
+  ...["main", "sameSiteFrame"].map((scope): Allowed => ({
+    path: `page.${scope}.values.unload`,
+    xrio: true,
+    reference: false,
+    category: "tell",
+    reason: "Chrome's stable configuration denies unload handlers on a list of hosts the fixture's 127.0.0.1 is on, " +
+      "for every user, and Chromium's default allows them, until Xrio Browser presents that state"
   }))
 ]

@@ -3,6 +3,7 @@ import { Browser, BrowserContext, Connection, Page, PipeTransport } from "@xrio/
 import { Guard, Relay } from "@xrio/engine"
 import { Duration, Effect, FileSystem, Layer, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { fieldTrialSwitches } from "./FieldTrials.ts"
 import type { Fixture, From, Network, ProxiedRequest, RecordedRequest } from "./Fixture.ts"
 import { executable, ReferenceSetupError } from "./Setup.ts"
 
@@ -321,7 +322,8 @@ const startXvfb = Effect.fn("Browsers.startXvfb")(function*() {
 
 /**
  * The reference's launch: only what control needs, Chromium's feature
- * defaults as Xrio Browser's build has them, Xrio Browser's screen and window
+ * defaults as Xrio Browser's build has them, except the field-trial state
+ * Xrio Browser presents (`FieldTrials.ts`), Xrio Browser's screen and window
  * size, the switch that trusts the HTTPS fixture, which Xrio Browser gets
  * too, and the upstream proxy on the Proxy Source route.
  */
@@ -331,6 +333,7 @@ const referenceSwitches = (userDataDir: string, mode: ReferenceMode, fixture: Fi
   "--no-first-run",
   "--no-default-browser-check",
   "--disable-field-trial-config",
+  ...fieldTrialSwitches,
   `--window-size=${screen.width},${screen.height}`,
   trustFixture(fixture),
   // The proxy for every request, loopback included, which Chrome would otherwise send around it.
