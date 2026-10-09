@@ -43,6 +43,7 @@ jobs:
       - run: pnpm check
       - run: bash infra/ci-runner/test-stage-browser.sh
       - run: bash infra/ci-runner/test-deploy.sh
+      - run: bash infra/ci-runner/test-check-browser-logs.sh
       - name: Check the shell scripts
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
       - run: bash browser/tools/test-import-backups.sh
@@ -148,9 +149,39 @@ jobs:
           fi
           cat "$build/STAGED.txt"
           echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
+          echo "XRIO_BROWSER_VARIANT=dcheck" >>"$GITHUB_ENV"
           test -x "$build/xrio_persona_validator_fixture"
           echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
+      # A renderer or GPU process that fails a native assertion dies, and the
+      # tests can still pass. So each browser's stderr, all its processes'
+      # lines, goes to a file of its own here, which a later step checks.
+      - name: Keep each browser's stderr
+        if: steps.inputs.outputs.changed == 'true'
+        run: |
+          rm -rf "$RUNNER_TEMP/browser-stderr" && mkdir -p "$RUNNER_TEMP/browser-stderr"
+          echo "XRIO_BROWSER_LOG_DIR=$RUNNER_TEMP/browser-stderr" >>"$GITHUB_ENV"
+      # That this build still logs a failed DCHECK in a form the check reads,
+      # and that the check fails on it though the test around it passes.
+      - name: Check that a renderer's failed DCHECK is caught
+        if: steps.inputs.outputs.changed == 'true'
+        run: pnpm exec vitest run --project integration packages/driver/test/BrowserLog.integration.test.ts
       - if: steps.inputs.outputs.changed == 'true'
+        id: parity
         run: pnpm test:parity
       - if: steps.inputs.outputs.changed == 'true'
+        id: persona
         run: pnpm test:persona
+      # Fails the job on a native fatal assertion in any browser the Persona
+      # suite started, whether its tests passed or not. The parity suite's
+      # launcher keeps no stderr yet, so it is not required here.
+      - name: Check the browsers' stderr for native fatal assertions
+        if: ${{ !cancelled() && (steps.persona.outcome == 'success' || steps.persona.outcome == 'failure') }}
+        run: bash infra/ci-runner/check-browser-logs.sh "$XRIO_BROWSER_LOG_DIR" persona
+      - name: Keep the browsers' stderr
+        if: ${{ !cancelled() && steps.inputs.outputs.changed == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dcheck-browser-stderr
+          path: ${{ runner.temp }}/browser-stderr
+          if-no-files-found: ignore
+          retention-days: 30

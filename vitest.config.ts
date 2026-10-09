@@ -14,7 +14,9 @@ import { defineConfig } from "vitest/config"
 // Xrio Browser with Chrome for Testing of the same version, named by
 // XRIO_REFERENCE_PATH, in a network namespace with loopback alone
 // (tests/reference/isolated.sh). CI runs all five, against the
-// build of Xrio Browser staged on the build server.
+// build of Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,
+// the Persona tests keep each browser's stderr there, for CI's check of native
+// assertions; XRIO_BROWSER_VARIANT=dcheck adds that check's DCHECK case.
 export default defineConfig({
   test: {
     projects: [

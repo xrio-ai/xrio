@@ -2,6 +2,7 @@
 import type { Persona } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
+import { randomUUID } from "node:crypto"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
 import {
   GeometryReport,
@@ -94,10 +95,13 @@ const hostOf = Effect.fn("Sessions.hostOf")(function*(browser: Browser.Browser) 
  * Starts the browser as the Engine does, through the driver. It is the build
  * of Xrio Browser named by `XRIO_BROWSER_PATH`; without one, or on a host
  * smaller than the fixtures need, the tests fail rather than skip, since a run
- * that checked nothing must not pass.
+ * that checked nothing must not pass. With `XRIO_BROWSER_LOG_DIR`, each
+ * browser's stderr goes to a `persona-*.log` file of its own there, which CI
+ * checks for native assertions (`infra/ci-runner/check-browser-logs.sh`).
  */
 export const launch = Effect.fn("Sessions.launch")(function*() {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
+  const logDirectory = process.env["XRIO_BROWSER_LOG_DIR"]
   if (executablePath === undefined) {
     return yield* new AcceptanceError({
       message: "Name a build of Xrio Browser in XRIO_BROWSER_PATH: the acceptance tests check what it applies"
@@ -108,7 +112,8 @@ export const launch = Effect.fn("Sessions.launch")(function*() {
     headless: true,
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
-    environment: Browser.environmentFrom(process.env)
+    environment: Browser.environmentFrom(process.env),
+    ...(logDirectory === undefined ? {} : { stderrFile: `${logDirectory}/persona-${randomUUID()}.log` })
   })
   const host = yield* hostOf(browser)
   const shortfall = hostShortfall(host.processors, host.memoryBucket)

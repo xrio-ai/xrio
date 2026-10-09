@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
+import { Cause, Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import * as Connection from "./Connection.ts"
@@ -44,6 +44,11 @@ export interface LaunchOptions {
   readonly environment: Readonly<Record<string, string>>
   /** How long to wait for the browser to answer once started. Defaults to 30 seconds. */
   readonly startTimeout?: Duration.Input
+  /**
+   * A file to keep the browser's stderr in, which the launch otherwise keeps
+   * only to explain a failed start: see `keepStderrIn`.
+   */
+  readonly stderrFile?: string
 }
 
 /** A running browser and the connection that controls it. */
@@ -215,10 +220,26 @@ const failed = (message: string, stderr = "") => (cause: unknown) => new Browser
 /** How long Xvfb gets to tell its display. */
 const displayTimeout = Duration.seconds(10)
 
-/** Reads a process's stderr, which must be read, logging it and keeping its last lines. */
-const keepStderr = Effect.fnUntraced(function*(stderr: Stream.Stream<Uint8Array, unknown>, source: string) {
+/**
+ * Reads a process's stderr, which must be read, logging it, keeping its last
+ * lines and appending it to `file`, if given. A failed write leaves the
+ * reading going, and `writeFailure` says what failed first; `readFailure`
+ * says why the reading stopped before the end, if it did.
+ */
+const keepStderr = Effect.fnUntraced(function*(
+  stderr: Stream.Stream<Uint8Array, unknown>,
+  source: string,
+  file?: FileSystem.File
+) {
   const recent = yield* Ref.make<ReadonlyArray<string>>([])
+  const writeFailure = yield* Ref.make<string | undefined>(undefined)
+  const readFailure = yield* Ref.make<string | undefined>(undefined)
+  const append = (chunk: Uint8Array) =>
+    file === undefined ? Effect.void : file.writeAll(chunk).pipe(
+      Effect.catch((error) => Ref.update(writeFailure, (first) => first ?? error.message))
+    )
   const reader = yield* stderr.pipe(
+    Stream.tap(append),
     Stream.decodeText(),
     Stream.splitLines,
     Stream.runForEach((line) =>
@@ -227,14 +248,64 @@ const keepStderr = Effect.fnUntraced(function*(stderr: Stream.Stream<Uint8Array,
         Effect.logDebug(line).pipe(Effect.annotateLogs("source", source))
       )
     ),
-    Effect.ignore,
+    Effect.catchCause((cause) => Ref.set(readFailure, String(Cause.squash(cause)))),
     Effect.forkScoped
   )
-  // A process that failed has usually just exited: its last words get a moment to arrive.
-  return Effect.andThen(
-    Fiber.await(reader).pipe(Effect.timeout("1 second"), Effect.ignore),
-    Ref.get(recent).pipe(Effect.map((lines) => lines.join("\n")))
+  return {
+    // A process that failed has usually just exited: its last words get a moment to arrive.
+    lastWords: Effect.andThen(
+      Fiber.await(reader).pipe(Effect.timeout("1 second"), Effect.ignore),
+      Ref.get(recent).pipe(Effect.map((lines) => lines.join("\n")))
+    ),
+    /** Waits until every process that holds the stderr has closed it. */
+    ended: Effect.asVoid(Fiber.await(reader)),
+    writeFailure: Ref.get(writeFailure),
+    readFailure: Ref.get(readFailure)
+  }
+})
+
+/**
+ * The last line of a stderr file that holds every line the browser's
+ * processes wrote. A file that ends otherwise may be missing some.
+ */
+export const stderrKeptInFull = "[xrio] stderr kept in full"
+
+/**
+ * Keeps a browser's stderr, which must be read, in the file at `path`, as it
+ * arrives: the native log lines of all its processes, renderers included. A
+ * failed write leaves the reading going. Returns the browser's last lines on
+ * stderr, for a launch error, and `finish`, to run once the browser has
+ * closed: it waits up to `closeTimeout` for the last lines, an assertion
+ * while shutting down among them, then ends the file with
+ * `stderrKeptInFull`, or with what may be missing.
+ */
+export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
+  stderr: Stream.Stream<Uint8Array, unknown>,
+  path: string
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const file = yield* fileSystem.open(path, { flag: "a" }).pipe(
+    Effect.mapError(failed(`Could not open ${path} for the browser's stderr`))
   )
+  const { ended, lastWords, readFailure, writeFailure } = yield* keepStderr(stderr, "browser", file)
+  const finish = Effect.gen(function*() {
+    const complete = yield* ended.pipe(
+      Effect.as(true),
+      Effect.timeoutOrElse({ duration: closeTimeout, orElse: () => Effect.succeed(false) })
+    )
+    const unread = yield* readFailure
+    const unwritten = yield* writeFailure
+    const last = unread !== undefined
+      ? `[xrio] stderr incomplete: reading failed: ${unread}`
+      : unwritten !== undefined
+      ? `[xrio] stderr incomplete: a write failed: ${unwritten}`
+      : complete
+      ? stderrKeptInFull
+      : `[xrio] stderr incomplete: still open ${Duration.format(closeTimeout)} after the browser closed`
+    // Should this write fail too, the file ends without `stderrKeptInFull` all the same.
+    yield* Effect.ignore(file.writeAll(new TextEncoder().encode(`\n${last}\n`)))
+  })
+  return { lastWords, finish }
 })
 
 /** An X server for a browser, and what puts a browser on it. */
@@ -271,7 +342,7 @@ export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(scre
       additionalFds: { fd3: { type: "output" } }
     })
   ).pipe(Effect.mapError(failed("Could not start Xvfb, which a browser with windows needs on Linux")))
-  const lastWords = yield* keepStderr(handle.stderr, "xvfb")
+  const { lastWords } = yield* keepStderr(handle.stderr, "xvfb")
 
   const display = yield* handle.getOutputFd(3).pipe(
     Stream.decodeText(),
@@ -381,7 +452,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   )
 
   // stderr must be read: a browser whose stderr pipe fills up stops working.
-  const lastWords = yield* keepStderr(handle.stderr, "browser")
+  const { finish, lastWords } = options.stderrFile === undefined
+    ? { ...yield* keepStderr(handle.stderr, "browser"), finish: Effect.void }
+    : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
   const browser = yield* connect(handle, options.startTimeout ?? "30 seconds").pipe(
     Effect.catch((cause) =>
@@ -394,13 +467,15 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   )
 
   // Added last, so it runs first: the browser closes itself while the
-  // connection is still open.
+  // connection is still open. Its processes' last lines, an assertion while
+  // shutting down among them, reach the stderr file before the reading stops.
   yield* Effect.addFinalizer(() =>
     browser.connection.send("Browser.close", {}, { timeout: closeTimeout }).pipe(
       Effect.ignore,
       Effect.andThen(browser.connection.closed),
       Effect.timeout(closeTimeout),
-      Effect.ignore
+      Effect.ignore,
+      Effect.andThen(finish)
     )
   )
 

@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, FileSystem, Path } from "effect"
+import { Effect, FileSystem, Layer, Path, PlatformError, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 
 const options: Browser.LaunchOptions = {
@@ -157,6 +157,69 @@ const fakeBrowser = Effect.fnUntraced(function*(script: string) {
   return file
 })
 
+/**
+ * A browser that answers on the DevTools pipes, prints a line, closes the
+ * pipes when asked to close, and prints another line after that, as a
+ * process asserting while the browser shuts down does.
+ */
+const answeringBrowser = fakeBrowser([
+  "exec node -e '",
+  // Sockets, which never block a thread on the pipes, so that the process can exit.
+  "const net = require(\"node:net\")",
+  "const commands = new net.Socket({ fd: 3, readable: true, writable: false })",
+  "const replies = new net.Socket({ fd: 4, readable: false, writable: true })",
+  "const reply = (message) => replies.write(JSON.stringify(message) + \"\\0\")",
+  "let pending = \"\"",
+  "process.stderr.write(\"Starting\\n\")",
+  "commands.on(\"data\", (chunk) => {",
+  "  pending += chunk",
+  "  for (let end = pending.indexOf(\"\\0\"); end >= 0; end = pending.indexOf(\"\\0\")) {",
+  "    const { id, method } = JSON.parse(pending.slice(0, end))",
+  "    pending = pending.slice(end + 1)",
+  "    if (method === \"Browser.getVersion\") {",
+  "      reply({ id, result: { protocolVersion: \"1.3\", product: \"Chrome/154.0.0.0\", revision: \"\", userAgent: \"\", jsVersion: \"\" } })",
+  "    } else if (method === \"Browser.close\") {",
+  "      reply({ id, result: {} })",
+  "      replies.end(() => setTimeout(() => process.stderr.write(\"Asserted while shutting down\\n\", () => process.exit(0)), 300))",
+  "    }",
+  "  }",
+  "})",
+  "'"
+].join("\n"))
+
+/** A path for a file in a temporary directory, removed with the scope. */
+const temporaryFile = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  return path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser.log")
+})
+
+/** The platform's file system, except that the first write to each file it opens fails, as on a full disk. */
+const firstWriteFails = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const failing: FileSystem.FileSystem["open"] = (path, openOptions) =>
+      Effect.map(fileSystem.open(path, openOptions), (file) => {
+        let failed = false
+        const writeAll = (buffer: Uint8Array) => {
+          if (failed) return file.writeAll(buffer)
+          failed = true
+          return Effect.fail(PlatformError.systemError({
+            _tag: "Unknown",
+            module: "FileSystem",
+            method: "writeAll",
+            description: "No space left on device"
+          }))
+        }
+        return new Proxy(file, {
+          get: (target, key, receiver) => key === "writeAll" ? writeAll : Reflect.get(target, key, receiver)
+        })
+      })
+    return { ...fileSystem, open: failing }
+  })
+).pipe(Layer.provide(NodeServices.layer))
+
 layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
   it.effect("fails when the executable does not exist", () =>
     Effect.gen(function*() {
@@ -191,6 +254,50 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       const executablePath = yield* fakeBrowser("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, environment: { ONLY: "this" } }))
       assert.strictEqual(error.stderr, "this unset")
+    }))
+
+  it.effect(
+    "keeps what the browser's processes print while it shuts down in its stderr file",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const stderrFile = yield* temporaryFile
+        yield* Effect.scoped(Browser.launch({ ...options, executablePath: yield* answeringBrowser, stderrFile }))
+        assert.strictEqual(
+          yield* fileSystem.readFileString(stderrFile),
+          `Starting\nAsserted while shutting down\n\n${Browser.stderrKeptInFull}\n`
+        )
+      }),
+    { timeout: 10_000 }
+  )
+
+  it.effect("ends its stderr file as incomplete when a write fails, and keeps reading", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stderrFile = yield* temporaryFile
+      const executablePath = yield* answeringBrowser
+      yield* Effect.scoped(Browser.launch({ ...options, executablePath, stderrFile })).pipe(
+        Effect.provide(firstWriteFails)
+      )
+      assert.strictEqual(
+        yield* fileSystem.readFileString(stderrFile),
+        "Asserted while shutting down\n\n[xrio] stderr incomplete: a write failed: Unknown: FileSystem.writeAll: No space left on device\n"
+      )
+    }), { timeout: 10_000 })
+
+  it.effect("ends its stderr file as incomplete when reading stderr fails before its end", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stderrFile = yield* temporaryFile
+      const stderr = Stream.concat(
+        Stream.make(new TextEncoder().encode("Starting\n")),
+        Stream.fail(new Error("The pipe broke"))
+      )
+      yield* Effect.scoped(Effect.flatMap(Browser.keepStderrIn(stderr, stderrFile), ({ finish }) => finish))
+      assert.strictEqual(
+        yield* fileSystem.readFileString(stderrFile),
+        "Starting\n\n[xrio] stderr incomplete: reading failed: Error: The pipe broke\n"
+      )
     }))
 
   it.effect("stops a browser that never answers before reporting it", () =>
