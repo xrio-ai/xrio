@@ -9,6 +9,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo" "$work/chromium/src/chrome"
 cp -R "$repo/browser" "$work/repo/browser"
+# A native test list without entries, until the native test checks below.
+printf '# Fixture list: no entries\n' >"$work/repo/browser/unit_tests.txt"
 fixture_src=$work/chromium/src
 fixture_out=$fixture_src/out/xrio-release
 touch "$work/chromium/.gclient"
@@ -111,4 +113,142 @@ if XRIO_FIXTURE_SOURCE="$work/repo/browser/xrio/common/persona.cc" PATH="$work/t
 fi
 grep -qF "browser inputs changed during the build" "$work/native-build-race.log"
 [[ ! -e $fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt ]]
+
+# A DCHECK build, staged whole, with native tests from a stand-in test
+# launcher, which writes the summary the real one writes for the outcome
+# XRIO_FIXTURE_TESTS names: pass, fail or none.
+cp "$work/original-persona.cc" "$work/repo/browser/xrio/common/persona.cc"
+cp "$work/original-persona.cc" "$fixture_src/xrio/common/persona.cc"
+cp /bin/true "$fixture_out/xrio_persona_validator_fixture"
+cat >"$fixture_out/content_unittests" <<'SH'
+#!/usr/bin/env bash
+for argument in "$@"; do
+  case $argument in
+    --test-launcher-summary-output=*) summary=${argument#*=} ;;
+    --gtest_filter=*) filter=${argument#*=} ;;
+  esac
+done
+# The whole filter in one shard, whatever sharding the environment asks for.
+[[ " $* " == *" --test-launcher-total-shards=1 "* && " $* " == *" --test-launcher-shard-index=0 "* ]] || exit 4
+[[ -z ${GTEST_TOTAL_SHARDS:-} && -z ${GTEST_SHARD_INDEX:-} ]] || exit 4
+# A build that finishes while the tests run, rewriting the file it names.
+[[ -z ${XRIO_FIXTURE_REBUILD:-} ]] || printf '# Rebuilt\n' >>"$XRIO_FIXTURE_REBUILD"
+# A binary that passes without writing its summary, for the filter Silent.*.
+[[ $filter != Silent.* ]] || exit 0
+[[ $filter == Fixture.* ]] || exit 3
+case ${XRIO_FIXTURE_TESTS:-pass} in
+  pass) runs='{"Fixture.One": [{"status": "SUCCESS"}], "Fixture.Two": [{"status": "SUCCESS"}]}' ;;
+  fail) runs='{"Fixture.One": [{"status": "SUCCESS"}], "Fixture.Two": [{"status": "FAILURE"}]}' ;;
+  none) runs='{}' ;;
+esac
+printf '{"per_iteration_data": [%s]}\n' "$runs" >"$summary"
+[[ ${XRIO_FIXTURE_TESTS:-pass} != fail ]]
+SH
+chmod +x "$fixture_out/content_unittests"
+fixture_list=$'# Fixture list\ncontent_unittests Fixture.*\n'
+# The native test binaries' record, as build.sh writes it for the variant $1
+# once it has built them.
+native_record() {
+  echo "inputs $(bash "$here/browser-inputs.sh" "$work/repo" "$1")"
+  echo "variant $1"
+  echo "source $(git -C "$fixture_src" rev-parse HEAD)"
+  echo "content_unittests $(sha256sum <"$fixture_out/content_unittests" | cut -d' ' -f1)"
+}
+# Writes the native test list, and the records build.sh would write for the
+# variant record_variant with that list, which may be among the browser
+# inputs.
+record_variant=release
+use_list() {
+  printf '%s' "$1" >"$work/repo/browser/unit_tests.txt"
+  persona_record "$record_variant" >"$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+  native_record "$record_variant" >"$fixture_out/XRIO_NATIVE_TESTS_BUILD.txt"
+}
+use_list "$fixture_list"
+# A stand-in for strip, which the runner's image lacks: these checks are of
+# staging's provenance, not of stripping.
+mkdir -p "$work/stand-ins"
+cat >"$work/stand-ins/strip" <<'SH'
+#!/usr/bin/env bash
+# strip --strip-unneeded -o OUTPUT INPUT, as a copy.
+cp "$4" "$3"
+SH
+chmod +x "$work/stand-ins/strip"
+stage_dcheck() {
+  PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" "$work/ci"
+}
+reject_dcheck() {
+  if stage_dcheck >"$work/rejection.log" 2>&1; then
+    echo "Unexpected DCHECK staging success: $1" >&2
+    exit 1
+  fi
+  grep -qF "$2" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
+}
+dcheck_inputs=$(bash "$here/browser-inputs.sh" "$work/repo" dcheck)
+[[ $dcheck_inputs != "$inputs" ]] || { echo "DCHECK and release builds share inputs" >&2; exit 1; }
+if bash "$here/stage-browser.sh" --variant asan "$work/repo" "$fixture_out" "$work/ci" >"$work/rejection.log" 2>&1; then
+  echo "Unexpected ASan staging success" >&2
+  exit 1
+fi
+grep -qF "CI stages release and dcheck builds, not 'asan'" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
+reject_dcheck "release native record for DCHECK" "native Persona build record is missing or stale"
+record_variant=dcheck
+use_list "$fixture_list"
+rm "$fixture_out/XRIO_NATIVE_TESTS_BUILD.txt"
+reject_dcheck "a missing native test build record" "native test build record is missing or stale"
+use_list "$fixture_list"
+cp "$fixture_out/content_unittests" "$work/content_unittests.built"
+printf '# Changed since its record\n' >>"$fixture_out/content_unittests"
+reject_dcheck "a native test binary changed since its record" "native test build record is missing or stale"
+cp "$work/content_unittests.built" "$fixture_out/content_unittests"
+XRIO_FIXTURE_TESTS=fail reject_dcheck "a failing native test" "did not pass"
+XRIO_FIXTURE_TESTS=none reject_dcheck "a native filter that runs nothing" "ran no test"
+use_list 'content_unittests Fixture.*'
+XRIO_FIXTURE_TESTS=fail reject_dcheck "a failing native test on a last line without its newline" "did not pass"
+use_list $'content_unittests Fixture.* extra\n'
+reject_dcheck "a malformed native test line" "is not a binary and one filter"
+use_list $'content_unittests Fixture.*\ncontent_unittests Silent.*\n'
+reject_dcheck "a second entry that writes no summary after one that does" "did not pass every test of Silent.*"
+use_list "$fixture_list"
+# An optional library staging copies, which only the fingerprint guards.
+cp /bin/true "$fixture_out/libffmpeg.so"
+for rebuilt in chrome libffmpeg.so; do
+  cp "$fixture_out/$rebuilt" "$work/$rebuilt.built"
+  XRIO_FIXTURE_REBUILD=$rebuilt reject_dcheck "$rebuilt rebuilt while the tests run" "changed while it was staged"
+  cp "$work/$rebuilt.built" "$fixture_out/$rebuilt"
+done
+mv "$fixture_out/content_unittests" "$work/content_unittests"
+reject_dcheck "a missing native test binary" "has no executable content_unittests"
+mv "$work/content_unittests" "$fixture_out/content_unittests"
+[[ ! -e $work/ci/builds/$dcheck_inputs ]] || { echo "A refused DCHECK build was staged" >&2; exit 1; }
+# Older stages, of both variants, which retention keeps apart.
+for index in $(seq 1 21); do
+  for staged_variant in release dcheck; do
+    old=$work/ci/builds/old-$staged_variant-$index
+    mkdir -p "$old"
+    printf 'variant %s\n' "$staged_variant" >"$old/STAGED.txt"
+    touch -d "@$((1767225600 + index * 60))" "$old"
+  done
+done
+# Staged with a CI directory relative to where staging starts, and an
+# environment that asks for sharding.
+(cd "$work" && GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX=1 PATH="$work/stand-ins:$PATH" \
+  bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" ci) >"$work/dcheck.log"
+grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
+grep -qx "native tests content_unittests Fixture.\*: 2 passed in [0-9]* seconds" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
+[[ $(compgen -G "$work/ci/builds/old-release-*" | wc -l) -eq 21 ]] || { echo "A DCHECK staging removed release stages" >&2; exit 1; }
+[[ $(compgen -G "$work/ci/builds/old-dcheck-*" | wc -l) -eq 19 && ! -e $work/ci/builds/old-dcheck-1 && ! -e $work/ci/builds/old-dcheck-2 ]] ||
+  { echo "Retention did not keep the newest twenty DCHECK stages" >&2; exit 1; }
+# A release stage of these inputs counts only with a passing result for
+# every entry of the current list.
+record_variant=release
+use_list "$fixture_list"
+release_inputs=$(bash "$here/browser-inputs.sh" "$work/repo")
+mkdir -p "$work/ci/builds/$release_inputs"
+printf 'External cached-build fixture\n' >"$work/ci/builds/$release_inputs/STAGED.txt"
+reject "a cached stage without the list's native results" "no passing result for content_unittests Fixture.*"
+printf 'External cached-build fixture\nnative tests content_unittests Fixture.*: 2 passed in 1 seconds\n' \
+  >"$work/ci/builds/$release_inputs/STAGED.txt"
+stage >"$work/cached.log"
+grep -qF "staged already" "$work/cached.log"
 echo "Provenance controls passed: cached staging, six stale/missing rejections and one concurrent source rejection"
+echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, empty, malformed and missing tests refused, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, and retention by variant"

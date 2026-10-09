@@ -1,38 +1,134 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Stages a release build of Xrio Browser where the CI runner finds it. Run on
-# the build server:
+# Stages a build of Xrio Browser where the CI runner finds it. Run on the
+# build server:
 #
-#   stage-browser.sh <repo-dir> <out-dir> [<ci-dir>]
+#   stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]
 #
-# <repo-dir> is the copy of this repository whose browser/ the build was made
-# from. <out-dir> is the Chromium output directory, such as
+# <variant> is release, the default, or dcheck: the browser/args file the
+# build was made with. <repo-dir> is the copy of this repository whose browser/
+# the build was made from. <out-dir> is the Chromium output directory, such as
 # ~/chromium/src/out/xrio-release. <ci-dir> is ~/xrio/ci if not given; the
 # runner mounts it read-only at /opt/xrio.
 #
 # The build must be of the checkout's xrio branch holding exactly the patches
 # of <repo-dir>/browser/patches, with nothing uncommitted, and newer than the
-# branch's last commit. It is staged in <ci-dir>/builds/<hash>, the hash of
-# what it is made from (browser-inputs.sh), which CI looks for. Only the files
+# branch's last commit, with the native Persona fixture's record for the
+# variant, and the native test binaries' record when browser/unit_tests.txt
+# lists any. Every line of browser/unit_tests.txt, a test binary and its
+# GoogleTest filter, runs against the unstripped output directory, and a
+# failure, or a filter that runs no test, refuses the build. It is staged in
+# <ci-dir>/builds/<hash>, the hash of what the variant is made from
+# (browser-inputs.sh), which CI looks for, with the variant and the native
+# tests' results in its STAGED.txt. Only the files
 # Chromium's own Linux installer ships are copied
 # (chrome/installer/linux/common/installer.py), with libffmpeg.so, which our
 # build keeps apart, and the test-only native Persona fixture when
 # the repository includes its source. Binaries are stripped. A build goes
-# under a new name, never over one a job may be using; the newest twenty stay,
-# enough for the branches of two people working on the browser at once.
+# under a new name, never over one a job may be using; the newest twenty of
+# each variant stay, enough for the branches of two people working on the
+# browser at once.
 set -euo pipefail
 
-repo=$(cd "${1:?usage: stage-browser.sh <repo-dir> <out-dir> [<ci-dir>]}" && pwd)
+readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
+variant=release
+if [[ ${1:-} == --variant ]]; then
+  variant=${2:?$usage}
+  shift 2
+fi
+repo=$(cd "${1:?$usage}" && pwd)
 # shellcheck source-path=SCRIPTDIR/../..
 # shellcheck source=browser/tools/common.sh
 source "$repo/browser/tools/common.sh"
-out=$(cd "${2:?usage: stage-browser.sh <repo-dir> <out-dir> [<ci-dir>]}" && pwd)
+case $variant in
+  release | dcheck) ;;
+  *) die "CI stages release and dcheck builds, not '$variant'" ;;
+esac
+out=$(cd "${2:?$usage}" && pwd)
 ci=${3:-$HOME/xrio/ci}
 here=$(cd "$(dirname "$0")" && pwd)
 
 src=$(chromium_src "$out/../..")
 version=$(pinned_version)
+inputs=$(bash "$here/browser-inputs.sh" "$repo" "$variant")
+
+# The native test list's entries, a binary and its GoogleTest filter each,
+# without comments and blank lines. A last line without its newline counts
+# too, and a line that is not a binary and one filter stops the staging.
+native_tests() {
+  local list=$browser_dir/unit_tests.txt binary filter extra
+  [[ -f $list ]] || return 0
+  while read -r binary filter extra || [[ -n ${binary:-} ]]; do
+    [[ -z $binary || $binary == \#* ]] && continue
+    [[ -n $filter && -z ${extra:-} ]] || die "browser/unit_tests.txt: '$binary $filter ${extra:-}' is not a binary and one filter"
+    echo "$binary $filter"
+  done <"$list"
+}
+entries=$(native_tests)
+
+# What a staged build holds, relative to the output directory, as Chromium's
+# installer has it: what it requires, its alternatives, and what it ships when
+# the build has it, with libffmpeg.so, and the native Persona fixture and its
+# record when the repository has its source. chrome_management_service is
+# required by the installer, which builds it for itself, not by the browser.
+artifacts() {
+  local file
+  printf '%s\n' chrome chrome_crashpad_handler resources.pak icudtl.dat
+  if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
+    printf '%s\n' xrio_persona_validator_fixture XRIO_PERSONA_VALIDATOR_BUILD.txt
+  fi
+  if [[ -e $out/chrome_100_percent.pak ]]; then
+    printf '%s\n' chrome_100_percent.pak chrome_200_percent.pak
+  else
+    printf '%s\n' theme_resources_100_percent.pak ui_resources_100_percent.pak
+  fi
+  if [[ -e $out/v8_context_snapshot.bin ]]; then echo v8_context_snapshot.bin; else echo snapshot_blob.bin; fi
+  if [[ -e $out/PrivacySandboxAttestationsPreloaded/manifest.json ]]; then
+    printf '%s\n' PrivacySandboxAttestationsPreloaded/manifest.json PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat
+  fi
+  if [[ -e $out/MEIPreload/manifest.json ]]; then
+    printf '%s\n' MEIPreload/manifest.json MEIPreload/preloaded_data.pb
+  fi
+  for file in chrome_management_service default_apps lib/libc++.so libEGL.so libGLESv2.so \
+    libLiteRtWebGpuAccelerator.so liboptimization_guide_internal.so libqt5_shim.so libqt6_shim.so \
+    libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json libffmpeg.so; do
+    if [[ -e $out/$file ]]; then echo "$file"; fi
+  done
+  for file in "$out"/locales/*.pak; do
+    if [[ -e $file ]]; then echo "locales/${file##*/}"; fi
+  done
+}
+
+# What staging checks, taken before its first check and again once the build
+# is copied: the inputs, the Chromium revision, and every artifact, build
+# record and listed test binary, each by its checksum. A build that finishes
+# meanwhile, or new inputs, would otherwise be staged under the hash checked
+# with the earlier tests' results.
+fingerprint() {
+  local file
+  echo "inputs $(bash "$here/browser-inputs.sh" "$repo" "$variant")"
+  echo "source $(git -C "$src" rev-parse HEAD) xrio $(git -C "$src" rev-parse --verify --quiet refs/heads/xrio || true)"
+  {
+    artifacts
+    echo XRIO_NATIVE_TESTS_BUILD.txt
+    while read -r file _; do
+      if [[ -n $file ]]; then echo "$file"; fi
+    done <<<"$entries"
+  } | sort -u | while read -r file; do
+    if [[ -d $out/$file ]]; then
+      (cd "$out" && find "$file" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
+    elif [[ -f $out/$file ]]; then
+      echo "$file $(sha256sum <"$out/$file" | cut -d' ' -f1)"
+    else
+      echo "$file absent"
+    fi
+  done
+}
+verified=$(fingerprint)
+# The hash the build is staged under is the one the fingerprint holds.
+[[ $(head -n 1 <<<"$verified") == "inputs $inputs" ]] || die "the browser inputs changed as staging started: stage it again"
+
 require_xrio_branch "$src" "$version"
 require_clean "$src"
 
@@ -51,24 +147,100 @@ fi
 (($(stat -c %Y "$out/chrome") >= $(git -C "$src" log -1 --format=%ct refs/heads/xrio))) ||
   die "$out/chrome is older than the last commit of the xrio branch: build again"
 
-inputs=$(bash "$here/browser-inputs.sh" "$repo")
+
+# The record that ties the listed test binaries to the browser inputs, as the
+# Persona record ties its fixture: build.sh writes it once it has built them
+# with the inputs unchanged. It names the inputs, the variant, the Chromium
+# revision and each listed binary's SHA-256, so a binary left from an earlier
+# build does not match.
+native_tests_build_record() {
+  echo "inputs $inputs"
+  echo "variant $variant"
+  echo "source $(git -C "$src" rev-parse HEAD)"
+  while read -r binary _; do
+    if [[ -n $binary ]]; then echo "$binary"; fi
+  done <<<"$entries" | sort -u | while read -r binary; do
+    [[ -x $out/$binary ]] || die "$out has no executable $binary, which browser/unit_tests.txt lists: build it"
+    echo "$binary $(sha256sum <"$out/$binary" | cut -d' ' -f1)"
+  done
+}
 if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
   [[ -x $out/xrio_persona_validator_fixture ]] || die "$out has no executable xrio_persona_validator_fixture: build the native Persona target"
   record=$out/XRIO_PERSONA_VALIDATOR_BUILD.txt
-  [[ -f $record && $(<"$record") == "$(persona_validator_build_record "$src" "$out" release)" ]] ||
+  [[ -f $record && $(<"$record") == "$(persona_validator_build_record "$src" "$out" "$variant")" ]] ||
     die "the native Persona build record is missing or stale: build its explicit target with build.sh"
 fi
+if [[ -n $entries ]]; then
+  native_record=$out/XRIO_NATIVE_TESTS_BUILD.txt
+  expected=$(native_tests_build_record)
+  [[ -f $native_record && $(<"$native_record") == "$expected" ]] ||
+    die "the native test build record is missing or stale: build the listed test binaries with build.sh"
+fi
+# Absolute, since the native tests run from the output directory.
+mkdir -p "$ci/builds"
+ci=$(cd "$ci" && pwd)
 builds=$ci/builds
-mkdir -p "$builds"
 chmod 755 "$ci" "$builds"
+
 if [[ -d $builds/$inputs ]]; then
   cat "$builds/$inputs/STAGED.txt"
+  # A stage of these inputs counts only with a passing result for every entry
+  # of the current list: a stage from before the list, or from before an
+  # entry was added, does not.
+  while read -r binary filter; do
+    [[ -n $binary ]] || continue
+    found=false
+    while IFS= read -r line; do
+      if [[ $line == "native tests $binary $filter: "*" passed in "*" seconds" ]]; then found=true; fi
+    done <"$builds/$inputs/STAGED.txt"
+    $found || die "the build staged for these inputs has no passing result for $binary $filter, which browser/unit_tests.txt lists: remove $builds/$inputs when no job uses it, and stage again"
+  done <<<"$entries"
   echo "A build of these inputs is staged already."
   exit 0
 fi
 
+
 next=$(mktemp -d "$builds/.staging.XXXXXX")
 trap 'rm -rf "$next"' EXIT
+
+# Runs each entry of the native test list against the unstripped output
+# directory, as the list's owner measured it, and records each entry's passing
+# count and time. A test that does not pass, or an entry that runs none, stops
+# the staging.
+tests=$next/.native-tests.txt
+: >"$tests"
+summary=$next/.summary.json
+while read -r binary filter; do
+  [[ -n $binary ]] || continue
+  [[ -x $out/$binary ]] || die "$out has no executable $binary, which browser/unit_tests.txt lists: build it"
+  # Each run writes its own summary, never read from an earlier run.
+  rm -f "$summary"
+  started=$(date +%s)
+  # One shard, the whole filter, whatever sharding the environment asks for.
+  if ! (cd "$out" && env -u GTEST_TOTAL_SHARDS -u GTEST_SHARD_INDEX timeout 30m "./$binary" \
+    --ozone-platform=headless --test-launcher-jobs=1 --test-launcher-retry-limit=0 \
+    --test-launcher-total-shards=1 --test-launcher-shard-index=0 \
+    --test-launcher-summary-output="$summary" --gtest_filter="$filter") \
+    >"$next/.native-test.log" 2>&1; then
+    tail -n 40 "$next/.native-test.log" >&2
+    die "$binary did not pass for the filter $filter: the build is not staged"
+  fi
+  passed=$(python3 - "$summary" <<'PY'
+import json
+import sys
+
+# The test launcher's summary: each test's runs, in its one iteration.
+with open(sys.argv[1]) as summary:
+    iteration = json.load(summary)["per_iteration_data"][0]
+failed = sorted(name for name, runs in iteration.items() if runs[-1]["status"] != "SUCCESS")
+if failed:
+    sys.exit("tests that did not pass: " + ", ".join(failed))
+print(len(iteration))
+PY
+  ) || die "$binary did not pass every test of $filter: the build is not staged"
+  ((passed > 0)) || die "$binary ran no test for the filter $filter: the build is not staged"
+  echo "native tests $binary $filter: $passed passed in $(($(date +%s) - started)) seconds" >>"$tests"
+done <<<"$entries"
 
 # Copies one file or directory of the build, stripping binaries; a missing
 # one stops the staging.
@@ -85,57 +257,30 @@ copy() {
   fi
 }
 
-# As the installer has them: what it requires, its alternatives, and what it
-# ships when the build has it. chrome_management_service is required by the
-# installer, which builds it for itself, not by the browser.
-for file in chrome chrome_crashpad_handler resources.pak icudtl.dat; do copy "$file"; done
-# The record was checked before even the cached-build path. It identifies the
-# completed fixture and its original, unstripped checksum.
-if [[ -f $browser_dir/xrio/common/persona.cc ]]; then
-  copy xrio_persona_validator_fixture
-  copy XRIO_PERSONA_VALIDATOR_BUILD.txt
-fi
-if [[ -e $out/chrome_100_percent.pak ]]; then
-  copy chrome_100_percent.pak
-  copy chrome_200_percent.pak
-else
-  copy theme_resources_100_percent.pak
-  copy ui_resources_100_percent.pak
-fi
-if [[ -e $out/v8_context_snapshot.bin ]]; then copy v8_context_snapshot.bin; else copy snapshot_blob.bin; fi
-if [[ -e $out/PrivacySandboxAttestationsPreloaded/manifest.json ]]; then
-  copy PrivacySandboxAttestationsPreloaded/manifest.json
-  copy PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat
-fi
-if [[ -e $out/MEIPreload/manifest.json ]]; then
-  copy MEIPreload/manifest.json
-  copy MEIPreload/preloaded_data.pb
-fi
-optional=(
-  chrome_management_service default_apps lib/libc++.so libEGL.so libGLESv2.so libLiteRtWebGpuAccelerator.so
-  liboptimization_guide_internal.so libqt5_shim.so libqt6_shim.so libvk_swiftshader.so libvulkan.so.1
-  vk_swiftshader_icd.json libffmpeg.so
-)
-for file in "${optional[@]}"; do
-  if [[ -e $out/$file ]]; then copy "$file"; fi
-done
 compgen -G "$out/locales/*.pak" >/dev/null || die "$out has no locales"
-mkdir -p "$next/locales"
-cp "$out"/locales/*.pak "$next/locales/"
+while read -r file; do copy "$file"; done < <(artifacts)
 
 {
   "$next/chrome" --version
+  echo "variant $variant"
   echo "inputs $inputs"
   echo "xrio branch at $(git -C "$src" rev-parse refs/heads/xrio), built $(date -u -d "@$(stat -c %Y "$out/chrome")" +%FT%TZ)"
   echo "staged $(date -u +%FT%TZ) from $out"
+  if [[ -s $tests ]]; then cat "$tests"; else echo "native tests: none listed"; fi
 } >"$next/STAGED.txt"
+rm -f "$tests" "$next/.summary.json" "$next/.native-test.log"
+[[ $(fingerprint) == "$verified" ]] || die "the build or its inputs changed while it was staged: stage it again"
 chmod -R a+rX "$next"
 
 # Under its own name at once: a job that looks for these inputs finds all of
 # the build or none of it.
 mv -T "$next" "$builds/$inputs"
 trap - EXIT
-# The oldest builds go, beyond the newest twenty.
-find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n' | sort -rn | tail -n +21 |
-  cut -d' ' -f2- | while read -r old; do rm -rf "$old"; done
+# The oldest builds of this variant go, beyond the newest twenty. A build
+# staged before variants were recorded is a release build.
+find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
+  while read -r staged; do
+    staged_variant=$(sed -n 's/^variant //p' "$staged/STAGED.txt" 2>/dev/null || true)
+    if [[ ${staged_variant:-release} == "$variant" ]]; then echo "$staged"; fi
+  done | tail -n +21 | while read -r old; do rm -rf "$old"; done
 cat "$builds/$inputs/STAGED.txt"
