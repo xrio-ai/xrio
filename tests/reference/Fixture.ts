@@ -2,6 +2,7 @@
 import { Duration, Effect, Schedule, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { Socket } from "node:net"
 import type { Duplex } from "node:stream"
 import { type Ends, endsOf, key, ownedHere } from "./Connection.ts"
 import { detectorFiles, type DetectorName, detectorPaths } from "./Detectors.ts"
@@ -259,10 +260,15 @@ const listen = (
   upgrade: (request: IncomingMessage, socket: Duplex) => void,
   address: string,
   port = 0
-) =>
-  Effect.acquireRelease(
+) => {
+  const sockets = new Set<Socket>()
+  return Effect.acquireRelease(
     Effect.callback<ReturnType<typeof createServer>, ReferenceSetupError>((resume) => {
       const started = createServer(handle)
+      started.on("connection", (socket: Socket) => {
+        sockets.add(socket)
+        socket.once("close", () => sockets.delete(socket))
+      })
       started.on("upgrade", upgrade)
       started.once(
         "error",
@@ -273,10 +279,14 @@ const listen = (
     }),
     (started) =>
       Effect.callback<void>((resume) => {
-        started.closeAllConnections()
+        // Closing waits for open connections. closeAllConnections leaves out
+        // those upgraded to WebSocket, as the probe page's is, and a client
+        // that never closes one would hold the close forever.
+        for (const socket of sockets) socket.destroy()
         started.close(() => resume(Effect.void))
       })
   )
+}
 
 /**
  * Serves the probe site on a free port of 127.0.0.1 while the scope is open,

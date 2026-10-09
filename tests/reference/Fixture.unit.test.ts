@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, Schema } from "effect"
-import { connect } from "node:net"
+import { Effect, Exit, Schema, Scope } from "effect"
+import { connect, type Socket } from "node:net"
 import { connect as connectTls } from "node:tls"
 import { proxyTarget, serve } from "./Fixture.ts"
 
@@ -106,5 +106,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("serve", (it) => {
         yield* fixture.awaitClosed
         assert.deepStrictEqual(fixture.network("route").hellos.map(({ from }) => from), ["proxy", "harness"])
       })
+  )
+
+  // 127.0.0.2, where the fixture also listens, is configured on Linux's loopback alone.
+  it.effect.skipIf(process.platform !== "linux")(
+    "closes while a client still holds the probe page's WebSocket open",
+    () =>
+      Effect.gen(function*() {
+        const scope = yield* Scope.make()
+        const fixture = yield* serve().pipe(Scope.provide(scope))
+        const site = new URL(fixture.url("socket"))
+        // Half open, as a stuck client leaves it: the fixture ends its side after
+        // the handshake, and this client never ends its own.
+        const client = yield* Effect.callback<Socket>((resume) => {
+          const socket = connect({ host: site.hostname, port: Number(site.port), allowHalfOpen: true }, () =>
+            socket.write(
+              `GET /socket?run=socket HTTP/1.1\r\nHost: ${site.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
+                + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ))
+          socket.once("data", () =>
+            resume(Effect.succeed(socket)))
+        })
+        yield* Scope.close(scope, Exit.void)
+        assert.isFalse(client.destroyed)
+        client.destroy()
+      }),
+    // Closing the server waited for that connection forever.
+    15_000
   )
 })
