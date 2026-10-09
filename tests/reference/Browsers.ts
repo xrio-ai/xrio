@@ -283,6 +283,12 @@ export interface ReferenceMode {
    * (`chrome/browser/ui/startup/infobar_utils.cc`).
    */
   readonly withoutInfobar?: boolean
+  /**
+   * The languages the profile prefers, in order, as a person sets them in
+   * Chrome's settings, which the profile's preferences hold before it starts;
+   * Chrome's own default without them.
+   */
+  readonly languages?: ReadonlyArray<string>
 }
 
 /**
@@ -358,6 +364,13 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
   const fileSystem = yield* FileSystem.FileSystem
   const display = mode.headless ? undefined : yield* startXvfb()
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-" })
+  if (mode.languages !== undefined) {
+    yield* fileSystem.makeDirectory(`${userDataDir}/Default`)
+    yield* fileSystem.writeFileString(
+      `${userDataDir}/Default/Preferences`,
+      JSON.stringify({ intl: { accept_languages: mode.languages.join(",") } })
+    )
+  }
   const environment = Browser.environmentFrom({
     ...process.env,
     ...(display === undefined ? {} : { DISPLAY: display })

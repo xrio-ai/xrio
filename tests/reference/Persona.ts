@@ -72,3 +72,13 @@ export const expectedBrands = (reading: Reading, version: string): ReadonlyMap<s
 
 /** Whether a reading presents Windows, as the Persona pass's Session must, or it compares nothing of a Persona. */
 export const presentsWindows = (flat: Flat) => flat.get("page.main.identity.userAgentData.platform") === "Windows"
+
+/**
+ * What the languages pass compares: the languages each scope reports and
+ * every request's Accept-Language, which a profile's preferred languages
+ * set, and an off-the-record profile may rewrite.
+ */
+const languagePaths = [/^page\.[^.]+\.identity\.languages?$/, /^requests\..+#\d+\.header\.accept-language$/]
+
+/** Whether the languages pass compares the path `path`. */
+export const languagesCovers = (path: string) => languagePaths.some((pattern) => pattern.test(path))

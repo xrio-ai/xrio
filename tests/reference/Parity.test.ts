@@ -9,7 +9,7 @@ import { allowed } from "./Allowed.ts"
 import { readReference, readXrio, sameVersion } from "./Browsers.ts"
 import { compare, flatten, passes } from "./Compare.ts"
 import { serve } from "./Fixture.ts"
-import { expectedBrands, personaCovers, presentsWindows } from "./Persona.ts"
+import { expectedBrands, languagesCovers, personaCovers, presentsWindows } from "./Persona.ts"
 import * as Report from "./Report.ts"
 import { checkIsolated } from "./Setup.ts"
 
@@ -62,7 +62,35 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
         // the Direct references, on what a Persona must not change.
         const persona = { ...direct, xrio: yield* readXrio(fixture, "xrio-persona", "Direct", windowsSession) }
         assert.isTrue(presentsWindows(flatten(persona.xrio)), "The Persona Session does not present Windows")
-        yield* sameVersion([...Object.entries(direct), ...Object.entries(proxied), ["xrio-persona", persona.xrio]])
+        // The Persona Session's languages against a regular profile that
+        // prefers the same ones, and an off-the-record one, which may rewrite
+        // them.
+        const languages = windowsSession(persona.xrio.version).languages ?? []
+        const preferring = yield* readReference(fixture, "headful-languages", {
+          headless: false,
+          context: "regular",
+          route: "Direct",
+          languages
+        })
+        const languagesPass = {
+          xrio: persona.xrio,
+          headful: preferring,
+          offTheRecord: yield* readReference(fixture, "offTheRecord-languages", {
+            headless: false,
+            context: "offTheRecord",
+            route: "Direct",
+            languages
+          }),
+          // No path this pass compares is one the harness decides.
+          withoutInfobar: preferring
+        }
+        yield* sameVersion([
+          ...Object.entries(direct),
+          ...Object.entries(proxied),
+          ["xrio-persona", persona.xrio],
+          ["headful-languages", preferring],
+          ["offTheRecord-languages", languagesPass.offTheRecord]
+        ])
         const results: ReadonlyArray<Report.Pass> = [
           { name: "Direct", comparison: compare(direct, allowed), readings: direct },
           { name: "Through a Proxy Source", comparison: compare(proxied, allowed, network), readings: proxied },
@@ -70,6 +98,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
             name: "With a Windows Persona",
             comparison: compare(persona, allowed, personaCovers, expectedBrands(persona.xrio, persona.xrio.version)),
             readings: persona
+          },
+          {
+            name: "With a Windows Persona's languages",
+            comparison: compare(languagesPass, allowed, languagesCovers),
+            readings: languagesPass
           }
         ]
         const directory = yield* Report.write(results)
