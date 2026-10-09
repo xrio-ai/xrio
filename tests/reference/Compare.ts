@@ -263,26 +263,38 @@ const readNothing = (value: Value) => value === null || (Array.isArray(value) &&
 /**
  * Compares Xrio Browser with the headful reference at every path either has,
  * or with the headless reference without the information bar where the
- * harness would decide the headful value, labels each difference by the other references,
- * and matches it against the allowed differences.
+ * harness would decide the headful value, or with a value expected of it
+ * where one is given; labels each difference by the other references, and
+ * matches it against the allowed differences.
  */
 export const compare = (
   readings: Readings,
   allowedList: ReadonlyArray<Allowed>,
   /** The paths this comparison covers, all by default; allowances outside them are not its to check. */
-  covers: (path: string) => boolean = () => true
+  covers: (path: string) => boolean = () => true,
+  /**
+   * Values Xrio Browser must show at some paths whatever the reference
+   * shows, such as Google Chrome's brands, which Chrome for Testing lacks.
+   */
+  expected: ReadonlyMap<string, Value> = new Map()
 ): Comparison => {
   const xrio = flatten(readings.xrio)
   const headful = flatten(readings.headful)
   const headless = readings.headless === undefined ? undefined : flatten(readings.headless)
   const offTheRecord = readings.offTheRecord === undefined ? undefined : flatten(readings.offTheRecord)
   const withoutInfobar = flatten(readings.withoutInfobar)
-  const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...withoutInfobar.keys()])].filter(covers).toSorted()
+  const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...withoutInfobar.keys(), ...expected.keys()])]
+    .filter(covers).toSorted()
   const ownList = allowedList.filter((entry) => covers(entry.path))
   const used = new Set<Allowed>()
   const differences: Array<Difference> = []
   const uncovered: Array<string> = []
   for (const path of paths) {
+    if (expected.has(path)) {
+      const found = differ(path, xrio.get(path), expected.get(path))
+      if (found !== undefined) differences.push({ path, ...found, label: "Xrio's own", allowed: undefined })
+      continue
+    }
     const reference = decidedByHarness(path) ? withoutInfobar : headful
     if (
       hostProbes.some((pattern) => pattern.test(path)) && readNothing(xrio.get(path)) &&

@@ -180,6 +180,12 @@ const start = Effect.fn("Browsers.start")(function*(
 })
 
 /**
+ * A Session's Persona and its timezone and languages, for the running
+ * browser's version, which every Persona must claim.
+ */
+export type PersonaFor = (browserVersion: string) => BrowserContext.SessionSettings
+
+/**
  * One browser's run, logged as it starts and with how long it took, and
  * failed by name after two minutes: a run that hangs then names itself,
  * rather than running out the test's time with nothing to say where.
@@ -202,11 +208,17 @@ const trustFixture = (fixture: Fixture) => `--ignore-certificate-errors-spki-lis
  * Reads the probe site in Xrio Browser as the Engine runs it: started with
  * the driver's switches and request settings for the Engine's options, plus
  * the switch that trusts the HTTPS fixture, in a Session presenting the
- * machine, whose requests go through the Relay on `route`, and whose page the
- * driver opens and navigates.
+ * machine, or made with `persona` through `Xrio.createSessionContext`, whose
+ * requests go through the Relay on `route`, and whose page the driver opens
+ * and navigates.
  */
-export const readXrio = Effect.fn("Browsers.readXrio")(function*(fixture: Fixture, run: string, route: Route) {
-  const report = yield* logged(run, Effect.scoped(browseXrio(fixture, run, route)))
+export const readXrio = Effect.fn("Browsers.readXrio")(function*(
+  fixture: Fixture,
+  run: string,
+  route: Route,
+  persona?: PersonaFor
+) {
+  const report = yield* logged(run, Effect.scoped(browseXrio(fixture, run, route, persona)))
   return yield* finish(fixture, run, report, true, route)
 }, (effect) =>
   effect.pipe(
@@ -215,7 +227,12 @@ export const readXrio = Effect.fn("Browsers.readXrio")(function*(fixture: Fixtur
   ))
 
 /** Xrio Browser's part of `readXrio`, until its browser closes with the scope. */
-const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, run: string, route: Route) {
+const browseXrio = Effect.fn("Browsers.browseXrio")(function*(
+  fixture: Fixture,
+  run: string,
+  route: Route,
+  persona: PersonaFor | undefined
+) {
   const executablePath = yield* executable("XRIO_BROWSER_PATH", "a build of Xrio Browser")
   const fileSystem = yield* FileSystem.FileSystem
   const options: Browser.LaunchOptions = {
@@ -238,7 +255,12 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(fixture: Fixture, 
       ? { _tag: "Direct" }
       : { _tag: "ProxySource", url: fixture.proxyUrl.replace("http://", `http://user-session-${run}:secret@`) }
   )
-  const page = yield* Page.open(yield* BrowserContext.make(connection, { proxyServer }))
+  const page = yield* Page.open(
+    yield* BrowserContext.make(connection, {
+      proxyServer,
+      ...(persona === undefined ? {} : { session: persona(version) })
+    })
+  )
   fixture.begin(run)
   const navigate = (url: string) => Page.navigate(page, url, { maxWait: Duration.seconds(30) })
   yield* navigate(fixture.url(run))
