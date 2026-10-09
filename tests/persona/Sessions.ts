@@ -426,7 +426,7 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
       highDynamicRange: false
     },
     input: { maxTouchPoints: 5, pointer: "coarse", hover: false },
-    window: { state: "normal", bookmarksBar: true, screenX: 120, screenY: 60, outerWidth: 1280, outerHeight: 860 },
+    window: { state: "normal", bookmarksBar: true, x: 240, y: 120, width: 2560, height: 1720 },
     preferences: { colorScheme: "dark", reducedMotion: true, reducedTransparency: true },
     fonts: { packs: [], extraFamilies: ["Bookman Old Style"] },
     // An Intel Mac's GPU, without subgroups.

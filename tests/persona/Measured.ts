@@ -21,7 +21,10 @@ interface Viewport {
  * A window measured in Google Chrome 154 on a Windows 11 laptop, with what
  * its page read. Chrome lays its window out in device pixels, so the sizes a
  * page reads depend on the display scale by rounding, and no constant holds
- * at every scale: these are the values a browser must reproduce.
+ * at every scale: these are the values a browser must reproduce. A restored
+ * window is here only where its device pixels were measured, or are its CSS
+ * pixels at 100%: the same CSS rectangle can be several windows in device
+ * pixels, which lay a page out differently.
  */
 export interface MeasuredWindow {
   readonly id: string
@@ -41,7 +44,9 @@ export interface MeasuredWindow {
 }
 
 // The laptop's 2560x1600 panel at each display scale, with HDR on and a
-// 48-pixel taskbar at the bottom.
+// 48-pixel taskbar at the bottom. Windows was signed in at 150% throughout:
+// the 100% and 125% windows were measured after changing the scale without
+// signing out, so Windows kept 150% for its system metrics.
 const panel = (devicePixelRatio: number, width: number, height: number): Persona["display"] => ({
   width,
   height,
@@ -53,7 +58,8 @@ const panel = (devicePixelRatio: number, width: number, height: number): Persona
   availableLeft: 0,
   availableTop: 0,
   colorGamut: "p3",
-  highDynamicRange: true
+  highDynamicRange: true,
+  ...(devicePixelRatio === 1.5 ? {} : { systemScale: 1.5 })
 })
 const at100 = panel(1, 2560, 1600)
 const at125 = panel(1.25, 2048, 1280)
@@ -62,7 +68,14 @@ const at150 = panel(1.5, 1707, 1067)
 const maximized = { state: "maximized", bookmarksBar: false } as const
 const maximizedWithBar = { state: "maximized", bookmarksBar: true } as const
 
-/** Every window measured, at 100%, 125% and 150%, maximized and restored, with and without the bookmarks bar. */
+/**
+ * Every window measured: maximized at 100%, 125% and 150%, with and without
+ * the bookmarks bar; restored at 100%, where device and CSS pixels are the
+ * same, with and without it; and restored at 150% in three windows one device
+ * pixel apart in width, measured with their device pixels on 2026-10-08 in
+ * Chrome 154.0.8037.98, two of which read alike to a page but lay it out
+ * differently.
+ */
 export const measuredWindows: ReadonlyArray<MeasuredWindow> = [
   {
     id: "measured-100-maximized",
@@ -83,7 +96,7 @@ export const measuredWindows: ReadonlyArray<MeasuredWindow> = [
   {
     id: "measured-100-normal",
     display: at100,
-    window: { state: "normal", bookmarksBar: false, screenX: 798, screenY: 24, outerWidth: 1054, outerHeight: 1003 },
+    window: { state: "normal", bookmarksBar: false, x: 798, y: 24, width: 1054, height: 1003 },
     geometry: { screenX: 798, screenY: 24, outerWidth: 1054, outerHeight: 1003, innerWidth: 1038, innerHeight: 908 },
     viewport: { width: 1038, height: 908 },
     scrolledViewport: { width: 1023, height: 908 },
@@ -92,7 +105,7 @@ export const measuredWindows: ReadonlyArray<MeasuredWindow> = [
   {
     id: "measured-100-normal-bookmarks",
     display: at100,
-    window: { state: "normal", bookmarksBar: true, screenX: 798, screenY: 24, outerWidth: 1054, outerHeight: 1003 },
+    window: { state: "normal", bookmarksBar: true, x: 798, y: 24, width: 1054, height: 1003 },
     geometry: { screenX: 798, screenY: 24, outerWidth: 1054, outerHeight: 1003, innerWidth: 1038, innerHeight: 874 },
     viewport: { width: 1038, height: 874 },
     scrolledViewport: { width: 1023, height: 874 }
@@ -112,21 +125,6 @@ export const measuredWindows: ReadonlyArray<MeasuredWindow> = [
     viewport: { width: 2048, height: 1111.199951171875 }
   },
   {
-    id: "measured-125-normal",
-    display: at125,
-    window: { state: "normal", bookmarksBar: false, screenX: 638, screenY: 19, outerWidth: 844, outerHeight: 803 },
-    geometry: { screenX: 638, screenY: 19, outerWidth: 844, outerHeight: 803, innerWidth: 830, innerHeight: 710 },
-    scrolledViewport: { width: 814.4000244140625, height: 709.5999755859375 },
-    fullscreen: { screenX: 0, screenY: 0, outerWidth: 2048, outerHeight: 1280, innerWidth: 2048, innerHeight: 1280 }
-  },
-  {
-    id: "measured-125-normal-bookmarks",
-    display: at125,
-    window: { state: "normal", bookmarksBar: true, screenX: 638, screenY: 19, outerWidth: 1055, outerHeight: 1004 },
-    geometry: { screenX: 638, screenY: 19, outerWidth: 1055, outerHeight: 1004, innerWidth: 1040, innerHeight: 875 },
-    viewport: { width: 1040, height: 875.20001220703125 }
-  },
-  {
     id: "measured-150-maximized",
     display: at150,
     window: maximized,
@@ -141,20 +139,22 @@ export const measuredWindows: ReadonlyArray<MeasuredWindow> = [
     geometry: { screenX: 0, screenY: 0, outerWidth: 1707, outerHeight: 1019, innerWidth: 1707, innerHeight: 898 },
     viewport: { width: 1707.3333740234375, height: 898 }
   },
-  {
-    id: "measured-150-normal",
+  ...([1580, 1581, 1582] as const).map((width): MeasuredWindow => ({
+    id: `measured-150-normal-${width}`,
     display: at150,
-    window: { state: "normal", bookmarksBar: false, screenX: 532, screenY: 16, outerWidth: 1054, outerHeight: 1004 },
-    geometry: { screenX: 532, screenY: 16, outerWidth: 1054, outerHeight: 1004, innerWidth: 1040, innerHeight: 909 },
-    viewport: { width: 1040, height: 909.33331298828125 }
-  },
-  {
-    id: "measured-150-normal-bookmarks",
-    display: at150,
-    window: { state: "normal", bookmarksBar: true, screenX: 532, screenY: 15, outerWidth: 1054, outerHeight: 1004 },
-    geometry: { screenX: 532, screenY: 15, outerWidth: 1054, outerHeight: 1004, innerWidth: 1040, innerHeight: 875 },
-    viewport: { width: 1040, height: 875.33331298828125 }
-  }
+    window: { state: "normal", bookmarksBar: false, x: 798, y: 18, width, height: 1447 },
+    // Each window's client area is 22 device pixels narrower, an 11-pixel
+    // border on each side: 1558 and 1559 lay a page out 1039 and 1040 wide.
+    geometry: {
+      screenX: 532,
+      screenY: 12,
+      outerWidth: width === 1582 ? 1055 : 1054,
+      outerHeight: 965,
+      innerWidth: width === 1580 ? 1039 : 1040,
+      innerHeight: 871
+    },
+    viewport: { width: width === 1580 ? 1039.3333740234375 : 1040, height: 871.33331298828125 }
+  }))
 ]
 
 /**

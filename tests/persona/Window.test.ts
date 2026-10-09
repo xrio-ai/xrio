@@ -41,10 +41,17 @@ const outerOf = (session: BrowserContext.SessionSettings) => {
     const { screenX, screenY, outerWidth, outerHeight } = window.geometry
     return { screenX, screenY, outerWidth, outerHeight }
   }
+  // The Mac Session's: a Mac has no invisible borders, and at a whole scale a
+  // window's CSS pixels are its device pixels over that scale.
   const own = session.persona.window
   if (own.state !== "normal") throw new Error(`${session.persona.id} has no measured maximized window`)
-  const { screenX, screenY, outerWidth, outerHeight } = own
-  return { screenX, screenY, outerWidth, outerHeight }
+  const scale = session.persona.display.devicePixelRatio
+  return {
+    screenX: own.x / scale,
+    screenY: own.y / scale,
+    outerWidth: own.width / scale,
+    outerHeight: own.height / scale
+  }
 }
 
 layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {

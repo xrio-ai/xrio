@@ -37,6 +37,7 @@ struct PersonaDisplay {
   double pixel_depth{};
   double device_pixel_ratio{};
   std::optional<double> text_scale{};
+  std::optional<double> system_scale{};
   std::string color_gamut{};
   bool high_dynamic_range{};
 };
@@ -55,10 +56,10 @@ struct PersonaWindowMaximized {
 struct PersonaWindowNormal {
   std::string state{};
   bool bookmarks_bar{};
-  double screen_x{};
-  double screen_y{};
-  double outer_width{};
-  double outer_height{};
+  double x{};
+  double y{};
+  double width{};
+  double height{};
 };
 
 using PersonaWindow = std::variant<PersonaWindowMaximized, PersonaWindowNormal>;

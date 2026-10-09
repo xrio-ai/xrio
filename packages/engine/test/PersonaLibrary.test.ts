@@ -408,14 +408,14 @@ describe("check", () => {
     [
       "a normal window past the work area's bottom",
       withDevice({
-        window: { state: "normal", bookmarksBar: false, screenX: 100, screenY: 100, outerWidth: 1000, outerHeight: 760 }
+        window: { state: "normal", bookmarksBar: false, x: 125, y: 125, width: 1250, height: 950 }
       }),
       "windowInWorkArea"
     ],
     [
       "a normal window above the work area",
       withDevice({
-        window: { state: "normal", bookmarksBar: false, screenX: 100, screenY: -8, outerWidth: 1000, outerHeight: 700 }
+        window: { state: "normal", bookmarksBar: false, x: 125, y: -10, width: 1250, height: 875 }
       }),
       "windowInWorkArea"
     ]
@@ -462,7 +462,7 @@ describe("check", () => {
     [
       "a normal window whose invisible borders reach past the work area",
       withDevice({
-        window: { state: "normal", bookmarksBar: false, screenX: -8, screenY: 0, outerWidth: 1552, outerHeight: 824 }
+        window: { state: "normal", bookmarksBar: false, x: -10, y: 0, width: 1940, height: 1030 }
       })
     ],
     ["no WebGPU adapter", withDevice({ graphics: { ...device.graphics, webgpu: null } })],

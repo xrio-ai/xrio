@@ -98,6 +98,15 @@ export const PersonaDisplay = Schema.Struct({
    * meta tag sees screen and window sizes multiplied by it. Absent means 1.
    */
   textScale: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 2.25 }))),
+  /**
+   * The display scale Windows was signed in at, which it keeps for the
+   * system metrics older programs read until the user signs out again.
+   * Chrome measures the frame it takes off a maximized window's outer bounds
+   * with them, so a scale changed without signing out moves those bounds by
+   * a few pixels. Absent means the display's own scale, `devicePixelRatio`
+   * over `textScale`.
+   */
+  systemScale: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 5 }))),
   /** The widest color gamut the screen covers, as the `color-gamut` media query reports. */
   colorGamut: Schema.Literals(["srgb", "p3", "rec2020"]),
   /** Whether the screen shows high dynamic range, as the `dynamic-range` media query reports. */
@@ -120,9 +129,16 @@ export const PersonaInput = Schema.Union([
 export type PersonaInput = typeof PersonaInput.Type
 
 /**
- * The browser window, maximized or at a position and size of its own, in CSS
- * pixels as a page sees it. The bookmarks bar changes the height Chrome's
- * toolbars take above the page.
+ * The browser window, maximized or restored, and whether the bookmarks bar
+ * takes height above the page.
+ *
+ * A restored window is placed in device pixels, as the operating system
+ * places it: on Windows, the rectangle `GetWindowRect` reports, its invisible
+ * resize borders included. A page reads its position and size in CSS pixels,
+ * which Chrome rounds and encloses from these, and lays itself out from the
+ * window's own device pixels: two windows one device pixel apart can read
+ * alike to a page yet lay it out differently. Only device pixels therefore
+ * make a restored window exact.
  */
 export const PersonaWindow = Schema.Union([
   Schema.Struct({ state: Schema.Literal("maximized"), bookmarksBar: Schema.Boolean }).annotate({
@@ -131,10 +147,10 @@ export const PersonaWindow = Schema.Union([
   Schema.Struct({
     state: Schema.Literal("normal"),
     bookmarksBar: Schema.Boolean,
-    screenX: position,
-    screenY: position,
-    outerWidth: pixels,
-    outerHeight: pixels
+    x: position,
+    y: position,
+    width: pixels,
+    height: pixels
   }).annotate({ identifier: "PersonaWindowNormal" })
 ]).annotate({ identifier: "PersonaWindow" })
 export type PersonaWindow = typeof PersonaWindow.Type

@@ -332,8 +332,9 @@ const hasHevc = (gpu: Device["graphics"]["gpu"], architecture: string) =>
 // integrated GPUs, which share at least as much.
 const recentDiscrete = new Set(["turing", "ampere", "lovelace", "blackwell", "rdna-1", "rdna-2", "rdna-3", "rdna-4"])
 
-// Windows draws invisible 8-pixel resize borders around a normal window, so
-// its outer rectangle may reach that far past the work area.
+// Windows draws invisible resize borders around a normal window, 8 pixels at
+// 100% and fewer than that times the scale above it, so its rectangle may
+// reach that far past the work area.
 const invisibleBorder = 8
 
 type Rule = (device: Device) => string | undefined
@@ -494,10 +495,13 @@ const rules: { readonly [Name in RuleName]: Rule } = {
   },
   windowInWorkArea: ({ display, window }) => {
     if (window.state === "maximized") return undefined
-    const inside = window.screenX >= display.availableLeft - invisibleBorder &&
-      window.screenX + window.outerWidth <= display.availableLeft + display.availableWidth + invisibleBorder &&
-      window.screenY >= display.availableTop &&
-      window.screenY + window.outerHeight <= display.availableTop + display.availableHeight + invisibleBorder
+    // The window is in device pixels, the work area in CSS pixels.
+    const scale = display.devicePixelRatio
+    const border = invisibleBorder * scale
+    const inside = window.x >= (display.availableLeft - invisibleBorder) * scale &&
+      window.x + window.width <= (display.availableLeft + display.availableWidth) * scale + border &&
+      window.y >= display.availableTop * scale &&
+      window.y + window.height <= (display.availableTop + display.availableHeight) * scale + border
     return inside ? undefined : "the window reaches past the work area"
   }
 }
