@@ -6,6 +6,10 @@
 
 #include "base/run_loop.h"
 
+#if BUILDFLAG(IS_LINUX)
+#include "xrio/browser/speech_connection.h"
+#endif
+
 namespace content {
 
 namespace {
@@ -157,5 +161,25 @@ TEST_F(TtsControllerTest, XrioPendingDestructionDeletesDelegateWithoutEvents) {
   platform_impl()->FinishSpeaking();
   EXPECT_FALSE(TtsControllerCurrentUtterance());
 }
+
+#if BUILDFLAG(IS_LINUX)
+TEST_F(TtsControllerTest, XrioSpeechConnectionClearedBeforeFree) {
+  raw_ptr<SPDConnection> connection = new SPDConnection{};
+  SPDConnection* original = connection.get();
+  int closes = 0;
+  auto close = [&](SPDConnection* closing) {
+    EXPECT_EQ(nullptr, connection);
+    EXPECT_EQ(original, closing);
+    ++closes;
+    delete closing;
+  };
+
+  xrio::CloseSpeechConnection(connection, close);
+  EXPECT_EQ(nullptr, connection);
+  EXPECT_EQ(1, closes);
+  xrio::CloseSpeechConnection(connection, close);
+  EXPECT_EQ(1, closes);
+}
+#endif
 
 }  // namespace content

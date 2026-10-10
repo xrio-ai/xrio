@@ -2,11 +2,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Effect, FileSystem, Schema } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
+import { startSpeechDispatcher } from "./Speech.ts"
 
 const Reading = Schema.fromJsonString(Schema.Struct({
   voices: Schema.Number,
@@ -101,52 +101,7 @@ const setup = Effect.fn("SpeechSessions.setup")(function*() {
       </script>`)
   })
   const url = `http://127.0.0.1:${yield* listen(server)}/`
-  const fileSystem = yield* FileSystem.FileSystem
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const speechDirectory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "speech-parity-" })
-  const runtimeDirectory = `${speechDirectory}/runtime`
-  yield* fileSystem.makeDirectory(runtimeDirectory)
-  yield* fileSystem.chmod(runtimeDirectory, 0o700)
-  yield* fileSystem.makeDirectory(`${speechDirectory}/log`)
-  const configuration = `${speechDirectory}/speechd.conf`
-  yield* fileSystem.writeFileString(
-    configuration,
-    `CommunicationMethod "unix_socket"
-SocketPath "default"
-Timeout 0
-LogLevel 3
-LogDir "${speechDirectory}/log"
-AddModule "espeak-ng" "/usr/lib/speech-dispatcher-modules/sd_espeak-ng" "/etc/speech-dispatcher/modules/espeak-ng.conf"
-DefaultModule "espeak-ng"
-AudioOutputMethod "alsa"
-AudioALSADevice "null"
-`
-  )
-  yield* spawner.spawn(ChildProcess.make("speech-dispatcher", [
-    "--run-single",
-    "--config-dir",
-    speechDirectory,
-    "--communication-method",
-    "unix_socket",
-    "--socket-path",
-    "default",
-    "--pid-file",
-    `${speechDirectory}/speechd.pid`,
-    "--timeout",
-    "0"
-  ], {
-    env: { XDG_RUNTIME_DIR: runtimeDirectory },
-    extendEnv: true,
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    forceKillAfter: "5 seconds"
-  }))
-  yield* Effect.gen(function*() {
-    while (!(yield* fileSystem.exists(`${runtimeDirectory}/speech-dispatcher/speechd.sock`))) {
-      yield* Effect.sleep("10 millis")
-    }
-  }).pipe(Effect.timeout("10 seconds"))
+  const runtimeDirectory = yield* startSpeechDispatcher()
   const connection = yield* launch(["--enable-speech-dispatcher"], undefined, { XDG_RUNTIME_DIR: runtimeDirectory })
   const contextA = yield* BrowserContext.make(connection)
   const contextB = yield* BrowserContext.make(connection)

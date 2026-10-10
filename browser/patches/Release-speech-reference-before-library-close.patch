@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 8 Oct 2026 23:01:48 +0000
+Subject: Release speech reference before library close
+
+The speech library frees its connection during close. Route teardown
+through a helper that releases the checked pointer first.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SpeechConnection.test.ts
+---
+ content/browser/BUILD.gn            | 1 +
+ content/browser/speech/tts_linux.cc | 6 ++----
+ 2 files changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 57298fb8103a02172b12ec5a4f6e110a6fcc3926..c869a07907afc07203568970b178e3e105bb4e9c 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2394,6 +2394,7 @@ source_set("browser") {
+     "//xrio/browser/session_settings.cc",
+     "//xrio/browser/session_speech.cc",
+     "//xrio/browser/session_speech.h",
++    "//xrio/browser/speech_connection.h",
+   ]
+ 
+   if (is_android) {
+diff --git a/content/browser/speech/tts_linux.cc b/content/browser/speech/tts_linux.cc
+index dcfb2d419ccbaca3387672247643952c1a1708ef..b7c94e18c658602a547df238f962d4df0a5bafa0 100644
+--- a/content/browser/speech/tts_linux.cc
++++ b/content/browser/speech/tts_linux.cc
+@@ -27,6 +27,7 @@
+ #include "content/public/browser/tts_controller.h"
+ #include "content/public/common/content_switches.h"
+ #include "library_loaders/libspeechd.h"
++#include "xrio/browser/speech_connection.h"
+ 
+ namespace content {
+ 
+@@ -311,10 +312,7 @@ void TtsPlatformImplBackgroundWorker::OpenConnection() {
+ }
+ 
+ void TtsPlatformImplBackgroundWorker::CloseConnection() {
+-  if (conn_) {
+-    libspeechd_loader_.spd_close(conn_);
+-    conn_ = nullptr;
+-  }
++  xrio::CloseSpeechConnection(conn_, libspeechd_loader_.spd_close);
+ }
+ 
+ void TtsPlatformImplBackgroundWorker::OnSpeechEvent(int msg_id,
