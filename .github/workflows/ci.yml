@@ -172,12 +172,15 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         id: persona
         run: pnpm test:persona
-      # Fails the job on a native fatal assertion in any browser the Persona
-      # suite started, whether its tests passed or not. The parity suite's
-      # launcher keeps no stderr yet, so it is not required here.
+      # Fails the job on a native fatal assertion in any browser the parity or
+      # Persona suite started, whether its tests passed or not. Each suite that
+      # ran must have kept its browsers' stderr; the script says which ran.
       - name: Check the browsers' stderr for native fatal assertions
-        if: ${{ !cancelled() && (steps.persona.outcome == 'success' || steps.persona.outcome == 'failure') }}
-        run: bash infra/ci-runner/check-browser-logs.sh "$XRIO_BROWSER_LOG_DIR" persona
+        if: ${{ !cancelled() && steps.inputs.outputs.changed == 'true' }}
+        env:
+          PARITY: ${{ steps.parity.outcome }}
+          PERSONA: ${{ steps.persona.outcome }}
+        run: bash infra/ci-runner/check-dcheck-browser-logs.sh "$XRIO_BROWSER_LOG_DIR" "$PARITY" "$PERSONA"
       - name: Keep the browsers' stderr
         if: ${{ !cancelled() && steps.inputs.outputs.changed == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

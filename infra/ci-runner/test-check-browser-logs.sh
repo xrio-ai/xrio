@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks check-browser-logs.sh against stderr files in the forms Chromium
 # writes them: a passing browser's errors pass, and each kind of native fatal
-# assertion fails, whatever the tests that ran beside it did.
+# assertion fails, whatever the tests that ran beside it did. Then checks that
+# check-dcheck-browser-logs.sh requires the suites whose steps ran.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-check() { bash "$here/check-browser-logs.sh" "$@" >"$work/check.log" 2>&1; }
+script=check-browser-logs.sh
+check() { bash "$here/$script" "$@" >"$work/check.log" 2>&1; }
 pass() {
   if ! check "$@"; then
     cat "$work/check.log" >&2
@@ -113,4 +115,46 @@ finish
 : >"$work/logs/persona-3.log"
 fail "persona-3.log does not end with" "$work/logs" persona parity
 
-echo "check-browser-logs.sh: every case behaved"
+# The dcheck job's step, given how the parity and Persona steps ended.
+script=check-dcheck-browser-logs.sh
+
+# Both suites ran, passing or failing: both must have kept stderr.
+for persona in success failure; do
+  clean
+  finish
+  pass "$work/logs" success "$persona"
+  rm "$work/logs/persona-1.log"
+  fail "No persona browser stderr" "$work/logs" success "$persona"
+done
+
+# The parity suite failed, so the Persona suite was skipped: the parity
+# browsers are still checked, and no Persona file is asked for.
+clean
+finish
+rm "$work/logs/persona-1.log"
+pass "$work/logs" failure skipped
+clean
+finish
+rm "$work/logs/parity-1.log"
+fail "No parity browser stderr" "$work/logs" failure skipped
+clean
+echo "[2201:2201:1009/213959.600000:FATAL:gpu/ipc/service/gpu_init.cc:512] Check failed: false." >>"$work/logs/parity-1.log"
+finish
+rm "$work/logs/persona-1.log"
+fail "Check failed" "$work/logs" failure skipped
+
+# Neither ran, as after an earlier step failed: nothing to check.
+rm -rf "$work/logs"
+mkdir "$work/logs"
+pass "$work/logs" skipped skipped
+fail "usage:" "$work/logs" failure
+
+# The job gives the script both steps' outcomes.
+# shellcheck disable=SC2016 # The workflow's own text, which no shell here expands.
+grep -qF 'run: bash infra/ci-runner/check-dcheck-browser-logs.sh "$XRIO_BROWSER_LOG_DIR" "$PARITY" "$PERSONA"' \
+  "$here/../../.github/workflows/ci.yml" || {
+  echo "The dcheck job does not check its browsers' stderr with check-dcheck-browser-logs.sh" >&2
+  exit 1
+}
+
+echo "check-browser-logs.sh and check-dcheck-browser-logs.sh: every case behaved"
