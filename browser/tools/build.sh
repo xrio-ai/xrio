@@ -6,13 +6,16 @@
 #
 #   browser/tools/build.sh [--gen-only] CHROMIUM_SRC VARIANT [TARGET...]
 #
-# VARIANT names a file in browser/args (release or dcheck), whose settings are
-# added to args/common.gn. TARGET defaults to chrome. The output goes to
-# CHROMIUM_SRC/out/xrio-VARIANT. The checkout must be on the xrio branch
-# (import.sh). Our own code, browser/xrio, is copied into the checkout first,
-# so a build always compiles the code next to these tools. --gen-only writes
-# the settings and stops before compiling.
+# VARIANT names a file in browser/args, whose settings are added to
+# args/common.gn. With no TARGET, builds chrome, the Persona validator and
+# content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT.
+# The checkout must be on the xrio branch (import.sh). Our own code,
+# browser/xrio, is copied into the checkout first, so a build always
+# compiles the code next to these tools. --gen-only writes the settings
+# and stops before compiling.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
+# Native test records cover executables, not locale packs. Use the plain
+# binary names from unit_tests.txt as targets; Session tests need chrome too.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -26,7 +29,11 @@ fi
 src=$(chromium_src "$1")
 variant=$2
 shift 2
-targets=("${@:-chrome}")
+if (( $# > 0 )); then
+  targets=("$@")
+else
+  targets=(chrome xrio/common:xrio_persona_validator_fixture content_unittests)
+fi
 
 [[ $variant =~ ^[a-z]+$ && $variant != common && -f $browser_dir/args/$variant.gn ]] ||
   die "no build variant '$variant': see browser/args"
@@ -50,6 +57,27 @@ for target in "${targets[@]}"; do
   esac
 done
 
+# Only a build that requests every listed binary can replace their record.
+# Existing executables may have been left by a different set of inputs.
+native_binaries=$(
+  while read -r binary filter extra || [[ -n ${binary:-} ]]; do
+    [[ -z $binary || $binary == \#* ]] && continue
+    [[ -n $filter && -z ${extra:-} ]] || die "unit_tests.txt requires a binary and one filter per line"
+    echo "$binary"
+  done <"$browser_dir/unit_tests.txt" | LC_ALL=C sort -u
+)
+native_requested=false
+if [[ -n $native_binaries ]]; then
+  native_requested=true
+  while IFS= read -r binary; do
+    requested=false
+    for target in "${targets[@]}"; do
+      if [[ $target == "$binary" ]]; then requested=true; fi
+    done
+    if ! $requested; then native_requested=false; fi
+  done <<<"$native_binaries"
+fi
+
 out="out/xrio-$variant"
 mkdir -p "$src/$out"
 {
@@ -70,6 +98,9 @@ echo "Settings that differ from Chromium's defaults:"
 if $gen_only; then
   exit 0
 fi
+if $native_requested; then
+  rm -f "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
+fi
 
 priority=(nice -n 19)
 if command -v ionice >/dev/null; then
@@ -82,14 +113,28 @@ fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
 (cd "$src" && "${priority[@]}" autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
-if $persona_requested; then
+if $persona_requested || $native_requested; then
   [[ $inputs_before == "$(browser_input_hash "$variant")" ]] || die "browser inputs changed during the build: build again"
   [[ $source_before == "$(git -C "$src" rev-parse HEAD)" ]] || die "Chromium revision changed during the build: build again"
   require_clean "$src"
   require_unchanged_xrio_copy "$src"
   diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "the copied source differs from the repository: build again"
+fi
+if $persona_requested; then
   persona_validator_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new"
   mv "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new" "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+fi
+if $native_requested; then
+  {
+    echo "inputs $inputs_before"
+    echo "variant $variant"
+    echo "source $source_before"
+    while IFS= read -r binary; do
+      [[ -x $src/$out/$binary ]] || die "the build produced no executable $binary"
+      echo "$binary $(sha256sum <"$src/$out/$binary" | cut -d' ' -f1)"
+    done <<<"$native_binaries"
+  } >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
+  mv "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new" "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))
 echo "== $(date -u +%FT%TZ) built ${targets[*]} in $out in $minutes minutes"

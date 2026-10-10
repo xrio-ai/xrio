@@ -98,6 +98,7 @@ ignored() { git -C "$src" check-ignore -q xrio/; }
 
 echo "== Import backup names"
 check "imports in one second keep every previous tip" "$tools/test-import-backups.sh"
+check "default build targets and test-list inputs" "$tools/test-build-targets.sh"
 
 echo "== Bad input"
 check "sync.sh without arguments fails" refuses "$tools/sync.sh"
