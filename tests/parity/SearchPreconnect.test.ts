@@ -125,7 +125,7 @@ const requestJobs = Effect.fn("SearchPreconnect.requestJobs")(function*(log: typ
   return jobs
 })
 
-layer(NodeServices.layer, { excludeTestServices: true })("Search preconnect", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Search preconnect", (it) => {
   // These arms check the driver's PreconnectToSearch entry while retaining
   // the native search and independent eligibility positive controls.
   // The selected resolver stage does not require a successful TLS handshake;

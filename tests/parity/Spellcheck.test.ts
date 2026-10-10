@@ -132,7 +132,7 @@ const spelling = Effect.fn("Spellcheck.spelling")(function*(page: Page.Page) {
   assert.strictEqual(correct.focus, 34)
 })
 
-layer(NodeServices.layer, { excludeTestServices: true })("Native spelling", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Native spelling", (it) => {
   // Each context starts uncached independently: the original-profile service
   // is shared, so testing both pages after one download could mask demand.
   // This fixture pins en-US to test one selected native dictionary.

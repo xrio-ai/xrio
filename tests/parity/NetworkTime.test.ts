@@ -144,7 +144,7 @@ const queryingSettings = (onDemand: boolean = false): Browser.RequestSettings =>
   ]
 })
 
-layer(NodeServices.layer, { excludeTestServices: true })("Network time", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Network time", (it) => {
   // Quiet arms use the production setting; positive arms enable time queries.
   for (const querying of [false, true]) {
     for (const regular of [true, false]) {

@@ -263,7 +263,7 @@ const start = Effect.fn("Eligibility.start")(function*(
   return { connection, switches, userData, environment, requestSettings }
 })
 
-layer(NodeServices.layer, { excludeTestServices: true })("Eligibility", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Eligibility", (it) => {
   for (const setting of ["default", "refresh-off"] as const) {
     const candidate = setting !== "default"
     for (const regular of [true, false]) {
