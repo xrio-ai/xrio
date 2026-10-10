@@ -18,3 +18,4 @@ Apply-Session-hardware-through-native-paths.patch
 Apply-Session-operating-system-identity.patch
 Apply-Session-display-through-native-snapshots.patch
 Release-speech-reference-before-library-close.patch
+Return-an-empty-font-after-service-shutdown.patch

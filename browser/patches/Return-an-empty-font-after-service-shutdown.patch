@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 10 Oct 2026 10:46:54 +0000
+Subject: Return an empty font after service shutdown
+
+A renderer can enter Blink last-resort font resolution while browser shutdown disconnects FontDataService. The old null result reached RemoteFontFaceSource::CreateLoadingFallbackFontData and tripped its temporary_font DCHECK in the focused ASan probe. Return the glyph-less typeface only for a null family name; named families keep null so their normal fallback stack continues.
+
+License: AGPL-3.0-only
+Verified-By: content_unittests --gtest_filter=FontDataManagerUnitTest.*
+---
+ content/child/font_data/font_data_manager.cc        |  9 ++++++++-
+ .../child/font_data/font_data_manager_unittest.cc   | 13 +++++++++++++
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/content/child/font_data/font_data_manager.cc b/content/child/font_data/font_data_manager.cc
+index 9b4c502d9e053cb7170bb9da3de61792abddf7ab..b0fbd6084b93c611d17ee04fdf0f3e1c055f30d3 100644
+--- a/content/child/font_data/font_data_manager.cc
++++ b/content/child/font_data/font_data_manager.cc
+@@ -325,13 +325,20 @@ sk_sp<SkTypeface> FontDataManager::onLegacyMakeTypeface(
+   style->slant = ConvertToMojomFontStyle(requested_style.slant());
+ 
+   mojom::MatchFamilyNameResultPtr match_result;
++  bool request_succeeded = false;
+   {
+     TRACE_EVENT1("fonts", "FontDataManager::onLegacyMakeTypeface",
+                  "family_name", cpp_requested_family_name);
+ 
+-    GetRemoteFontDataService().LegacyMakeTypeface(
++    request_succeeded = GetRemoteFontDataService().LegacyMakeTypeface(
+         cpp_requested_family_name, std::move(style), &match_result);
+   }
++  if (!request_succeeded && !requested_family_name) {
++    // A null family name is the last-resort lookup, whose caller requires a
++    // non-null typeface even when shutdown disconnects the font service.
++    // Named families keep null so their normal fallback stack continues.
++    return SkTypeface::MakeEmpty();
++  }
+ 
+   auto typeface = CreateTypefaceFromMatchResult(std::move(match_result));
+   // Update the cache with the resulting typeface even in case of a failure to
+diff --git a/content/child/font_data/font_data_manager_unittest.cc b/content/child/font_data/font_data_manager_unittest.cc
+index 9ff1ff3329ef8b89c8b800081c03419ecb812c25..cfbdc543d2746ff46b6ca1fbccbd30488da77235 100644
+--- a/content/child/font_data/font_data_manager_unittest.cc
++++ b/content/child/font_data/font_data_manager_unittest.cc
+@@ -44,6 +44,8 @@ class TestFontServiceApp : public font_data_service::mojom::FontDataService {
+     return proxy;
+   }
+ 
++  void CloseReceivers() { receivers_.Clear(); }
++
+   void MatchFamilyName(const std::string& family_name,
+                        font_data_service::mojom::TypefaceStylePtr style,
+                        MatchFamilyNameCallback callback) override {
+@@ -441,6 +443,17 @@ TEST_F(FontDataManagerUnitTest, LegacyMakeTypefaceNullFamilyName) {
+   EXPECT_EQ(test_font_data_service_app_.legacy_make_typeface_call_count(), 1u);
+ }
+ 
++TEST_F(FontDataManagerUnitTest, LegacyMakeTypefaceReturnsEmptyAfterDisconnect) {
++  test_font_data_service_app_.CloseReceivers();
++  base::RunLoop().RunUntilIdle();
++
++  sk_sp<SkTypeface> result = skia_font_manager_->legacyMakeTypeface(
++      nullptr, SkFontStyle(400, 5, SkFontStyle::kUpright_Slant));
++  ASSERT_TRUE(result);
++  EXPECT_EQ(result->countGlyphs(), 0);
++  EXPECT_EQ(test_font_data_service_app_.legacy_make_typeface_call_count(), 0u);
++}
++
+ TEST_F(FontDataManagerUnitTest, MatchFamilyStyleWithMemoryRegion) {
+   test_font_data_service_app_.set_use_memory_fallback(true);
+   SkFontStyle style(400, 5, SkFontStyle::kUpright_Slant);
