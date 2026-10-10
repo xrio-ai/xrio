@@ -2,6 +2,7 @@
 import { Browser, Connection, PipeTransport } from "@xrio/driver"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { randomUUID } from "node:crypto"
 
 /**
  * The parity tests cannot run because no build of Xrio Browser is named.
@@ -56,11 +57,14 @@ export const eligibilitySettings = (
  * `executablePath` selects a scoped copy when a fixture changes installed
  * resources, without changing the shared build or the test environment.
  * Set `headless` to false to test a headed launch.
+ * `stderrDirectory` overrides the directory named by `XRIO_BROWSER_LOG_DIR`
+ * for a regression that tests the capture without changing global state.
  *
  * Closing the scope asks the browser to close and kills it if it has not exited
- * after five seconds. The driver's own launch also reports the browser's last
- * lines of output when it fails to start; this one does not, so run the browser
- * by hand to see why it fails.
+ * after five seconds. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
+ * stderr goes to a `parity-*.log` file there, which the native-assertion checker
+ * reads. Without it, stderr is ignored and a failed launch must be run by hand
+ * to see its output.
  */
 export const launch = Effect.fn("Launch.launch")(function*(
   extraSwitches: ReadonlyArray<string> = [],
@@ -68,7 +72,8 @@ export const launch = Effect.fn("Launch.launch")(function*(
   environmentOverrides: Readonly<Record<string, string>> = {},
   requestSettings: Browser.RequestSettings = Browser.requestSettings,
   executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"],
-  headless = true
+  headless = true,
+  stderrDirectory?: string
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -91,6 +96,8 @@ export const launch = Effect.fn("Launch.launch")(function*(
     !nativeScreen || !argument.startsWith("--screen-info=")
   )
   const switches = [...extraSwitches, ...Browser.requestSwitches(requestSettings), ...driverSwitches]
+  const logDirectory = stderrDirectory ?? process.env["XRIO_BROWSER_LOG_DIR"]
+  const stderrFile = logDirectory === undefined ? undefined : `${logDirectory}/parity-${randomUUID()}.log`
 
   const handle = yield* spawner.spawn(
     ChildProcess.make(executablePath, switches, {
@@ -98,8 +105,8 @@ export const launch = Effect.fn("Launch.launch")(function*(
       extendEnv: false,
       stdin: "ignore",
       stdout: "ignore",
-      // Not a pipe: a browser whose stderr pipe fills up stops working.
-      stderr: "ignore",
+      // A pipe is needed only when the scoped stderr reader below drains it.
+      stderr: stderrFile === undefined ? "ignore" : "pipe",
       forceKillAfter: Duration.seconds(5),
       additionalFds: {
         [`fd${PipeTransport.commandFd}`]: { type: "input" },
@@ -107,15 +114,18 @@ export const launch = Effect.fn("Launch.launch")(function*(
       }
     })
   )
+  const stderr = stderrFile === undefined ? undefined : yield* Browser.keepStderrIn(handle.stderr, stderrFile)
   const connection = yield* Connection.make(yield* PipeTransport.make(handle))
   // Added last, so it runs first: the browser closes itself while the
-  // connection is still open, and is waited for before it would be killed.
+  // connection is still open, and is waited for before it would be killed. The
+  // stderr reader then records whether every process closed its end.
   yield* Effect.addFinalizer(() =>
     connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(
       Effect.ignore,
       Effect.andThen(connection.closed),
       Effect.timeout(Duration.seconds(5)),
-      Effect.ignore
+      Effect.ignore,
+      Effect.andThen(stderr === undefined ? Effect.void : stderr.finish)
     )
   )
   // As the driver does, a browser that started is one that answers.
