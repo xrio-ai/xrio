@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs"
 import { createServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { concurrentTests } from "./Scheduling.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
 const UpdateRequest = Schema.fromJsonString(Schema.Struct({
@@ -108,7 +109,7 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   }
 })
 
-layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Component update", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Component update", (it) => {
   it.effect("an empty browser does not request the AI manifest before any page uses AI", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()

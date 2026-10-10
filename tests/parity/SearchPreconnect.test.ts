@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { eligibilitySettings, launch } from "./Launch.ts"
+import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
 
@@ -125,7 +126,7 @@ const requestJobs = Effect.fn("SearchPreconnect.requestJobs")(function*(log: typ
   return jobs
 })
 
-layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Search preconnect", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Search preconnect", (it) => {
   // These arms check the driver's PreconnectToSearch entry while retaining
   // the native search and independent eligibility positive controls.
   // The selected resolver stage does not require a successful TLS handshake;

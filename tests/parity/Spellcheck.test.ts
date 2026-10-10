@@ -8,6 +8,7 @@ import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
 
@@ -132,7 +133,7 @@ const spelling = Effect.fn("Spellcheck.spelling")(function*(page: Page.Page) {
   assert.strictEqual(correct.focus, 34)
 })
 
-layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Native spelling", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Native spelling", (it) => {
   // Each context starts uncached independently: the original-profile service
   // is shared, so testing both pages after one download could mask demand.
   // This fixture pins en-US to test one selected native dictionary.

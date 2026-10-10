@@ -10,6 +10,7 @@ import { createServer as createHttpsServer } from "node:https"
 import { performance } from "node:perf_hooks"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
 
@@ -144,7 +145,7 @@ const queryingSettings = (onDemand: boolean = false): Browser.RequestSettings =>
   ]
 })
 
-layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Network time", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Network time", (it) => {
   // Quiet arms use the production setting; positive arms enable time queries.
   for (const querying of [false, true]) {
     for (const regular of [true, false]) {

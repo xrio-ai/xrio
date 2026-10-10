@@ -7,6 +7,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http"
 import { screenSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 
 const Reading = Schema.Struct({
@@ -152,7 +153,7 @@ const paintColors = Effect.fn("SessionDisplay.paintColors")(function*(page: Page
   assert.isUndefined(evaluation.exceptionDetails)
 })
 
-layer(NodeServices.layer, { excludeTestServices: true, concurrent: true })("Session display", (it) => {
+layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Session display", (it) => {
   for (
     const { profile, gamut } of [
       { profile: "display-p3-d65", gamut: "p3" },
