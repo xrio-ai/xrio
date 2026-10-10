@@ -1,21 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Included by content_unittests. Build chrome in the same output directory:
+// the real Session language admission check needs its installed locale packs.
 #include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/base_paths.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
+#include "base/path_service.h"
+#include "base/test/scoped_command_line.h"
+#include "base/test/scoped_path_override.h"
+#include "build/build_config.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_devtools_protocol_client.h"
+#include "ui/base/ui_base_paths.h"
+#include "ui/gfx/switches.h"
 #include "xrio/browser/session_settings.h"
 
+// Native Session locale delivery is currently available on these platforms.
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 namespace content {
 namespace {
+
+class SessionContextProtocolClient final : public TestDevToolsProtocolClient {
+ public:
+  using TestDevToolsProtocolClient::error;
+};
 
 // The embedder supplies real test BrowserContexts; the protocol handlers and
 // settings store run unchanged through Chromium's normal browser agent.
@@ -200,6 +217,10 @@ constexpr char kSessionPersona[] = R"json({
       }
     ]
   },
+  "fieldTrials": {
+    "unloadBucket": 2.0,
+    "unloadRolloutPercent": 80.0
+  },
   "mediaDevices": {
     "audioInput": true,
     "videoInput": true,
@@ -248,11 +269,21 @@ constexpr char kSessionPersona[] = R"json({
 })json";
 
 TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
+  // Assigned display settings are accepted only in a headless launch.
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  // ContentTestSuite registers content paths, not ui::DIR_LOCALES. Supply
+  // the installed packs without changing the real language admission check.
+  const auto locale_directory =
+      base::PathService::CheckedGet(base::DIR_ASSETS).AppendASCII("locales");
+  ASSERT_TRUE(base::PathExists(locale_directory.AppendASCII("de.pak")))
+      << "Build chrome in the same output directory for its locale packs";
+  const base::ScopedPathOverride locales(ui::DIR_LOCALES, locale_directory);
   auto persona =
       base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
   ASSERT_TRUE(persona);
   persona->Set("browserVersion", version_info::GetVersionNumber());
-  TestDevToolsProtocolClient client;
+  SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
   base::ScopedClosureRunner detach_client(
       base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
@@ -264,7 +295,8 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   params.Set("languages", base::ListValue().Append("de-DE").Append("en-US"));
   const auto* result =
       client.SendCommandSync("Xrio.createSessionContext", std::move(params));
-  ASSERT_TRUE(result);
+  ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                        : "Missing protocol response");
   const auto* id = result->FindString("browserContextId");
   ASSERT_TRUE(id);
   const std::string first_id = *id;
@@ -283,7 +315,8 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   params = base::DictValue().Set("persona", persona->Clone());
   result =
       client.SendCommandSync("Xrio.createSessionContext", std::move(params));
-  ASSERT_TRUE(result);
+  ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                        : "Missing protocol response");
   id = result->FindString("browserContextId");
   ASSERT_TRUE(id);
   const std::string other_id = *id;
@@ -322,3 +355,5 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
 
 }  // namespace
 }  // namespace content
+
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
