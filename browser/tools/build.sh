@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Builds Xrio Browser from a Chromium checkout, at the lowest CPU and disk
-# priority, so that it never slows down other work on the machine.
+# Builds Xrio Browser from a Chromium checkout, at the priority it is started
+# with: a machine that builds the browser is there to build it as fast as it
+# can. Start it with nice to leave the machine's other work the CPU first.
 #
 #   browser/tools/build.sh [--gen-only] CHROMIUM_SRC VARIANT [TARGET...]
 #
@@ -105,17 +106,13 @@ if $native_requested; then
   rm -f "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi
 
-priority=(nice -n 19)
-if command -v ionice >/dev/null; then
-  priority+=(ionice -c 3)
-fi
 jobs=()
 if [[ -n ${XRIO_BUILD_JOBS:-} ]]; then
   jobs=(-j "$XRIO_BUILD_JOBS")
 fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
-(cd "$src" && "${priority[@]}" autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
+(cd "$src" && autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
 if $chrome_requested || $persona_requested || $native_requested; then
   [[ $inputs_before == "$(browser_input_hash "$variant")" ]] || die "browser inputs changed during the build: build again"
   [[ $source_before == "$(git -C "$src" rev-parse HEAD)" ]] || die "Chromium revision changed during the build: build again"

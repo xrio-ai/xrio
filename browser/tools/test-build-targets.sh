@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Checks target selection and input identity without compiling Chromium.
+# Checks target selection, build priority and input identity without
+# compiling Chromium.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -28,6 +29,13 @@ cat >"$work/bin/gn" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+# A process's CPU and disk priority: its niceness, and its I/O class where
+# Linux has one.
+priority() {
+  ps -o nice= -p "$1" | tr -d ' '
+  if command -v ionice >/dev/null; then ionice -p "$1"; fi
+}
+export -f priority
 cat >"$work/bin/autoninja" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -35,6 +43,7 @@ set -euo pipefail
 out=$2
 shift 2
 printf '%s\n' "$@" >"$XRIO_TEST_TARGETS"
+priority $$ >"$XRIO_TEST_PRIORITY"
 for target in "$@"; do
   case $target in
     chrome)
@@ -59,6 +68,7 @@ EOF
 chmod +x "$work/bin/gn" "$work/bin/autoninja"
 export PATH="$work/bin:$PATH"
 export XRIO_TEST_TARGETS="$work/targets.txt" XRIO_TEST_VERSION="$version"
+export XRIO_TEST_PRIORITY="$work/priority.txt"
 unset XRIO_BUILD_JOBS
 
 hash_variant() {
@@ -90,6 +100,13 @@ check_native_record() {
   diff -u "$work/native-expected.txt" "$src/out/xrio-$variant/XRIO_NATIVE_TESTS_BUILD.txt"
 }
 
+# The build must run at this test's own priority. At niceness 19, or in the
+# idle I/O class, a build that lowered its own would look the same.
+(( $(ps -o nice= -p $$) < 19 )) || die "run this test below niceness 19, where a lowered build priority would show"
+if command -v ionice >/dev/null && [[ $(ionice -p $$) == idle ]]; then
+  die "run this test above the idle I/O class, where a lowered build priority would show"
+fi
+priority $$ >"$work/priority-expected.txt"
 for variant in release dcheck; do
   "$work/browser/tools/build.sh" "$src" "$variant" >"$work/build.log" 2>&1 || {
     cat "$work/build.log" >&2
@@ -100,6 +117,7 @@ for variant in release dcheck; do
   test -f "$src/out/xrio-$variant/XRIO_PERSONA_VALIDATOR_BUILD.txt"
   check_chrome_record "$variant"
   check_native_record "$variant" content_unittests
+  diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
 rm "$src/out/xrio-release/xrio_persona_validator_fixture" "$src/out/xrio-release/XRIO_PERSONA_VALIDATOR_BUILD.txt" \
@@ -159,4 +177,4 @@ dcheck_before=$(hash_variant dcheck)
 printf '\n# Test-list change\n' >>"$work/browser/unit_tests.txt"
 [[ $release_before != "$(hash_variant release)" ]] || die "release inputs ignore the unit-test list"
 [[ $dcheck_before != "$(hash_variant dcheck)" ]] || die "DCHECK inputs ignore the unit-test list"
-echo "Default targets, browser and native build records and unit-test input identity passed."
+echo "Default targets, build priority, browser and native build records and unit-test input identity passed."
