@@ -65,9 +65,10 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
 /**
  * Each extension's payload, with what differs on every connection left out:
  * key shares keep their groups and lengths, the GREASE Encrypted Client Hello
- * its algorithms and the length of its key, and padding only its presence,
- * since its length follows the rest of the ClientHello. Every byte of a
- * parsed payload must be read.
+ * its algorithms and the length of its key, a pre-shared key the lengths of
+ * its tickets and binders, and padding only its presence, since its length
+ * follows the rest of the ClientHello. Every byte of a parsed payload must be
+ * read.
  */
 const extensionValue = Effect.fnUntraced(function*(type: number, data: Uint8Array) {
   const read = reader(data)
@@ -114,6 +115,22 @@ const extensionValue = Effect.fnUntraced(function*(type: number, data: Uint8Arra
       const encLength = (yield* read.bytes16()).length
       yield* read.bytes16()
       return yield* done({ kind, kdf, aead, encLength })
+    }
+    case 41: {
+      // pre_shared_key, which a resumption offers: the server's tickets, each
+      // with its obfuscated age, then a binder for each, all new on every
+      // connection.
+      const identities = yield* items(yield* read.bytes16(), (identity) =>
+        Effect.gen(function*() {
+          const ticket = yield* identity.bytes16()
+          yield* identity.u32()
+          return ticket.length
+        }))
+      const binders = yield* items(
+        yield* read.bytes16(),
+        (binder) => Effect.map(binder.bytes8(), (bytes) => bytes.length)
+      )
+      return yield* done({ identities, binders })
     }
     case 21: // padding
       return "present"

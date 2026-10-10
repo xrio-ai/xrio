@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
+import { proxySourceResumption as captured } from "./captured/ProxySourceResumption.ts"
 import { clientHelloRecordsLength, parseClientHello, parseHttp2Start } from "./Tls.ts"
 
 const u8 = (value: number) => [value & 0xff]
@@ -125,6 +126,32 @@ describe("parseClientHello", () => {
         )
       })
   )
+
+  it.effect("reads a resumption's pre-shared key as the lengths of its tickets and binders", () =>
+    Effect.gen(function*() {
+      // A full handshake and a resumption of its session, as Chrome for Testing sent them in a CI run.
+      const [full, resumption] = captured.headful.network.hellos.map(({ evidence }) =>
+        Buffer.from(evidence.records, "hex")
+      )
+      assert.isDefined(full)
+      assert.isDefined(resumption)
+      const fullHello = (yield* parseClientHello(full)).hello
+      const { hello } = yield* parseClientHello(resumption)
+      const { "41": psk, ...others } = hello.extensions
+      assert.deepStrictEqual(psk, { identities: [192], binders: [32] })
+      // The tickets, ages and binders are new on every connection: the
+      // ticket and its age come before the binders' two length fields.
+      const other = Buffer.from(resumption)
+      for (let index = other.length - 231; index < other.length; index++) {
+        if (index < other.length - 35 || index >= other.length - 32) other[index] = (other[index] ?? 0) ^ 0xff
+      }
+      assert.deepStrictEqual((yield* parseClientHello(other)).hello, hello)
+      // Otherwise the same ClientHello as the full handshake's.
+      assert.deepStrictEqual(
+        { ...hello, extensionTypes: hello.extensionTypes.filter((type) => type !== 41), extensions: others },
+        fullHello
+      )
+    }))
 
   it.effect("fails with a typed error on bytes that are not a ClientHello, or have bytes to spare", () =>
     Effect.gen(function*() {

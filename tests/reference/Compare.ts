@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Reading } from "./Browsers.ts"
 import type { RecordedRequest } from "./Fixture.ts"
+import type { ClientHello } from "./Tls.ts"
 
 /** A value as JSON writes it; `undefined` where one browser has no value at a path. */
 type Value = unknown
@@ -13,7 +14,7 @@ export type Flat = ReadonlyMap<string, Value>
  * membership: the API surface, and the distinct ClientHellos and HTTP/2
  * starts of a run's connections.
  */
-const setPaths = [/^page\.[^.]+\.surface\./, /^network\.(tls\.hellos|http2\.starts)$/]
+const setPaths = [/^page\.[^.]+\.surface\./, /^network\.(tls\.(hellos|resumptions)|http2\.starts)$/]
 
 /** The items of a list without repeats, by their JSON, in the order of their JSON, whatever order they came in. */
 const distinct = <A>(items: ReadonlyArray<A>): ReadonlyArray<A> =>
@@ -63,10 +64,21 @@ const flattenRequests = <A extends RecordedRequest>(
 }
 
 /**
+ * Whether a ClientHello resumes a session an earlier connection to the
+ * server began: it offers a pre-shared key, extension 41, which a browser
+ * holds only once a handshake with the server has completed.
+ */
+const resumes = (hello: ClientHello | { readonly error: string }) =>
+  "extensionTypes" in hello && hello.extensionTypes.includes(41)
+
+/**
  * A reading's paths and values: `page.<scope>.<section>...` for what each
  * scope read, `network.tls.hellos` and `network.http2.starts` for every
- * distinct ClientHello and HTTP/2 start, with the first in their sorted
- * order in detail under `.first`, `requests.<target>#<n>.names` for the header names of the n-th
+ * distinct ClientHello of a full handshake and HTTP/2 start, with the first
+ * in their sorted order in detail under `.first`, `network.tls.resumptions`
+ * for every distinct ClientHello that resumes a session,
+ * `network.tls.connections` for how many connections made each kind of
+ * handshake, `requests.<target>#<n>.names` for the header names of the n-th
  * request to a target, in order, and `requests.<target>#<n>.header.<name>`
  * for each header's values, every occurrence in order; and the same under
  * `proxy.<method> <target>#<n>` for what the upstream proxy received.
@@ -81,10 +93,18 @@ export const flatten = (reading: Reading): Flat => {
   }
   // Every distinct ClientHello and HTTP/2 start of the run, and for a
   // readable report, the first of each in that order, which arrival does
-  // not change.
-  const hellos = distinct(reading.network.hellos.map(({ hello }) => hello))
+  // not change. A ClientHello that resumes a session is compared with the
+  // other browser's resumptions, not with its full handshakes. How many
+  // connections made each kind of handshake is compared too, so that an
+  // additional connection still differs when its ClientHello is the same.
+  const full = reading.network.hellos.filter(({ hello }) => !resumes(hello))
+  const resumed = reading.network.hellos.filter(({ hello }) => resumes(hello))
+  const hellos = distinct(full.map(({ hello }) => hello))
   const starts = distinct(reading.network.http2.map(({ start }) => start))
+  flat.set("network.tls.connections.full", full.length)
+  flat.set("network.tls.connections.resumed", resumed.length)
   flat.set("network.tls.hellos", hellos)
+  flat.set("network.tls.resumptions", distinct(resumed.map(({ hello }) => hello)))
   flat.set("network.http2.starts", starts)
   if (hellos[0] !== undefined) flattenInto(flat, "network.tls.first", hellos[0])
   if (starts[0] !== undefined) flattenInto(flat, "network.http2.first", starts[0])

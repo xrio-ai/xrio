@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Reading } from "./Browsers.ts"
-import { type Allowed, compare, differ, flatten, passes } from "./Compare.ts"
+import { proxySourceResumption as captured } from "./captured/ProxySourceResumption.ts"
+import { type Allowed, compare, differ, flatten, passes, type Readings } from "./Compare.ts"
 
 const noNetwork = { hellos: [], http2: [], abandoned: [] }
 
@@ -103,6 +104,77 @@ describe("network", () => {
   })
 })
 
+const capturedReading = (name: keyof typeof captured): Reading => ({ ...reading({}), ...captured[name] })
+const capturedReadings = {
+  xrio: capturedReading("xrio"),
+  headful: capturedReading("headful"),
+  withoutInfobar: capturedReading("withoutInfobar")
+}
+const networkPaths = (path: string) => !path.startsWith("page.")
+const differencesIn = (readings: Readings) => compare(readings, [], networkPaths).differences.map(({ path }) => path)
+const withNetwork = (base: Reading, change: (network: Reading["network"]) => Reading["network"]): Reading => ({
+  ...base,
+  network: change(base.network)
+})
+
+describe("a run whose reference resumed a session on an additional connection", () => {
+  it("compares the full handshakes with each other, and the additional connection is still a difference", () => {
+    const comparison = compare(capturedReadings, [], networkPaths)
+    assert.deepStrictEqual(
+      comparison.differences.map(({ path, xrio, reference }) =>
+        path.startsWith("proxy.") || path === "network.tls.resumptions" ? path : [path, xrio, reference]
+      ),
+      [
+        ["network.tls.connections.resumed", 0, 1],
+        "network.tls.resumptions",
+        "proxy.CONNECT tls-site#2.header.host",
+        "proxy.CONNECT tls-site#2.header.proxy-connection",
+        "proxy.CONNECT tls-site#2.header.user-agent",
+        "proxy.CONNECT tls-site#2.method",
+        "proxy.CONNECT tls-site#2.names"
+      ]
+    )
+    assert.isFalse(passes(comparison))
+  })
+
+  it("still finds a full handshake's ClientHello that differs", () => {
+    const xrio = withNetwork(capturedReadings.xrio, (network) => ({
+      ...network,
+      hellos: network.hellos.map((connection) => ({
+        ...connection,
+        hello: { ...connection.hello, cipherSuites: ["GREASE", 4865] }
+      }))
+    }))
+    assert.includeMembers(differencesIn({ ...capturedReadings, xrio }), [
+      "network.tls.first.cipherSuites",
+      "network.tls.hellos"
+    ])
+  })
+
+  it("still finds an additional full handshake with the same ClientHello", () => {
+    const xrio = withNetwork(capturedReadings.xrio, (network) => ({
+      ...network,
+      hellos: [...network.hellos, ...network.hellos]
+    }))
+    const headful = capturedReadings.xrio
+    assert.deepStrictEqual(differencesIn({ ...capturedReadings, xrio, headful }), ["network.tls.connections.full"])
+  })
+
+  it("still finds a resumption that differs from the reference's", () => {
+    const xrio = withNetwork(capturedReadings.headful, (network) => ({
+      ...network,
+      hellos: network.hellos.map((connection) =>
+        "extensionTypes" in connection.hello && connection.hello.extensionTypes.includes(41)
+          ? { ...connection, hello: { ...connection.hello, legacyVersion: 0x0301 } }
+          : connection
+      )
+    }))
+    assert.deepStrictEqual(differencesIn({ ...capturedReadings, xrio, headful: capturedReadings.headful }), [
+      "network.tls.resumptions"
+    ])
+  })
+})
+
 describe("differ", () => {
   it("compares the API surface by membership, giving what only each side has", () => {
     assert.isUndefined(differ("page.main.surface.global", ["a", "b"], ["b", "a"]))
@@ -179,7 +251,8 @@ describe("compare", () => {
   it("passes when every path is equal", () => {
     const comparison = compare(readings(base, base, base, base), [])
     assert.isTrue(passes(comparison))
-    assert.strictEqual(comparison.compared, 4)
+    // Two page paths, the two kinds of TLS connection's counts and ClientHellos, and the HTTP/2 starts.
+    assert.strictEqual(comparison.compared, 7)
   })
 
   it("labels a difference by the other references", () => {
