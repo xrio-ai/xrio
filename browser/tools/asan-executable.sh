@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# run-asan.sh installs this beside an unstripped executable named NAME.real.
+# It captures sanitizer output even when a caller discards standard error, and
+# forwards the same standard error to a caller such as the driver's log capture.
+set -euo pipefail
+
+directory=$(cd "$(dirname "$0")" && pwd)
+program=$(basename "$0")
+executable=$directory/$program.real
+
+# Locale tests copy the wrapper and link its neighbors into a private fixture.
+# A local executable keeps Chromium's resource lookup in that fixture.
+if [[ -L $executable ]]; then
+  replacement=$(mktemp "$directory/$program.real.XXXXXX")
+  rm -- "$replacement"
+  ln -L -- "$executable" "$replacement" 2>/dev/null || cp --reflink=auto -- "$executable" "$replacement"
+  mv -f -- "$replacement" "$executable"
+fi
+
+report_directory=$(<"$directory/asan-report-directory")
+report=$(mktemp "$report_directory/$program.XXXXXX")
+# Match Chromium's sandbox-compatible offline symbolization. Leak detection
+# retains Chromium's compiled default; this adds no sanitizer suppression.
+export ASAN_OPTIONS=symbolize=0:handle_abort=1
+export G_SLICE=always-malloc
+export NSS_DISABLE_ARENA_FREE_LIST=1
+export NSS_DISABLE_UNLOAD=1
+
+# Descriptor 3 carries Xrio's CDP commands and descriptor 4 carries its events,
+# so this wrapper must not repurpose either. The copier runs outside the
+# browser's session, closes both CDP descriptors, appends all standard error to
+# the ASan report, and forwards it to the caller. If the caller stops reading,
+# tee's -p keeps the report complete. Its final marker lets the run validator
+# distinguish a complete capture from one interrupted before the copier ended.
+#
+# exec preserves the executable's process identity, signal behavior and exit
+# status. The copier is a child of the browser after exec, but it cannot end
+# before the browser's standard error closes; once the browser exits, init reaps
+# it. The marker is written only after tee itself reports success, so a failed
+# report write leaves a capture that the validator rejects as incomplete.
+# shellcheck disable=SC2016
+exec "$executable" "$@" 2> >(
+  exec setsid bash -c '
+    exec 3>&- 4>&-
+    tee --append -p "$1" >&2 &&
+      printf "\n[xrio] ASan stderr kept in full\n" >>"$1"
+  ' bash "$report"
+)

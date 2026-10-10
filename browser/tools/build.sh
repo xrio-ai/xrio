@@ -51,9 +51,11 @@ inputs_before=$(browser_input_hash "$variant")
 source_before=$(git -C "$src" rev-parse HEAD)
 copy_xrio "$src"
 persona_requested=false
+chrome_requested=false
 for target in "${targets[@]}"; do
   case $target in
     xrio_persona_validator_fixture|xrio/common:xrio_persona_validator_fixture|//xrio/common:xrio_persona_validator_fixture) persona_requested=true ;;
+    chrome|//chrome) chrome_requested=true ;;
   esac
 done
 
@@ -98,6 +100,7 @@ echo "Settings that differ from Chromium's defaults:"
 if $gen_only; then
   exit 0
 fi
+rm -f "$src/$out/XRIO_CHROME_BUILD.txt"
 if $native_requested; then
   rm -f "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi
@@ -113,27 +116,24 @@ fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
 (cd "$src" && "${priority[@]}" autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
-if $persona_requested || $native_requested; then
+if $chrome_requested || $persona_requested || $native_requested; then
   [[ $inputs_before == "$(browser_input_hash "$variant")" ]] || die "browser inputs changed during the build: build again"
   [[ $source_before == "$(git -C "$src" rev-parse HEAD)" ]] || die "Chromium revision changed during the build: build again"
   require_clean "$src"
   require_unchanged_xrio_copy "$src"
   diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "the copied source differs from the repository: build again"
 fi
+if $chrome_requested; then
+  [[ -x "$src/$out/chrome" ]] || die "the build produced no executable chrome"
+  chrome_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
+  mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
+fi
 if $persona_requested; then
   persona_validator_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new"
   mv "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new" "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
 fi
 if $native_requested; then
-  {
-    echo "inputs $inputs_before"
-    echo "variant $variant"
-    echo "source $source_before"
-    while IFS= read -r binary; do
-      [[ -x $src/$out/$binary ]] || die "the build produced no executable $binary"
-      echo "$binary $(sha256sum <"$src/$out/$binary" | cut -d' ' -f1)"
-    done <<<"$native_binaries"
-  } >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
+  browser_native_tests_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
   mv "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new" "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))

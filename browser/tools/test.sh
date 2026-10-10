@@ -98,7 +98,12 @@ ignored() { git -C "$src" check-ignore -q xrio/; }
 
 echo "== Import backup names"
 check "imports in one second keep every previous tip" "$tools/test-import-backups.sh"
+
+echo "== Build and ASan checks"
 check "default build targets and test-list inputs" "$tools/test-build-targets.sh"
+check "ASan report capture and copied resources" env \
+  CXX="${CXX:-$src/third_party/llvm-build/Release+Asserts/bin/clang++}" "$tools/test-asan-executable.sh"
+check "ASan result validation" python3 -B "$tools/test-asan-results.py"
 
 echo "== Bad input"
 check "sync.sh without arguments fails" refuses "$tools/sync.sh"

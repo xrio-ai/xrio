@@ -141,6 +141,35 @@ browser_input_hash() (
   done | sha256sum | cut -c1-16
 )
 
+# Identifies the listed native test binaries. build.sh writes this record only
+# after every listed executable was requested and the inputs stayed unchanged.
+browser_native_tests_record() {
+  local src=$1 out=$2 variant=$3 binary
+  local filter extra
+  echo "inputs $(browser_input_hash "$variant")"
+  echo "variant $variant"
+  echo "source $(git -C "$src" rev-parse HEAD)"
+  # shellcheck disable=SC2034
+  while read -r binary filter extra || [[ -n ${binary:-} ]]; do
+    [[ -z $binary || $binary == \#* ]] && continue
+    echo "$binary"
+  done <"$browser_dir/unit_tests.txt" | LC_ALL=C sort -u | while read -r binary; do
+    [[ -x "$out/$binary" ]] || die "$out has no executable $binary"
+    echo "$binary $(sha256sum <"$out/$binary" | cut -d' ' -f1)"
+  done
+}
+
+# Identifies the completed browser executable. Only a build that requests chrome
+# writes this record; a partial target build removes an earlier record instead of
+# leaving a browser from different inputs.
+chrome_build_record() {
+  local src=$1 out=$2 variant=$3
+  echo "inputs $(browser_input_hash "$variant")"
+  echo "variant $variant"
+  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)"
+}
+
 # Identifies the completed generated codec fixture. Only build.sh writes this
 # record, after the explicit target finishes with unchanged source inputs.
 persona_validator_build_record() {

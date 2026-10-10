@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Check run validation through real result files and diagnostic text."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from asan_results import CAPTURE_COMPLETE, check_results, rewrite_modules
+
+
+class AsanResultsTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        (self.root / "raw").mkdir()
+        (self.root / "unit_tests.txt").write_text("content_unittests Owner.*\n")
+        self.phases = ["native-content_unittests", "parity", "persona", "integration"]
+        self.write_phases(self.phases)
+        self.write_json(self.phases[0], {"per_iteration_data": [{
+            "Owner.Test": [{"status": "SUCCESS"}]
+        }]})
+        for phase in self.phases[1:]:
+            self.write_json(phase, dict(numTotalTests=2, numPassedTests=1,
+                                        numPendingTests=1, numFailedTests=0))
+            capture = self.root / "raw" / phase / "chrome.complete"
+            capture.parent.mkdir(parents=True, exist_ok=True)
+            capture.write_text(CAPTURE_COMPLETE + "\n")
+
+    def write_phases(self, phases):
+        (self.root / "phases.tsv").write_text("phase\tseconds\texit\n" + "".join(
+            phase + "\t1\t0\n" for phase in phases))
+
+    def write_json(self, phase, data):
+        (self.root / (phase + ".json")).write_text(json.dumps(data))
+
+    def test_complete_run_keeps_partial_skips(self):
+        result = check_results(self.root)
+        self.assertEqual(result.failures, [])
+        self.assertEqual(result.reports, [])
+        self.assertEqual(result.counts["persona"], dict(total=2, passed=1, skipped=1, failed=0))
+        self.assertEqual(result.counts[self.phases[0]]["passed"], 1)
+
+    def test_missing_phase_fails(self):
+        self.write_phases(self.phases[:-1])
+        self.assertIn("Missing test phase: integration", check_results(self.root).failures)
+
+    def test_todo_cases_count_as_skipped(self):
+        self.write_json("persona", dict(numTotalTests=3, numPassedTests=1,
+                                        numPendingTests=1, numTodoTests=1, numFailedTests=0))
+        result = check_results(self.root)
+        self.assertEqual(result.failures, [])
+        self.assertEqual(result.counts["persona"]["skipped"], 2)
+
+    def test_invalid_todo_count_fails(self):
+        for todo in ("1", True, -1):
+            with self.subTest(todo=todo):
+                self.write_json("persona", dict(numTotalTests=3, numPassedTests=1,
+                                                numPendingTests=1, numTodoTests=todo,
+                                                numFailedTests=0))
+                self.assertTrue(check_results(self.root).failures)
+
+    def test_missing_native_phase_fails(self):
+        self.write_phases(self.phases[1:])
+        self.assertIn("No native test results were recorded", check_results(self.root).failures)
+
+    def test_missing_or_malformed_results_fail(self):
+        report = self.root / "parity.json"
+        for contents in (None, "{", "{}"):
+            with self.subTest(contents=contents):
+                if contents is None:
+                    report.unlink()
+                else:
+                    report.write_text(contents)
+                self.assertTrue(check_results(self.root).failures)
+
+    def test_entirely_skipped_suite_fails(self):
+        self.write_json("persona", dict(numTotalTests=2, numPassedTests=0,
+                                        numPendingTests=2, numFailedTests=0))
+        self.assertIn("No passing result: persona", check_results(self.root).failures)
+
+    def test_wrong_native_result_shapes_are_reported(self):
+        for data in ([], {"per_iteration_data": [[]]}):
+            with self.subTest(data=data):
+                self.write_json(self.phases[0], data)
+                self.assertTrue(any(failure.startswith("Invalid test result for native-")
+                                    for failure in check_results(self.root).failures))
+
+    def test_invalid_count_fields_fail(self):
+        for total in ("2", True, -1, 3):
+            with self.subTest(total=total):
+                self.write_json("parity", dict(numTotalTests=total, numPassedTests=1,
+                                               numPendingTests=1, numFailedTests=0))
+                self.assertTrue(check_results(self.root).failures)
+
+    def test_native_failure_or_empty_selection_fails(self):
+        for status in ("FAILURE", "CRASH", "SKIPPED", None):
+            with self.subTest(status=status):
+                results = {} if status is None else {"Owner.Test": [{"status": status}]}
+                self.write_json(self.phases[0], {"per_iteration_data": [results]})
+                self.assertTrue(check_results(self.root).failures)
+
+    def test_each_native_filter_must_match(self):
+        (self.root / "unit_tests.txt").write_text("content_unittests Owner.*:Missing.*\n")
+        self.assertIn("Native filter matched no tests: content_unittests Missing.*",
+                      check_results(self.root).failures)
+
+    def test_native_filter_wildcards_match_test_names(self):
+        (self.root / "unit_tests.txt").write_text("content_unittests Owner.*:*wner.Te?t\n")
+        self.assertEqual(check_results(self.root).failures, [])
+
+    def test_failed_suite_or_process_fails(self):
+        self.write_json("parity", dict(numTotalTests=2, numPassedTests=1,
+                                       numPendingTests=0, numFailedTests=1))
+        self.assertIn("Failed tests in: parity", check_results(self.root).failures)
+        self.write_phases(self.phases)
+        record = self.root / "phases.tsv"
+        record.write_text(record.read_text().replace("integration\t1\t0", "integration\t1\t1"))
+        self.assertIn("Failed phase: integration", check_results(self.root).failures)
+
+    def test_duplicate_phase_fails_even_after_invalid_results(self):
+        self.write_phases([*self.phases, "parity"])
+        self.assertIn("Duplicate phase: parity", check_results(self.root).failures)
+        self.write_json("parity", [])
+        self.assertIn("Duplicate phase: parity", check_results(self.root).failures)
+
+    def test_missing_browser_stderr_capture_fails(self):
+        (self.root / "raw" / "parity" / "chrome.complete").unlink()
+        self.assertIn("Missing ASan stderr capture for parity", check_results(self.root).failures)
+
+    def test_incomplete_browser_stderr_capture_fails(self):
+        report = self.root / "raw" / "parity" / "chrome.incomplete"
+        report.write_text("ERROR: AddressSanitizer: heap-use-after-free\n")
+        self.assertIn("Incomplete ASan stderr capture: raw/parity/chrome.incomplete",
+                      check_results(self.root).failures)
+
+    def test_sanitizer_and_fatal_reports_are_retained(self):
+        for text in ("ERROR: AddressSanitizer: heap-use-after-free", "ERROR: LeakSanitizer:",
+                     "[82:82:FATAL:worker.cc:719] DCHECK failed: IsWorker().",
+                     "Check failed: pointer", "CHECK failed: pointer"):
+            with self.subTest(text=text):
+                report = self.root / "raw" / "chrome.test"
+                report.write_text(text)
+                self.assertEqual(check_results(self.root).reports, [report])
+                self.assertEqual(report.read_text(), text)
+
+    def test_removed_fixture_modules_use_retained_binary(self):
+        browser = self.root / "browser"
+        browser.mkdir()
+        (browser / "libffmpeg.so").touch()
+        text = "(/removed/chrome.real+0x123) (/removed/libffmpeg.so+0xabc)"
+        expected = f"({browser}/chrome+0x123) ({browser}/libffmpeg.so+0xabc)"
+        self.assertEqual(rewrite_modules(text, browser), expected)
+
+    def intentional_crash_result(self, status):
+        self.write_json("integration", dict(numTotalTests=1, numPassedTests=1,
+            numPendingTests=0, numFailedTests=0, testResults=[dict(
+                name="/tmp/xrio-asan/repo/packages/driver/test/Page.integration.test.ts",
+                assertionResults=[dict(
+                    title="fails at once when the page crashes while loading", status=status)])]))
+        (self.root / "raw" / "integration").mkdir(exist_ok=True)
+        report = self.root / "raw" / "integration" / "chrome.intentional"
+        report.write_text("[213:5:1008/232921.696761:FATAL:third_party/blink/renderer/core/"
+                          "inspector/devtools_session.cc:145] NOTREACHED hit. \n"
+                          "\n" + CAPTURE_COMPLETE + "\n")
+        return report
+
+    def test_intentional_crash_requires_passing_test(self):
+        report = self.intentional_crash_result("skipped")
+        self.assertEqual(check_results(self.root).reports, [report])
+        self.intentional_crash_result("passed")
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [])
+        self.assertEqual(result.expected_diagnostics, [report])
+        self.assertIn("FATAL:", report.read_text())
+
+    def test_intentional_crash_never_hides_other_diagnostics(self):
+        report = self.intentional_crash_result("passed")
+        original = report.read_text()
+        for diagnostic in ("ERROR: AddressSanitizer: heap-use-after-free", "FATAL:other.cc:1"):
+            with self.subTest(diagnostic=diagnostic):
+                report.write_text(original + diagnostic)
+                self.assertEqual(check_results(self.root).reports, [report])
+
+    def test_intentional_crash_allowance_requires_its_file(self):
+        self.intentional_crash_result("passed")
+        report = self.root / "raw" / "integration" / "chrome.intentional"
+        data = json.loads((self.root / "integration.json").read_text())
+        data["testResults"][0]["name"] = "/tmp/xrio-asan/repo/tests/other/File.test.ts"
+        (self.root / "integration.json").write_text(json.dumps(data))
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [report])
+        self.assertEqual(result.expected_diagnostics, [])
+
+    def test_only_one_intentional_crash_is_allowed(self):
+        report = self.intentional_crash_result("passed")
+        extra = report.with_name("chrome.other")
+        extra.write_text(report.read_text())
+        self.assertEqual(check_results(self.root).reports, [extra])
+
+    def test_other_phases_cannot_use_the_intentional_crash_allowance(self):
+        report = self.intentional_crash_result("passed")
+        (self.root / "raw" / "parity").mkdir(exist_ok=True)
+        other = self.root / "raw" / "parity" / report.name
+        report.rename(other)
+        self.assertEqual(check_results(self.root).reports, [other])
+
+    def test_existing_system_module_is_not_rewritten(self):
+        library = self.root / "libsystem.so"
+        library.touch()
+        text = f"({library}+0x123)"
+        self.assertEqual(rewrite_modules(text, self.root / "browser"), text)
+
+    def test_symbolizer_failure_keeps_processing_reports(self):
+        chromium = self.root / "chromium"
+        script = chromium / "tools/valgrind/asan/asan_symbolize.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("import sys\ntext = sys.stdin.read()\nprint(text)\n"
+                          "sys.exit(1 if 'first' in text else 0)\n")
+        for name in ("first", "second"):
+            (self.root / "raw" / name).write_text("ERROR: AddressSanitizer: " + name)
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("asan_results.py")),
+             str(self.root), str(chromium), str(self.root / "browser")],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Symbolization failed for raw/first", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("second", (self.root / "symbolized/raw/second").read_text())
+
+    def test_symbolizer_failure_alone_fails_the_run(self):
+        self.intentional_crash_result("passed")
+        chromium = self.root / "chromium"
+        script = chromium / "tools/valgrind/asan/asan_symbolize.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("raise SystemExit(1)\n")
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("asan_results.py")),
+             str(self.root), str(chromium), str(self.root / "browser")],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(json.loads((self.root / "diagnostic-reports.json").read_text()), [])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Symbolization failed for raw/integration/", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

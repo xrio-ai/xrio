@@ -65,6 +65,17 @@ hash_variant() {
   bash -c 'source "$1"; browser_input_hash "$2"' bash "$work/browser/tools/common.sh" "$1"
 }
 
+check_chrome_record() {
+  local variant=$1
+  {
+    echo "inputs $(hash_variant "$variant")"
+    echo "variant $variant"
+    echo "source $(git -C "$src" rev-parse HEAD)"
+    echo "chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
+  } >"$work/chrome-expected.txt"
+  diff -u "$work/chrome-expected.txt" "$src/out/xrio-$variant/XRIO_CHROME_BUILD.txt"
+}
+
 check_native_record() {
   local variant=$1 binary
   shift
@@ -87,10 +98,12 @@ for variant in release dcheck; do
   printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
   diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS"
   test -f "$src/out/xrio-$variant/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+  check_chrome_record "$variant"
   check_native_record "$variant" content_unittests
 done
 
-rm "$src/out/xrio-release/xrio_persona_validator_fixture" "$src/out/xrio-release/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+rm "$src/out/xrio-release/xrio_persona_validator_fixture" "$src/out/xrio-release/XRIO_PERSONA_VALIDATOR_BUILD.txt" \
+  "$src/out/xrio-release/XRIO_CHROME_BUILD.txt"
 "$work/browser/tools/build.sh" "$src" release content_unittests >"$work/build.log" 2>&1 || {
   cat "$work/build.log" >&2
   exit 1
@@ -99,14 +112,17 @@ printf '%s\n' content_unittests >"$work/expected.txt"
 diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS"
 [[ ! -e $src/out/xrio-release/xrio_persona_validator_fixture ]]
 [[ ! -e $src/out/xrio-release/XRIO_PERSONA_VALIDATOR_BUILD.txt ]]
+[[ ! -e $src/out/xrio-release/XRIO_CHROME_BUILD.txt ]]
 check_native_record release content_unittests
 
 if XRIO_TEST_FAIL_BUILD=true "$work/browser/tools/build.sh" "$src" release content_unittests >"$work/build.log" 2>&1; then
   die "a failed native build succeeded"
 fi
 [[ ! -e $src/out/xrio-release/XRIO_NATIVE_TESTS_BUILD.txt ]]
+[[ ! -e $src/out/xrio-release/XRIO_CHROME_BUILD.txt ]]
 
 "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+check_chrome_record release
 [[ ! -e $src/out/xrio-release/XRIO_NATIVE_TESTS_BUILD.txt ]]
 "$work/browser/tools/build.sh" --gen-only "$src" release >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
 [[ ! -e $src/out/xrio-release/XRIO_NATIVE_TESTS_BUILD.txt ]]
@@ -143,4 +159,4 @@ dcheck_before=$(hash_variant dcheck)
 printf '\n# Test-list change\n' >>"$work/browser/unit_tests.txt"
 [[ $release_before != "$(hash_variant release)" ]] || die "release inputs ignore the unit-test list"
 [[ $dcheck_before != "$(hash_variant dcheck)" ]] || die "DCHECK inputs ignore the unit-test list"
-echo "Default targets, native build records and unit-test input identity passed."
+echo "Default targets, browser and native build records and unit-test input identity passed."

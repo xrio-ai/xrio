@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Runs a built ASan variant, keeping raw output and symbolized reports.
+#
+#   XRIO_LOCATION_DATABASE=/path/to/location.mmdb \
+#     browser/tools/run-asan.sh CHROMIUM_SRC RESULTS_DIRECTORY
+#
+# Uses the existing runner image, or XRIO_ASAN_IMAGE. It never stages a build.
+set -euo pipefail
+# shellcheck source=common.sh
+source "$(dirname "$0")/common.sh"
+(( $# == 2 )) || die 'usage: run-asan.sh CHROMIUM_SRC RESULTS_DIRECTORY'
+[[ $(uname -s) == Linux ]] || die 'ASan runs require Linux'
+src=$(chromium_src "$1")
+repo=$(cd "$browser_dir/.." && pwd)
+out=$src/out/xrio-asan
+location=${XRIO_LOCATION_DATABASE:?set XRIO_LOCATION_DATABASE to the location database}
+[[ -s $location ]] || die 'the location database is missing or empty'
+location=$(realpath "$location")
+require_xrio_branch "$src" "$(pinned_version)"
+require_clean "$src"
+require_unchanged_xrio_copy "$src"
+diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die 'build this worktree before running ASan'
+[[ -x $out/chrome && -x $out/xrio_persona_validator_fixture ]] || die 'build the ASan default targets first'
+expected_persona_record=$(persona_validator_build_record "$src" "$out" asan)
+[[ -f $out/XRIO_PERSONA_VALIDATOR_BUILD.txt && $(<"$out/XRIO_PERSONA_VALIDATOR_BUILD.txt") == "$expected_persona_record" ]] ||
+  die 'the ASan build record is missing or stale'
+inputs=$(browser_input_hash asan)
+source_revision=$(git -C "$src" rev-parse HEAD)
+native_record=$out/XRIO_NATIVE_TESTS_BUILD.txt
+expected_native_record=$(browser_native_tests_record "$src" "$out" asan)
+[[ -f $native_record && $(<"$native_record") == "$expected_native_record" ]] ||
+  die 'the ASan native-test build record is missing or stale'
+chrome_record=$out/XRIO_CHROME_BUILD.txt
+expected_chrome_record=$(chrome_build_record "$src" "$out" asan)
+[[ -f $chrome_record && $(<"$chrome_record") == "$expected_chrome_record" ]] ||
+  die 'the ASan chrome build record is missing or stale'
+mkdir -p "$2"
+results=$(mktemp -d "$(realpath "$2")/asan.XXXXXX")
+image=${XRIO_ASAN_IMAGE:-xrio-ci-runner}
+{
+  printf 'inputs %s\n' "$inputs"
+  printf 'source %s\n' "$source_revision"
+  printf 'started %s\n' "$(date -u +%FT%TZ)"
+  docker image inspect --format 'image {{.Id}}' "$image"
+} > "$results/RUN.txt"
+cp "$out/args.gn" "$results/args.gn"
+cp "$browser_dir/unit_tests.txt" "$results/unit_tests.txt"
+cp "$chrome_record" "$native_record" "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$results/"
+set +e
+docker run --rm --interactive --cpus 8 --memory 16g --shm-size 2g --user "$(id -u):$(id -g)" \
+  --security-opt "seccomp=$repo/infra/ci-runner/seccomp.json" \
+  --env HOME=/tmp/xrio-asan-home --env CI=true \
+  --env XRIO_BROWSER_PATH=/tmp/xrio-asan/chrome/chrome \
+  --env XRIO_BROWSER_VARIANT=asan \
+  --env XRIO_PERSONA_VALIDATOR_PATH=/tmp/xrio-asan/validator/xrio_persona_validator_fixture \
+  --env XRIO_LOCATION_DATABASE=/location.mmdb \
+  --volume "$out:/browser:ro" --volume "$src:/chromium:ro" \
+  --volume "$repo:/work:ro" --volume "$results:/reports" \
+  --volume "$location:/location.mmdb:ro" --workdir /work \
+  --entrypoint bash "$image" -s <<'CONTAINER'
+set -euo pipefail
+mkdir -p "$HOME" /reports/raw /reports/symbolized
+scratch=/tmp/xrio-asan
+trap 'rm -rf "$scratch"' EXIT
+prepare() {
+  local binary=$1 directory=$scratch/$2 file
+  mkdir -p "$directory"
+  for file in /browser/*; do
+    [[ $(basename "$file") == "$binary" ]] || ln -s "$file" "$directory/"
+  done
+  cp --reflink=auto "/browser/$binary" "$directory/$binary.real"
+  cp /work/browser/tools/asan-executable.sh "$directory/$binary"
+  printf '/reports/raw\n' > "$directory/asan-report-directory"
+}
+prepare chrome chrome
+prepare xrio_persona_validator_fixture validator
+# An existing host install can name a pnpm store unavailable in this container.
+# Install in a temporary copy so the caller's dependencies remain usable.
+rsync -a --exclude=.git --exclude=node_modules --exclude=.pnpm-store --exclude=.env /work/ "$scratch/repo/"
+cd "$scratch/repo"
+pnpm install --frozen-lockfile </dev/null
+export ASAN_OPTIONS=symbolize=0:handle_abort=1
+export G_SLICE=always-malloc NSS_DISABLE_ARENA_FREE_LIST=1 NSS_DISABLE_UNLOAD=1
+failed=0
+printf 'phase\tseconds\texit\n' > /reports/phases.tsv
+phase() {
+  local name=$1 start result directory
+  shift
+  mkdir -p "/reports/raw/$name"
+  # The driver filters environment variables; the sidecar carries this phase.
+  for directory in "$scratch/chrome" "$scratch/validator"; do
+    printf '/reports/raw/%s\n' "$name" > "$directory/asan-report-directory"
+  done
+  start=$(date +%s)
+  set +e
+  "$@" </dev/null > "/reports/$name.log" 2>&1
+  result=$?
+  set -e
+  printf '%s\t%s\t%s\n' "$name" "$(( $(date +%s) - start ))" "$result" >> /reports/phases.tsv
+  if (( result != 0 )); then failed=1; fi
+}
+while read -r binary filter extra || [[ -n ${binary:-} ]]; do
+  [[ -n ${binary:-} && $binary != \#* ]] || continue
+  if [[ -z ${filter:-} || -n ${extra:-} || ! -x /browser/$binary ]]; then
+    printf 'Invalid native test entry: %s %s %s\n' "$binary" "${filter:-}" "${extra:-}" >&2
+    exit 1
+  fi
+  name=native-${binary//\//_}
+  phase "$name" "/browser/$binary" --ozone-platform=headless \
+    --test-launcher-jobs=1 --test-launcher-retry-limit=0 \
+    --gtest_filter="$filter" --test-launcher-summary-output="/reports/$name.json"
+done < /work/browser/unit_tests.txt
+for suite in parity persona integration; do
+  # ASan browser processes exceed the runner's memory limit at the default
+  # file concurrency.
+  phase "$suite" pnpm "test:$suite" --maxWorkers=2 \
+    --reporter=json --outputFile="/reports/$suite.json"
+done
+if [[ -r /sys/fs/cgroup/memory.events ]]; then
+  cat /sys/fs/cgroup/memory.events > /reports/memory.events
+fi
+# A caller can ignore a browser's exit, so a report also fails the whole run.
+if ! python3 /work/browser/tools/asan_results.py /reports /chromium /browser; then failed=1; fi
+cat /reports/phases.tsv
+exit "$failed"
+CONTAINER
+result=$?
+set -e
+[[ $(<"$chrome_record") == "$expected_chrome_record" ]] || die 'chrome changed during the ASan run'
+[[ $(<"$native_record") == "$expected_native_record" ]] || die 'a native test binary changed during the ASan run'
+[[ $(<"$out/XRIO_PERSONA_VALIDATOR_BUILD.txt") == "$expected_persona_record" ]] || die 'the Persona validator changed during the ASan run'
+{
+  printf 'finished %s\n' "$(date -u +%FT%TZ)"
+  printf 'exit %s\n' "$result"
+} >> "$results/RUN.txt"
+[[ -f $results/counts.json ]] || die "the ASan run did not finish result validation: $results"
+[[ $inputs == "$(browser_input_hash asan)" ]] || die 'browser inputs changed during the run'
+printf 'ASan results: %s\n' "$results"
+exit "$result"
