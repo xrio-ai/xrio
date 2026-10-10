@@ -43,10 +43,11 @@ export default defineConfig({
           include: ["tests/parity/**/*.test.ts"],
           // Twelve files at once, though CI's runner has eight CPUs: the
           // tests mostly wait on their browsers' timers. Measured in the
-          // runner's image, twelve workers ran the suite in 84 to 86 seconds
-          // where the default seven took 114. Vitest runs
-          // projects with different worker counts in separate groups, so a
-          // run of several projects takes this one after the others.
+          // runner's image with the concurrent waits, release and
+          // DCHECK runs side by side, as on CI's two runners, took 82 and
+          // 108 seconds. Vitest runs projects with different worker counts
+          // in separate groups, so a run of several projects takes this one
+          // after the others.
           maxWorkers: 12,
           sequence: { groupOrder: 1 },
           testTimeout: 120_000,
