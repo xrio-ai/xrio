@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 19:57:50 +0000
+Subject: Apply Session input and preferences
+
+Use each Session input capability and accessibility preference in native WebPreferences. Select its color scheme at the shared provider so navigation updates and Client Hints stay in agreement.
+
+License: AGPL-3.0-only
+Verified-By: tests/persona/Input.test.ts; tests/persona/Preferences.test.ts; tests/parity/SessionPreferences.test.ts; tests/parity/SessionCursor.test.ts; content_unittests --gtest_filter=SessionPreferencesTest.*
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ chrome/browser/chrome_content_browser_client.cc | 8 +++++++-
+ content/test/BUILD.gn                           | 1 +
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index f3416a6a51bcd38248d314774b8698b4a5479e2c..50626f563b0b66f8a5c81e6cc59a5b4c0f23ae75 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4045,7 +4045,11 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
+       }
+     }
+   }
+-  return {preferred_color_scheme, preferred_root_scrollbar_color_scheme};
++  return {xrio::SessionSettings::GetColorScheme(
++              *web_contents->GetBrowserContext(), preferred_color_scheme),
++          xrio::SessionSettings::GetColorScheme(
++              *web_contents->GetBrowserContext(),
++              preferred_root_scrollbar_color_scheme)};
+ }
+ 
+ std::optional<SkColor> GetRootScrollbarThemeColor(WebContents* web_contents) {
+@@ -4853,6 +4857,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+   if (headless::IsHeadlessMode()) {
+     xrio::ApplyHeadlessDesktopInput(*web_prefs);
+   }
++  xrio::SessionSettings::ApplyWebPreferences(*web_contents->GetBrowserContext(),
++                                            *web_prefs);
+ 
+   web_prefs->touch_drag_drop_enabled =
+       base::FeatureList::IsEnabled(features::kTouchDragAndDrop);
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index d95d692db03d953c553155cd92c162ccda714588..fad4f7b02bd7fd036df314363c7e86806d5bbdc6 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3031,6 +3031,7 @@ test("content_unittests") {
+     "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_media_devices_unittest.cc",
++    "//xrio/browser/session_preferences_unittest.cc",
+     "//xrio/browser/session_speech_tests.inc",
+     "//xrio/browser/session_voices_tests.inc",
+     "//xrio/browser/session_window_tests.inc",

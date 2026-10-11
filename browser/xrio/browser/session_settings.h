@@ -12,6 +12,7 @@
 #include "base/supports_user_data.h"
 #include "content/common/content_export.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+#include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-shared.h"
 #include "xrio/browser/window_geometry.h"
 #include "xrio/common/persona.h"
 
@@ -26,6 +27,10 @@ struct ChildProcessLauncherFileData;
 
 namespace display {
 struct ScreenInfos;
+}
+
+namespace blink::web_pref {
+struct WebPreferences;
 }
 
 namespace xrio {
@@ -88,6 +93,15 @@ class CONTENT_EXPORT SessionSettings final
   // An omitted tier keeps the browser's native preference and measurement.
   static std::optional<int> GetCpuPerformance(
       const content::BrowserContext& context);
+
+  // Replaces host input and accessibility preferences for assigned Sessions.
+  static void ApplyWebPreferences(const content::BrowserContext& context,
+                                  blink::web_pref::WebPreferences& preferences);
+
+  // Keeps initial loads, navigation updates and preference hints in agreement.
+  static blink::mojom::PreferredColorScheme GetColorScheme(
+      const content::BrowserContext& context,
+      blink::mojom::PreferredColorScheme native_value);
 
   // Keeps native rendering and screen APIs on one assigned display snapshot.
   static display::ScreenInfos GetScreenInfos(

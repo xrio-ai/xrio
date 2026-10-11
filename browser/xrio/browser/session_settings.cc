@@ -16,6 +16,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "net/http/http_util.h"
 #include "services/network/public/mojom/network_context.mojom.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/display/screen_infos.h"
 #include "ui/gfx/color_space.h"
@@ -247,6 +248,52 @@ std::optional<int> SessionSettings::GetCpuPerformance(
   return std::nullopt;
 }
 
+void SessionSettings::ApplyWebPreferences(
+    const content::BrowserContext& context,
+    blink::web_pref::WebPreferences& preferences) {
+  const auto* settings = Get(context);
+  if (!settings) {
+    return;
+  }
+  using blink::mojom::HoverType;
+  using blink::mojom::PointerType;
+  const auto& input = settings->persona.input;
+  const auto pointer = input.pointer == "fine" ? PointerType::kPointerFineType
+                       : input.pointer == "coarse"
+                           ? PointerType::kPointerCoarseType
+                           : PointerType::kPointerNone;
+  const auto hover =
+      input.hover ? HoverType::kHoverHoverType : HoverType::kHoverNone;
+  preferences.pointer_events_max_touch_points =
+      static_cast<int>(input.max_touch_points);
+  preferences.primary_pointer_type = pointer;
+  preferences.available_pointer_types = static_cast<int>(pointer);
+  // A touchscreen remains an available coarse pointer when a mouse or
+  // touchpad is primary, as on a convertible desktop.
+  if (input.max_touch_points > 0) {
+    preferences.available_pointer_types &=
+        ~static_cast<int>(PointerType::kPointerNone);
+    preferences.available_pointer_types |=
+        static_cast<int>(PointerType::kPointerCoarseType);
+  }
+  preferences.primary_hover_type = hover;
+  preferences.available_hover_types = static_cast<int>(hover);
+  preferences.prefers_reduced_motion =
+      settings->persona.preferences.reduced_motion;
+  preferences.prefers_reduced_transparency =
+      settings->persona.preferences.reduced_transparency;
+}
+
+blink::mojom::PreferredColorScheme SessionSettings::GetColorScheme(
+    const content::BrowserContext& context,
+    blink::mojom::PreferredColorScheme native_value) {
+  const auto* settings = Get(context);
+  return settings ? (settings->persona.preferences.color_scheme == "dark"
+                         ? blink::mojom::PreferredColorScheme::kDark
+                         : blink::mojom::PreferredColorScheme::kLight)
+                  : native_value;
+}
+
 display::ScreenInfos SessionSettings::GetScreenInfos(
     const content::BrowserContext& context,
     display::ScreenInfos native_value) {
@@ -276,7 +323,13 @@ display::ScreenInfos SessionSettings::GetScreenInfos(
           ? display::mojom::ScreenOrientation::kLandscapePrimary
           : display::mojom::ScreenOrientation::kPortraitPrimary;
   screen.is_primary = true;
-  return display::ScreenInfos(screen);
+  display::ScreenInfos screens(screen);
+  // Windows uses a 32-DIP default for SVG cursors without intrinsic dimensions.
+  // Other desktop platforms supply an empty size and skip those cursor images.
+  if (settings->persona.operating_system.name == "windows") {
+    screens.system_cursor_size = gfx::Size(32, 32);
+  }
+  return screens;
 }
 
 double SessionSettings::GetDeviceScaleFactor(
