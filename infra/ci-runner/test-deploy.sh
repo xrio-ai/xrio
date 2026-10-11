@@ -102,7 +102,7 @@ for failure in fail-removal fail-docker; do
 done
 
 deploy || fail "The deployment failed"
-for number in 1 2; do
+for number in 1 2 3 4 5 6; do
   [[ $(<"$work/state/volume-xrio-ci-runner-$number-state") == "fixture-host-$number" ]] ||
     fail "Runner $number is not registered as fixture-host-$number in a volume of its own"
   [[ $(<"$work/state/container-xrio-ci-runner-$number") == "xrio-ci-runner-$number-state" ]] ||
@@ -118,4 +118,11 @@ grep -qF "gh api --method DELETE repos/xrio-dev/xrio/actions/runners/7" "$log" |
 : >"$log"
 deploy || fail "The second deployment failed"
 ! grep -q "registration-token" "$log" || fail "A saved registration was replaced"
-echo "Deployment checks passed: two runners with their own names, containers and volumes; the old runner retired, and kept until it could be"
+# Each of its runners starts with a memory limit and no CPU limit.
+runs=$(grep -F "docker run --detach" "$log" || true)
+starts=$(grep -c . <<<"$runs" || true)
+(( starts == 6 )) || fail "The deployment started $starts runners, not 6"
+(( $(grep -c -F -- "--memory 16g" <<<"$runs" || true) == starts )) ||
+  fail "A runner was started without its 16 GiB memory limit"
+! grep -q -F -- "--cpus" <<<"$runs" || fail "A runner was started with a CPU limit"
+echo "Deployment checks passed: six runners with their own names, containers, volumes and limits; the old runner retired, and kept until it could be"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Builds and (re)starts the CI runners' containers on a build server: two
-# runners, so that two jobs run at once, named after the host and their
-# number, such as build-server-1 and build-server-2 on the host build-server.
+# Builds and (re)starts the CI runners' containers on a build server: six
+# runners, so that six jobs run at once, named after the host and their
+# number, such as build-server-1 to build-server-6 on the host build-server.
 #
 #   infra/ci-runner/deploy.sh [--register] <ssh-host>
 #
@@ -10,7 +10,7 @@
 # access to the repository. A runner is registered only when no registration
 # is saved for it yet, or when --register asks for fresh ones (for example
 # after a runner was removed on GitHub). The runners restart one at a time,
-# each once it has finished its current job, so the other keeps taking jobs.
+# each once it has finished its current job, so the others keep taking jobs.
 # The single runner of earlier deployments, unnumbered and named after the
 # host, is then retired once it is idle, so that no job runs on an image this
 # deployment did not update.
@@ -24,7 +24,7 @@ fi
 readonly host="${1:?usage: deploy.sh [--register] <ssh-host>}"
 readonly repo="xrio-dev/xrio"
 readonly remote_dir="xrio/infra/ci-runner"
-readonly runners=2
+readonly runners=6
 
 remote() {
   # The arguments are ours and are meant to expand here, before ssh.

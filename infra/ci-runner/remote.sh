@@ -76,11 +76,13 @@ case "${1:-}" in
     docker rm --force "$container" >/dev/null 2>&1 || true
     # Docker's own seccomp profile plus user namespaces, which Chromium's
     # sandbox needs; room in /dev/shm, where Chromium keeps shared memory; and
-    # limits for each runner, since the server is shared.
+    # a memory limit for each runner, so that one runaway job cannot take the
+    # memory of the server's other jobs and builds. The CPU is not limited: a
+    # job's bursts are not throttled, and share busy CPUs with whatever else
+    # runs on the server.
     docker run --detach \
       --name "$container" \
       --restart unless-stopped \
-      --cpus 8 \
       --memory 16g \
       --shm-size 2g \
       --security-opt "seccomp=$seccomp" \

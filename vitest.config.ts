@@ -41,13 +41,14 @@ export default defineConfig({
         test: {
           name: "parity",
           include: ["tests/parity/**/*.test.ts"],
-          // Twelve files at once, though CI's runner has eight CPUs: the
-          // tests mostly wait on their browsers' timers. Measured in the
-          // runner's image with the concurrent waits, release and
-          // DCHECK runs side by side, as on CI's two runners, took 82 and
-          // 108 seconds. Vitest runs projects with different worker counts
-          // in separate groups, so a run of several projects takes this one
-          // after the others.
+          // Twelve files at once: the tests mostly wait on their browsers'
+          // timers. Measured in the runner's image when a runner had eight
+          // CPUs, with the concurrent waits: release and DCHECK runs side
+          // by side, as on CI's two runners of that time, took 82 and 108
+          // seconds. Twelve is kept as measured; more workers without a CPU
+          // limit are unmeasured. Vitest runs projects with different worker
+          // counts in separate groups, so a run of several projects takes
+          // this one after the others.
           maxWorkers: 12,
           sequence: { groupOrder: 1 },
           testTimeout: 120_000,
