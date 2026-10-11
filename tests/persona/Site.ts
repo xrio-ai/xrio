@@ -790,8 +790,11 @@ window.report = (async () => {
   const registration = await navigator.serviceWorker.ready
   registration.active.postMessage("read")
   const frame = document.createElement("iframe")
-  frame.src = "http://localhost:${port}/frame" + location.search
   document.body.append(frame)
+  // Resolve the owner's inherited color scheme before the child navigates.
+  // Otherwise its first script can read Chrome's initial light frame default.
+  void frame.offsetWidth
+  frame.src = "http://localhost:${port}/frame" + location.search
   // A request from the document itself, which carries the Client Hints the
   // page asked for; Chrome does not send them for worker scripts.
   await fetch("/hints" + location.search)
