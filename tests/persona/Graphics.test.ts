@@ -75,6 +75,8 @@ const windowsLimits = (architecture: string) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
   const run = it.effect.skipIf(!implemented.has("graphics"))
+  // WebGPU's adapter is a surface of its own, which also requires the rest of graphics.
+  const runWebGpu = it.effect.skipIf(!implemented.has("graphics") || !implemented.has("graphicsWebGpu"))
 
   run("every scope's WebGL reports its own Session's GPU", () =>
     Effect.gen(function*() {
@@ -136,7 +138,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
       }).pipe(Effect.scoped)
   )
 
-  run("every scope's WebGPU adapter is its own Session's GPU, or none", () =>
+  // navigator.gpu answers these without an adapter, so they do not wait for
+  // the adapter's surface.
+  run(
+    "a Windows Session's WebGPU canvas format and WGSL features are Chrome's on Windows",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readSessions(graphicsSessionsFor)
+        for (const { session, report } of results) {
+          if (session.persona.operatingSystem.name !== "windows") continue
+          for (const scope of scopes) {
+            const where = `${session.persona.id} ${scope}`
+            const webgpu = report[scope].graphics.webgpu
+            assert.strictEqual(webgpu?.preferredCanvasFormat, windowsGraphics.webgpu.preferredCanvasFormat, where)
+            assert.deepStrictEqual(
+              webgpu?.wgslLanguageFeatures,
+              windowsGraphics.webgpu.wgslLanguageFeatures.toSorted(),
+              where
+            )
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  runWebGpu("every scope's WebGPU adapter is its own Session's GPU, or none", () =>
     Effect.gen(function*() {
       const { results } = yield* readSessions(graphicsSessionsFor)
       for (const { session, report } of results) {
@@ -145,14 +170,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
         for (const scope of scopes) {
           const where = `${session.persona.id} ${scope}`
           const webgpu = report[scope].graphics.webgpu
-          if (windows) {
-            assert.strictEqual(webgpu?.preferredCanvasFormat, windowsGraphics.webgpu.preferredCanvasFormat, where)
-            assert.deepStrictEqual(
-              webgpu?.wgslLanguageFeatures,
-              windowsGraphics.webgpu.wgslLanguageFeatures.toSorted(),
-              where
-            )
-          }
           // Chrome gives every power preference the same adapter.
           for (const preference of ["default", "lowPower", "highPerformance"] as const) {
             const adapter = webgpu?.adapters[preference]

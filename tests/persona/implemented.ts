@@ -13,6 +13,7 @@ export type Surface =
   | "preferences"
   | "fonts"
   | "graphics"
+  | "graphicsWebGpu"
   | "audio"
   | "speech"
   | "mediaDevices"
@@ -28,6 +29,9 @@ export type Surface =
  * browser adds it, and its tests must then pass. HDR display and non-default
  * text size have separate cases so ordinary display and window acceptance
  * does not claim either capability. Window acceptance assumes display delivery.
+ * WebGPU's adapter is a surface of its own, so the rest of graphics
+ * acceptance does not wait for it. Adapter acceptance assumes graphics
+ * delivery.
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",
