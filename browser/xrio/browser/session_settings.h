@@ -76,6 +76,11 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendFieldTrialSwitches(const content::BrowserContext& context,
                                        base::CommandLine& command_line);
 
+  // Supplies the kinds of media device the Persona has, which the renderer
+  // lists in place of the host's.
+  static void AppendMediaDevicesSwitch(const content::BrowserContext& context,
+                                       base::CommandLine& command_line);
+
   // Uses the assigned bucket on browser-generated Client Hints as well.
   static float GetDeviceMemory(const content::BrowserContext& context,
                                float native_value);

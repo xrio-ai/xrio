@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 15:55:52 +0000
+Subject: Present Session media devices in renderers
+
+Give each renderer of a Session the kinds of media device its Persona
+has. There, Blink lists one blank entry for each of those kinds in
+place of the devices the browser sends, and refuses every request to
+capture from a device: as denied for a kind the Persona has, and as not
+found for one it lacks. So a Session's pages never see or open a host
+device.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/Media.test.ts; content_unittests --gtest_filter=SessionMediaDevicesTest.*:SessionMediaDevicesRendererTest.*
+---
+ content/browser/BUILD.gn                          |  1 +
+ .../renderer_host/render_process_host_impl.cc     |  2 ++
+ content/test/BUILD.gn                             |  2 ++
+ .../blink/renderer/modules/mediastream/BUILD.gn   |  1 +
+ .../renderer/modules/mediastream/media_devices.cc | 15 ++++++++++++++-
+ .../modules/mediastream/user_media_processor.cc   |  9 +++++++++
+ 6 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 5de749d154f6926b183334d46ab25f2ff25408f7..6360be7254e9de6efaed5e35f57c9d14b3b4c6df 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -402,6 +402,7 @@ source_set("browser") {
+     "//xrio/common:session_field_trials",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_locale",
++    "//xrio/common:session_media_devices",
+     "//xrio/common:session_platform",
+     "//xrio/common:session_timezone",
+     "//xrio/common:session_timezone_validation",
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 685ea527d721ffb33140ac2f9d4d1541493e5ee8..610f351d7e5a74d8cb3a770e7c7b7ca0b9cf7228 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3803,6 +3803,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+                                                *command_line);
+   xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
+                                                  *command_line);
++  xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
++                                                 *command_line);
+   xrio::SessionSettings::AppendTimezoneSwitch(*GetBrowserContext(),
+                                               *command_line);
+ 
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index ba2900fe57eed922e050586bb5dc6b106452c1a1..8451d754369e83e5085fbe5b9c8d169d6945ad7a 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3030,6 +3030,7 @@ test("content_unittests") {
+     "//xrio/browser/field_trial_state_unittest.cc",
+     "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
++    "//xrio/browser/session_media_devices_unittest.cc",
+     "//xrio/browser/session_speech_tests.inc",
+     "//xrio/browser/session_window_tests.inc",
+     "navigation_simulator_unittest.cc",
+@@ -3359,6 +3360,7 @@ test("content_unittests") {
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+     "//xrio/common:session_field_trials",
++    "//xrio/common:session_media_devices",
+   ]
+ 
+   if (is_chromeos) {
+diff --git a/third_party/blink/renderer/modules/mediastream/BUILD.gn b/third_party/blink/renderer/modules/mediastream/BUILD.gn
+index d6a91ebb3b49da07d67912fa1d391251d54f96fd..85b9bc9223c3f0c6e200cee1488e815516d95ac0 100644
+--- a/third_party/blink/renderer/modules/mediastream/BUILD.gn
++++ b/third_party/blink/renderer/modules/mediastream/BUILD.gn
+@@ -144,6 +144,7 @@ blink_modules_sources("mediastream") {
+     "//third_party/blink/renderer/modules/imagecapture",
+     "//third_party/blink/renderer/modules/screen_details",
+     "//third_party/libyuv",
++    "//xrio/common:session_media_devices",
+   ]
+   allow_circular_includes_from =
+       [ "//third_party/blink/renderer/modules/imagecapture:imagecapture" ]
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index f0e1886c47914763c81471da8b1a0f9e9f44a79b..2f1f95b5ef7e53d25c01fea6a2f0b28363b3f6f3 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -71,6 +71,7 @@
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ #include "third_party/blink/renderer/platform/wtf/text/format.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
++#include "xrio/common/session_media_devices.h"
+ 
+ namespace blink {
+ 
+@@ -1412,12 +1413,24 @@ void MediaDevices::DevicesEnumerated(
+                                      IDLSequence<MediaDeviceInfo>>*
+         result_tracker,
+     std::unique_ptr<ScopedMediaStreamTracer> tracer,
+-    const Vector<Vector<WebMediaDeviceInfo>>& enumeration,
++    const Vector<Vector<WebMediaDeviceInfo>>& host_enumeration,
+     Vector<mojom::blink::VideoInputDeviceCapabilitiesPtr>
+         video_input_capabilities,
+     Vector<mojom::blink::AudioInputDeviceCapabilitiesPtr>
+         audio_input_capabilities) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  static_assert(
++      xrio::kAudioInputKind ==
++      static_cast<size_t>(mojom::blink::MediaDeviceType::kMediaAudioInput));
++  static_assert(
++      xrio::kVideoInputKind ==
++      static_cast<size_t>(mojom::blink::MediaDeviceType::kMediaVideoInput));
++  static_assert(
++      xrio::kAudioOutputKind ==
++      static_cast<size_t>(mojom::blink::MediaDeviceType::kMediaAudioOutput));
++  Vector<Vector<WebMediaDeviceInfo>> enumeration = host_enumeration;
++  xrio::PresentSessionMediaDevices(enumeration, video_input_capabilities,
++                                   audio_input_capabilities);
+   LogDevicesEnumerated(result_tracker, enumeration, video_input_capabilities,
+                        audio_input_capabilities);
+ 
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
+index 452ae63afe183f69c732226efd8369fc859cbfb9..bdb91123f3193384c5c27d65fadb1d3e93a66100 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
++++ b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
+@@ -67,6 +67,7 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+ #include "ui/gfx/geometry/size.h"
++#include "xrio/common/session_media_devices.h"
+ 
+ namespace blink {
+ 
+@@ -747,6 +748,14 @@ void UserMediaProcessor::ProcessRequest(UserMediaRequest* request,
+                          current_request_info_->request_id(),
+                          current_request_info_->request()->Audio(),
+                          current_request_info_->request()->Video()));
++  if (const auto refusal = xrio::GetSessionCaptureRefusal(
++          IsDeviceMediaType(request->AudioMediaStreamType()),
++          IsDeviceMediaType(request->VideoMediaStreamType()))) {
++    GetUserMediaRequestFailed(*refusal == xrio::SessionCaptureRefusal::kDenied
++                                  ? MediaStreamRequestResult::PERMISSION_DENIED
++                                  : MediaStreamRequestResult::NO_HARDWARE);
++    return;
++  }
+   // TODO(guidou): Set up audio and video in parallel.
+   if (current_request_info_->request()->Audio()) {
+     SetupAudioInput();

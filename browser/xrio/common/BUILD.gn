@@ -64,3 +64,8 @@ source_set("session_platform") {
   sources = [ "session_platform.h" ]
   public_deps = [ "//base" ]
 }
+
+source_set("session_media_devices") {
+  sources = [ "session_media_devices.h" ]
+  public_deps = [ "//base" ]
+}

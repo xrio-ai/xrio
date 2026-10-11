@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/session_settings.h"
 
+#include <string_view>
 #include <utility>
 
 #include "base/check.h"
@@ -24,6 +25,7 @@
 #include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
 #include "xrio/common/session_locale_pack.h"
+#include "xrio/common/session_media_devices.h"
 #include "xrio/common/session_platform.h"
 #include "xrio/common/session_timezone.h"
 
@@ -204,6 +206,26 @@ void SessionSettings::AppendFieldTrialSwitches(
     command_line.AppendSwitchASCII(kSessionUnloadRolloutPercentSwitch,
                                    base::NumberToString(static_cast<int>(
                                        field_trials.unload_rollout_percent)));
+  }
+}
+
+void SessionSettings::AppendMediaDevicesSwitch(
+    const content::BrowserContext& context,
+    base::CommandLine& command_line) {
+  if (const auto* settings = Get(context)) {
+    const auto& devices = settings->persona.media_devices;
+    std::vector<std::string_view> kinds;
+    if (devices.audio_input) {
+      kinds.push_back(kSessionMediaDeviceKinds[kAudioInputKind]);
+    }
+    if (devices.video_input) {
+      kinds.push_back(kSessionMediaDeviceKinds[kVideoInputKind]);
+    }
+    if (devices.audio_output) {
+      kinds.push_back(kSessionMediaDeviceKinds[kAudioOutputKind]);
+    }
+    command_line.AppendSwitchASCII(kSessionMediaDevicesSwitch,
+                                   base::JoinString(kinds, ","));
   }
 }
 
