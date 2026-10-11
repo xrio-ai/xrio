@@ -24,3 +24,4 @@ Apply-Session-field-trials-in-renderers.patch
 Serve-Sessions-a-full-battery-on-mains-power.patch
 Apply-Session-window-through-native-page-sizes.patch
 Present-Session-media-devices-in-renderers.patch
+List-Session-voices-in-place-of-the-host-s.patch

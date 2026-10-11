@@ -39,5 +39,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "fieldTrials",
   "battery",
   "window",
-  "mediaDevices"
+  "mediaDevices",
+  "speech"
 ])
