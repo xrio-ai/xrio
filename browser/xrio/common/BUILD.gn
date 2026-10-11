@@ -69,3 +69,15 @@ source_set("session_media_devices") {
   sources = [ "session_media_devices.h" ]
   public_deps = [ "//base" ]
 }
+
+source_set("session_media") {
+  sources = [
+    "session_media.cc",
+    "session_media.h",
+  ]
+  public_deps = [ "//media" ]
+  deps = [
+    "//base",
+    "//ui/gfx/geometry",
+  ]
+}

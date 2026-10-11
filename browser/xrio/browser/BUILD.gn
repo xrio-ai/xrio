@@ -88,3 +88,18 @@ source_set("session_battery") {
     "//services/device/public/mojom",
   ]
 }
+
+source_set("session_media") {
+  sources = [
+    "session_media.cc",
+    "session_media.h",
+  ]
+  public_deps = [ "//xrio/common:session_media" ]
+  deps = [
+    "//base",
+    "//media",
+    "//media/mojo/services",
+    "//ui/gfx/geometry",
+    "//xrio/common:persona",
+  ]
+}

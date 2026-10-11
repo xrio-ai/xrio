@@ -74,57 +74,57 @@ TEST_F(SessionMediaDevicesTest, RenderersGetThePersonasKinds) {
   EXPECT_TRUE(renderer.GetSwitches().empty());
 }
 
-// The renderer of a Session with a microphone and speakers, on a host with a
-// camera and speakers. Without permission the browser sends the first host
-// device of each kind, blank.
+// The renderer of a Session with a microphone and speakers, on a host with
+// two microphones and a camera.
 TEST(SessionMediaDevicesRendererTest, ListsOneBlankEntryPerKindItHas) {
-  const Enumeration host = {{}, {{"", "", ""}}, {{"", "", ""}}};
-  const std::vector<int> no_capabilities;
+  // Without permission the browser sends the first host device of each kind,
+  // blank, and no capabilities.
+  const Enumeration blank_host = {{{"", "", ""}}, {{"", "", ""}}, {}};
+  // With permission it sends every host device with its label, and the
+  // capabilities of each input.
+  const Enumeration labeled_host = {
+      {{"mic-1", "Microphone", "g1"}, {"mic-2", "Headset", "g2"}},
+      {{"cam", "Camera", "g1"}},
+      {}};
+  const Enumeration session = {{{"", "", ""}}, {}, {{"", "", ""}}};
   base::test::ScopedCommandLine command_line;
   auto& process = *command_line.GetProcessCommandLine();
   process.AppendSwitchASCII(xrio::kSessionMediaDevicesSwitch,
                             "audioinput,audiooutput");
 
   // Only a renderer reads the switch; other processes keep the host's list.
-  auto enumeration = host;
-  auto video_capabilities = no_capabilities;
-  auto audio_capabilities = no_capabilities;
+  auto enumeration = blank_host;
+  std::vector<int> video_capabilities;
+  std::vector<int> audio_capabilities;
   xrio::PresentSessionMediaDevices(enumeration, video_capabilities,
                                    audio_capabilities);
-  EXPECT_EQ(enumeration, host);
+  EXPECT_EQ(enumeration, blank_host);
 
   process.AppendSwitchASCII("type", "renderer");
   xrio::PresentSessionMediaDevices(enumeration, video_capabilities,
                                    audio_capabilities);
-  EXPECT_EQ(enumeration, (Enumeration{{{"", "", ""}}, {}, {{"", "", ""}}}));
+  EXPECT_EQ(enumeration, session);
 
-  // With permission the browser sends every host device with its label, and
-  // the capabilities of each input; the Session still lists only its own
-  // blank entries, without capabilities.
-  enumeration = {{{"mic-1", "Microphone", "g1"}, {"mic-2", "Headset", "g2"}},
-                 {{"cam", "Camera", "g1"}},
-                 {}};
+  // Even when the browser sends the labeled list, the Session lists only its
+  // own blank entries, without capabilities.
+  enumeration = labeled_host;
   video_capabilities = {1};
   audio_capabilities = {1, 2};
   xrio::PresentSessionMediaDevices(enumeration, video_capabilities,
                                    audio_capabilities);
-  EXPECT_EQ(enumeration, (Enumeration{{{"", "", ""}}, {}, {{"", "", ""}}}));
+  EXPECT_EQ(enumeration, session);
   EXPECT_TRUE(video_capabilities.empty());
   EXPECT_TRUE(audio_capabilities.empty());
 
   // A renderer of a context without a Persona keeps what the browser sends,
   // capabilities included.
   process.RemoveSwitch(xrio::kSessionMediaDevicesSwitch);
-  const Enumeration labelled = {
-      {{"mic-1", "Microphone", "g1"}, {"mic-2", "Headset", "g2"}},
-      {{"cam", "Camera", "g1"}},
-      {}};
-  enumeration = labelled;
+  enumeration = labeled_host;
   video_capabilities = {1};
   audio_capabilities = {1, 2};
   xrio::PresentSessionMediaDevices(enumeration, video_capabilities,
                                    audio_capabilities);
-  EXPECT_EQ(enumeration, labelled);
+  EXPECT_EQ(enumeration, labeled_host);
   EXPECT_EQ(video_capabilities, std::vector<int>{1});
   EXPECT_EQ(audio_capabilities, (std::vector<int>{1, 2}));
 }

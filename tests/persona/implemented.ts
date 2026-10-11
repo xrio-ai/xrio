@@ -46,5 +46,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "mediaDevices",
   "speech",
   "input",
-  "preferences"
+  "preferences",
+  "media"
 ])

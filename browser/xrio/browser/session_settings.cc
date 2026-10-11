@@ -22,6 +22,7 @@
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/display_color_spaces.h"
 #include "ui/gfx/geometry/rect.h"
+#include "xrio/browser/session_media.h"
 #include "xrio/common/session_field_trials.h"
 #include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
@@ -227,6 +228,18 @@ void SessionSettings::AppendMediaDevicesSwitch(
     }
     command_line.AppendSwitchASCII(kSessionMediaDevicesSwitch,
                                    base::JoinString(kinds, ","));
+  }
+}
+
+void SessionSettings::AppendMediaSwitches(
+    const content::BrowserContext& context,
+    base::CommandLine& command_line) {
+  const auto* settings = Get(context);
+  if (!settings) {
+    return;
+  }
+  if (const auto session_media = SessionMediaFor(settings->persona)) {
+    AppendSessionMediaSwitches(*session_media, command_line);
   }
 }
 

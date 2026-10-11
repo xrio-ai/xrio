@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 16:17:26 +0000
+Subject: Present Session hardware codecs in renderers
+
+Give each renderer of a Session what its Persona's GPU and Windows
+release decode and encode, in the form Chrome's GPU process reports
+them on Windows. The renderer answers from them in place of the host's
+GPU: for the profiles the media pipeline finds, which decide HEVC, for
+xHE-AAC, for WebCodecs' hardware support, and for Media Capabilities in
+a window. Configuring a hardware decoder or encoder still needs the
+host's own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/Media.test.ts; content_unittests --gtest_filter=SessionMediaTest.*:SessionMediaSettingsTest.*:SessionMediaSwitchesTest.*
+---
+ content/browser/BUILD.gn                      |  1 +
+ .../renderer_host/render_process_host_impl.cc |  2 ++
+ content/renderer/BUILD.gn                     |  1 +
+ content/renderer/media/render_media_client.cc | 24 +++++++++++++--
+ content/test/BUILD.gn                         |  2 ++
+ .../modules/media_capabilities/BUILD.gn       |  1 +
+ .../media_capabilities/media_capabilities.cc  | 12 ++++++++
+ .../blink/renderer/modules/webcodecs/BUILD.gn |  1 +
+ .../modules/webcodecs/video_decoder.cc        |  8 +++++
+ .../modules/webcodecs/video_encoder.cc        | 29 +++++++++++++------
+ 10 files changed, 69 insertions(+), 12 deletions(-)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 74a3ecbb3444088454655ece93010f6025ae1b08..4e66f10c6cd28a9baa9bbea1611346f84ab187b0 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -397,6 +397,7 @@ source_set("browser") {
+     "//ui/base/mojom:ui_base_types",
+     "//xrio/browser:proxy_lookup",
+     "//xrio/browser:session_battery",
++    "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+     "//xrio/common:session_field_trials",
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 610f351d7e5a74d8cb3a770e7c7b7ca0b9cf7228..0f6f12c5e007b0522b1ef5f3b0d9502da887da33 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3805,6 +3805,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+                                                  *command_line);
+   xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
+                                                  *command_line);
++  xrio::SessionSettings::AppendMediaSwitches(*GetBrowserContext(),
++                                            *command_line);
+   xrio::SessionSettings::AppendTimezoneSwitch(*GetBrowserContext(),
+                                               *command_line);
+ 
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index 3bd2c53d22e1236cfd9599a88e43dd2e5668be66..6db857342a234c09319a1bfbaf484466bbcb174f 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -322,6 +322,7 @@ target(link_target_type, "renderer") {
+     "//ui/strings:auto_image_annotation_strings_grit",
+     "//url",
+     "//v8",
++    "//xrio/common:session_media",
+     "//xrio/renderer:session_locale",
+   ]
+   allow_circular_includes_from = []
+diff --git a/content/renderer/media/render_media_client.cc b/content/renderer/media/render_media_client.cc
+index f53f8ef9401ad0c9367c33a00a3518cadea4a57f..eb2c3a80625d265d6004c8f08179d9ebafad0358 100644
+--- a/content/renderer/media/render_media_client.cc
++++ b/content/renderer/media/render_media_client.cc
+@@ -19,6 +19,7 @@
+ #include "media/mojo/buildflags.h"
+ #include "media/video/video_encode_accelerator.h"
+ #include "ui/display/display_switches.h"
++#include "xrio/common/session_media.h"
+ 
+ namespace {
+ 
+@@ -156,6 +157,14 @@ bool RenderMediaClient::IsDecoderSupportedAudioType(
+   }
+ #endif  // BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER)
+ 
++  // Chrome decodes xHE-AAC only through Windows 11 22H2 and later.
++  if (type.codec == media::AudioCodec::kAAC &&
++      type.profile == media::AudioCodecProfile::kXHE_AAC &&
++      !type.spatial_rendering) {
++    if (const auto session_media = xrio::GetSessionMedia()) {
++      return session_media->xhe_aac;
++    }
++  }
+   return GetContentClient()->renderer()->IsDecoderSupportedAudioType(type);
+ }
+ 
+@@ -287,7 +296,10 @@ void RenderMediaClient::OnGetSupportedVideoDecoderConfigs(
+     return;
+   }
+ 
+-  UpdateDecoderVideoProfilesInternal(configs);
++  // A Session's renderer answers for its Persona's GPU, not the host's.
++  const auto session_media = xrio::GetSessionMedia();
++  UpdateDecoderVideoProfilesInternal(
++      session_media ? session_media->video_decoders : configs);
+   did_video_decoder_update_.Signal();
+ 
+   video_decoder_for_supported_profiles_.reset();
+@@ -345,11 +357,15 @@ media::ExternalMemoryAllocator* RenderMediaClient::GetMediaAllocator() {
+ void RenderMediaClient::SetGpuFeatureInfoInternal(
+     const gpu::GpuFeatureInfo& gpu_feature_info) {
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
++  // A Session's decoders are its Persona's, which the host's GPU never purges.
++  const bool keep_decoder_profiles = xrio::GetSessionMedia().has_value();
+   if (gpu_feature_info.IsInitialized()) {
+     if (gpu_feature_info
+             .status_values[gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_DECODE] !=
+         gpu::kGpuFeatureStatusEnabled) {
+-      media::UpdateDefaultDecoderSupportedVideoProfiles({});
++      if (!keep_decoder_profiles) {
++        media::UpdateDefaultDecoderSupportedVideoProfiles({});
++      }
+     }
+     if (gpu_feature_info
+             .status_values[gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_ENCODE] !=
+@@ -358,7 +374,9 @@ void RenderMediaClient::SetGpuFeatureInfoInternal(
+     }
+   } else {
+     // Purge everything since we no longer have a GPU.
+-    media::UpdateDefaultDecoderSupportedVideoProfiles({});
++    if (!keep_decoder_profiles) {
++      media::UpdateDefaultDecoderSupportedVideoProfiles({});
++    }
+     media::UpdateDefaultDecoderSupportedAudioTypes({});
+     media::UpdateDefaultEncoderSupportedVideoProfiles({});
+   }
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index fad4f7b02bd7fd036df314363c7e86806d5bbdc6..5edc76ecbf574b4568880cf61f2491a5b46dfefd 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3031,6 +3031,7 @@ test("content_unittests") {
+     "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_media_devices_unittest.cc",
++    "//xrio/browser/session_media_unittest.cc",
+     "//xrio/browser/session_preferences_unittest.cc",
+     "//xrio/browser/session_speech_tests.inc",
+     "//xrio/browser/session_voices_tests.inc",
+@@ -3359,6 +3360,7 @@ test("content_unittests") {
+     "//ui/webui:test_support",
+     "//url",
+     "//xrio/browser:field_trial_state",
++    "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+     "//xrio/common:session_field_trials",
+diff --git a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn b/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
+index 830b332f187e0c9e968d2d83815630582d94a363..d878355a8579e00615cba9e0a4722b68d04ddf54 100644
+--- a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
++++ b/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
+@@ -15,6 +15,7 @@ blink_modules_sources("media_capabilities") {
+     "//media",
+     "//third_party/blink/renderer/modules/encryptedmedia",
+     "//third_party/blink/renderer/modules/mediarecorder",
++    "//xrio/common:session_media",
+   ]
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+index 1dea63eee609e98e7ef77872f34cc52bafccb13b..6cbd02b6f9c8b721807bb3effe1e6b552b3f9b03 100644
+--- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
++++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+@@ -80,6 +80,7 @@
+ #include "third_party/webrtc/api/video_codecs/sdp_video_format.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
++#include "xrio/common/session_media.h"
+ 
+ namespace blink {
+ 
+@@ -1448,6 +1449,17 @@ void MediaCapabilities::GetGpuFactoriesSupport(
+   DCHECK(UseGpuFactoriesForPowerEfficient(execution_context,
+                                           pending_cb->key_system_access));
+ 
++  // A Session's renderer answers for its Persona's GPU, not the host's.
++  if (const auto session_media = xrio::GetSessionMedia()) {
++    const VideoConfiguration* video = decoding_config->video();
++    OnGpuFactoriesSupport(
++        callback_id,
++        session_media->DecodesInHardware(
++            video_profile, gfx::Size(video->width(), video->height())),
++        video_codec);
++    return;
++  }
++
+   media::GpuVideoAcceleratorFactories* gpu_factories =
+       Platform::Current()->GetGpuFactories();
+   if (!gpu_factories) {
+diff --git a/third_party/blink/renderer/modules/webcodecs/BUILD.gn b/third_party/blink/renderer/modules/webcodecs/BUILD.gn
+index 39e3a347124533d973aa82c3632981a1aad0e2c0..21a9778f860bb92345d0adf636aa6abbd00db797 100644
+--- a/third_party/blink/renderer/modules/webcodecs/BUILD.gn
++++ b/third_party/blink/renderer/modules/webcodecs/BUILD.gn
+@@ -105,6 +105,7 @@ blink_modules_sources("webcodecs") {
+     "//media/mojo/mojom",
+     "//third_party/libyuv",
+     "//third_party/opus",
++    "//xrio/common:session_media",
+   ]
+   if (enable_libaom) {
+     deps += [ "//third_party/libaom" ]
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
+index b5e7219165ba41a47c049b4e598d7b5c02f8b857..8cc54667de394f6205c9d75f707b2a4ff654b2b5 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
+@@ -56,6 +56,7 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/hdr_metadata.h"
++#include "xrio/common/session_media.h"
+ 
+ #if BUILDFLAG(ENABLE_LIBVPX)
+ #include "third_party/libvpx/source/libvpx/vpx/vp8dx.h"        // nogncheck
+@@ -80,6 +81,13 @@ void DecoderSupport_OnKnown(
+     std::unique_ptr<VideoDecoder::MediaConfigType> media_config,
+     ScriptPromiseResolver<VideoDecoderSupport>* resolver,
+     media::GpuVideoAcceleratorFactories* gpu_factories) {
++  // A Session's renderer answers for its Persona's GPU, not the host's.
++  if (const auto session_media = xrio::GetSessionMedia()) {
++    support->setSupported(session_media->DecodesInHardware(
++        media_config->profile(), media_config->coded_size()));
++    resolver->Resolve(support);
++    return;
++  }
+   if (!gpu_factories) {
+     support->setSupported(false);
+     resolver->Resolve(support);
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
+index b0580eb9b94e437c9644c5de20153355a02e3d1b..e7e8a44057e1a024cab221a1fe0affd25c96f071 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
+@@ -96,6 +96,7 @@
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "third_party/blink/renderer/platform/wtf/text/format.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
++#include "xrio/common/session_media.h"
+ 
+ #if BUILDFLAG(ENABLE_LIBAOM)
+ #include "media/video/av1_video_encoder.h"
+@@ -185,8 +186,11 @@ media::EncoderStatus IsAcceleratedConfigurationSupported(
+     media::VideoCodecProfile profile,
+     const media::VideoEncoder::Options& options,
+     media::GpuVideoAcceleratorFactories* gpu_factories,
+-    EncoderType required_encoder_type) {
+-  if (!gpu_factories || !gpu_factories->IsGpuVideoEncodeAcceleratorEnabled()) {
++    EncoderType required_encoder_type,
++    const media::VideoEncodeAccelerator::SupportedProfiles* session_profiles) {
++  if (!session_profiles &&
++      (!gpu_factories ||
++       !gpu_factories->IsGpuVideoEncodeAcceleratorEnabled())) {
+     return media::EncoderStatus::Codes::kEncoderAccelerationSupportMissing;
+   }
+ 
+@@ -216,8 +220,10 @@ media::EncoderStatus IsAcceleratedConfigurationSupported(
+   }
+ 
+   auto supported_profiles =
+-      gpu_factories->GetVideoEncodeAcceleratorSupportedProfiles().value_or(
+-          media::VideoEncodeAccelerator::SupportedProfiles());
++      session_profiles
++          ? *session_profiles
++          : gpu_factories->GetVideoEncodeAcceleratorSupportedProfiles()
++                .value_or(media::VideoEncodeAccelerator::SupportedProfiles());
+ 
+   if (supported_profiles.empty()) {
+     return media::EncoderStatus::Codes::kEncoderAccelerationSupportMissing;
+@@ -716,8 +722,10 @@ VideoEncoder::CreateAcceleratedVideoEncoder(
+     media::GpuVideoAcceleratorFactories* gpu_factories,
+     HardwarePreference hw_pref) {
+   auto required_encoder_type = GetRequiredEncoderType(profile, hw_pref);
++  // Encoding needs the host's own GPU, even in a Session.
+   if (media::EncoderStatus result = IsAcceleratedConfigurationSupported(
+-          profile, options, gpu_factories, required_encoder_type);
++          profile, options, gpu_factories, required_encoder_type,
++          /*session_profiles=*/nullptr);
+       !result.is_ok()) {
+     return std::move(result);
+   }
+@@ -1793,10 +1801,13 @@ static void isConfigSupportedWithHardwareOnly(
+     media::GpuVideoAcceleratorFactories* gpu_factories) {
+   auto required_encoder_type =
+       GetRequiredEncoderType(config->profile, config->hw_pref);
+-  bool supported =
+-      IsAcceleratedConfigurationSupported(config->profile, config->options,
+-                                          gpu_factories, required_encoder_type)
+-          .is_ok();
++  // A Session's renderer answers for its Persona's GPU, not the host's.
++  const auto session_media = xrio::GetSessionMedia();
++  bool supported = IsAcceleratedConfigurationSupported(
++                       config->profile, config->options, gpu_factories,
++                       required_encoder_type,
++                       session_media ? &session_media->video_encoders : nullptr)
++                       .is_ok();
+   support->setSupported(supported);
+   std::move(callback).Run(support);
+ }

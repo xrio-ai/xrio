@@ -86,6 +86,11 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendMediaDevicesSwitch(const content::BrowserContext& context,
                                        base::CommandLine& command_line);
 
+  // Supplies what the Persona's GPU and operating system decode and encode,
+  // which the renderer answers from in place of the host's GPU.
+  static void AppendMediaSwitches(const content::BrowserContext& context,
+                                  base::CommandLine& command_line);
+
   // Uses the assigned bucket on browser-generated Client Hints as well.
   static float GetDeviceMemory(const content::BrowserContext& context,
                                float native_value);

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 16:17:26 +0000
+Subject: Start each Session with empty decode history
+
+Give a Session's BrowserContext a decode history of its own, empty and
+in memory, in place of the embedder's, which Chrome seeds for an
+off-the-record profile from the regular profile's. Media Capabilities
+then finds every supported video smooth and power efficient in a
+fresh Session, as on a fresh installation.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: content_unittests --gtest_filter=SessionDecodeHistoryTest.*
+---
+ content/browser/browser_context_impl.cc | 7 ++++++-
+ content/test/BUILD.gn                   | 1 +
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
+index 2954f9764d1ed85cae07a0866d2a8696e80c6f8e..bc6f97719172be916da1e79fecb5c8447920259c 100644
+--- a/content/browser/browser_context_impl.cc
++++ b/content/browser/browser_context_impl.cc
+@@ -41,6 +41,8 @@
+ #include "media/mojo/services/video_decode_perf_history.h"
+ #include "media/mojo/services/webrtc_video_perf_history.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
++#include "xrio/browser/session_media.h"
++#include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "content/browser/renderer_host/navigation_transitions/navigation_transition_config.h"
+@@ -228,7 +230,10 @@ media::VideoDecodePerfHistory* BrowserContextImpl::GetVideoDecodePerfHistory() {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+ 
+   if (!video_decode_perf_history_) {
+-    video_decode_perf_history_ = self_->CreateVideoDecodePerfHistory();
++    // A Session's history starts empty, whatever the embedder would seed.
++    video_decode_perf_history_ = xrio::SessionSettings::Get(*self_)
++                                     ? xrio::CreateSessionDecodeHistory()
++                                     : self_->CreateVideoDecodePerfHistory();
+   }
+ 
+   return video_decode_perf_history_.get();
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 5edc76ecbf574b4568880cf61f2491a5b46dfefd..b925fc308247999426404a42d3869a3356c86d37 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3030,6 +3030,7 @@ test("content_unittests") {
+     "//xrio/browser/field_trial_state_unittest.cc",
+     "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
++    "//xrio/browser/session_decode_history_unittest.cc",
+     "//xrio/browser/session_media_devices_unittest.cc",
+     "//xrio/browser/session_media_unittest.cc",
+     "//xrio/browser/session_preferences_unittest.cc",
