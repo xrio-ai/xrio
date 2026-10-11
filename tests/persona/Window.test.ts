@@ -84,14 +84,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
       for (const { session } of results) {
         const window = measuredFor(session)
         if (window === undefined) continue
-        const { innerWidth, innerHeight } = window.geometry
+        // The page's fetch carries its renderer's inner size. The navigation
+        // after it, which the browser sends, carries the page's size in
+        // device-independent pixels (DIPs), the whole CSS pixels the browser
+        // gives the page before the renderer rounds its device pixels: the
+        // whole part of the visual viewport of a page that does not scroll.
+        // They differ where that rounding adds a pixel, as at 125%.
+        const viewportHints = {
+          "/hints": { width: window.geometry.innerWidth, height: window.geometry.innerHeight },
+          "/next": { width: Math.floor(window.viewport.width), height: Math.floor(window.viewport.height) }
+        }
         // The page asked for these, so its later requests carry them, as bare numbers.
         for (const path of hintedRequests) {
           const hints = requestHeaders(site, session, path)
           const where = `${session.persona.id} ${path}`
           assert.strictEqual(headerValue(hints, "sec-ch-dpr"), String(window.display.devicePixelRatio), where)
-          assert.strictEqual(headerValue(hints, "sec-ch-viewport-width"), String(innerWidth), where)
-          assert.strictEqual(headerValue(hints, "sec-ch-viewport-height"), String(innerHeight), where)
+          assert.strictEqual(headerValue(hints, "sec-ch-viewport-width"), String(viewportHints[path].width), where)
+          assert.strictEqual(headerValue(hints, "sec-ch-viewport-height"), String(viewportHints[path].height), where)
         }
       }
     }).pipe(Effect.scoped))
@@ -106,14 +115,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
           const session = measuredWindowSession(runningVersion(browser), window)
           const { short, tall } = yield* readViewports(browser, site, session)
           const { innerWidth, innerHeight } = window.geometry
-          if (window.viewport !== undefined) {
-            assert.deepStrictEqual(short, {
-              innerWidth,
-              innerHeight,
-              viewportWidth: window.viewport.width,
-              viewportHeight: window.viewport.height
-            }, `${window.id} short`)
-          }
+          assert.deepStrictEqual(short, {
+            innerWidth,
+            innerHeight,
+            viewportWidth: window.viewport.width,
+            viewportHeight: window.viewport.height
+          }, `${window.id} short`)
           if (window.scrolledViewport !== undefined) {
             assert.deepStrictEqual(tall, {
               innerWidth,

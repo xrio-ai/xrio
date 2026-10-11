@@ -31,8 +31,8 @@ export interface MeasuredWindow {
   readonly display: Persona["display"]
   readonly window: Persona["window"]
   readonly geometry: Geometry
-  /** The visual viewport of a page that does not scroll, where measured. */
-  readonly viewport?: Viewport
+  /** The visual viewport of a page that does not scroll. */
+  readonly viewport: Viewport
   /**
    * The visual viewport of a page that scrolls, where measured, or at 100%,
    * where device and CSS pixels are the same and the 15-pixel scrollbar comes
