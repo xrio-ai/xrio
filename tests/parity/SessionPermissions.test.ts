@@ -26,9 +26,11 @@ const fixture = Effect.fn("SessionPermissions.fixture")(function*() {
         document.querySelector('#request').onclick = async event => {
           const trusted = event.isTrusted;
           const active = navigator.userActivation.isActive;
+          const asked = performance.now();
           const permission = await Notification.requestPermission();
+          const milliseconds = performance.now() - asked;
           const status = await query();
-          report.setAttribute('data-request', JSON.stringify({permission, state: status.state, trusted, active}));
+          report.setAttribute('data-request', JSON.stringify({permission, state: status.state, trusted, active, milliseconds}));
         };
       </script>`)
   })
@@ -82,17 +84,22 @@ const Request = Schema.Struct({
   permission: Schema.Literals(["default", "denied", "granted"]),
   state: Schema.Literals(["prompt", "denied", "granted"]),
   trusted: Schema.Boolean,
-  active: Schema.Boolean
+  active: Schema.Boolean,
+  milliseconds: Schema.Number
 })
+/** Clicks the page's button, requires a denial, and returns how long it took. */
 const requestDenial = Effect.fn("SessionPermissions.requestDenial")(
   function*(connection: Connection.Connection, page: Page.Page) {
-    // Chromium denies regular-profile prompts on a headless screen and uses its
-    // delayed native denial in Sessions. The test does not override permissions.
+    // A headless screen denies the prompt, in the regular profile and in
+    // Sessions alike. The test does not override permissions.
     yield* connection.send("Target.activateTarget", { targetId: page.targetId })
     yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y: 50, button: "left", clickCount: 1 })
     yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 80, y: 50, button: "left", clickCount: 1 })
-    const result = yield* Schema.decodeEffect(Schema.fromJsonString(Request))(yield* attribute(page, "data-request"))
-    assert.deepEqual(result, { permission: "denied", state: "denied", trusted: true, active: true })
+    const { milliseconds, ...answer } = yield* Schema.decodeEffect(Schema.fromJsonString(Request))(
+      yield* attribute(page, "data-request")
+    )
+    assert.deepEqual(answer, { permission: "denied", state: "denied", trusted: true, active: true })
+    return milliseconds
   }
 )
 
@@ -105,6 +112,23 @@ const launchPreferences = Effect.fn("SessionPermissions.launchPreferences")(func
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", (it) => {
+  it.effect("a Session denies a notification request at once, as a regular profile does", () =>
+    Effect.gen(function*() {
+      const url = yield* fixture()
+      const connection = yield* launch()
+      // The Session asks first, while the origin's permission is fresh in the
+      // Session and in the regular profile, so no stored denial can answer
+      // before the off-the-record check.
+      const session = yield* requestDenial(connection, yield* openSessionPage(connection, url))
+      const regular = yield* requestDenial(connection, yield* openRegularPage(connection, url))
+      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      // Off the record, Chromium waits a random one to two seconds before it
+      // denies; a headless regular profile denies within a few milliseconds.
+      assert.isBelow(regular, 500, "the regular profile denies at once")
+      assert.isBelow(session, 500)
+    }))
+
   it.effect("a regular-page notification denial does not reach fresh or already-open Sessions", () =>
     Effect.gen(function*() {
       const url = yield* fixture()

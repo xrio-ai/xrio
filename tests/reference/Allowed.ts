@@ -53,14 +53,6 @@ export const allowed: ReadonlyArray<Allowed> = [
     reason: "Off the record, Chrome has no push service and aborts a subscription, where a regular profile asks " +
       "for permission, which headless Chrome denies: an incognito tell until Sessions answer as a regular profile does"
   },
-  {
-    path: "page.profile.notification.when",
-    xrio: "after a delay",
-    reference: "at once",
-    category: "tell",
-    reason: "Off the record, Chrome denies a notification permission request after a delay, where headless " +
-      "Chrome's regular profile denies it at once: an incognito tell until Sessions answer as a regular profile does"
-  },
   ...([
     ["storage.cacheStorage", 5_242_974, 5_243_392],
     ["storage.indexedDb", 5_328_896, 5_252_913],

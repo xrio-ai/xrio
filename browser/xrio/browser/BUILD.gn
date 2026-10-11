@@ -51,6 +51,14 @@ source_set("proxy_lookup") {
   public_deps = [ "//net" ]
 }
 
+source_set("session_context") {
+  sources = [
+    "session_context.cc",
+    "session_context.h",
+  ]
+  deps = [ "//chrome/browser/profiles:profile" ]
+}
+
 source_set("session_permissions") {
   sources = [
     "session_permissions.cc",
