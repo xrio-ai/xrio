@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 11:11:05 +0000
+Subject: Serve Sessions a full battery on mains power
+
+Bind a Session frame's battery monitor to Xrio's own, which reports a
+full battery on mains power that never changes, instead of the host's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/Battery.test.ts; content_unittests --gtest_filter=SessionBatteryTest.*
+---
+ content/browser/BUILD.gn                     | 1 +
+ content/browser/browser_interface_binders.cc | 6 ++++++
+ content/test/BUILD.gn                        | 2 ++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index bd9ae8d96469b078be45b46171e68714e84c01c9..a31eae5e500c7ec20c83a858e2d9f8663b7379fe 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -396,6 +396,7 @@ source_set("browser") {
+     "//ui/base/dragdrop/mojom:mojom_headers",
+     "//ui/base/mojom:ui_base_types",
+     "//xrio/browser:proxy_lookup",
++    "//xrio/browser:session_battery",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+     "//xrio/common:session_field_trials",
+diff --git a/content/browser/browser_interface_binders.cc b/content/browser/browser_interface_binders.cc
+index 0ac2be2bf3bbf15d206433aad5b205493d1b3aac..32b66fdc782fdad4b8ec7c2afed20c11c5a98131 100644
+--- a/content/browser/browser_interface_binders.cc
++++ b/content/browser/browser_interface_binders.cc
+@@ -210,6 +210,8 @@
+ #include "third_party/blink/public/mojom/worker/shared_worker_connector.mojom.h"
+ #include "third_party/blink/public/public_buildflags.h"
+ #include "url/origin.h"
++#include "xrio/browser/session_battery.h"
++#include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "content/browser/android/text_suggestion_host_android.h"
+@@ -740,6 +742,10 @@ void BindBatteryMonitor(
+                                 BIBI_BIND_BATTERY_MONITOR_FOR_FENCED_FRAME);
+     return;
+   }
++  if (xrio::SessionSettings::Get(*host->GetBrowserContext())) {
++    xrio::BindSessionBatteryMonitor(std::move(receiver));
++    return;
++  }
+   GetDeviceService().BindBatteryMonitor(std::move(receiver));
+ }
+ 
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 1fb557ae52741b2de9e8f6c9419ec30da548ff0a..8172fb5ede6baa59084ec245ff8b0c7cc2dc6ca3 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3028,6 +3028,7 @@ test("content_unittests") {
+     "../renderer/v8_value_converter_impl_unittest.cc",
+     "../renderer/worker/worker_thread_registry_unittest.cc",
+     "//xrio/browser/field_trial_state_unittest.cc",
++    "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_speech_tests.inc",
+     "navigation_simulator_unittest.cc",
+@@ -3354,6 +3355,7 @@ test("content_unittests") {
+     "//ui/webui:test_support",
+     "//url",
+     "//xrio/browser:field_trial_state",
++    "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+     "//xrio/common:session_field_trials",
+   ]

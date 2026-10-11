@@ -73,3 +73,14 @@ source_set("session_settings") {
     "//xrio/common:persona",
   ]
 }
+
+source_set("session_battery") {
+  sources = [
+    "session_battery.cc",
+    "session_battery.h",
+  ]
+  public_deps = [
+    "//mojo/public/cpp/bindings",
+    "//services/device/public/mojom",
+  ]
+}
