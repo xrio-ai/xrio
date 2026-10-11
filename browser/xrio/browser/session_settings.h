@@ -67,6 +67,12 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendHardwareSwitches(const content::BrowserContext& context,
                                      base::CommandLine& command_line);
 
+  // Supplies the Persona's per-installation unload bucket and rollout
+  // percent, which process-wide feature parameters cannot carry for one
+  // Session.
+  static void AppendFieldTrialSwitches(const content::BrowserContext& context,
+                                       base::CommandLine& command_line);
+
   // Uses the assigned bucket on browser-generated Client Hints as well.
   static float GetDeviceMemory(const content::BrowserContext& context,
                                float native_value);

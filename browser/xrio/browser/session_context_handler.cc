@@ -25,6 +25,7 @@
 #include "content/browser/devtools/protocol/target_handler.h"
 #include "content/public/browser/reduce_accept_language_utils.h"
 #include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/network_switches.h"
 #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
 #include "third_party/blink/public/common/features.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -128,6 +129,20 @@ std::optional<std::string_view> ValidateHardware(
                "API";
       }
     }
+  }
+  return std::nullopt;
+}
+
+// The Persona's bucket and rollout percent only choose where Chrome's own
+// `unload` rollout applies, so they need that rollout on.
+std::optional<std::string_view> ValidateFieldTrials() {
+  if (!base::FeatureList::IsEnabled(network::features::kDeprecateUnload) ||
+      !base::FeatureList::IsEnabled(
+          network::features::kDeprecateUnloadByBucket) ||
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          network::switches::kForcePermissionPolicyUnloadDefaultEnabled)) {
+    return "fieldTrials: the unload bucket and rollout percent require the "
+           "native unload deprecation, which the launch settings turn off";
   }
   return std::nullopt;
 }
@@ -237,6 +252,11 @@ void SessionContextHandler::CreateSessionContext(
   }
 
   if (const auto error = ValidateDisplay(decoded->display)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+
+  if (const auto error = ValidateFieldTrials()) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }

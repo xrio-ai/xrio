@@ -1,4 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+source_set("field_trial_state") {
+  sources = [
+    "field_trial_state.cc",
+    "field_trial_state.h",
+  ]
+  deps = [
+    "//base",
+    "//components/payments/core",
+    "//services/network:network_service",
+    "//services/network/public/cpp",
+    "//third_party/blink/public/common",
+  ]
+}
+
 source_set("input_preferences") {
   sources = [
     "input_preferences.cc",

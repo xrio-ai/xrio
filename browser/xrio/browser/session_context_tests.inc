@@ -14,15 +14,22 @@
 #include "base/json/json_reader.h"
 #include "base/path_service.h"
 #include "base/test/scoped_command_line.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_path_override.h"
 #include "build/build_config.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_devtools_protocol_client.h"
+#include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/network_switches.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy_features_internal.h"
 #include "ui/base/ui_base_paths.h"
 #include "ui/gfx/switches.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 #include "xrio/browser/session_settings.h"
+#include "xrio/common/session_field_trials.h"
 
 // Native Session locale delivery is currently available on these platforms.
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -272,6 +279,13 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   // Assigned display settings are accepted only in a headless launch.
   base::test::ScopedCommandLine command_line;
   command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  // Xrio Browser turns Chrome's unload rollout on at startup, in code
+  // content_unittests does not run.
+  base::test::ScopedFeatureList unload_deprecation;
+  unload_deprecation.InitWithFeatures(
+      {network::features::kDeprecateUnload,
+       network::features::kDeprecateUnloadByBucket},
+      {});
   // ContentTestSuite registers content paths, not ui::DIR_LOCALES. Supply
   // the installed packs without changing the real language admission check.
   const auto locale_directory =
@@ -310,6 +324,13 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   EXPECT_EQ(settings->timezone, "Europe/Berlin");
   ASSERT_TRUE(settings->languages);
   EXPECT_EQ(*settings->languages, (std::vector<std::string>{"de-DE", "en-US"}));
+  base::CommandLine renderer(base::CommandLine::NO_PROGRAM);
+  xrio::SessionSettings::AppendFieldTrialSwitches(*context, renderer);
+  EXPECT_EQ(renderer.GetSwitchValueASCII(xrio::kSessionUnloadBucketSwitch),
+            "2");
+  EXPECT_EQ(
+      renderer.GetSwitchValueASCII(xrio::kSessionUnloadRolloutPercentSwitch),
+      "80");
 
   persona->Set("id", "native-other-session");
   params = base::DictValue().Set("persona", persona->Clone());
@@ -337,6 +358,9 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   auto* ordinary = delegate->GetBrowserContext(ordinary_id);
   ASSERT_TRUE(ordinary);
   EXPECT_FALSE(xrio::SessionSettings::Get(*ordinary));
+  base::CommandLine ordinary_renderer(base::CommandLine::NO_PROGRAM);
+  xrio::SessionSettings::AppendFieldTrialSwitches(*ordinary, ordinary_renderer);
+  EXPECT_TRUE(ordinary_renderer.GetSwitches().empty());
 
   const auto disposed = other_context->GetWeakPtr();
   EXPECT_TRUE(client.SendCommandSync(
@@ -351,6 +375,91 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
         "Target.disposeBrowserContext",
         base::DictValue().Set("browserContextId", owned_id)));
   }
+}
+
+TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  auto persona =
+      base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(persona);
+  persona->Set("browserVersion", version_info::GetVersionNumber());
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
+  // Whether the command refuses the Persona for its field trials, and so
+  // creates nothing, under the launch's feature state.
+  const auto refused =
+      [&](const std::vector<base::test::FeatureRef>& enabled,
+          const std::vector<base::test::FeatureRef>& disabled) {
+        base::test::ScopedFeatureList features;
+        features.InitWithFeatures(enabled, disabled);
+        const auto* result = client.SendCommandSync(
+            "Xrio.createSessionContext",
+            base::DictValue().Set("persona", persona->Clone()));
+        if (result) {
+          const auto* id = result->FindString("browserContextId");
+          EXPECT_TRUE(id);
+          if (id) {
+            EXPECT_TRUE(client.SendCommandSync(
+                "Target.disposeBrowserContext",
+                base::DictValue().Set("browserContextId", *id)));
+          }
+          return false;
+        }
+        const auto* message =
+            client.error() ? client.error()->FindString("message") : nullptr;
+        EXPECT_TRUE(message && message->starts_with("fieldTrials: "));
+        EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+        return true;
+      };
+  const auto& deprecate = network::features::kDeprecateUnload;
+  const auto& by_bucket = network::features::kDeprecateUnloadByBucket;
+  EXPECT_FALSE(refused({deprecate, by_bucket}, {}));
+  EXPECT_TRUE(refused({deprecate}, {by_bucket}));
+  EXPECT_TRUE(refused({by_bucket}, {deprecate}));
+  // The enterprise switch allows unload everywhere, whatever the features.
+  command_line.GetProcessCommandLine()->AppendSwitch(
+      network::switches::kForcePermissionPolicyUnloadDefaultEnabled);
+  EXPECT_TRUE(refused({deprecate, by_bucket}, {}));
+}
+
+// A Session's renderer decides the hosts outside Chrome's list by its
+// Persona's bucket and rollout percent. Other processes keep the process-wide
+// parameters, whose defaults deny every host.
+TEST(SessionFieldTrialsTest, RendererDecidesUnloadByItsSessionsBucket) {
+  base::test::ScopedFeatureList unload_deprecation;
+  unload_deprecation.InitWithFeatures(
+      {network::features::kDeprecateUnload,
+       network::features::kDeprecateUnloadByBucket},
+      {});
+  // Bucket 0 puts localhost in an 80 percent rollout, and bucket 2 leaves it
+  // out: Chromium's hash, as tests/persona/FieldTrials.ts computes it.
+  const auto host = url::Origin::Create(GURL("https://localhost/"));
+  base::test::ScopedCommandLine command_line;
+  auto& process = *command_line.GetProcessCommandLine();
+  process.AppendSwitchASCII(xrio::kSessionUnloadBucketSwitch, "2");
+  process.AppendSwitchASCII(xrio::kSessionUnloadRolloutPercentSwitch, "80");
+  EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(host));
+
+  process.AppendSwitchASCII("type", "renderer");
+  EXPECT_FALSE(network::UnloadDeprecationAllowedForOrigin(host));
+  process.AppendSwitchASCII(xrio::kSessionUnloadBucketSwitch, "0");
+  EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(host));
+  process.AppendSwitchASCII(xrio::kSessionUnloadBucketSwitch, "2");
+  process.AppendSwitchASCII(xrio::kSessionUnloadRolloutPercentSwitch, "100");
+  EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(host));
+
+  // A renderer of a context without a Persona has no switches, and keeps the
+  // defaults.
+  process.AppendSwitchASCII(xrio::kSessionUnloadRolloutPercentSwitch, "80");
+  EXPECT_FALSE(network::UnloadDeprecationAllowedForOrigin(host));
+  process.RemoveSwitch(xrio::kSessionUnloadBucketSwitch);
+  process.RemoveSwitch(xrio::kSessionUnloadRolloutPercentSwitch);
+  EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(host));
 }
 
 }  // namespace

@@ -29,6 +29,11 @@ source_set("session_timezone") {
   public_deps = [ "//base" ]
 }
 
+source_set("session_field_trials") {
+  sources = [ "session_field_trials.h" ]
+  public_deps = [ "//base" ]
+}
+
 source_set("session_hardware") {
   sources = [ "session_hardware.h" ]
   public_deps = [ "//base" ]

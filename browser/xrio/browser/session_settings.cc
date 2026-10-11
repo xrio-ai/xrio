@@ -20,6 +20,7 @@
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/display_color_spaces.h"
 #include "ui/gfx/geometry/rect.h"
+#include "xrio/common/session_field_trials.h"
 #include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
 #include "xrio/common/session_locale_pack.h"
@@ -187,6 +188,20 @@ void SessionSettings::AppendHardwareSwitches(
         kSessionMemorySwitch,
         base::NumberToString(static_cast<unsigned>(
             std::get<double>(settings->persona.hardware.device_memory))));
+  }
+}
+
+void SessionSettings::AppendFieldTrialSwitches(
+    const content::BrowserContext& context,
+    base::CommandLine& command_line) {
+  if (const auto* settings = Get(context)) {
+    const auto& field_trials = settings->persona.field_trials;
+    command_line.AppendSwitchASCII(
+        kSessionUnloadBucketSwitch,
+        base::NumberToString(static_cast<int>(field_trials.unload_bucket)));
+    command_line.AppendSwitchASCII(kSessionUnloadRolloutPercentSwitch,
+                                   base::NumberToString(static_cast<int>(
+                                       field_trials.unload_rollout_percent)));
   }
 }
 

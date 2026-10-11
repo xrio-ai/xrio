@@ -11,8 +11,9 @@ export const fieldTrialMilestone = 154
 /**
  * The hosts on which every user's Chrome denies `unload` handlers by default,
  * through the permissions policy. Chrome also denies them on a share of other
- * hosts that depends on the installation, which each Persona is to carry; until
- * then neither browser denies them there.
+ * hosts that depends on the installation, which each Persona carries. Without
+ * one, Xrio Browser takes the rollout's defaults, which deny them on every
+ * host, as for one Chrome installation in ten, and so does the reference.
  */
 const unloadHosts = [
   "a.com",
@@ -119,13 +120,14 @@ const disabledFeatures: ReadonlyArray<string> = ["GenerateXSLTWarningBanner", "E
 /**
  * The features this state turns on or sets: Payment Request's check that its
  * dialog fits the window, the origins allowed Background Fetch, and `unload`
- * denied on the listed hosts.
+ * denied on the listed hosts and on the rollout's share of the others.
  */
 const enabledFeatures: ReadonlyArray<string> = [
   "PaymentRequestRejectTooSmallWindows",
   `RestrictBackgroundFetchFromServiceWorker:allowlist/${featureParameter(backgroundFetchOrigins.join(","))}`,
   "DeprecateUnload",
-  `DeprecateUnloadByAllowList:allowlist/${featureParameter(unloadHosts.join(","))}`
+  `DeprecateUnloadByAllowList:allowlist/${featureParameter(unloadHosts.join(","))}`,
+  "DeprecateUnloadByBucket"
 ]
 
 /** The switches that give a browser this state: one of each, as Chromium keeps only the last. */

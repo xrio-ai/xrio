@@ -41,6 +41,22 @@ describe("FieldTrials", () => {
     assert.isTrue(origins?.value.split(",").every((origin) => origin.startsWith("https://")))
   })
 
+  it("lists the same hosts and origins as the state Xrio Browser registers itself", () => {
+    const source = readFileSync(new URL("../../browser/xrio/browser/field_trial_state.cc", import.meta.url), "utf8")
+    // A C++ constant spelled as adjacent string literals, joined.
+    const constant = (name: string) => {
+      const body = new RegExp(`constexpr char ${name}\\[\\] =([^;]*);`).exec(source)?.[1]
+      assert.isDefined(body, name)
+      return [...body.matchAll(/"([^"]*)"/g)].map(([, part]) => part).join("")
+    }
+    const features = enabled()
+    assert.strictEqual(constant("kUnloadHosts"), features.get("DeprecateUnloadByAllowList")?.value)
+    assert.strictEqual(
+      constant("kBackgroundFetchOrigins"),
+      features.get("RestrictBackgroundFetchFromServiceWorker")?.value
+    )
+  })
+
   it("belongs to the pinned Chromium's milestone, so that a rebase chooses it again", () => {
     const version = readFileSync(new URL("../../browser/chromium_version.txt", import.meta.url), "utf8").trim()
     assert.strictEqual(version.split(".")[0], String(fieldTrialMilestone))

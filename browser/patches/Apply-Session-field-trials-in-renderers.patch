@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 10:48:28 +0000
+Subject: Apply Session field trials in renderers
+
+Pass the Persona's unload bucket and rollout percent to each renderer
+of its BrowserContext, since feature parameters are process-wide. Where
+Chromium decides which other hosts deprecate unload, a Session renderer
+uses them in place of the process-wide parameters.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/FieldTrialState.test.ts; tests/persona/FieldTrials.test.ts; content_unittests --gtest_filter=SessionFieldTrialsTest.*
+---
+ content/browser/BUILD.gn                                  | 1 +
+ content/browser/renderer_host/render_process_host_impl.cc | 2 ++
+ content/test/BUILD.gn                                     | 1 +
+ services/network/public/cpp/BUILD.gn                      | 1 +
+ .../permissions_policy_features_internal.cc               | 8 ++++++--
+ 5 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index c869a07907afc07203568970b178e3e105bb4e9c..bd9ae8d96469b078be45b46171e68714e84c01c9 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -398,6 +398,7 @@ source_set("browser") {
+     "//xrio/browser:proxy_lookup",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
++    "//xrio/common:session_field_trials",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_locale",
+     "//xrio/common:session_platform",
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 9a47fcc9c6acb38810f54021f6bdaaf1095c402d..685ea527d721ffb33140ac2f9d4d1541493e5ee8 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3801,6 +3801,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+                                               *command_line);
+   xrio::SessionSettings::AppendHardwareSwitches(*GetBrowserContext(),
+                                                *command_line);
++  xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
++                                                 *command_line);
+   xrio::SessionSettings::AppendTimezoneSwitch(*GetBrowserContext(),
+                                               *command_line);
+ 
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index ffbd02762a2553bca54bc2391433066888d14c94..1fb557ae52741b2de9e8f6c9419ec30da548ff0a 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3355,6 +3355,7 @@ test("content_unittests") {
+     "//url",
+     "//xrio/browser:field_trial_state",
+     "//xrio/common:persona",
++    "//xrio/common:session_field_trials",
+   ]
+ 
+   if (is_chromeos) {
+diff --git a/services/network/public/cpp/BUILD.gn b/services/network/public/cpp/BUILD.gn
+index 362705504b39a67031e6baa45a5165d79a1cfcab..7157e179043ade7a890191b9657e10eb753bbdbc 100644
+--- a/services/network/public/cpp/BUILD.gn
++++ b/services/network/public/cpp/BUILD.gn
+@@ -484,6 +484,7 @@ component("web_platform") {
+     "//services/network/public/mojom:url_loader_base_shared",
+     "//url",
+   ]
++  deps = [ "//xrio/common:session_field_trials" ]
+   configs += [ "//build/config/compiler:wexit_time_destructors" ]
+   defines = [ "IS_NETWORK_CPP_WEB_PLATFORM_IMPL" ]
+ }
+diff --git a/services/network/public/cpp/permissions_policy/permissions_policy_features_internal.cc b/services/network/public/cpp/permissions_policy/permissions_policy_features_internal.cc
+index 9b20ffe958340ef9954a23b47c2af007c11d1979..154259959f365a19bb6e3ba825a156c6a6669c4c 100644
+--- a/services/network/public/cpp/permissions_policy/permissions_policy_features_internal.cc
++++ b/services/network/public/cpp/permissions_policy/permissions_policy_features_internal.cc
+@@ -18,6 +18,7 @@
+ #include "base/strings/string_split.h"
+ #include "services/network/public/cpp/features.h"
+ #include "url/scheme_host_port.h"
++#include "xrio/common/session_field_trials.h"
+ 
+ namespace network {
+ 
+@@ -95,8 +96,11 @@ bool UnloadDeprecationAllowedForOrigin(const url::Origin& origin) {
+   if (base::FeatureList::IsEnabled(
+           network::features::kDeprecateUnloadByBucket)) {
+     return IsIncludedInGradualRollout(
+-        shp.host(), network::features::kDeprecateUnloadPercent.Get(),
+-        network::features::kDeprecateUnloadBucket.Get());
++        shp.host(),
++        xrio::SessionUnloadRolloutPercent(
++            network::features::kDeprecateUnloadPercent.Get()),
++        xrio::SessionUnloadBucket(
++            network::features::kDeprecateUnloadBucket.Get()));
+   }
+ 
+   return false;
