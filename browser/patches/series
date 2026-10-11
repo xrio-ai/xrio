@@ -22,3 +22,4 @@ Return-an-empty-font-after-service-shutdown.patch
 Present-Chrome-stable-s-field-trial-state.patch
 Apply-Session-field-trials-in-renderers.patch
 Serve-Sessions-a-full-battery-on-mains-power.patch
+Apply-Session-window-through-native-page-sizes.patch

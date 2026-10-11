@@ -96,12 +96,14 @@ gfx::DisplayColorSpaces DisplayColorSpaces(const PersonaDisplay& display) {
 
 SessionSettings::SessionSettings(
     Persona persona,
+    SessionWindowGeometry window,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     base::File locale_pack)
     : persona(std::move(persona)),
       timezone(std::move(timezone)),
       languages(std::move(languages)),
+      window(std::move(window)),
       locale_pack_(locale_pack.TakePlatformFile()),
       navigator_platform_(NavigatorPlatform(this->persona.operating_system)),
       user_agent_(UserAgent(this->persona.operating_system)),

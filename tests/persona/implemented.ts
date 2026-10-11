@@ -37,5 +37,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "operatingSystem",
   "display",
   "fieldTrials",
-  "battery"
+  "battery",
+  "window"
 ])

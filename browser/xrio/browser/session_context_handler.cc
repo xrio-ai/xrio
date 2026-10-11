@@ -35,6 +35,7 @@
 #include "ui/display/util/display_util.h"
 #include "ui/gfx/switches.h"
 #include "xrio/browser/session_settings.h"
+#include "xrio/browser/window_geometry.h"
 #include "xrio/common/persona.h"
 #include "xrio/common/session_locale_validation.h"
 #include "xrio/common/session_timezone_validation.h"
@@ -150,6 +151,7 @@ std::optional<std::string_view> ValidateFieldTrials() {
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 std::unique_ptr<SessionSettings> LoadLanguageSettings(
     Persona persona,
+    SessionWindowGeometry window,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages) {
   const auto resolved = l10n_util::CheckAndResolveLocale(languages->front());
@@ -166,8 +168,8 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
     return nullptr;
   }
   return std::make_unique<SessionSettings>(
-      std::move(persona), std::move(timezone), std::move(languages),
-      std::move(locale_pack));
+      std::move(persona), std::move(window), std::move(timezone),
+      std::move(languages), std::move(locale_pack));
 }
 #endif
 
@@ -261,6 +263,12 @@ void SessionContextHandler::CreateSessionContext(
     return;
   }
 
+  auto window = ComputeSessionWindow(*decoded);
+  if (!window.has_value()) {
+    callback->sendFailure(Response::InvalidParams(std::string(window.error())));
+    return;
+  }
+
   if (timezone && !IsValidSessionTimezone(*timezone)) {
     callback->sendFailure(
         Response::InvalidParams("timezone: must be an IANA time zone"));
@@ -314,17 +322,19 @@ void SessionContextHandler::CreateSessionContext(
         FROM_HERE,
         {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
         base::BindOnce(&LoadLanguageSettings, std::move(*decoded),
-                       std::move(timezone), std::move(language_list)),
+                       std::move(*window), std::move(timezone),
+                       std::move(language_list)),
         base::BindOnce(&SessionContextHandler::CreateContext,
                        weak_factory_.GetWeakPtr(), std::move(proxy_server),
                        std::move(proxy_bypass_list), std::move(callback)));
     return;
   }
 #endif
-  CreateContext(std::move(proxy_server), std::move(proxy_bypass_list),
-                std::move(callback),
-                std::make_unique<SessionSettings>(
-                    std::move(*decoded), std::move(timezone), std::nullopt));
+  CreateContext(
+      std::move(proxy_server), std::move(proxy_bypass_list),
+      std::move(callback),
+      std::make_unique<SessionSettings>(std::move(*decoded), std::move(*window),
+                                        std::move(timezone), std::nullopt));
 }
 
 void SessionContextHandler::CreateContext(

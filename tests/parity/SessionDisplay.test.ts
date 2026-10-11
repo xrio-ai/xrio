@@ -70,6 +70,23 @@ const probe = `function readDisplay() {
   };
 }`
 
+/**
+ * The Windows Session as a Linux desktop, at any display scale: the browser
+ * presents a Windows window only at the scales whose invisible frame was
+ * measured, and these checks concern the display alone.
+ */
+const linuxSession = (browserVersion: string, devicePixelRatio: number) => {
+  const session = windowsSession(browserVersion)
+  return {
+    ...session,
+    persona: {
+      ...session.persona,
+      operatingSystem: { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false },
+      display: { ...session.persona.display, devicePixelRatio }
+    }
+  } as const
+}
+
 const serve = Effect.fn("SessionDisplay.serve")(function*() {
   const server = createServer()
   const headers = new Map<string, IncomingHttpHeaders>()
@@ -343,16 +360,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       )
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
-      const session = windowsSession(product.slice(product.indexOf("/") + 1))
       const page = yield* Page.open(
         yield* BrowserContext.make(connection, {
-          session: {
-            ...session,
-            persona: {
-              ...session.persona,
-              display: { ...session.persona.display, devicePixelRatio: 1.1 }
-            }
-          }
+          session: linuxSession(product.slice(product.indexOf("/") + 1), 1.1)
         })
       )
       yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
@@ -416,12 +426,8 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
-      const base = windowsSession(product.slice(product.indexOf("/") + 1))
       for (const devicePixelRatio of [1, 1.25, 1.5, 2]) {
-        const session = {
-          ...base,
-          persona: { ...base.persona, display: { ...base.persona.display, devicePixelRatio } }
-        }
+        const session = linuxSession(product.slice(product.indexOf("/") + 1), devicePixelRatio)
         const context = yield* BrowserContext.make(connection, { session })
         const page = yield* Page.open(context)
         yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })

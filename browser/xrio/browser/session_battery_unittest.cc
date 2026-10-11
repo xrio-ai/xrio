@@ -63,14 +63,15 @@ class FakeHostBattery final : public device::BatteryStatusManager {
 };
 
 // A Session's settings are attached to its context before any frame exists
-// in it; the battery reads nothing from the Persona.
+// in it; the battery reads nothing from the Persona or its window.
 std::unique_ptr<TestBrowserContext> CreateSessionContext(std::string id) {
   xrio::Persona persona;
   persona.id = std::move(id);
   auto context = std::make_unique<TestBrowserContext>();
   xrio::SessionSettings::Attach(
       *context, std::make_unique<xrio::SessionSettings>(
-                    std::move(persona), std::nullopt, std::nullopt));
+                    std::move(persona), xrio::SessionWindowGeometry(),
+                    std::nullopt, std::nullopt));
   return context;
 }
 

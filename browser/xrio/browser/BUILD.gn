@@ -65,11 +65,15 @@ source_set("session_permissions") {
 }
 
 source_set("session_settings") {
-  sources = [ "session_settings.h" ]
+  sources = [
+    "session_settings.h",
+    "window_geometry.h",
+  ]
   public_deps = [
     "//base",
     "//content:export",
     "//third_party/blink/public/common",
+    "//ui/gfx/geometry",
     "//xrio/common:persona",
   ]
 }

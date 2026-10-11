@@ -12,6 +12,7 @@
 #include "base/supports_user_data.h"
 #include "content/common/content_export.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+#include "xrio/browser/window_geometry.h"
 #include "xrio/common/persona.h"
 
 namespace base {
@@ -34,8 +35,10 @@ namespace xrio {
 class CONTENT_EXPORT SessionSettings final
     : public base::SupportsUserData::Data {
  public:
-  // Takes the decoded Persona and the Session's optional locale settings.
+  // Takes the decoded Persona, the window admission laid out from it, and the
+  // Session's optional locale settings.
   SessionSettings(Persona persona,
+                  SessionWindowGeometry window,
                   std::optional<std::string> timezone,
                   std::optional<std::vector<std::string>> languages,
                   base::File locale_pack = base::File());
@@ -109,6 +112,7 @@ class CONTENT_EXPORT SessionSettings final
   const Persona persona;
   const std::optional<std::string> timezone;
   const std::optional<std::vector<std::string>> languages;
+  const SessionWindowGeometry window;
 
  private:
   const base::ScopedPlatformFile locale_pack_;
