@@ -112,10 +112,13 @@ while read -r binary filter extra || [[ -n ${binary:-} ]]; do
     --test-launcher-jobs=1 --test-launcher-retry-limit=0 \
     --gtest_filter="$filter" --test-launcher-summary-output="/reports/$name.json"
 done < /work/browser/unit_tests.txt
-for suite in parity persona integration; do
-  # ASan browser processes exceed the runner's memory limit at the default
-  # file concurrency.
-  phase "$suite" pnpm "test:$suite" --maxWorkers=2 \
+# ASan browser processes exceed the runner's memory limit at the default file
+# concurrency. Some Persona files read many Sessions at once in one browser,
+# and two of those side by side exceed it too, so Persona runs one file at a
+# time.
+for run in parity:2 persona:1 integration:2; do
+  suite=${run%:*}
+  phase "$suite" pnpm "test:$suite" --maxWorkers="${run#*:}" \
     --reporter=json --outputFile="/reports/$suite.json"
 done
 if [[ -r /sys/fs/cgroup/memory.events ]]; then
