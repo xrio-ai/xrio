@@ -237,6 +237,47 @@ if bash "$here/record-main-inputs.sh" "$work/main/browser" "$work/unstaged-ci" >
 fi
 [[ $(<"$work/unstaged-ci/main-inputs.txt") == "$main_release" ]] ||
   { echo "A failed record replaced main's release build" >&2; exit 1; }
+# A missing input must fail before staging or replacing main's build record.
+for input in chromium_version.txt args/common.gn args/release.gn args/dcheck.gn unit_tests.txt patches/series patches/fixture.patch; do
+  input_variant=release
+  if [[ $input == args/dcheck.gn ]]; then input_variant=dcheck; fi
+  mv "$work/repo/browser/$input" "$work/missing-input"
+  if bash "$here/browser-inputs.sh" "$work/repo" "$input_variant" >"$work/hash.log" 2>"$work/rejection.log"; then
+    echo "Hashing succeeded without $input" >&2
+    exit 1
+  fi
+  [[ ! -s $work/hash.log ]] || { echo "Hashing printed a hash without $input" >&2; exit 1; }
+  grep -qF "$input" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
+  # build.sh hashes in a substitution, where Bash disables errexit.
+  if bash -c 'source "$1"; inputs=$(browser_input_hash "$2") || exit; printf "%s\n" "$inputs"' \
+    _ "$work/repo/browser/tools/common.sh" "$input_variant" >"$work/hash.log" 2>"$work/rejection.log"; then
+    echo "Hashing in a command substitution succeeded without $input" >&2
+    exit 1
+  fi
+  [[ ! -s $work/hash.log ]] || { echo "Command substitution printed a hash without $input" >&2; exit 1; }
+  if [[ $input_variant == dcheck ]]; then
+    reject_dcheck "missing $input" "$input"
+  else
+    reject "missing $input" "$input"
+  fi
+  if grep -qF "build record is missing or stale" "$work/rejection.log"; then
+    echo "Staging reached build-record checks without $input" >&2
+    cat "$work/rejection.log" >&2
+    exit 1
+  fi
+  if [[ $input_variant == release ]]; then
+    if bash "$here/record-main-inputs.sh" "$work/repo" "$work/unstaged-ci" >"$work/record.log" 2>&1; then
+      echo "Recording main's inputs succeeded without $input" >&2
+      exit 1
+    fi
+    [[ $(<"$work/unstaged-ci/main-inputs.txt") == "$main_release" ]] ||
+      { echo "A missing $input replaced main's release build" >&2; exit 1; }
+    [[ ! -e $work/unstaged-ci/main-inputs.txt.new ]] ||
+      { echo "A missing $input left a partial main record" >&2; exit 1; }
+  fi
+  mv "$work/missing-input" "$work/repo/browser/$input"
+done
+echo "Missing browser inputs refused: hashing prints no hash, staging fails, and main's release record stays unchanged"
 # Older stages, of both variants, which retention keeps apart: a hundred and
 # one of each, the oldest release stage main's.
 for index in $(seq 1 101); do

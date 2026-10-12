@@ -127,18 +127,21 @@ copy_xrio() {
 # The shared input identity used by build records and CI. A variant changes
 # settings, but the release identity remains byte-for-byte compatible with CI.
 browser_input_hash() (
-  local variant=${1:-release} patch file
+  local variant=${1:-release} patch file checksum checksums=
   cd "$browser_dir" || exit
   local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt)
   while IFS= read -r patch; do
     [[ $patch == "" || $patch == \#* ]] || files+=("patches/$patch")
-  done <patches/series
+  done <patches/series || exit
   if [[ -d xrio ]]; then
     while IFS= read -r -d '' file; do files+=("$file"); done < <(find xrio -type f -print0 | LC_ALL=C sort -z)
   fi
+  # Publish an identity only once every listed input has been read.
   for file in "${files[@]}"; do
-    printf '%s %s\n' "$(sha256sum <"$file" | cut -d' ' -f1)" "$file"
-  done | sha256sum | cut -c1-16
+    checksum=$(sha256sum <"$file") || exit
+    checksums+="${checksum%% *} $file"$'\n'
+  done
+  printf '%s' "$checksums" | sha256sum | cut -c1-16
 )
 
 # Identifies the listed native test binaries. build.sh writes this record only
