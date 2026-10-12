@@ -28,6 +28,8 @@ export const ScreenDetailsReport = Schema.Struct({
 
 /** What one WebGL context reports. */
 const WebGlReport = Schema.Struct({
+  /** GL errors before probing, after supported queries, and after drawing. */
+  errors: Schema.Struct({ creation: Schema.Int, queries: Schema.Int, drawing: Schema.Int }),
   unmaskedVendor: Schema.String,
   unmaskedRenderer: Schema.String,
   parameters: Schema.Record(Schema.String, Schema.Unknown),
@@ -606,6 +608,7 @@ function readWebGl(api) {
   const canvas = typeof document === "undefined" ? new OffscreenCanvas(1, 1) : document.createElement("canvas")
   const gl = canvas.getContext(api)
   if (!gl) return null
+  const errors = { creation: gl.getError() }
   const value = (result) => ArrayBuffer.isView(result) ? Array.from(result) : result
   const debug = gl.getExtension("WEBGL_debug_renderer_info")
   const debugShaders = gl.getExtension("WEBGL_debug_shaders")
@@ -635,7 +638,7 @@ function readWebGl(api) {
     }
   }
   report.enabledExtensions = probedExtensions.filter((name) => gl.getExtension(name) !== null)
-  gl.getError()
+  errors.queries = gl.getError()
   for (const [name, constant] of Object.entries(extensionParameters)) {
     const result = gl.getParameter(constant)
     report.extensionParameters[name] = gl.getError() === gl.NO_ERROR ? value(result) : null
@@ -662,8 +665,9 @@ function readWebGl(api) {
   gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0)
   gl.drawArrays(gl.TRIANGLES, 0, 6)
   report.translatedVertexShader = debugShaders?.getTranslatedShaderSource(vertex) ?? null
+  errors.drawing = gl.getError()
   gl.getExtension("WEBGL_lose_context")?.loseContext()
-  return report
+  return { ...report, errors }
 }
 // What WebGPU reports without a device, or null without navigator.gpu.
 async function readWebGpu() {

@@ -78,6 +78,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
   // WebGPU's adapter is a surface of its own, which also requires the rest of graphics.
   const runWebGpu = it.effect.skipIf(!implemented.has("graphics") || !implemented.has("graphicsWebGpu"))
 
+  run("every scope's WebGL has no stray GL errors", () =>
+    Effect.gen(function*() {
+      const { results } = yield* readSessions(graphicsSessionsFor)
+      for (const { session, report } of results) {
+        for (const scope of scopes) {
+          for (const api of ["webgl", "webgl2"] as const) {
+            assert.deepStrictEqual(report[scope].graphics[api]?.errors, {
+              creation: 0,
+              queries: 0,
+              drawing: 0
+            }, `${session.persona.id} ${scope} ${api}`)
+          }
+        }
+      }
+    }).pipe(Effect.scoped))
+
   run("every scope's WebGL reports its own Session's GPU", () =>
     Effect.gen(function*() {
       const { results } = yield* readSessions(graphicsSessionsFor)
