@@ -8,6 +8,8 @@ import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
 
+const buttonNames = ["speak", "speakAndPause", "resume"] as const
+
 const Reading = Schema.fromJsonString(Schema.Struct({
   voices: Schema.Number,
   events: Schema.Array(Schema.Struct({ id: Schema.Number, type: Schema.String, error: Schema.String })),
@@ -45,7 +47,7 @@ const waitFor = Effect.fn("SpeechSessions.waitFor")(function*(
 const click = Effect.fn("SpeechSessions.click")(function*(
   connection: Connection.Connection,
   page: Page.Page,
-  name: "speak" | "long" | "pause" | "resume"
+  name: (typeof buttonNames)[number]
 ) {
   yield* connection.send("Target.activateTarget", { targetId: page.targetId })
   const { root } = yield* page.send("DOM.getDocument")
@@ -68,7 +70,7 @@ const setup = Effect.fn("SpeechSessions.setup")(function*() {
     response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(`<!doctype html>
       <div id="result"></div>
       ${
-      ["speak", "long", "pause", "resume"].map((name, index) =>
+      buttonNames.map((name, index) =>
         `<button id="${name}" style="position:fixed;left:${
           10 + index * 110
         }px;top:10px;width:100px;height:40px" onclick="act('${name}',event)">${name}</button>`
@@ -81,20 +83,24 @@ const setup = Effect.fn("SpeechSessions.setup")(function*() {
         result.setAttribute('data-reading', JSON.stringify({ voices: speechSynthesis.getVoices().length,
           events, actions, speaking: speechSynthesis.speaking, paused: speechSynthesis.paused }));
       }
-      function submit(long) {
+      function submit(pauseAtStart) {
         const id = ++nextId;
-        // The ALSA null sink completes faster than real-time playback. Longer text
-        // gives pause an active window within the ten-second completion bound.
-        const utterance = new SpeechSynthesisUtterance(long ? 'A native speech ownership control. '.repeat(300) : 'A local speech ownership control.');
+        // Three sentences ran about eight seconds unpaused on the clocked sink,
+        // within the ten-second end wait. Under load, pause requests delayed
+        // by seven seconds still reached native pause before end.
+        const utterance = new SpeechSynthesisUtterance(pauseAtStart ? 'A native speech ownership control. '.repeat(3) : 'A local speech ownership control.');
         for (const type of ['start', 'end', 'error', 'pause', 'resume'])
           utterance.addEventListener(type, event => { events.push({id, type: event.type, error: event.error || ''}); publish(); });
+        // Request pause at native start to avoid the host's CDP round trip.
+        if (pauseAtStart) {
+          utterance.addEventListener('start', () => speechSynthesis.pause(), { once: true });
+        }
         speechSynthesis.speak(utterance);
       }
       function act(name, event) {
         actions.push({name, trusted: event.isTrusted, active: navigator.userActivation.isActive});
-        if (name === 'pause') speechSynthesis.pause();
-        else if (name === 'resume') speechSynthesis.resume();
-        else submit(name === 'long');
+        if (name === 'resume') speechSynthesis.resume();
+        else submit(name === 'speakAndPause');
         publish();
       }
       setInterval(publish, 10); publish();
@@ -125,7 +131,7 @@ const active = Effect.fn("SpeechSessions.active")(function*(page: Page.Page, id 
     page,
     (reading) => reading.events.some((event) => event.id === id && event.type === "start")
   )
-  assert.isFalse(terminalEvent(snapshot, id), "native speech remains active before the command")
+  assert.isFalse(terminalEvent(snapshot, id), "native speech remains active at start")
   return snapshot
 })
 
@@ -147,9 +153,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech Session destruc
       () =>
         Effect.gen(function*() {
           const { connection, contextA, a, b } = yield* setup()
-          yield* click(connection, b, "long")
+          yield* click(connection, b, "speakAndPause")
           yield* active(b)
-          yield* click(connection, b, "pause")
           yield* waitFor(b, (reading) => {
             assert.isFalse(
               terminalEvent(reading),

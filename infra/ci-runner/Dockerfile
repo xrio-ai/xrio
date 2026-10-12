@@ -32,13 +32,13 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 # Speech Dispatcher with its eSpeak NG module, which the speech parity tests
-# start as a server of their own, writing to an ALSA null sink. Pinned to the
-# versions those tests were measured with.
+# start with a PulseAudio server and a clocked silent sink of their own.
+# Pinned to the versions those tests were measured with.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     libspeechd2=0.12.0~rc2-2build3 speech-dispatcher=0.12.0~rc2-2build3 \
     speech-dispatcher-audio-plugins=0.12.0~rc2-2build3 speech-dispatcher-espeak-ng=0.12.0~rc2-2build3 \
-    libespeak-ng1=1.51+dfsg-12build1 \
+    libespeak-ng1=1.51+dfsg-12build1 pulseaudio=1:16.1+dfsg1-2ubuntu10.1 \
   && rm -rf /var/lib/apt/lists/*
 
 # Node.js from the official release, checked against a checksum pinned here.
