@@ -640,10 +640,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       yield* fileSystem.remove(localePack)
       const maker = yield* spawner.spawn(ChildProcess.make("mkfifo", [localePack]))
       assert.strictEqual(yield* maker.exitCode, 0, "create the delayed native file fixture")
-      const writer = yield* spawner.spawn(ChildProcess.make("sh", [
+      // The native loader rejects this FIFO without consuming bytes. A write
+      // can race its reader closing; opening alone releases the blocked open.
+      const opener = yield* spawner.spawn(ChildProcess.make("sh", [
         "-c",
-        "sleep 2; printf fixture > \"$1\"",
-        "locale-writer",
+        "sleep 2; : > \"$1\"",
+        "locale-opener",
         localePack
       ], { stdout: "ignore", stderr: "ignore" }))
       const started = performance.now()
@@ -658,7 +660,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       const error = yield* Fiber.join(pending)
       assert.isAtLeast(performance.now() - started, 1500, "the language command waited for the native file")
       assert.include(error.message, "languages")
-      yield* writer.exitCode
+      assert.strictEqual(yield* opener.exitCode, 0, "release the blocked open without writing")
       assert.isTrue(Result.isSuccess(response), "another command completes while the file is blocked")
       if (Result.isSuccess(response)) assert.deepStrictEqual([...response.success.browserContextIds], [peer.id])
       const { browserContextIds } = yield* connection.send("Target.getBrowserContexts", {})
