@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Ends every browser in its container while testing real process cleanup.
+# Run only in CI, before the job starts browsers for its other checks.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
+  echo 'Browser cleanup tests run only in GitHub Actions inside a dedicated Docker runner container.' >&2
+  exit 1
+fi
+
+# Every job must clean up before it can start a browser, even a job that
+# otherwise skips its browser checks. Keep this assertion independent of names.
+awk '
+  /^jobs:$/ { jobs = 1; next }
+  !jobs { next }
+  /^  [[:alnum:]_-]+:$/ {
+    if (job && !cleaned) exit 1
+    job = $1; step = 0; cleaned = 0
+  }
+  /^      - / {
+    step++
+    if (step == 1 && $0 !~ /uses: actions\/checkout@/) exit 1
+    if (step > 2 && !cleaned) exit 1
+    if (step == 2 && $0 ~ /run: bash infra\/ci-runner\/cleanup-browsers.sh$/) cleaned = 1
+  }
+  /^        run: bash infra\/ci-runner\/cleanup-browsers.sh$/ && step == 2 { cleaned = 1 }
+  step == 2 && /^      (- |  )(if|continue-on-error):/ { exit 1 }
+  END { if (!job || !cleaned) exit 1 }
+' "$here/../../.github/workflows/ci.yml" || {
+  echo 'FAIL: every CI job must run browser cleanup immediately after checkout' >&2
+  exit 1
+}
+
+fixture="$(mktemp -d)"
+readonly here fixture
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pids=()
+cleanup() {
+  if ((${#pids[@]})); then
+    kill -KILL "${pids[@]}" 2>/dev/null || true
+    wait "${pids[@]}" 2>/dev/null || true
+  fi
+  rm -rf "$fixture"
+}
+trap cleanup EXIT
+
+# Executable names match the shipped browsers, but these processes cannot
+# touch the network or launch Chromium's sandbox.
+cp /bin/sleep "$fixture/chrome"
+cp /bin/sleep "$fixture/chrome_crashpad_handler"
+mkdir "$fixture/stubborn"
+cp /bin/bash "$fixture/stubborn/chrome"
+"$fixture/chrome" 60 &
+browser=$!
+pids+=("$browser")
+"$fixture/chrome_crashpad_handler" 60 &
+crashpad=$!
+pids+=("$crashpad")
+# shellcheck disable=SC2016 # The fixture shell expands its positional argument.
+"$fixture/stubborn/chrome" -c 'trap "" TERM; echo ready > "$1"; while :; do sleep 0.1; done' fixture "$fixture/ready" &
+stubborn=$!
+pids+=("$stubborn")
+sleep 60 &
+unrelated=$!
+pids+=("$unrelated")
+for _ in {1..50}; do
+  [[ -f $fixture/ready ]] && break
+  sleep 0.1
+done
+test -f "$fixture/ready" || fail 'the TERM-ignoring browser fixture did not start'
+
+if ! bash "$here/cleanup-browsers.sh" > "$fixture/log" 2>&1; then
+  cat "$fixture/log"
+  fail 'the cleanup command failed'
+fi
+cat "$fixture/log"
+for pid in "$browser" "$crashpad" "$stubborn"; do
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "FAIL: browser process $pid survived job-start cleanup" >&2
+    exit 1
+  fi
+  grep -q "SIGTERM pid=$pid " "$fixture/log" || fail "cleanup did not log SIGTERM for browser process $pid"
+done
+grep -q "SIGKILL pid=$stubborn " "$fixture/log" || fail 'cleanup did not escalate the TERM-ignoring browser to SIGKILL'
+kill -0 "$unrelated" || fail 'cleanup ended an unrelated process'
+if ! bash "$here/cleanup-browsers.sh" > "$fixture/empty" 2>&1; then
+  cat "$fixture/empty"
+  fail 'the empty second cleanup failed'
+fi
+grep -qx 'No leftover browser processes.' "$fixture/empty" || fail 'the empty second cleanup did not log an empty process list'
+echo 'Browser cleanup tests passed.'
