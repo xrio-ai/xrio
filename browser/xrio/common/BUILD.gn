@@ -89,3 +89,18 @@ source_set("session_media") {
     "//ui/gfx/geometry",
   ]
 }
+
+source_set("windows_log10f") {
+  sources = [
+    "windows_log10f.cc",
+    "windows_log10f.h",
+  ]
+}
+
+source_set("session_audio") {
+  sources = [ "session_audio.h" ]
+  public_deps = [
+    ":session_platform",
+    ":windows_log10f",
+  ]
+}

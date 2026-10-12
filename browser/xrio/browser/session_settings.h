@@ -96,6 +96,11 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendMediaSwitches(const content::BrowserContext& context,
                                   base::CommandLine& command_line);
 
+  // Supplies the Persona's audio output device and the output latency it
+  // reports for each latency hint, which Web Audio presents in the renderer.
+  static void AppendAudioSwitches(const content::BrowserContext& context,
+                                  base::CommandLine& command_line);
+
   // Uses the assigned bucket on browser-generated Client Hints as well.
   static float GetDeviceMemory(const content::BrowserContext& context,
                                float native_value);

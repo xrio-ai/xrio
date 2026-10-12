@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 21:07:51 +0000
+Subject: Present Session audio devices to Web Audio
+
+A Session's renderer presents its Persona's output device to Web Audio:
+its sample rate, channels and period, in a Windows Session the buffer
+Chrome on Windows gives each latency hint, and the output latency it
+reports.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=SessionWebAudioDeviceTest.*
+---
+ content/browser/BUILD.gn                             |  1 +
+ .../renderer_host/render_process_host_impl.cc        |  2 ++
+ content/renderer/BUILD.gn                            |  1 +
+ .../renderer/media/renderer_webaudiodevice_impl.cc   | 12 ++++++++++++
+ .../renderer/media/renderer_webaudiodevice_impl.h    |  6 ++++++
+ .../media/renderer_webaudiodevice_impl_unittest.cc   |  2 ++
+ content/test/BUILD.gn                                |  3 +++
+ 7 files changed, 27 insertions(+)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 6c3b8377337de968f240d497a2a7f013fada1d12..4bbc44f7635c52ae91e2a410b2d62eb512356207 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -401,6 +401,7 @@ source_set("browser") {
+     "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
++    "//xrio/common:session_audio",
+     "//xrio/common:session_field_trials",
+     "//xrio/common:session_graphics",
+     "//xrio/common:session_hardware",
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index ab7aec5df5e3bda91374704ed86e812d98e6bfa0..e74fc756e8fbcbe904e0547c30c918a03221194f 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3805,6 +3805,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+                                                *command_line);
+   xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
+                                                  *command_line);
++  xrio::SessionSettings::AppendAudioSwitches(*GetBrowserContext(),
++                                            *command_line);
+   xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
+                                                  *command_line);
+   xrio::SessionSettings::AppendMediaSwitches(*GetBrowserContext(),
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index 6db857342a234c09319a1bfbaf484466bbcb174f..2c9f448eb5ef2bbce32cbe9de0086023c797b01c 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -323,6 +323,7 @@ target(link_target_type, "renderer") {
+     "//url",
+     "//v8",
+     "//xrio/common:session_media",
++    "//xrio/renderer:session_audio",
+     "//xrio/renderer:session_locale",
+   ]
+   allow_circular_includes_from = []
+diff --git a/content/renderer/media/renderer_webaudiodevice_impl.cc b/content/renderer/media/renderer_webaudiodevice_impl.cc
+index 9625297a42b7018c16cdfedbda8e95d1a3f4ecec..24458b6f494b7af277fb6059b284e2ac15be1a70 100644
+--- a/content/renderer/media/renderer_webaudiodevice_impl.cc
++++ b/content/renderer/media/renderer_webaudiodevice_impl.cc
+@@ -43,6 +43,7 @@
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_local_frame_client.h"
+ #include "third_party/blink/public/web/web_view.h"
++#include "xrio/renderer/session_audio.h"
+ 
+ using blink::AudioDeviceFactory;
+ using blink::WebAudioDevice;
+@@ -188,6 +189,10 @@ int RendererWebAudioDeviceImpl::GetOutputBufferSize(
+     case WebAudioLatencyHint::kLastValue:
+       NOTREACHED();
+   }
++  // A Session sizes it as Chrome does on the Session's operating system.
++  output_buffer_size = xrio::SessionWebAudioBufferSize(
++      latency_hint, resolved_context_sample_rate, scaled_default_buffer_size,
++      output_buffer_size);
+ 
+   CHECK(output_buffer_size != -1)
+       << "RendererWebAudioDeviceImpl::GetOutputBufferSize: Output buffer size "
+@@ -216,6 +221,8 @@ RendererWebAudioDeviceImpl::RendererWebAudioDeviceImpl(
+     CreateSilentSinkCallback create_silent_sink_cb)
+     : sink_descriptor_(sink_descriptor),
+       latency_hint_(latency_hint),
++      session_output_latency_(
++          xrio::SessionAudioOutputLatency(sink_descriptor, latency_hint)),
+       webaudio_callback_(callback),
+       frame_token_(sink_descriptor.Token()),
+       main_thread_task_runner_(
+@@ -239,6 +246,9 @@ RendererWebAudioDeviceImpl::RendererWebAudioDeviceImpl(
+ 
+   original_sink_params_ =
+       std::move(device_params_cb).Run(frame_token_, device_id);
++  // A Session's frames see its own device in place of the host's.
++  original_sink_params_ =
++      xrio::SessionAudioOutputParameters(original_sink_params_);
+ 
+   // On systems without audio hardware the returned parameters may be invalid.
+   // In which case just choose whatever we want for the fake device.
+@@ -400,6 +410,8 @@ int RendererWebAudioDeviceImpl::Render(
+                                       __func__, dest->frames()));
+     is_rendering_ = true;
+   }
++  // A Session's device reports its own output latency for the hint.
++  delay = session_output_latency_.value_or(delay);
+ 
+   int frames_filled =
+       webaudio_callback_->Render(delay, delay_timestamp, glitch_info, dest);
+diff --git a/content/renderer/media/renderer_webaudiodevice_impl.h b/content/renderer/media/renderer_webaudiodevice_impl.h
+index aaad7afa1aa11bf71786b76c9357399fe7762ca2..6747c28b5e441dce9a471e9f3042d60b080a74ee 100644
+--- a/content/renderer/media/renderer_webaudiodevice_impl.h
++++ b/content/renderer/media/renderer_webaudiodevice_impl.h
+@@ -8,12 +8,14 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <string>
+ 
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/threading/thread_checker.h"
++#include "base/time/time.h"
+ #include "content/common/content_export.h"
+ #include "media/base/audio_parameters.h"
+ #include "media/base/audio_renderer_sink.h"
+@@ -138,6 +140,10 @@ class CONTENT_EXPORT RendererWebAudioDeviceImpl
+ 
+   const blink::WebAudioLatencyHint latency_hint_;
+ 
++  // The output latency a Session's device reports for `latency_hint_`, read
++  // once, since the audio thread renders with it.
++  const std::optional<base::TimeDelta> session_output_latency_;
++
+   // The WebAudio renderer's callback; directs to `AudioDestination::Render()`.
+   const raw_ptr<media::AudioRendererSink::RenderCallback> webaudio_callback_;
+ 
+diff --git a/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc b/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc
+index 94b2d7f4d1173526078851cab45163bf927168e4..505afa62052418a6a7b40c2d7d823b4d08b0409c 100644
+--- a/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc
++++ b/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc
+@@ -771,3 +771,5 @@ INSTANTIATE_TEST_SUITE_P(
+         testing::Values(0, 16000, 44100, 48000, 96000)));
+ 
+ }  // namespace content
++
++#include "xrio/renderer/session_audio_tests.inc"
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 3de9859106a3cb187459fb93489c9c5f2f95085b..533a92e855ea9cd2e2469c3e73f93226d4d0537a 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3042,6 +3042,7 @@ test("content_unittests") {
+     "//xrio/gpu/direct3d11_hlsl_unittest.cc",
+     "//xrio/gpu/direct3d11_link_unittest.cc",
+     "//xrio/gpu/image_limits_unittest.cc",
++    "//xrio/renderer/session_audio_tests.inc",
+     "navigation_simulator_unittest.cc",
+     "test_page_unittest.cc",
+     "test_render_frame_host_unittest.cc",
+@@ -3370,9 +3371,11 @@ test("content_unittests") {
+     "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
++    "//xrio/common:session_audio",
+     "//xrio/common:session_field_trials",
+     "//xrio/common:session_graphics",
+     "//xrio/common:session_media_devices",
++    "//xrio/common:session_platform",
+     "//xrio/gpu:session_webgl",
+   ]
+ 

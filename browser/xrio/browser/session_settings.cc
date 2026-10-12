@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/session_settings.h"
 
+#include <initializer_list>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/command_line.h"
@@ -23,6 +26,7 @@
 #include "ui/gfx/display_color_spaces.h"
 #include "ui/gfx/geometry/rect.h"
 #include "xrio/browser/session_media.h"
+#include "xrio/common/session_audio.h"
 #include "xrio/common/session_field_trials.h"
 #include "xrio/common/session_graphics.h"
 #include "xrio/common/session_hardware.h"
@@ -115,6 +119,15 @@ std::string Graphics(const Persona& persona) {
     };
   }
   return EncodeSessionGraphics(graphics);
+}
+
+// Whole numbers, which the schema guarantees, separated by commas.
+std::string WholeNumbers(std::initializer_list<double> numbers) {
+  std::vector<std::string> parts;
+  for (const double number : numbers) {
+    parts.push_back(base::NumberToString(static_cast<int>(number)));
+  }
+  return base::JoinString(parts, ",");
 }
 
 gfx::DisplayColorSpaces DisplayColorSpaces(const PersonaDisplay& display) {
@@ -277,6 +290,23 @@ void SessionSettings::AppendMediaSwitches(
   }
   if (const auto session_media = SessionMediaFor(settings->persona)) {
     AppendSessionMediaSwitches(*session_media, command_line);
+  }
+}
+
+void SessionSettings::AppendAudioSwitches(
+    const content::BrowserContext& context,
+    base::CommandLine& command_line) {
+  if (const auto* settings = Get(context)) {
+    const auto& audio = settings->persona.audio;
+    command_line.AppendSwitchASCII(
+        kSessionAudioDeviceSwitch,
+        WholeNumbers(
+            {audio.sample_rate, audio.max_channel_count, audio.period_frames}));
+    const auto& latency = audio.output_latency_ms;
+    command_line.AppendSwitchASCII(
+        kSessionAudioOutputLatencySwitch,
+        WholeNumbers(
+            {latency.interactive, latency.balanced, latency.playback}));
   }
 }
 

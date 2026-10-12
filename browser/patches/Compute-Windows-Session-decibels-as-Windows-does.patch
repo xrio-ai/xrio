@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 21:07:53 +0000
+Subject: Compute Windows Session decibels as Windows does
+
+A renderer of a Session that presents Windows computes Web Audio's
+decibels with the log10f of Chrome on Windows, which rounds some values
+differently from glibc's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=WindowsLog10fTest.*
+---
+ content/test/BUILD.gn                                        | 2 ++
+ third_party/blink/renderer/platform/BUILD.gn                 | 1 +
+ third_party/blink/renderer/platform/audio/audio_utilities.cc | 4 +++-
+ 3 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 533a92e855ea9cd2e2469c3e73f93226d4d0537a..e6e7a46746fda1a8c1fe4d3897004563a4b2ab2c 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3039,6 +3039,7 @@ test("content_unittests") {
+     "//xrio/browser/session_voices_tests.inc",
+     "//xrio/browser/session_window_tests.inc",
+     "//xrio/common/session_graphics_unittest.cc",
++    "//xrio/common/windows_log10f_unittest.cc",
+     "//xrio/gpu/direct3d11_hlsl_unittest.cc",
+     "//xrio/gpu/direct3d11_link_unittest.cc",
+     "//xrio/gpu/image_limits_unittest.cc",
+@@ -3376,6 +3377,7 @@ test("content_unittests") {
+     "//xrio/common:session_graphics",
+     "//xrio/common:session_media_devices",
+     "//xrio/common:session_platform",
++    "//xrio/common:windows_log10f",
+     "//xrio/gpu:session_webgl",
+   ]
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 233618cf12e7b1516151780748d8fed164f3c0fd..79ef28cc54fddc9e08d174eba64ce48fb94a14de 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1878,6 +1878,7 @@ component("platform") {
+     "//ui/gfx/mojom",
+     "//ui/gl:buildflags",
+     "//ui/native_theme",
++    "//xrio/common:session_audio",
+   ]
+ 
+   if (has_zstd_compression) {
+diff --git a/third_party/blink/renderer/platform/audio/audio_utilities.cc b/third_party/blink/renderer/platform/audio/audio_utilities.cc
+index 7a93027d272cb5df5640731f3f46a493df8889c0..2b5a898b5cf1f548a6a80526852abc56316fc6ac 100644
+--- a/third_party/blink/renderer/platform/audio/audio_utilities.cc
++++ b/third_party/blink/renderer/platform/audio/audio_utilities.cc
+@@ -31,6 +31,7 @@
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/fdlibm/ieee754.h"
++#include "xrio/common/session_audio.h"
+ 
+ namespace blink::audio_utilities {
+ 
+@@ -41,7 +42,8 @@ float DecibelsToLinear(float decibels) {
+ float LinearToDecibels(float linear) {
+   DCHECK_GE(linear, 0);
+ 
+-  return 20 * log10f(linear);
++  // A Session computes decibels as Chrome does on its operating system.
++  return 20 * xrio::SessionLog10f(linear);
+ }
+ 
+ double DiscreteTimeConstantForSampleRate(double time_constant,

@@ -36,3 +36,5 @@ Give-GPU-channels-their-Session-s-graphics.patch
 Present-Session-WebGL-in-the-GPU-service.patch
 Present-Session-WebGPU-adapters.patch
 Keep-a-Session-s-generated-code-in-memory.patch
+Present-Session-audio-devices-to-Web-Audio.patch
+Compute-Windows-Session-decibels-as-Windows-does.patch
