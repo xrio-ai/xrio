@@ -2,6 +2,8 @@
 #ifndef XRIO_BROWSER_SESSION_CONTEXT_H_
 #define XRIO_BROWSER_SESSION_CONTEXT_H_
 
+#include "content/common/content_export.h"
+
 namespace content {
 class BrowserContext;
 }
@@ -12,14 +14,15 @@ namespace xrio {
 // anything that reads the mark exists: the off-the-record profile Chrome
 // creates for DevTools, which is how Target.createBrowserContext and
 // Xrio.createSessionContext both make a Session's.
-void MarkSessionContext(content::BrowserContext& context);
+CONTENT_EXPORT void MarkSessionContext(content::BrowserContext& context);
 
 // Whether a BrowserContext is a Session's. It is off the record and keeps
 // nothing once the Session ends, as incognito does, but must look like a
 // regular profile to its pages, so the incognito branches a page can observe
 // check it to answer as a regular profile does. It reads only the
-// BrowserContext, so components below Chrome's profiles can ask too.
-bool IsSessionContext(const content::BrowserContext& context);
+// BrowserContext, so content and the components below Chrome's profiles can
+// ask too.
+CONTENT_EXPORT bool IsSessionContext(const content::BrowserContext& context);
 
 }  // namespace xrio
 

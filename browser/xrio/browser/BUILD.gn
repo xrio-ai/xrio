@@ -51,15 +51,11 @@ source_set("proxy_lookup") {
   public_deps = [ "//net" ]
 }
 
+# The implementation is compiled into //content/browser, whose storage
+# partition reads the mark; a dependency on content from here would cycle.
 source_set("session_context") {
-  sources = [
-    "session_context.cc",
-    "session_context.h",
-  ]
-  deps = [
-    "//base",
-    "//content/public/browser",
-  ]
+  sources = [ "session_context.h" ]
+  public_deps = [ "//content:export" ]
 }
 
 source_set("session_permissions") {

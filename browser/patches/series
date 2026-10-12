@@ -35,3 +35,4 @@ Fire-beforeinstallprompt-in-Sessions.patch
 Give-GPU-channels-their-Session-s-graphics.patch
 Present-Session-WebGL-in-the-GPU-service.patch
 Present-Session-WebGPU-adapters.patch
+Keep-a-Session-s-generated-code-in-memory.patch

@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 02:01:23 +0000
+Subject: Keep a Session's generated code in memory
+
+A regular profile keeps the code V8 compiles for a script, and a later
+renderer that loads the script again takes it instead of compiling.
+Chromium creates no code cache for a partition in memory, as a Session's
+is, since V8 keeps its own copy, but that copy stays in one renderer: a
+large script ran several times faster in a regular profile's third tab
+than in a Session's, so a page could tell the two apart by timing.
+
+A Session's partition now gets a code cache, kept in memory, with no file
+to create or delete: an empty path makes its JavaScript and WebAssembly
+caches memory backends. The storage partition reads the Session mark, so
+xrio::IsSessionContext is compiled into content.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/CodeCache.test.ts; content_unittests --gtest_filter=SessionCodeCacheTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/BUILD.gn                                       |  3 ++-
+ content/browser/BUILD.gn                               |  2 ++
+ content/browser/code_cache/generated_code_cache.cc     |  5 ++++-
+ .../browser/code_cache/generated_code_cache_context.cc | 10 ++++++++++
+ content/browser/storage_partition_impl.cc              | 10 ++++++++++
+ content/test/BUILD.gn                                  |  2 ++
+ 6 files changed, 30 insertions(+), 2 deletions(-)
+
+diff --git a/content/BUILD.gn b/content/BUILD.gn
+index 0988da2f5000e61c08e33020d42851542f2d3823..2d3d91398baa40f24ee0faf6e4fa674aadb8b5fc 100644
+--- a/content/BUILD.gn
++++ b/content/BUILD.gn
+@@ -103,9 +103,10 @@ grit("content_resources") {
+ # This target exists to "hold" the content_export header so we can do proper
+ # inclusion testing of it.
+ source_set("export") {
+-  # The shared Session settings header is implemented inside content too.
++  # The shared Session headers are implemented inside content too.
+   visibility = [
+     "//content/*",
++    "//xrio/browser:session_context",
+     "//xrio/browser:session_settings",
+   ]
+   sources = [ "common/content_export.h" ]
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 8a084cef432170989d2c3246a98db6eb40fd5dc6..6c3b8377337de968f240d497a2a7f013fada1d12 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -397,6 +397,7 @@ source_set("browser") {
+     "//ui/base/mojom:ui_base_types",
+     "//xrio/browser:proxy_lookup",
+     "//xrio/browser:session_battery",
++    "//xrio/browser:session_context",
+     "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+@@ -2394,6 +2395,7 @@ source_set("browser") {
+ 
+   # A public browser dependency would cycle back to this implementation.
+   sources += [
++    "//xrio/browser/session_context.cc",
+     "//xrio/browser/session_context_handler.cc",
+     "//xrio/browser/session_context_handler.h",
+     "//xrio/browser/session_settings.cc",
+diff --git a/content/browser/code_cache/generated_code_cache.cc b/content/browser/code_cache/generated_code_cache.cc
+index 0c724ef752a0625ed001472cedebc49fc2c3d954..9c938e85423088c0cc9c893830b8c79e08f348e8 100644
+--- a/content/browser/code_cache/generated_code_cache.cc
++++ b/content/browser/code_cache/generated_code_cache.cc
+@@ -620,8 +620,11 @@ void GeneratedCodeCache::DeleteEntry(const GURL& url,
+ void GeneratedCodeCache::CreateBackend() {
+   // If the initialization of the existing cache fails, this call would delete
+   // all the contents and recreates a new one.
++  // An empty path keeps the cache in memory, for a Session.
+   disk_cache::BackendResult result = disk_cache::CreateCacheBackend(
+-      CodeCacheTypeToNetCacheType(cache_type_), net::CACHE_BACKEND_SIMPLE,
++      path_.empty() ? net::MEMORY_CACHE
++                    : CodeCacheTypeToNetCacheType(cache_type_),
++      net::CACHE_BACKEND_SIMPLE,
+       /*file_operations=*/nullptr, path_, max_size_bytes_,
+       disk_cache::ResetHandling::kResetOnError, /*net_log=*/nullptr,
+       /*cache_encryption_delegate=*/nullptr,
+diff --git a/content/browser/code_cache/generated_code_cache_context.cc b/content/browser/code_cache/generated_code_cache_context.cc
+index 5ff9cd4215411814560d47593364de3392f4f2c8..f75a48d0288d01f41e00d9cc3a4d12d6f56cc517 100644
+--- a/content/browser/code_cache/generated_code_cache_context.cc
++++ b/content/browser/code_cache/generated_code_cache_context.cc
+@@ -136,6 +136,16 @@ void GeneratedCodeCacheContext::InitializeOnThread(const base::FilePath& path,
+                                                    int max_bytes) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
++  // An empty path keeps a Session's JavaScript and WebAssembly in memory,
++  // with no file to create or delete.
++  if (path.empty()) {
++    generated_js_code_cache_ = std::make_unique<GeneratedCodeCache>(
++        path, max_bytes, GeneratedCodeCache::CodeCacheType::kJavaScript);
++    generated_wasm_code_cache_ = std::make_unique<GeneratedCodeCache>(
++        path, max_bytes, GeneratedCodeCache::CodeCacheType::kWebAssembly);
++    return;
++  }
++
+   int max_bytes_js = max_bytes;
+ 
+   base::FilePath generated_js_code_cache_path = path.AppendASCII("js");
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index 8465fb9272061262157e88c96f0cfadaad98f2ad..73b86ae770c565103c1c2cf852e35b0108d3021a 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -164,6 +164,7 @@
+ #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-shared.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
+ #include "url/scheme_host_port.h"
++#include "xrio/browser/session_context.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "content/public/browser/android/java_interfaces.h"
+@@ -1582,6 +1583,15 @@ void StoragePartitionImpl::Initialize(
+     DCHECK_GE(settings.size_in_bytes(), 0);
+     GetGeneratedCodeCacheContext()->Initialize(code_cache_path,
+                                                settings.size_in_bytes());
++  } else if (settings.enabled() &&
++             xrio::IsSessionContext(*browser_context_)) {
++    // A Session's partition is in memory too, but keeps generated code as a
++    // regular profile's does: V8's own copy stays in one renderer, so a page
++    // could time a script compiled again in the next. It stays in memory.
++    generated_code_cache_context_ =
++        base::MakeRefCounted<GeneratedCodeCacheContext>();
++    GetGeneratedCodeCacheContext()->Initialize(base::FilePath(),
++                                               settings.size_in_bytes());
+   }
+ 
+   font_access_manager_ = FontAccessManager::Create();
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 61b52e029330310a65aa9156fd1d3c1d7fc1ff5b..3de9859106a3cb187459fb93489c9c5f2f95085b 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3029,6 +3029,7 @@ test("content_unittests") {
+     "../renderer/worker/worker_thread_registry_unittest.cc",
+     "//xrio/browser/field_trial_state_unittest.cc",
+     "//xrio/browser/session_battery_unittest.cc",
++    "//xrio/browser/session_code_cache_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_decode_history_unittest.cc",
+     "//xrio/browser/session_media_devices_unittest.cc",
+@@ -3365,6 +3366,7 @@ test("content_unittests") {
+     "//ui/webui:test_support",
+     "//url",
+     "//xrio/browser:field_trial_state",
++    "//xrio/browser:session_context",
+     "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",

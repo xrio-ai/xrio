@@ -2,10 +2,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Effect, FileSystem, Option, Schema, Stream } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { traceDuring } from "./Trace.ts"
 
 class ShaderCacheTestError extends Schema.TaggedError<ShaderCacheTestError>()("ShaderCacheTestError", {
   message: Schema.String
@@ -111,7 +112,6 @@ const Reading = Schema.Struct({
   renderer: Schema.String,
   version: Schema.String
 })
-const Trace = Schema.Struct({ traceEvents: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) })
 
 const CacheSample = Schema.Struct({
   name: Schema.Literal("HistogramSample"),
@@ -130,48 +130,28 @@ const CacheSample = Schema.Struct({
 
 const measure = Effect.fn("ShaderCache.measure")(
   function*(connection: Connection.Connection, page: Page.Page, url: string) {
-    const completed = yield* connection.listen("Tracing.tracingComplete")
-    yield* connection.send("Tracing.start", {
-      traceConfig: {
-        includedCategories: ["disabled-by-default-histogram_samples"],
-        excludedCategories: ["*"],
-        traceBufferSizeInKb: 8192
-      },
-      transferMode: "ReturnAsStream",
-      streamFormat: "json",
-      streamCompression: "none"
-    })
-    yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
-    const { root } = yield* page.send("DOM.getDocument", {})
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-    assert.isAbove(nodeId, 0, "fixture's native GL result")
-    const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-    const attributeIndex = attributes.indexOf("data-reading")
-    if (attributeIndex === -1) return yield* new ShaderCacheTestError({ message: "No native GL reading" })
-    const jsonReading = attributes[attributeIndex + 1]
-    if (jsonReading === undefined) return yield* new ShaderCacheTestError({ message: "No native GL reading" })
-    const reading = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Reading))(jsonReading)
+    const { result: reading, events } = yield* traceDuring(
+      connection,
+      ["disabled-by-default-histogram_samples"],
+      Effect.gen(function*() {
+        yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
+        const { root } = yield* page.send("DOM.getDocument", {})
+        const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
+        assert.isAbove(nodeId, 0, "fixture's native GL result")
+        const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
+        const attributeIndex = attributes.indexOf("data-reading")
+        if (attributeIndex === -1) return yield* new ShaderCacheTestError({ message: "No native GL reading" })
+        const jsonReading = attributes[attributeIndex + 1]
+        if (jsonReading === undefined) return yield* new ShaderCacheTestError({ message: "No native GL reading" })
+        return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Reading))(jsonReading)
+      })
+    )
     assert.isTrue(reading.supported)
     assert.isTrue(reading.linked)
     assert.deepEqual(reading.compiled, [true, true])
     assert.deepEqual(reading.pixels, [255, 0, 255, 255])
     assert.strictEqual(reading.error, 0)
-    yield* connection.send("Tracing.end")
-    const completion = yield* Stream.runHead(completed).pipe(Effect.timeout("20 seconds"))
-    const traceComplete = Option.getOrUndefined(completion)
-    if (traceComplete === undefined || traceComplete.stream === undefined) {
-      return yield* new ShaderCacheTestError({ message: "No trace stream" })
-    }
-    assert.isFalse(traceComplete.dataLossOccurred)
-    let json = ""
-    while (true) {
-      const chunk = yield* connection.send("IO.read", { handle: traceComplete.stream, size: 1_048_576 })
-      json += chunk.base64Encoded ? Buffer.from(chunk.data, "base64").toString("utf8") : chunk.data
-      if (chunk.eof) break
-    }
-    yield* connection.send("IO.close", { handle: traceComplete.stream })
-    const trace = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Trace))(json)
-    const samples = trace.traceEvents.flatMap((event) => {
+    const samples = events.flatMap((event) => {
       const sample = Schema.decodeUnknownOption(CacheSample)(event)
       return Option.isSome(sample) ? [sample.value] : []
     })
