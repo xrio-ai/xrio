@@ -86,6 +86,11 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendMediaDevicesSwitch(const content::BrowserContext& context,
                                        base::CommandLine& command_line);
 
+  // The Persona's GPU, encoded for the GPU service, which presents it to the
+  // WebGL and WebGPU contexts of the context's renderers. Empty for contexts
+  // without Session settings.
+  static std::string GetGraphics(const content::BrowserContext& context);
+
   // Supplies what the Persona's GPU and operating system decode and encode,
   // which the renderer answers from in place of the host's GPU.
   static void AppendMediaSwitches(const content::BrowserContext& context,
@@ -141,6 +146,7 @@ class CONTENT_EXPORT SessionSettings final
  private:
   const base::ScopedPlatformFile locale_pack_;
   const std::string navigator_platform_;
+  const std::string graphics_;
   const std::string user_agent_;
   const blink::UserAgentMetadata user_agent_metadata_;
 };

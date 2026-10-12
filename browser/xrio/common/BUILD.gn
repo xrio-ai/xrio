@@ -65,6 +65,14 @@ source_set("session_platform") {
   public_deps = [ "//base" ]
 }
 
+source_set("session_graphics") {
+  sources = [
+    "session_graphics.cc",
+    "session_graphics.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
 source_set("session_media_devices") {
   sources = [ "session_media_devices.h" ]
   public_deps = [ "//base" ]

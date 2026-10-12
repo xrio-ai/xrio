@@ -7,3 +7,56 @@ source_set("shader_cache") {
   public_deps = [ "//base" ]
   deps = [ "//ui/gl" ]
 }
+
+# The rule both presentations follow for images the host cannot hold.
+source_set("image_limits") {
+  sources = [
+    "image_limits.cc",
+    "image_limits.h",
+  ]
+  public_deps = [ "//ui/gl" ]
+}
+
+# What a Session's WebGL contexts present, for the GLES2 decoder.
+source_set("session_webgl") {
+  sources = [
+    "direct3d11_debug_shaders.cc",
+    "direct3d11_debug_shaders.h",
+    "direct3d11_hlsl.cc",
+    "direct3d11_hlsl.h",
+    "direct3d11_link.cc",
+    "direct3d11_link.h",
+    "direct3d11_parameters.cc",
+    "direct3d11_parameters.h",
+    "session_webgl.cc",
+    "session_webgl.h",
+  ]
+  # The shader headers include the translator's types.
+  public_deps = [
+    ":image_limits",
+    "//base",
+    "//gpu/command_buffer/common",
+    "//third_party/angle:translator",
+    "//ui/gfx",
+    "//ui/gl",
+    "//xrio/common:session_graphics",
+  ]
+}
+
+# What a Session's WebGPU contexts present, for the WebGPU decoder.
+source_set("session_webgpu") {
+  sources = [
+    "session_webgpu.cc",
+    "session_webgpu.h",
+  ]
+  public_deps = [
+    "//base",
+    "//third_party/dawn/include/dawn:cpp_headers",
+    "//xrio/common:session_graphics",
+  ]
+  deps = [
+    ":image_limits",
+    "//third_party/dawn/src/dawn/common",
+    "//third_party/dawn/src/dawn/native",
+  ]
+}

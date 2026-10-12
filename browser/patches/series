@@ -32,3 +32,6 @@ Mark-Session-contexts-as-Chrome-builds-them.patch
 Skip-incognito-notification-delay-in-Sessions.patch
 Refuse-incognito-push-as-a-regular-profile-does.patch
 Fire-beforeinstallprompt-in-Sessions.patch
+Give-GPU-channels-their-Session-s-graphics.patch
+Present-Session-WebGL-in-the-GPU-service.patch
+Present-Session-WebGPU-adapters.patch

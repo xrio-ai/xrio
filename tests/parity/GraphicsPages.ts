@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert } from "@effect/vitest"
+import { BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Duration, Effect, Schema } from "effect"
+import { windowsSession } from "../persona/Sessions.ts"
+
+/**
+ * Evaluates a page expression, awaiting a promise it returns, and decodes the
+ * result. Graphics work on the host's software renderer can take seconds.
+ */
+export const evaluate = Effect.fn("GraphicsPages.evaluate")(function*<A>(
+  page: Page.Page,
+  expression: string,
+  schema: Schema.Codec<A>
+) {
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true
+  }, { timeout: Duration.seconds(30) })
+  assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
+  return yield* Schema.decodeUnknownEffect(schema)(evaluation.result.value)
+})
+
+/**
+ * Opens a page on `url` in a Session of the acceptance tests' Windows
+ * Persona, whose GPU is an Intel UHD Graphics with 8 samples and a WebGPU
+ * adapter. `change` adjusts the settings first.
+ */
+export const openWindowsSession = Effect.fn("GraphicsPages.openWindowsSession")(function*(
+  connection: Connection.Connection,
+  url: string,
+  change: (settings: BrowserContext.SessionSettings) => BrowserContext.SessionSettings = (settings) => settings
+) {
+  const { product } = yield* connection.send("Browser.getVersion", {})
+  const settings = change(windowsSession(product.slice(product.indexOf("/") + 1)))
+  const context = yield* BrowserContext.make(connection, { session: settings })
+  const page = yield* Page.open(context)
+  yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+  return page
+})

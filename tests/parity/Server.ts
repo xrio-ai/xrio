@@ -48,6 +48,17 @@ export const listen = Effect.fn("Server.listen")(function*(server: Server) {
   )
 })
 
+/**
+ * Serves an empty page on 127.0.0.1, a secure context like the probe pages,
+ * for cases that only need somewhere to run a script.
+ */
+export const serveBlankPage = Effect.fn("Server.serveBlankPage")(function*() {
+  const server = createServer((_, response) =>
+    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end("<!doctype html><body>")
+  )
+  return `http://127.0.0.1:${yield* listen(server)}/`
+})
+
 const inputProbe = `const input = () => ({
   fine: matchMedia('(pointer: fine)').matches,
   coarse: matchMedia('(pointer: coarse)').matches,

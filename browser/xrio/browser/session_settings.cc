@@ -24,6 +24,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "xrio/browser/session_media.h"
 #include "xrio/common/session_field_trials.h"
+#include "xrio/common/session_graphics.h"
 #include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
 #include "xrio/common/session_locale_pack.h"
@@ -87,6 +88,35 @@ blink::UserAgentMetadata UserAgentMetadata(
   return metadata;
 }
 
+// The schema admits only operating systems and vendors the encoding knows,
+// so a decoded Persona always has graphics; Personas that tests build field
+// by field may not, and get none, as a context outside a Session.
+std::string Graphics(const Persona& persona) {
+  const auto operating_system =
+      SessionGraphics::OperatingSystemNamed(persona.operating_system.name);
+  const auto vendor = SessionGraphics::VendorOf(
+      static_cast<uint32_t>(persona.graphics.gpu.vendor_id));
+  if (!operating_system || !vendor) {
+    return std::string();
+  }
+  SessionGraphics graphics{
+      .operating_system = *operating_system,
+      .vendor = *vendor,
+      .device_id = static_cast<uint32_t>(persona.graphics.gpu.device_id),
+      .description = persona.graphics.gpu.description,
+      .max_samples = static_cast<int>(persona.graphics.webgl.max_samples),
+  };
+  if (const auto* webgpu =
+          std::get_if<PersonaGraphicsWebgpu>(&persona.graphics.webgpu)) {
+    graphics.webgpu = SessionGraphics::WebGpu{
+        .subgroup_min_size = static_cast<int>(webgpu->subgroup_min_size),
+        .subgroup_max_size = static_cast<int>(webgpu->subgroup_max_size),
+        .optional_features = webgpu->optional_features,
+    };
+  }
+  return EncodeSessionGraphics(graphics);
+}
+
 gfx::DisplayColorSpaces DisplayColorSpaces(const PersonaDisplay& display) {
   const auto sdr = display.color_gamut == "p3"
                        ? gfx::ColorSpace::CreateDisplayP3D65()
@@ -110,6 +140,7 @@ SessionSettings::SessionSettings(
       window(std::move(window)),
       locale_pack_(locale_pack.TakePlatformFile()),
       navigator_platform_(NavigatorPlatform(this->persona.operating_system)),
+      graphics_(Graphics(this->persona)),
       user_agent_(UserAgent(this->persona.operating_system)),
       user_agent_metadata_(UserAgentMetadata(this->persona.operating_system)) {}
 
@@ -195,6 +226,12 @@ void SessionSettings::AppendHardwareSwitches(
         base::NumberToString(static_cast<unsigned>(
             std::get<double>(settings->persona.hardware.device_memory))));
   }
+}
+
+std::string SessionSettings::GetGraphics(
+    const content::BrowserContext& context) {
+  const auto* settings = Get(context);
+  return settings ? settings->graphics_ : std::string();
 }
 
 void SessionSettings::AppendFieldTrialSwitches(

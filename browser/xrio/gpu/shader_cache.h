@@ -5,10 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
 
 namespace gl {
@@ -75,6 +77,29 @@ void WriteShaderCache(
         callback) {
   cache->Set(ShaderCacheKey(webgl, renderer_id, key), std::move(value),
              ShaderDiskCacheCallback(webgl, key, std::move(callback)));
+}
+
+// Records a program a Session's WebGL context linked from source in the
+// renderer's namespace of the program cache, where ANGLE keeps the program
+// itself, and returns whether the renderer linked it before, so that the link
+// loads it from the cache. No disk cache keeps the record.
+template <typename Cache>
+bool RecordLinkedProgram(Cache* cache,
+                         int32_t renderer_id,
+                         std::string_view program) {
+  if (!cache) {
+    return false;
+  }
+  const std::string marker = "xrio-linked-program:" + std::string(program);
+  std::vector<uint8_t> key =
+      ShaderCacheKey(/*webgl=*/true, renderer_id, base::as_byte_span(marker));
+  if (cache->Get(key, nullptr, 0) > 0) {
+    return true;
+  }
+  cache->Set(
+      std::move(key), std::vector<uint8_t>(1, 1),
+      base::BindRepeating([](const std::string&, const std::string&) {}));
+  return false;
 }
 
 }  // namespace xrio

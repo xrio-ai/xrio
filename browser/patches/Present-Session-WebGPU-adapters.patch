@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 17:46:59 +0000
+Subject: Present Session WebGPU adapters
+
+Behind the XrioSessionWebGpuAdapters feature, off until the host can
+draw WebGPU canvases, the WebGPU decoder gives a Session whose Persona
+has an adapter the host's, without Chrome's CPU-adapter refusal, and
+presents the adapter Chrome reports for that GPU through the wire
+server's procs. Only the browser names a channel's Session, so no
+renderer can lift the refusal for itself. A request for a fallback
+adapter gets none, as Chrome's only fallbacks are CPU adapters. A
+Windows Persona's adapter runs without Chrome's limit tiers, and device
+requests within the presented limits and features are clamped to the
+host's. Blink answers getPreferredCanvasFormat() for the Session's
+operating system.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionWebGpu.test.ts
+---
+ gpu/command_buffer/service/BUILD.gn           |  1 +
+ .../service/webgpu_decoder_impl.cc            | 44 +++++++++++++++++--
+ .../blink/renderer/modules/webgpu/BUILD.gn    |  1 +
+ .../blink/renderer/modules/webgpu/gpu.cc      |  8 ++++
+ 4 files changed, 50 insertions(+), 4 deletions(-)
+
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index e8cb7834e3739d5a8669f99391d0501bd38a971f..680227f80cd3660340100af7da829a065385799b 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -414,6 +414,7 @@ target(link_target_type, "gles2_sources") {
+     "//ui/gl:gl_headers",
+     "//ui/gl/init",
+     "//xrio/gpu:session_webgl",
++    "//xrio/gpu:session_webgpu",
+     "//xrio/gpu:shader_cache",
+   ]
+ 
+diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791455f0b60 100644
+--- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
++++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+@@ -67,6 +67,7 @@
+ #include "third_party/skia/include/gpu/graphite/Context.h"
+ #include "ui/gl/gl_context_egl.h"
+ #include "ui/gl/gl_surface_egl.h"
++#include "xrio/gpu/session_webgpu.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include <dawn/native/D3D11Backend.h>
+@@ -431,6 +432,9 @@ class WebGPUDecoderImpl final : public WebGPUDecoder {
+   std::vector<std::string> require_disabled_toggles_;
+   base::flat_set<std::string> runtime_unsafe_features_;
+   bool tiered_adapter_limits_;
++
++  // Presents the Session's adapter to WebGPU contexts its renderer creates.
++  std::unique_ptr<xrio::SessionWebGpu> session_webgpu_;
+   bool use_spontaneous_wire_server_;
+ 
+   // Isolation key that is necessary for device requests. Optional to
+@@ -1150,6 +1154,10 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
+   // adapter_limit_tiers toggle is explicitly disabled.
+   tiered_adapter_limits_ = !std::ranges::contains(require_disabled_toggles_,
+                                                   "tiered_adapter_limits");
++  session_webgpu_ = xrio::SessionWebGpu::Create(client->SessionGraphics());
++  if (session_webgpu_ && !session_webgpu_->UsesLimitTiers()) {
++    tiered_adapter_limits_ = false;
++  }
+ 
+   DawnProcTable wire_procs = dawn::native::GetProcs();
+   wire_procs.createInstance =
+@@ -1182,6 +1190,11 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
+   };
+ 
+   use_spontaneous_wire_server_ = features::kWebGPUSpontaneousWireServer.Get();
++  if (session_webgpu_) {
++    xrio::SessionWebGpu::PresentProcs(
++        wire_procs, [] { return parent_decoder->session_webgpu_.get(); });
++  }
++
+   wire_server_ = DawnWireServer::Create(
+       wire_serializer_.get(), memory_transfer_service_.get(), wire_procs);
+ 
+@@ -1348,10 +1361,14 @@ WGPUFuture WebGPUDecoderImpl::RequestAdapterImpl(
+     feature_level = wgpu::FeatureLevel::Compatibility;
+   }
+ 
+-  wgpu::Adapter adapter = CreatePreferredAdapter(
+-      static_cast<wgpu::PowerPreference>(options->powerPreference),
+-      options->forceFallbackAdapter || force_fallback_adapter, feature_level,
+-      webgpu_on_vk_gl_interop_);
++  wgpu::Adapter adapter;
++  if (!session_webgpu_ ||
++      session_webgpu_->GivesAdapter(options->forceFallbackAdapter)) {
++    adapter = CreatePreferredAdapter(
++        static_cast<wgpu::PowerPreference>(options->powerPreference),
++        options->forceFallbackAdapter || force_fallback_adapter, feature_level,
++        webgpu_on_vk_gl_interop_);
++  }
+ 
+   if (adapter == nullptr) {
+     // There are no adapters to return since webgpu is not supported here
+@@ -1478,6 +1495,16 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
+     }
+   }
+ 
++  if (session_webgpu_) {
++    if (const auto refusal = session_webgpu_->PrepareDeviceRequest(
++            adapter, desc, required_features)) {
++      callback_info.callback(WGPURequestDeviceStatus_Error, nullptr,
++                             MakeStringView(refusal->c_str()),
++                             callback_info.userdata1, callback_info.userdata2);
++      return {};
++    }
++  }
++
+   // We need to request internal usage to be able to do operations with internal
+   // SharedImage / interop methods that would need specific usages.
+   required_features.push_back(wgpu::FeatureName::DawnInternalUsages);
+@@ -1599,6 +1626,9 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
+         called = true;
+         // Copy the device to save in known_device_metadata_.
+         wgpu::Device device_copy = device;
++        if (session_webgpu_) {
++          session_webgpu_->FinishDeviceRequest(device.Get());
++        }
+         // Forward to the original callback.
+         callback_info.callback(
+             static_cast<WGPURequestDeviceStatus>(status),
+@@ -1621,6 +1651,12 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
+ }
+ 
+ bool WebGPUDecoderImpl::use_blocklist() const {
++  // A Session whose Persona has an adapter is given the host's, even a CPU
++  // adapter, behind its Persona's values. Only the browser names a channel's
++  // Session, so no renderer can turn the blocklist off for itself.
++  if (session_webgpu_) {
++    return false;
++  }
+   // Enable the blocklist unless --enable-unsafe-webgpu or
+   // --disable-dawn-features=adapter_blocklist
+   return !(
+diff --git a/third_party/blink/renderer/modules/webgpu/BUILD.gn b/third_party/blink/renderer/modules/webgpu/BUILD.gn
+index f883ab27a40689d27e05d12f3fe45afd47953f4a..616810a2a68bddc9fed7a47e7517ec5ed3752095 100644
+--- a/third_party/blink/renderer/modules/webgpu/BUILD.gn
++++ b/third_party/blink/renderer/modules/webgpu/BUILD.gn
+@@ -116,6 +116,7 @@ blink_modules_sources("webgpu") {
+     "//skia",
+     "//skia:skcms",
+     "//third_party/blink/renderer/modules/webcodecs",
++    "//xrio/common:session_platform",
+   ]
+ 
+   if (use_dawn) {
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blink/renderer/modules/webgpu/gpu.cc
+index 74daeb175a01ce3a010cfd70b409445df5a92fb7..caca9a3798a01d309dc59f297cd2f344690b984b 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu.cc
+@@ -45,6 +45,7 @@
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
++#include "xrio/common/session_platform.h"
+ 
+ namespace blink {
+ 
+@@ -397,6 +398,13 @@ ScriptPromise<IDLNullable<GPUAdapter>> GPU::requestAdapter(
+ }
+ 
+ V8GPUTextureFormat GPU::getPreferredCanvasFormat() {
++  // Chrome answers for its own operating system, so a Session answers for its
++  // Persona's. Canvases keep the host's format, which they use internally.
++  if (const auto platform = xrio::GetSessionPlatform()) {
++    return FromDawnEnum(*platform == xrio::kLinuxNavigatorPlatform
++                            ? wgpu::TextureFormat::RGBA8Unorm
++                            : wgpu::TextureFormat::BGRA8Unorm);
++  }
+   return FromDawnEnum(GetPreferredCanvasFormat());
+ }
+ 

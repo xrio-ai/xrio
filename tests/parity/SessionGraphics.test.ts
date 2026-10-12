@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Effect, Schema } from "effect"
+import { openRegularPage } from "../RegularPage.ts"
+import { evaluate, openWindowsSession } from "./GraphicsPages.ts"
+import { launch } from "./Launch.ts"
+import { serveBlankPage } from "./Server.ts"
+
+// A Session presents its Persona's GPU in WebGL while the work runs on the
+// host. These cases check what the acceptance tests do not: how the host's
+// smaller capacity shows, state that only the presented extensions have, and
+// that contexts outside a Session keep the host's values.
+
+const Identity = Schema.Struct({
+  vendor: Schema.String,
+  renderer: Schema.String,
+  maxTextureSize: Schema.Finite,
+  translated: Schema.String
+})
+
+const readIdentity = `(() => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const debug = gl.getExtension("WEBGL_debug_renderer_info");
+  const shader = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(shader, "void main(){gl_Position=vec4(0.);}");
+  gl.compileShader(shader);
+  return {
+    vendor: gl.getParameter(debug.UNMASKED_VENDOR_WEBGL),
+    renderer: gl.getParameter(debug.UNMASKED_RENDERER_WEBGL),
+    maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    translated: gl.getExtension("WEBGL_debug_shaders").getTranslatedShaderSource(shader)
+  };
+})()`
+
+const Translations = Schema.Struct({
+  uncompiled: Schema.String,
+  compiled: Schema.String,
+  sourceReplaced: Schema.String,
+  recompiled: Schema.String
+})
+
+// WEBGL_debug_shaders gives the translation made at the last compile.
+const readTranslations = `(() => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const debug = gl.getExtension("WEBGL_debug_shaders");
+  const shader = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(shader, "void main(){gl_Position=vec4(0.);}");
+  const uncompiled = debug.getTranslatedShaderSource(shader);
+  gl.compileShader(shader);
+  const compiled = debug.getTranslatedShaderSource(shader);
+  gl.shaderSource(shader, "void main(){gl_Position=vec4(0.5);}");
+  const sourceReplaced = debug.getTranslatedShaderSource(shader);
+  gl.compileShader(shader);
+  return { uncompiled, compiled, sourceReplaced, recompiled: debug.getTranslatedShaderSource(shader) };
+})()`
+
+const Links = Schema.Struct({
+  compiled: Schema.String,
+  linked: Schema.String,
+  linkedAgain: Schema.String
+})
+
+// A program unique to this run, linked from source, then linked again in
+// another context, where Chrome finds it in its program cache.
+const readLinks = `(() => {
+  const constant = (1 + Math.random()).toFixed(6);
+  const link = () => {
+    const gl = document.createElement("canvas").getContext("webgl");
+    const debug = gl.getExtension("WEBGL_debug_shaders");
+    const compile = (type, source) => {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      return shader;
+    };
+    const vertex = compile(gl.VERTEX_SHADER, "attribute vec4 a;varying vec2 uv;void main(){uv=a.xy*" + constant + ";gl_Position=a;}");
+    const fragment = compile(gl.FRAGMENT_SHADER, "precision mediump float;varying vec2 uv;void main(){gl_FragColor=vec4(uv,0.,1.);}");
+    const compiled = debug.getTranslatedShaderSource(vertex);
+    const program = gl.createProgram();
+    gl.attachShader(program, vertex);
+    gl.attachShader(program, fragment);
+    gl.linkProgram(program);
+    return { compiled, linked: debug.getTranslatedShaderSource(vertex) };
+  };
+  const first = link();
+  return { compiled: first.compiled, linked: first.linked, linkedAgain: link().linked };
+})()`
+
+const Samples = Schema.Struct({
+  maxSamples: Schema.Finite,
+  storageError: Schema.Finite,
+  colorSamples: Schema.Finite,
+  complete: Schema.Boolean,
+  samples: Schema.Finite,
+  pixel: Schema.Array(Schema.Finite),
+  mixedIncomplete: Schema.Boolean,
+  tooManyError: Schema.Finite,
+  reusedSamples: Schema.Finite,
+  norm16Samples: Schema.NullOr(Schema.Array(Schema.Finite)),
+  norm16Error: Schema.Finite,
+  refusedError: Schema.Finite,
+  refusedSamples: Schema.Finite,
+  keptError: Schema.Finite,
+  keptSamples: Schema.Finite,
+  hostRefusedSamples: Schema.Finite
+})
+
+// An 8-sample color renderbuffer, a resolve of it, and a 4-sample depth
+// renderbuffer beside it, for a Persona whose maximum is 8. Then a deleted
+// renderbuffer's name, which the host hands out again, and the sample counts
+// of a format only a presented extension adds. Then storage that both GPUs
+// refuse, which changes nothing, and storage only the host refuses, for a
+// size beyond its own limit, which the Persona's GPU grants.
+const readSamples = `(() => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const renderbuffer = (samples, format, width = 4, height = 4) => {
+    const created = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, created);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height);
+    return created;
+  };
+  const boundSamples = () => gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_SAMPLES);
+  const color = renderbuffer(8, gl.RGBA8);
+  const storageError = gl.getError();
+  const colorSamples = gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_SAMPLES);
+  const multisampled = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, multisampled);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+  const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  const samples = gl.getParameter(gl.SAMPLES);
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4);
+  const resolved = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolved);
+  gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, multisampled);
+  gl.blitFramebuffer(0, 0, 4, 4, 0, 0, 4, 4, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, resolved);
+  const pixel = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, multisampled);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, renderbuffer(4, gl.DEPTH_COMPONENT24));
+  const mixedIncomplete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_INCOMPLETE_MULTISAMPLE;
+  gl.getError();
+  renderbuffer(16, gl.RGBA8);
+  const tooManyError = gl.getError();
+  gl.deleteRenderbuffer(renderbuffer(8, gl.RGBA8));
+  gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer());
+  const reusedSamples = boundSamples();
+  gl.getError();
+  const norm16 = gl.getExtension("EXT_texture_norm16");
+  const norm16Samples = norm16 && Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, norm16.R16_EXT, gl.SAMPLES));
+  const norm16Error = gl.getError();
+  renderbuffer(4, gl.RGBA8, 16385, 4);
+  const refusedError = gl.getError();
+  const refusedSamples = boundSamples();
+  renderbuffer(8, gl.RGBA8);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 16385, 4);
+  const keptError = gl.getError();
+  const keptSamples = boundSamples();
+  renderbuffer(4, gl.RGBA8, 16384, 1);
+  gl.getError();
+  const hostRefusedSamples = boundSamples();
+  return {
+    maxSamples: gl.getParameter(gl.MAX_SAMPLES), storageError, colorSamples, complete, samples,
+    pixel: Array.from(pixel), mixedIncomplete, tooManyError, reusedSamples, norm16Samples, norm16Error,
+    refusedError, refusedSamples, keptError, keptSamples, hostRefusedSamples
+  };
+})()`
+
+const Errors = Schema.Array(Schema.Finite)
+
+// A new WebGL 1 context's errors, whose drawing buffer is multisampled, then
+// those of storage beyond the host's limit but within the Persona's, which
+// only the host refuses: a Session's presentation must add none to the
+// host's own.
+const readWebGl1Storage = `(() => {
+  const gl = document.createElement("canvas").getContext("webgl");
+  const created = gl.getError();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer());
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, 16384, 1);
+  return [created, gl.getError(), gl.getError()];
+})()`
+
+const Allocation = Schema.Struct({
+  maxTextureSize: Schema.Finite,
+  beyondError: Schema.Finite,
+  smallError: Schema.Finite,
+  smallLost: Schema.Boolean,
+  lost: Schema.Boolean,
+  lostError: Schema.Finite
+})
+
+// A texture wider than the Persona's maximum, then one wider than the host's
+// but too small for a GPU to run out of memory on, then one as large as the
+// host's largest image. The GPU process loses the context as it does when a
+// GPU runs out of memory, which the page learns on its next round trip, as a
+// lost-context event and error.
+const readAllocation = (lossDeadline: number) =>
+  `(async () => {
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2");
+  const lost = new Promise((resolve) => canvas.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    resolve(true);
+  }));
+  const lostWithin = (deadline) => Promise.race([lost, new Promise((resolve) => setTimeout(() => resolve(false), deadline))]);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 16385, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const beyondError = gl.getError();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 16384, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const smallError = gl.getError();
+  const smallLost = await lostWithin(500);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 16384, 4096, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.getError();
+  return {
+    maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE), beyondError, smallError, smallLost,
+    lost: (await lostWithin(${lossDeadline})) && gl.isContextLost(), lostError: gl.getError()
+  };
+})()`
+
+const Completion = Schema.Struct({
+  shader: Schema.Boolean,
+  program: Schema.Boolean,
+  linked: Schema.Boolean,
+  error: Schema.Finite
+})
+
+const readCompletion = `(async () => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  const compile = (type, source) => {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    return shader;
+  };
+  const vertex = compile(gl.VERTEX_SHADER, "void main(){gl_Position=vec4(0.);}");
+  const program = gl.createProgram();
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, "precision mediump float;void main(){gl_FragColor=vec4(1.);}"));
+  gl.linkProgram(program);
+  // A page polls until the link completes, as with any GPU's parallel compile.
+  for (let attempt = 0; attempt < 100 && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return {
+    shader: gl.getShaderParameter(vertex, parallel.COMPLETION_STATUS_KHR),
+    program: gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR),
+    linked: gl.getProgramParameter(program, gl.LINK_STATUS),
+    error: gl.getError()
+  };
+})()`
+
+const Timer = Schema.Struct({ available: Schema.Boolean, elapsed: Schema.Finite, error: Schema.Finite })
+
+const readTimer = `(async () => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const timer = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+  const query = gl.createQuery();
+  gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.endQuery(timer.TIME_ELAPSED_EXT);
+  for (let attempt = 0; attempt < 100 && !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return {
+    available: gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE),
+    elapsed: gl.getQueryParameter(query, gl.QUERY_RESULT),
+    error: gl.getError()
+  };
+})()`
+
+const State = Schema.Struct({
+  caveatContext: Schema.Boolean,
+  initialProvokingVertex: Schema.Finite,
+  provokingVertex: Schema.Finite,
+  viewport: Schema.Array(Schema.Finite),
+  error: Schema.Finite,
+  lost: Schema.Boolean
+})
+
+// What a page reads without drawing: whether a context that must not have a
+// major performance caveat is given, the provoking vertex, which only the
+// presented extension has, and a viewport larger than the host allows.
+const readState = `(() => {
+  const caveatContext = document.createElement("canvas")
+    .getContext("webgl2", { failIfMajorPerformanceCaveat: true }) !== null;
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const provoking = gl.getExtension("WEBGL_provoking_vertex");
+  const initialProvokingVertex = gl.getParameter(provoking.PROVOKING_VERTEX_WEBGL);
+  provoking.provokingVertexWEBGL(provoking.FIRST_VERTEX_CONVENTION_WEBGL);
+  const provokingVertex = gl.getParameter(provoking.PROVOKING_VERTEX_WEBGL);
+  gl.viewport(0, 0, 16384, 16384);
+  return {
+    caveatContext, initialProvokingVertex, provokingVertex,
+    viewport: Array.from(gl.getParameter(gl.VIEWPORT)), error: gl.getError(), lost: gl.isContextLost()
+  };
+})()`
+
+const Canvas = Schema.NullOr(Schema.Struct({ width: Schema.Finite, height: Schema.Finite, lost: Schema.Boolean }))
+
+// A canvas wider than the host's largest image.
+const readCanvas = `(() => {
+  const canvas = document.createElement("canvas");
+  canvas.width = 10000;
+  canvas.height = 16;
+  const gl = canvas.getContext("webgl", { antialias: false });
+  return gl && { width: gl.drawingBufferWidth, height: gl.drawingBufferHeight, lost: gl.isContextLost() };
+})()`
+
+// The constants a page reads, from the WebGL 2 specification and its
+// extensions.
+const gl = {
+  NO_ERROR: 0,
+  INVALID_VALUE: 0x0501,
+  INVALID_OPERATION: 0x0502,
+  CONTEXT_LOST_WEBGL: 0x9242,
+  FIRST_VERTEX_CONVENTION_WEBGL: 0x8e4d,
+  LAST_VERTEX_CONVENTION_WEBGL: 0x8e4e
+} as const
+
+layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it) => {
+  it.effect("a Session presents its GPU while a regular page keeps the host's", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const session = yield* openWindowsSession(connection, url)
+      const regular = yield* openRegularPage(connection, url)
+      const presented = yield* evaluate(session, readIdentity, Identity)
+      assert.strictEqual(presented.vendor, "Google Inc. (Intel)")
+      assert.strictEqual(
+        presented.renderer,
+        "ANGLE (Intel, Intel(R) UHD Graphics (0x00004688) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+      )
+      assert.strictEqual(presented.maxTextureSize, 16384)
+      assert.match(presented.translated, /^\/\/ INITIAL HLSL BEGIN\n[^]*\n\/\/ VERTEX SHADER END\n$/)
+      const host = yield* evaluate(regular, readIdentity, Identity)
+      assert.notStrictEqual(host.vendor, presented.vendor)
+      assert.notStrictEqual(host.renderer, presented.renderer)
+      assert.notInclude(host.translated, "HLSL")
+    }).pipe(Effect.scoped))
+
+  it.effect("a shader's translation is the one made when it last compiled", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const translations = yield* evaluate(yield* openWindowsSession(connection, url), readTranslations, Translations)
+      assert.strictEqual(translations.uncompiled, "")
+      assert.include(translations.compiled, "(gl_Position = float4(0.0, 0.0, 0.0, 0.0));")
+      assert.strictEqual(translations.sourceReplaced, translations.compiled)
+      assert.include(translations.recompiled, "(gl_Position = float4(0.5, 0.5, 0.5, 0.5));")
+    }).pipe(Effect.scoped))
+
+  it.effect("a link from source adds the Direct3D link step's HLSL, and a cached program adds none", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const links = yield* evaluate(yield* openWindowsSession(connection, url), readLinks, Links)
+      assert.notInclude(links.compiled, "COMPILER INPUT HLSL")
+      assert.isTrue(links.linked.startsWith(links.compiled.replace(/\n\/\/ VERTEX SHADER END\n$/, "")))
+      assert.include(links.linked, "// COMPILER INPUT HLSL BEGIN\n\nstruct VS_OUTPUT\n")
+      assert.include(links.linked, "    float2 v0 : TEXCOORD0;\n")
+      assert.strictEqual(links.linkedAgain, links.compiled)
+    }).pipe(Effect.scoped))
+
+  it.effect("a multisample renderbuffer reports its samples while it renders with the host's", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const session = yield* openWindowsSession(connection, url)
+      const samples = yield* evaluate(session, readSamples, Samples)
+      assert.deepStrictEqual(samples, {
+        maxSamples: 8,
+        storageError: gl.NO_ERROR,
+        colorSamples: 8,
+        complete: true,
+        samples: 8,
+        pixel: [0, 255, 0, 255],
+        // The host has one multisample count; the Persona's GPU keeps 8 and 4 apart.
+        mixedIncomplete: true,
+        tooManyError: gl.INVALID_OPERATION,
+        reusedSamples: 0,
+        // Direct3D 11 multisamples 16-bit normalized formats as every color
+        // format, and the host is never asked about a format it lacks.
+        norm16Samples: [8, 4, 2, 1],
+        norm16Error: gl.NO_ERROR,
+        // Beyond Direct3D 11's 16384, refused on both, so nothing changes.
+        refusedError: gl.INVALID_VALUE,
+        refusedSamples: 0,
+        keptError: gl.INVALID_VALUE,
+        keptSamples: 8,
+        // Beyond the host's limit only: the Persona's GPU grants it.
+        hostRefusedSamples: 4
+      })
+      const regular = yield* openRegularPage(connection, url)
+      const host = yield* evaluate(regular, readSamples, Samples)
+      assert.strictEqual(host.storageError, host.maxSamples >= 8 ? gl.NO_ERROR : gl.INVALID_OPERATION)
+      assert.deepStrictEqual(
+        yield* evaluate(session, readWebGl1Storage, Errors),
+        yield* evaluate(regular, readWebGl1Storage, Errors)
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("only an image a GPU could run out of memory on fails as out of memory", (test) =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const regular = yield* openRegularPage(connection, url)
+      const host = yield* evaluate(regular, readAllocation(500), Allocation)
+      if (host.maxTextureSize >= 16384) test.skip("the host already holds the Persona's images")
+      // The regular profile, on the same site, keeps WebGL and the host's limit.
+      assert.deepStrictEqual(host, {
+        maxTextureSize: host.maxTextureSize,
+        beyondError: gl.INVALID_VALUE,
+        smallError: gl.INVALID_VALUE,
+        smallLost: false,
+        lost: false,
+        lostError: gl.NO_ERROR
+      })
+      assert.deepStrictEqual(
+        yield* evaluate(yield* openWindowsSession(connection, url), readAllocation(10_000), Allocation),
+        {
+          maxTextureSize: 16384,
+          beyondError: gl.INVALID_VALUE,
+          // The host's own error, which no lost context follows.
+          smallError: gl.INVALID_VALUE,
+          smallLost: false,
+          lost: true,
+          lostError: gl.CONTEXT_LOST_WEBGL
+        }
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("parallel shader compile reports completion where the host lacks it", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      assert.deepStrictEqual(
+        yield* evaluate(yield* openWindowsSession(connection, url), readCompletion, Completion),
+        { shader: true, program: true, linked: true, error: gl.NO_ERROR }
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("timer queries run, as Chrome approves them for every desktop GPU", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const timer = yield* evaluate(yield* openWindowsSession(connection, url), readTimer, Timer)
+      assert.isTrue(timer.available)
+      assert.isAtLeast(timer.elapsed, 0)
+      assert.strictEqual(timer.error, gl.NO_ERROR)
+    }).pipe(Effect.scoped))
+
+  it.effect("state a page reads without drawing keeps the Persona's values", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      assert.deepStrictEqual(yield* evaluate(yield* openWindowsSession(connection, url), readState, State), {
+        caveatContext: true,
+        initialProvokingVertex: gl.LAST_VERTEX_CONVENTION_WEBGL,
+        provokingVertex: gl.FIRST_VERTEX_CONVENTION_WEBGL,
+        viewport: [0, 0, 16384, 16384],
+        error: gl.NO_ERROR,
+        lost: false
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("a canvas wider than the host allows gets the drawing buffer the regular profile gets", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const host = yield* evaluate(yield* openRegularPage(connection, url), readCanvas, Canvas)
+      // The drawing buffer is as wide as the host can allocate, where a
+      // Windows GPU gives the canvas's width.
+      assert.deepStrictEqual(
+        yield* evaluate(yield* openWindowsSession(connection, url), readCanvas, Canvas),
+        host
+      )
+      assert.isNotNull(host)
+    }).pipe(Effect.scoped))
+})

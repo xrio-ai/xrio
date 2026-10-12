@@ -1,0 +1,632 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 17:46:47 +0000
+Subject: Present Session WebGL in the GPU service
+
+The passthrough decoder presents, for a WebGL context of a Session, what
+Chrome on Windows derives for the Persona's GPU: its strings, limits,
+extensions, precision, sample counts and the state its extensions add,
+and ANGLE's Direct3D 11 translation of each shader as it compiled, with
+its link step's HLSL for each program linked from source, made when a
+page first reads them, while the work runs on the host. An image the
+host cannot hold fails as out of memory where a GPU could run out of
+memory on it, and keeps the host's error where it is too small. A
+Session's context is given where the host's software renderer would
+fail a major performance caveat. Blink approves timer queries for
+Sessions, as Chrome does for every desktop GPU, and bounds a drawing
+buffer by what the GPU service can allocate.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionGraphics.test.ts; content_unittests --gtest_filter=SessionGraphicsTest.*:Direct3D11HlslTest.*:Direct3D11LinkTest.*:ImageLimitsTest.*
+---
+ content/test/BUILD.gn                         |   6 +
+ gpu/command_buffer/service/BUILD.gn           |   1 +
+ .../service/gles2_cmd_decoder_passthrough.cc  |  44 ++++-
+ .../service/gles2_cmd_decoder_passthrough.h   |  24 ++-
+ .../gles2_cmd_decoder_passthrough_doers.cc    | 151 +++++++++++++++++-
+ gpu/ipc/service/gles2_command_buffer_stub.cc  |   6 +-
+ .../blink/renderer/modules/webgl/BUILD.gn     |   1 +
+ .../webgl/webgl_rendering_context_base.cc     |   7 +-
+ .../platform/graphics/gpu/drawing_buffer.cc   |   7 +
+ 9 files changed, 233 insertions(+), 14 deletions(-)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index b925fc308247999426404a42d3869a3356c86d37..61b52e029330310a65aa9156fd1d3c1d7fc1ff5b 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3037,6 +3037,10 @@ test("content_unittests") {
+     "//xrio/browser/session_speech_tests.inc",
+     "//xrio/browser/session_voices_tests.inc",
+     "//xrio/browser/session_window_tests.inc",
++    "//xrio/common/session_graphics_unittest.cc",
++    "//xrio/gpu/direct3d11_hlsl_unittest.cc",
++    "//xrio/gpu/direct3d11_link_unittest.cc",
++    "//xrio/gpu/image_limits_unittest.cc",
+     "navigation_simulator_unittest.cc",
+     "test_page_unittest.cc",
+     "test_render_frame_host_unittest.cc",
+@@ -3365,7 +3369,9 @@ test("content_unittests") {
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+     "//xrio/common:session_field_trials",
++    "//xrio/common:session_graphics",
+     "//xrio/common:session_media_devices",
++    "//xrio/gpu:session_webgl",
+   ]
+ 
+   if (is_chromeos) {
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index bb100551a746e401db4b3bc263c5620ed9a0abbc..e8cb7834e3739d5a8669f99391d0501bd38a971f 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -413,6 +413,7 @@ target(link_target_type, "gles2_sources") {
+     "//ui/gl:buildflags",
+     "//ui/gl:gl_headers",
+     "//ui/gl/init",
++    "//xrio/gpu:session_webgl",
+     "//xrio/gpu:shader_cache",
+   ]
+ 
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index f61eef4de7205a06f71c481851b541631d1414f5..42a945c16016ac1a1a8538b815700c43fa0cc2d3 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -995,6 +995,11 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
+       << "validation is a security risk";
+   DCHECK(context->IsCurrent(surface.get()));
+   api_ = gl::g_current_gl_context;
++  if (IsWebGLContextType(context_type)) {
++    session_webgl_ =
++        xrio::SessionWebGl::Create(client()->SessionGraphics(),
++                                   context_type == CONTEXT_TYPE_WEBGL2, *api());
++  }
+   // Take ownership of the context and surface. The surface can be replaced
+   // with SetSurface.
+   context_ = context;
+@@ -1483,6 +1488,9 @@ gpu::GLCapabilities GLES2DecoderPassthroughImpl::GetGLCapabilities() {
+                  feature_info_->workarounds().webgl_or_caps_max_texture_size);
+   }
+   caps.sync_query = feature_info_->feature_flags().chromium_sync_query;
++  if (session_webgl_) {
++    session_webgl_->PresentCapabilities(caps);
++  }
+ 
+   return caps;
+ }
+@@ -2165,6 +2173,35 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
+   return true;
+ }
+ 
++const FeatureInfo::FeatureFlags& GLES2DecoderPassthroughImpl::features() const {
++  if (!session_webgl_ || !session_webgl_->PresentsAny()) {
++    return feature_info_->feature_flags();
++  }
++  session_features_ = feature_info_->feature_flags();
++  session_webgl_->PresentFeatures(session_features_);
++  return session_features_;
++}
++
++bool GLES2DecoderPassthroughImpl::FailAllocationAsOutOfMemory(GLenum target,
++                                                              GLint level,
++                                                              GLsizei width,
++                                                              GLsizei height,
++                                                              GLsizei depth,
++                                                              GLsizei samples) {
++  if (!session_webgl_ || !session_webgl_->MustFailAsOutOfMemory(
++                             target, level, width, height, depth, samples)) {
++    return false;
++  }
++  InsertError(GL_OUT_OF_MEMORY, "Out of memory");
++  // Chrome would also block 3D APIs for the page's site, in every Session
++  // and the regular profile alike, so the loss is reported as innocent.
++  if (!WasContextLost() && lose_context_when_out_of_memory_) {
++    MarkContextLost(error::kInnocent);
++    group_->LoseContexts(error::kInnocent);
++  }
++  return true;
++}
++
+ void GLES2DecoderPassthroughImpl::InsertError(GLenum error,
+                                               const std::string& message) {
+   errors_.insert(error);
+@@ -2299,6 +2336,10 @@ void GLES2DecoderPassthroughImpl::BuildRequestableExtensionString() {
+     }
+   }
+ 
++  if (session_webgl_) {
++    session_webgl_->PresentRequestableExtensions(requestable_extensions_);
++  }
++
+   requestable_extension_string_ =
+       gfx::MakeExtensionString(requestable_extensions_);
+ }
+@@ -2367,7 +2408,8 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
+ 
+       case GL_PROGRAM_COMPLETION_QUERY_CHROMIUM:
+         GLint status;
+-        if (!api()->glIsProgramFn(query.program_service_id)) {
++        if (!api()->glIsProgramFn(query.program_service_id) ||
++            (session_webgl_ && session_webgl_->CompletesShadersItself())) {
+           status = GL_TRUE;
+         } else {
+           api()->glGetProgramivFn(query.program_service_id,
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+index 85238a0106062ce9c343abcf59944aa8c830b1fc..0e3370af830683a2e65d8f180ab77b64d7f13253 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+@@ -36,6 +36,7 @@
+ #include "ui/gl/gl_fence.h"
+ #include "ui/gl/gl_surface.h"
+ #include "ui/gl/gpu_switching_observer.h"
++#include "xrio/gpu/session_webgl.h"
+ 
+ namespace gl {
+ class GLFence;
+@@ -363,9 +364,7 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+   void SetCopyTexImageBlitterForTest(
+       CopyTexImageResourceManager* copy_tex_image_blit) override;
+ 
+-  const FeatureInfo::FeatureFlags& features() const {
+-    return feature_info_->feature_flags();
+-  }
++  const FeatureInfo::FeatureFlags& features() const;
+ 
+   class ScopedPixelLocalStorageInterrupt {
+    public:
+@@ -390,6 +389,10 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+                                 GLsizei* length,
+                                 T* params,
+                                 GLGetFunction get_call) {
++    if (session_webgl_ &&
++        session_webgl_->GetNumeric(*api(), pname, bufsize, length, params)) {
++      return error::kNoError;
++    }
+     get_call(pname, bufsize, length, params);
+ 
+     // Update the results of the query, if needed
+@@ -423,6 +426,15 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+       GLuint* params);
+ 
+   void InsertError(GLenum error, const std::string& message);
++  // Fails an allocation the Session's GPU holds but the host cannot, as a GPU
++  // that runs out of memory fails it, losing the context. Returns whether it
++  // failed the allocation.
++  bool FailAllocationAsOutOfMemory(GLenum target,
++                                   GLint level,
++                                   GLsizei width,
++                                   GLsizei height,
++                                   GLsizei depth = 1,
++                                   GLsizei samples = 0);
+   GLenum PopError();
+   bool FlushErrors();
+ 
+@@ -769,6 +781,12 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+   bool reset_by_robustness_extension_;
+   bool lose_context_when_out_of_memory_;
+ 
++  // Presents the Session's graphics in WebGL contexts its renderer creates.
++  std::unique_ptr<xrio::SessionWebGl> session_webgl_;
++  // What features() returns once the page enables an extension only the
++  // Session offers: the host's flags with the Session's added.
++  mutable FeatureInfo::FeatureFlags session_features_;
++
+   // After a second fence is inserted, both the GpuChannelMessageQueue and
+   // CommandExecutor are descheduled. Once the first fence has completed, both
+   // get rescheduled.
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index 4aeff350172a90c2db85a4fedf4f6811ec0ca026..5bae65af83dd68d3f24036bccc77341c8e4b4bf1 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -26,6 +26,7 @@
+ #include "gpu/command_buffer/service/gpu_fence_manager.h"
+ #include "gpu/command_buffer/service/gpu_tracer.h"
+ #include "gpu/command_buffer/service/multi_draw_manager.h"
++#include "gpu/command_buffer/service/passthrough_program_cache.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+@@ -40,6 +41,7 @@
+ #include "ui/gl/gl_utils.h"
+ #include "ui/gl/gl_version_info.h"
+ #include "ui/gl/scoped_make_current.h"
++#include "xrio/gpu/shader_cache.h"
+ 
+ namespace gpu {
+ namespace gles2 {
+@@ -638,6 +640,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCheckFramebufferStatus(
+     GLenum target,
+     uint32_t* result) {
+   *result = api()->glCheckFramebufferStatusEXTFn(target);
++  if (session_webgl_) {
++    *result = session_webgl_->PresentFramebufferStatus(*api(), target, *result);
++  }
+   return error::kNoError;
+ }
+ 
+@@ -729,6 +734,11 @@ error::Error GLES2DecoderPassthroughImpl::DoColorMaskiOES(GLuint buf,
+ 
+ error::Error GLES2DecoderPassthroughImpl::DoCompileShader(GLuint shader) {
+   api()->glCompileShaderFn(GetShaderServiceID(shader, resources_));
++  if (session_webgl_) {
++    session_webgl_->OnCompileShader(*api(),
++                                    GetShaderServiceID(shader, resources_),
++                                    feature_info_->extensions());
++  }
+   return error::kNoError;
+ }
+ 
+@@ -741,6 +751,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
+     GLint border,
+     GLsizei image_size,
+     const void* data) {
++  if (FailAllocationAsOutOfMemory(target, level, width, height)) {
++    return error::kNoError;
++  }
+   CheckErrorCallbackState();
+   api()->glCompressedTexImage2DFn(target, level, internalformat, width, height,
+                                   border, image_size, data);
+@@ -787,6 +800,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
+     GLint border,
+     GLsizei image_size,
+     const void* data) {
++  if (FailAllocationAsOutOfMemory(target, level, width, height, depth)) {
++    return error::kNoError;
++  }
+   CheckErrorCallbackState();
+   api()->glCompressedTexImage3DFn(target, level, internalformat, width, height,
+                                   depth, border, image_size, data);
+@@ -853,6 +869,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
+     GLsizei width,
+     GLsizei height,
+     GLint border) {
++  if (FailAllocationAsOutOfMemory(target, level, width, height)) {
++    return error::kNoError;
++  }
+   CheckErrorCallbackState();
+   api()->glCopyTexImage2DFn(target, level, internalformat, x, y, width, height,
+                             border);
+@@ -1015,10 +1034,16 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteRenderbuffers(
+     InsertError(GL_INVALID_VALUE, "n cannot be negative.");
+     return error::kNoError;
+   }
+-  return DeleteHelper(n, renderbuffers, &resources_->renderbuffer_id_map,
+-                      [this](GLsizei n, GLuint* renderbuffers) {
+-                        api()->glDeleteRenderbuffersEXTFn(n, renderbuffers);
+-                      });
++  return DeleteHelper(
++      n, renderbuffers, &resources_->renderbuffer_id_map,
++      [this](GLsizei n, GLuint* renderbuffers) {
++        if (session_webgl_) {
++          // SAFETY: DeleteHelper gives `n` names.
++          session_webgl_->OnDeleteRenderbuffers(UNSAFE_BUFFERS(
++              base::span(renderbuffers, static_cast<size_t>(n))));
++        }
++        api()->glDeleteRenderbuffersEXTFn(n, renderbuffers);
++      });
+ }
+ 
+ error::Error GLES2DecoderPassthroughImpl::DoDeleteSamplers(
+@@ -1043,9 +1068,13 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteSync(GLuint sync) {
+ }
+ 
+ error::Error GLES2DecoderPassthroughImpl::DoDeleteShader(GLuint shader) {
+-  return DeleteHelper(
+-      shader, &resources_->shader_id_map,
+-      [this](GLuint shader) { api()->glDeleteShaderFn(shader); });
++  return DeleteHelper(shader, &resources_->shader_id_map,
++                      [this](GLuint shader) {
++                        if (session_webgl_) {
++                          session_webgl_->OnDeleteShader(shader);
++                        }
++                        api()->glDeleteShaderFn(shader);
++                      });
+ }
+ 
+ error::Error GLES2DecoderPassthroughImpl::DoDeleteTextures(
+@@ -1658,6 +1687,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetInternalformativ(GLenum target,
+                                                                 GLsizei bufSize,
+                                                                 GLsizei* length,
+                                                                 GLint* params) {
++  if (session_webgl_ &&
++      session_webgl_->GetInternalformat(*api(), target, format, pname, bufSize,
++                                        length, params)) {
++    return error::kNoError;
++  }
+   api()->glGetInternalformativRobustANGLEFn(target, format, pname, bufSize,
+                                             length, params);
+   return error::kNoError;
+@@ -1668,6 +1702,10 @@ error::Error GLES2DecoderPassthroughImpl::DoGetProgramiv(GLuint program,
+                                                          GLsizei bufsize,
+                                                          GLsizei* length,
+                                                          GLint* params) {
++  if (session_webgl_ &&
++      session_webgl_->GetProgramParameter(pname, bufsize, length, params)) {
++    return error::kNoError;
++  }
+   api()->glGetProgramivRobustANGLEFn(GetProgramServiceID(program, resources_),
+                                      pname, bufsize, length, params);
+   return error::kNoError;
+@@ -1700,6 +1738,10 @@ error::Error GLES2DecoderPassthroughImpl::DoGetRenderbufferParameteriv(
+     GLsizei bufsize,
+     GLsizei* length,
+     GLint* params) {
++  if (session_webgl_ && session_webgl_->GetRenderbufferParameter(
++                            *api(), pname, bufsize, length, params)) {
++    return error::kNoError;
++  }
+   api()->glGetRenderbufferParameterivRobustANGLEFn(target, pname, bufsize,
+                                                    length, params);
+   return error::kNoError;
+@@ -1732,6 +1774,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetShaderiv(GLuint shader,
+                                                         GLsizei bufsize,
+                                                         GLsizei* length,
+                                                         GLint* params) {
++  if (session_webgl_ &&
++      session_webgl_->GetShaderParameter(GetShaderServiceID(shader, resources_),
++                                         pname, bufsize, length, params)) {
++    return error::kNoError;
++  }
+   api()->glGetShaderivRobustANGLEFn(GetShaderServiceID(shader, resources_),
+                                     pname, bufsize, length, params);
+   return error::kNoError;
+@@ -1763,6 +1810,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetShaderPrecisionFormat(
+     GLint* range,
+     GLint* precision,
+     int32_t* success) {
++  if (session_webgl_ && session_webgl_->GetShaderPrecisionFormat(
++                            shadertype, precisiontype, range, precision)) {
++    *success = 1;
++    return error::kNoError;
++  }
+   CheckErrorCallbackState();
+   api()->glGetShaderPrecisionFormatFn(shadertype, precisiontype, range,
+                                       precision);
+@@ -1815,6 +1867,15 @@ error::Error GLES2DecoderPassthroughImpl::DoGetString(GLenum name,
+       break;
+   }
+ 
++  // Outlives `str`, which may point into it.
++  std::optional<std::string> presented;
++  if (session_webgl_) {
++    presented = session_webgl_->GetString(name, feature_info_->extensions());
++    if (presented) {
++      str = presented->c_str();
++    }
++  }
++
+   Bucket* bucket = CreateBucket(bucket_id);
+   bucket->SetFromString(str);
+   return error::kNoError;
+@@ -2151,6 +2212,16 @@ error::Error GLES2DecoderPassthroughImpl::DoLinkProgram(GLuint program) {
+   group_->ReportProgress();
+ 
+   api()->glLinkProgramFn(program_service_id);
++  if (session_webgl_) {
++    session_webgl_->OnLinkProgram(
++        *api(), program_service_id, [this](std::string_view program) {
++          return xrio::RecordLinkedProgram(
++              get_passthrough_program_cache(),
++              group_->memory_tracker() ? group_->memory_tracker()->ClientId()
++                                       : 0,
++              program);
++        });
++  }
+ 
+   group_->ReportProgress();
+ 
+@@ -2711,6 +2782,17 @@ error::Error GLES2DecoderPassthroughImpl::DoRenderbufferStorage(
+     GLenum internalformat,
+     GLsizei width,
+     GLsizei height) {
++  if (FailAllocationAsOutOfMemory(target, 0, width, height)) {
++    return error::kNoError;
++  }
++  if (session_webgl_) {
++    CheckErrorCallbackState();
++    api()->glRenderbufferStorageEXTFn(target, internalformat, width, height);
++    session_webgl_->OnRenderbufferStorage(*api(), internalformat, /*samples=*/0,
++                                          width, height,
++                                          !CheckErrorCallbackState());
++    return error::kNoError;
++  }
+   api()->glRenderbufferStorageEXTFn(target, internalformat, width, height);
+   return error::kNoError;
+ }
+@@ -2851,6 +2933,9 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
+                                                        GLenum type,
+                                                        GLsizei image_size,
+                                                        const void* pixels) {
++  if (FailAllocationAsOutOfMemory(target, level, width, height)) {
++    return error::kNoError;
++  }
+   ScopedUnpackStateButAlignmentReset reset_unpack(
+       api(), image_size != 0 && feature_info_->gl_version_info().is_es3, false);
+ 
+@@ -2881,6 +2966,9 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
+                                                        GLenum type,
+                                                        GLsizei image_size,
+                                                        const void* pixels) {
++  if (FailAllocationAsOutOfMemory(target, level, width, height, depth)) {
++    return error::kNoError;
++  }
+   ScopedUnpackStateButAlignmentReset reset_unpack(
+       api(), image_size != 0 && feature_info_->gl_version_info().is_es3, true);
+ 
+@@ -2967,6 +3055,9 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
+                                                          GLsizei width,
+                                                          GLsizei height,
+                                                          GLsizei depth) {
++  if (FailAllocationAsOutOfMemory(target, 0, width, height, depth)) {
++    return error::kNoError;
++  }
+   CheckErrorCallbackState();
+   api()->glTexStorage3DFn(target, levels, internalFormat, width, height, depth);
+   if (CheckErrorCallbackState()) {
+@@ -3444,6 +3535,9 @@ error::Error GLES2DecoderPassthroughImpl::DoViewport(GLint x,
+                                                      GLsizei width,
+                                                      GLsizei height) {
+   api()->glViewportFn(x, y, width, height);
++  if (session_webgl_) {
++    session_webgl_->OnViewport(x, y, width, height);
++  }
+   return error::kNoError;
+ }
+ 
+@@ -3479,6 +3573,24 @@ GLES2DecoderPassthroughImpl::DoRenderbufferStorageMultisampleCHROMIUM(
+     GLsizei width,
+     GLsizei height) {
+   DCHECK(feature_info_->feature_flags().chromium_framebuffer_multisample);
++  if (session_webgl_) {
++    const auto host_samples =
++        session_webgl_->HostSamples(*api(), internalformat, samples);
++    if (!host_samples.has_value()) {
++      InsertError(host_samples.error(), "samples exceeds the format's maximum");
++      return error::kNoError;
++    }
++    if (FailAllocationAsOutOfMemory(target, 0, width, height, 1, samples)) {
++      return error::kNoError;
++    }
++    CheckErrorCallbackState();
++    api()->glRenderbufferStorageMultisampleFn(target, *host_samples,
++                                              internalformat, width, height);
++    session_webgl_->OnRenderbufferStorage(*api(), internalformat, samples,
++                                          width, height,
++                                          !CheckErrorCallbackState());
++    return error::kNoError;
++  }
+   api()->glRenderbufferStorageMultisampleFn(target, samples, internalformat,
+                                             width, height);
+   return error::kNoError;
+@@ -3535,6 +3647,9 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
+     GLenum internalFormat,
+     GLsizei width,
+     GLsizei height) {
++  if (FailAllocationAsOutOfMemory(target, 0, width, height)) {
++    return error::kNoError;
++  }
+   CheckErrorCallbackState();
+   api()->glTexStorage2DEXTFn(target, levels, internalFormat, width, height);
+   if (CheckErrorCallbackState()) {
+@@ -3929,6 +4044,10 @@ error::Error GLES2DecoderPassthroughImpl::DoRequestExtensionCHROMIUM(
+     }
+   }
+ 
++  if (session_webgl_ && session_webgl_->TakeRequests(requested_extensions)) {
++    BuildRequestableExtensionString();
++  }
++
+   if (requested_extensions.empty()) {
+     return error::kNoError;
+   }
+@@ -4300,6 +4419,13 @@ error::Error GLES2DecoderPassthroughImpl::DoGetUniformsES3CHROMIUM(
+ error::Error GLES2DecoderPassthroughImpl::DoGetTranslatedShaderSourceANGLE(
+     GLuint shader,
+     std::string* source) {
++  if (session_webgl_) {
++    if (auto translated = session_webgl_->TranslatedShaderSource(
++            GetShaderServiceID(shader, resources_))) {
++      *source = std::move(*translated);
++      return error::kNoError;
++    }
++  }
+   CheckErrorCallbackState();
+   GLuint service_id = GetShaderServiceID(shader, resources_);
+   GLint translated_source_length = 0;
+@@ -4653,6 +4779,9 @@ GLES2DecoderPassthroughImpl::DoSetReadbackBufferShadowAllocationINTERNAL(
+ 
+ error::Error GLES2DecoderPassthroughImpl::DoMaxShaderCompilerThreadsKHR(
+     GLuint count) {
++  if (session_webgl_ && session_webgl_->CompletesShadersItself()) {
++    return error::kNoError;
++  }
+   api()->glMaxShaderCompilerThreadsKHRFn(count);
+   return error::kNoError;
+ }
+@@ -5071,6 +5200,14 @@ GLES2DecoderPassthroughImpl::DoGetFramebufferPixelLocalStorageParameteruivANGLE(
+ 
+ error::Error GLES2DecoderPassthroughImpl::DoProvokingVertexANGLE(
+     GLenum provokeMode) {
++  if (session_webgl_ && session_webgl_->KeepsProvokingVertex()) {
++    const GLenum session_error =
++        session_webgl_->SetProvokingVertex(provokeMode);
++    if (session_error != GL_NO_ERROR) {
++      InsertError(session_error, "Invalid provoking vertex convention.");
++    }
++    return error::kNoError;
++  }
+   api()->glProvokingVertexANGLEFn(provokeMode);
+   return error::kNoError;
+ }
+diff --git a/gpu/ipc/service/gles2_command_buffer_stub.cc b/gpu/ipc/service/gles2_command_buffer_stub.cc
+index c831f2f8f5082eebc51510bcba45e9b7418a8b57..89d0453406bad2d6fd8353595d8c582587a8d476 100644
+--- a/gpu/ipc/service/gles2_command_buffer_stub.cc
++++ b/gpu/ipc/service/gles2_command_buffer_stub.cc
+@@ -102,8 +102,10 @@ gpu::ContextResult GLES2CommandBufferStub::Initialize(
+       manager->shared_image_manager());
+ 
+   // If the `fail_if_major_perf_caveat` context creation attribute was true
+-  // and we are using a software renderer, fail.
+-  if (attribs.fail_if_major_perf_caveat) {
++  // and we are using a software renderer, fail. A Session's context presents
++  // its Persona's GPU, on which Chrome gives one.
++  if (attribs.fail_if_major_perf_caveat &&
++      channel()->session_graphics().empty()) {
+     auto* command_line = base::CommandLine::ForCurrentProcess();
+     const auto useGL = command_line->GetSwitchValueASCII(switches::kUseGL);
+     const auto useANGLE =
+diff --git a/third_party/blink/renderer/modules/webgl/BUILD.gn b/third_party/blink/renderer/modules/webgl/BUILD.gn
+index d6112079449f9ee9f75565297e79aef4eddc2045..201af59c152a893894f44d6143d74f01c52feb51 100644
+--- a/third_party/blink/renderer/modules/webgl/BUILD.gn
++++ b/third_party/blink/renderer/modules/webgl/BUILD.gn
+@@ -201,6 +201,7 @@ blink_modules_sources("webgl") {
+     "//third_party/blink/renderer/modules/webcodecs",
+     "//third_party/blink/renderer/modules/xr",
+     "//ui/gl",
++    "//xrio/common:session_platform",
+   ]
+   if (use_static_angle) {
+     deps += [ "//third_party/angle:libGLESv2_thin_static" ]
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 26c0a088cc1ab42c97f8024fd59fe1bbb481b228..3579ec33677aeda820420fd46d906f45bdf2d10f 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -168,7 +168,7 @@
+ #include "third_party/skia/include/core/SkImage.h"
+ #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
+ #include "ui/gfx/geometry/size.h"
+-
++#include "xrio/common/session_platform.h"
+ 
+ // Populates parameters from texImage2D except for border, width, height, and
+ // depth (which are not present for all texImage2D functions).
+@@ -3866,6 +3866,11 @@ WebGLExtension* WebGLRenderingContextBase::EnableExtensionIfSupported(
+ }
+ 
+ bool WebGLRenderingContextBase::TimerQueryExtensionsEnabled() {
++  // Chrome on every desktop operating system approves timer queries for its
++  // GPUs; only the host's software renderer lacks the approval.
++  if (xrio::GetSessionPlatform()) {
++    return true;
++  }
+   return (drawing_buffer_ && drawing_buffer_->ContextProvider() &&
+           drawing_buffer_->ContextProvider()
+               ->GetGpuFeatureInfo()
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+index e28fe2355934b28710f2c780ed5d8749af500e90..48a40bb5ae4e7b21752c883eb3f3482a3e454dbc 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+@@ -969,6 +969,13 @@ bool DrawingBuffer::Initialize(const gfx::Size& size, bool use_multisampling) {
+   }
+ 
+   gl_->GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size_);
++  // The color buffers are shared images, which the GPU service allocates only
++  // up to its own limit. A Session's context presents a larger one.
++  const int service_max_texture_size =
++      ContextProvider()->GetCapabilities().max_texture_size;
++  if (service_max_texture_size > 0) {
++    max_texture_size_ = std::min(max_texture_size_, service_max_texture_size);
++  }
+ 
+   int max_sample_count = 0;
+   if (use_multisampling) {

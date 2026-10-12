@@ -58,3 +58,9 @@ generate_about_credits = true
 # Discover the standalone Persona codec fixture without linking it into
 # Chromium.
 root_extra_deps = [ "//xrio/common:persona_targets" ]
+
+# ANGLE's HLSL translator, which only Windows builds include, so that a
+# Session presenting a Windows GPU gives the Direct3D 11 translation Chrome on
+# Windows gives through WEBGL_debug_shaders. The GPU service runs it only for
+# such Sessions; ANGLE's own backends do not use it on this platform.
+angle_enable_hlsl = true
