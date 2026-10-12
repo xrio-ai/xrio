@@ -8,12 +8,18 @@ class BrowserContext;
 
 namespace xrio {
 
-// Whether a BrowserContext is a Session's: an off-the-record profile created
-// over DevTools. It keeps nothing once the Session ends, as incognito does,
-// but must look like a regular profile to its pages, so Chrome's incognito
-// branches that a page can observe check it to answer as a regular profile
-// does.
-bool IsSessionContext(content::BrowserContext& context);
+// Marks a BrowserContext as a Session's while Chrome constructs it, before
+// anything that reads the mark exists: the off-the-record profile Chrome
+// creates for DevTools, which is how Target.createBrowserContext and
+// Xrio.createSessionContext both make a Session's.
+void MarkSessionContext(content::BrowserContext& context);
+
+// Whether a BrowserContext is a Session's. It is off the record and keeps
+// nothing once the Session ends, as incognito does, but must look like a
+// regular profile to its pages, so the incognito branches a page can observe
+// check it to answer as a regular profile does. It reads only the
+// BrowserContext, so components below Chrome's profiles can ask too.
+bool IsSessionContext(const content::BrowserContext& context);
 
 }  // namespace xrio
 

@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 00:50:03 +0000
+Subject: Fire beforeinstallprompt in Sessions
+
+Off the record there is no web app system, so Chromium never runs the
+install check for a page, never fetches its manifest's icon and never
+fires beforeinstallprompt, where a regular profile does all three on
+loading an installable page. A page could tell a Session from a regular
+profile by the event alone.
+
+A Session's tabs now get the install banner manager, its install
+eligibility check passes as a regular profile's does, and a Session has
+no installed app to conflict with. When a page calls prompt(), the
+install fails for want of a web app system, before any dialog and with
+nothing reported to the page, so prompt() and userChoice stay pending,
+as they do in a headless regular profile, whose dialog waits for a
+person. The install page action stays off in Sessions: a Session cannot
+install, and the action's install path CHECKs for the ML install
+promoter that a Session's tab never gets.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/InstallPrompt.test.ts, "a Session offers an installable page's install prompt, as a regular profile does"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/ui/tabs/BUILD.gn                     |  1 +
+ chrome/browser/ui/tabs/tab_features.cc              | 13 ++++++++++---
+ chrome/browser/webapps/BUILD.gn                     |  1 +
+ chrome/browser/webapps/webapps_client_desktop.cc    |  5 +++++
+ components/webapps/browser/BUILD.gn                 |  1 +
+ .../browser/installable/installable_evaluator.cc    |  6 +++++-
+ 6 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
+index 85004b42ada7fea181dea21a1230ed9fcd5b60bc..d93c7f030a8c50e251cca1211a8e6cebda070896 100644
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -636,6 +636,7 @@ if (!is_android) {
+       "//net",
+       "//ui/base/unowned_user_data",
+       "//ui/webui",
++      "//xrio/browser:session_context",
+     ]
+ 
+     if (use_ozone) {
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index b898e05789186f658553b20ddd7417496744d937..1b217522aba4f274a9d2db84808f80beefd1f9c5 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -169,6 +169,7 @@
+ #include "net/base/features.h"
+ #include "ui/accessibility/accessibility_features.h"
+ #include "ui/base/unowned_user_data/user_data_factory.h"
++#include "xrio/browser/session_context.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"  // nogncheck
+@@ -214,8 +215,10 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+ 
+   // Created before the page-action controllers below:
+   // PwaInstallPageAction's constructor looks the manager up, and treats its
+-  // absence as a surface that cannot install web apps.
+-  if (web_app::AreWebAppsUserInstallable(profile)) {
++  // absence as a surface that cannot install web apps. A Session cannot
++  // install, but offers pages the prompt as a regular profile does.
++  if (web_app::AreWebAppsUserInstallable(profile) ||
++      xrio::IsSessionContext(*profile)) {
+     app_banner_manager_ =
+         GetUserDataFactory()
+             .CreateInstanceWithFactoryMethod<webapps::AppBannerManagerDesktop,
+@@ -266,7 +269,11 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+         tab, *page_action_controller_);
+   }
+ 
+-  if (page_action_controller_->ActionExists(kActionInstallPwa)) {
++  // Not in a Session's tab: clicking the action calls
++  // CreateWebAppFromCurrentWebContents, which CHECKs for the ML install
++  // promoter that a Session's tab never gets.
++  if (page_action_controller_->ActionExists(kActionInstallPwa) &&
++      !xrio::IsSessionContext(*profile)) {
+     pwa_install_page_action_controller_ =
+         std::make_unique<PwaInstallPageActionController>(
+             tab, *page_action_controller_);
+diff --git a/chrome/browser/webapps/BUILD.gn b/chrome/browser/webapps/BUILD.gn
+index b4cc492a3cc235328223b68c140a3b0b127be89a..93a11daff319ebb7718eaf5cdd38228f9feeed0b 100644
+--- a/chrome/browser/webapps/BUILD.gn
++++ b/chrome/browser/webapps/BUILD.gn
+@@ -100,6 +100,7 @@ if (is_android) {
+       "//components/tabs:public",
+       "//components/webapps/browser",
+       "//content/public/browser",
++      "//xrio/browser:session_context",
+     ]
+   }
+ }
+diff --git a/chrome/browser/webapps/webapps_client_desktop.cc b/chrome/browser/webapps/webapps_client_desktop.cc
+index 22d44055007dcd0f1f5211bcb375115cb2bb6cdc..4fee10dcd583b29041ac7071f50673cdc2983b95 100644
+--- a/chrome/browser/webapps/webapps_client_desktop.cc
++++ b/chrome/browser/webapps/webapps_client_desktop.cc
+@@ -26,6 +26,7 @@
+ #include "components/webapps/browser/installable/installable_metrics.h"
+ #include "content/public/browser/web_contents.h"
+ #include "url/origin.h"
++#include "xrio/browser/session_context.h"
+ 
+ namespace webapps {
+ 
+@@ -35,6 +36,10 @@ bool CheckNewWebAppConflictsWithExistingInstallation(
+     const GURL& start_url,
+     const ManifestId& manifest_id) {
+   CHECK(browser_context);
++  // A Session has no web app system, so nothing is installed in it.
++  if (xrio::IsSessionContext(*browser_context)) {
++    return false;
++  }
+ 
+   const AppId installing_app_id =
+       web_app::GenerateAppIdFromManifestId(manifest_id);
+diff --git a/components/webapps/browser/BUILD.gn b/components/webapps/browser/BUILD.gn
+index cc2f1470e79f93c8851ec840d46dca193f41fdce..45c5614fb0f6a7ca1a6c1f930ab6c4c186033604 100644
+--- a/components/webapps/browser/BUILD.gn
++++ b/components/webapps/browser/BUILD.gn
+@@ -126,6 +126,7 @@ source_set("browser") {
+     "//third_party/blink/public/common",
+     "//third_party/blink/public/mojom:mojom_platform_headers",
+     "//url",
++    "//xrio/browser:session_context",
+   ]
+ 
+   public_deps = [
+diff --git a/components/webapps/browser/installable/installable_evaluator.cc b/components/webapps/browser/installable/installable_evaluator.cc
+index 6a7c2538f448890601afdd4192353501b69687bc..ed359570e2b53ff1967265807494ea4ea37e5fc6 100644
+--- a/components/webapps/browser/installable/installable_evaluator.cc
++++ b/components/webapps/browser/installable/installable_evaluator.cc
+@@ -20,6 +20,7 @@
+ #include "third_party/blink/public/common/manifest/manifest_icon_selector.h"
+ #include "third_party/blink/public/common/manifest/manifest_util.h"
+ #include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
++#include "xrio/browser/session_context.h"
+ 
+ namespace webapps {
+ 
+@@ -270,7 +271,10 @@ std::vector<InstallableStatusCode> InstallableEvaluator::CheckInstallability()
+ std::vector<InstallableStatusCode> InstallableEvaluator::CheckEligibility(
+     content::WebContents* web_contents) const {
+   std::vector<InstallableStatusCode> errors;
+-  if (web_contents->GetBrowserContext()->IsOffTheRecord()) {
++  // A Session is off the record but offers installation as a regular profile
++  // does; it has no web app system, so nothing is ever installed in it.
++  if (web_contents->GetBrowserContext()->IsOffTheRecord() &&
++      !xrio::IsSessionContext(*web_contents->GetBrowserContext())) {
+     // TODO(http://crbug.com/452122299): Have this not fail if the we are in
+     // CrOS + guest mode (either by not adding this error, or filtering it out
+     // later).

@@ -56,7 +56,10 @@ source_set("session_context") {
     "session_context.cc",
     "session_context.h",
   ]
-  deps = [ "//chrome/browser/profiles:profile" ]
+  deps = [
+    "//base",
+    "//content/public/browser",
+  ]
 }
 
 source_set("session_permissions") {

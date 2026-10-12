@@ -231,7 +231,10 @@ const cacheSizes = [1, 4, 8, 16, 32]
  * - whether 2000 synchronous OPFS writes of 4 KiB take less than 100 ms, and
  *   as many reads less than 20 ms, in a dedicated worker. A regular profile
  *   writes them in about 20 to 35 ms and reads them in under 5; an
- *   off-the-record one, kept in memory, takes hundreds.
+ *   off-the-record one, kept in memory, takes hundreds;
+ * - the platforms the page's `beforeinstallprompt` event offered, which a
+ *   regular profile fires for the page and its manifest soon after it loads,
+ *   or "never" five seconds after the other profile readings finish.
  */
 const readProfile = (run: string) =>
   `async () => {
@@ -302,7 +305,17 @@ const readProfile = (run: string) =>
     worker.onerror = (event) => reject(new Error(event.message))
     worker.postMessage(file)
   })
-  return { notification, quota: estimate.quota, persisted: await navigator.storage.persisted(), push, cache, storage, opfs }
+  const installPrompt = await Promise.race([offered, new Promise((resolve) => setTimeout(() => resolve("never"), 5000))])
+  return {
+    notification,
+    quota: estimate.quota,
+    persisted: await navigator.storage.persisted(),
+    push,
+    cache,
+    storage,
+    opfs,
+    installPrompt
+  }
 }`
 
 /** The reading function, as source text: an async function that returns what its scope sees. */
@@ -568,9 +581,14 @@ export const page = (run: string) =>
   `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Probe</title>
 <link rel="stylesheet" href="/style.css?run=${run}">
+<link rel="manifest" href="/manifest.json?run=${run}">
 <script src="/script.js?run=${run}"></script>
 </head><body><p>Probe</p><img src="/image.svg?run=${run}" alt="">
 <script>
+// Listened for from the start: the browser fires it once, after the page loads.
+const offered = new Promise((resolve) => {
+  addEventListener("beforeinstallprompt", (event) => resolve(event.platforms.join(", ")), { once: true })
+});
 (async () => {
   const read = ${read}
   await ${loaded}

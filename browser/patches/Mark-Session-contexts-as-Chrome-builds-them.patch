@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 00:50:01 +0000
+Subject: Mark Session contexts as Chrome builds them
+
+A Session's BrowserContext is the off-the-record profile Chrome creates
+for DevTools, which Target.createBrowserContext and
+Xrio.createSessionContext both ask for. Chrome now marks it while it
+builds it, before anything in the Session can ask, and
+xrio::IsSessionContext reads the mark. The incognito branches a page can
+observe check it to answer as a regular profile does, components that
+cannot depend on Chrome's profiles included.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionPermissions.test.ts, "a Session denies a notification request at once, as a regular profile does"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/profiles/BUILD.gn                       | 1 +
+ chrome/browser/profiles/off_the_record_profile_impl.cc | 4 ++++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
+index 648db49247b853eb76e182f6026a132491e859f8..75bf7dd928d64f6cc834436fe0d37ec1261b3f7e 100644
+--- a/chrome/browser/profiles/BUILD.gn
++++ b/chrome/browser/profiles/BUILD.gn
+@@ -153,6 +153,7 @@ source_set("misc") {
+     "//net",
+     "//sql",
+     "//ui/base",
++    "//xrio/browser:session_context",
+   ]
+ 
+   if (is_android) {
+diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
+index daebfe4ff9025c3f128a3bc56a93912a3fb2549f..df17946a6a5a05d49e13e62ececa7fc41d677ab6 100644
+--- a/chrome/browser/profiles/off_the_record_profile_impl.cc
++++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
+@@ -90,6 +90,7 @@
+ #include "media/capabilities/in_memory_video_decode_stats_db_impl.h"
+ #include "media/mojo/services/video_decode_perf_history.h"
+ #include "net/http/transport_security_state.h"
++#include "xrio/browser/session_context.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "components/prefs/scoped_user_pref_update.h"
+@@ -176,6 +177,9 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+   }
+ 
+   if (otr_profile_id.IsDevTools()) {
++    // Every profile Chrome creates for DevTools is built here, so the mark is
++    // in place before anything in the Session can ask.
++    xrio::MarkSessionContext(*this);
+     prefs_ =
+         CreateAutomationPrefService(PrefServiceSyncableFromProfile(profile_),
+                                     CreateExtensionPrefStore(profile_, true));

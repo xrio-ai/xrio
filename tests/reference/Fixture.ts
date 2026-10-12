@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
 import type { Duplex } from "node:stream"
+import { installableIcon, installableManifest } from "../Installable.ts"
 import { type Ends, endsOf, key, ownedHere } from "./Connection.ts"
 import { detectorFiles, type DetectorName, detectorPaths } from "./Detectors.ts"
 import * as Probe from "./Probe.ts"
@@ -137,7 +138,8 @@ const ProbeReport = Schema.Union([
         push: Schema.String,
         cache: Schema.Record(Schema.String, Schema.Boolean),
         storage: Schema.Struct({ cacheStorage: Schema.Number, indexedDb: Schema.Number }),
-        opfs: Schema.Struct({ writesWithin100ms: Schema.Boolean, readsWithin20ms: Schema.Boolean })
+        opfs: Schema.Struct({ writesWithin100ms: Schema.Boolean, readsWithin20ms: Schema.Boolean }),
+        installPrompt: Schema.String
       })
     })
   }),
@@ -229,7 +231,7 @@ const acceptClientHints = [
 // WebSocket handshake's random key.
 const varying = new Set(["ect", "rtt", "downlink", "sec-websocket-key"])
 
-const files: Readonly<Record<string, readonly [type: string, body: (run: string) => string]>> = {
+const files: Readonly<Record<string, readonly [type: string, body: (run: string) => string | Buffer]>> = {
   "/": ["text/html", Probe.page],
   "/frame": ["text/html", Probe.frame],
   "/critical": ["text/html", () => Probe.critical],
@@ -244,6 +246,8 @@ const files: Readonly<Record<string, readonly [type: string, body: (run: string)
   ],
   "/font.woff2": ["font/woff2", () => ""],
   "/image.svg": ["image/svg+xml", () => `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>`],
+  "/manifest.json": ["application/manifest+json", (run) => installableManifest(`/icon.png?run=${run}`)],
+  "/icon.png": ["image/png", () => installableIcon],
   "/fetch": ["text/plain", () => ""],
   "/xhr": ["text/plain", () => ""]
 }
