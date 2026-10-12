@@ -41,7 +41,7 @@
             },
             {
               "name": "languages",
-              "description": "Languages in order of preference, such as de-DE, de and en: the\ncontext's navigator.languages and Accept-Language. The first is also\nits locale, which Intl and localized text use. Without them, the\ncontext keeps the browser's.",
+              "description": "Languages in order of preference, such as de-DE, de and en: the\ncontext's navigator.languages and Accept-Language. The first is also\nits locale, which Intl and localized text use. Without them, the\ncontext keeps the browser's.\nAn explicit list must be nonempty, and each entry must convert from a\nBCP 47 tag to a native locale. The first must also resolve to a\nreadable native text locale pack. navigator.languages keeps the list's\norder, spelling and duplicates; Accept-Language uses Chromium's native\nexpansion and quality weights.\nRefused on platforms other than Linux and ChromeOS. Also refused when\nReduceAcceptLanguage or ReduceAcceptLanguageHTTP is enabled, or when\nReduceAcceptLanguageCount would truncate the list at its configured\nMaxAcceptLanguage limit. These settings can change the assigned\nlanguages. Each refusal's error names the languages parameter, and no\ncontext is created.",
               "optional": true,
               "type": "array",
               "items": {

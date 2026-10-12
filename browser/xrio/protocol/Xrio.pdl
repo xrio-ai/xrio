@@ -29,6 +29,17 @@ experimental domain Xrio
       # context's navigator.languages and Accept-Language. The first is also
       # its locale, which Intl and localized text use. Without them, the
       # context keeps the browser's.
+      # An explicit list must be nonempty, and each entry must convert from a
+      # BCP 47 tag to a native locale. The first must also resolve to a
+      # readable native text locale pack. navigator.languages keeps the list's
+      # order, spelling and duplicates; Accept-Language uses Chromium's native
+      # expansion and quality weights.
+      # Refused on platforms other than Linux and ChromeOS. Also refused when
+      # ReduceAcceptLanguage or ReduceAcceptLanguageHTTP is enabled, or when
+      # ReduceAcceptLanguageCount would truncate the list at its configured
+      # MaxAcceptLanguage limit. These settings can change the assigned
+      # languages. Each refusal's error names the languages parameter, and no
+      # context is created.
       optional array of string languages
     returns
       # The id of the context created.

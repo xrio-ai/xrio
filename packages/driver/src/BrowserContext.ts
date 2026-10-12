@@ -38,7 +38,8 @@ export interface SessionSettings {
   readonly timezone?: string
   /**
    * Languages in order of preference, such as `["de-DE", "de", "en"]`. The
-   * first is also the locale. Without them, the browser's stay.
+   * first is also the locale. Without them, the browser's stay. See
+   * `Xrio.CreateSessionContextParams.languages` for native admission refusals.
    */
   readonly languages?: ReadonlyArray<string>
 }
