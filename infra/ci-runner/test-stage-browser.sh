@@ -220,24 +220,47 @@ mv "$fixture_out/content_unittests" "$work/content_unittests"
 reject_dcheck "a missing native test binary" "has no executable content_unittests"
 mv "$work/content_unittests" "$fixture_out/content_unittests"
 [[ ! -e $work/ci/builds/$dcheck_inputs ]] || { echo "A refused DCHECK build was staged" >&2; exit 1; }
-# Older stages, of both variants, which retention keeps apart.
-for index in $(seq 1 21); do
+# Main's release build, as record-main-inputs.sh records it from a copy of
+# the repository whose browser inputs differ from the fixture's.
+cp -R "$work/repo" "$work/main"
+printf '\n# Main\n' >>"$work/main/browser/args/common.gn"
+main_release=$(bash "$here/browser-inputs.sh" "$work/main" release)
+bash "$here/record-main-inputs.sh" "$work/main" "$work/unstaged-ci" >"$work/record.log"
+[[ $(<"$work/unstaged-ci/main-inputs.txt") == "$main_release" ]] ||
+  { echo "main-inputs.txt does not name main's release build" >&2; exit 1; }
+grep -qx "main's release build $main_release is not staged: CI fails on main until it is" "$work/record.log"
+# A copy whose inputs cannot be hashed, such as its browser/ given for the
+# copy, fails and leaves the record as it was.
+if bash "$here/record-main-inputs.sh" "$work/main/browser" "$work/unstaged-ci" >"$work/record.log" 2>&1; then
+  echo "Recording main's inputs from a copy without them succeeded" >&2
+  exit 1
+fi
+[[ $(<"$work/unstaged-ci/main-inputs.txt") == "$main_release" ]] ||
+  { echo "A failed record replaced main's release build" >&2; exit 1; }
+# Older stages, of both variants, which retention keeps apart: a hundred and
+# one of each, the oldest release stage main's.
+for index in $(seq 1 101); do
   for staged_variant in release dcheck; do
     old=$work/ci/builds/old-$staged_variant-$index
+    if [[ $index == 1 && $staged_variant == release ]]; then old=$work/ci/builds/$main_release; fi
     mkdir -p "$old"
     printf 'variant %s\n' "$staged_variant" >"$old/STAGED.txt"
     touch -d "@$((1767225600 + index * 60))" "$old"
   done
 done
+bash "$here/record-main-inputs.sh" "$work/main" "$work/ci" >"$work/record.log"
+grep -qx "main's release build $main_release is staged" "$work/record.log"
 # Staged with a CI directory relative to where staging starts, and an
 # environment that asks for sharding.
 (cd "$work" && GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX=1 PATH="$work/stand-ins:$PATH" \
   bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" ci) >"$work/dcheck.log"
 grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
 grep -qx "native tests content_unittests Fixture.\*: 2 passed in [0-9]* seconds" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
-[[ $(compgen -G "$work/ci/builds/old-release-*" | wc -l) -eq 21 ]] || { echo "A DCHECK staging removed release stages" >&2; exit 1; }
-[[ $(compgen -G "$work/ci/builds/old-dcheck-*" | wc -l) -eq 19 && ! -e $work/ci/builds/old-dcheck-1 && ! -e $work/ci/builds/old-dcheck-2 ]] ||
-  { echo "Retention did not keep the newest twenty DCHECK stages" >&2; exit 1; }
+[[ $(compgen -G "$work/ci/builds/old-release-*" | wc -l) -eq 100 && -e $work/ci/builds/$main_release ]] ||
+  { echo "A DCHECK staging removed release stages" >&2; exit 1; }
+# The newest hundred DCHECK stages, this one included.
+[[ $(compgen -G "$work/ci/builds/old-dcheck-*" | wc -l) -eq 99 && ! -e $work/ci/builds/old-dcheck-1 && ! -e $work/ci/builds/old-dcheck-2 ]] ||
+  { echo "Retention did not keep the newest hundred DCHECK stages" >&2; exit 1; }
 # A release stage of these inputs counts only with a passing result for
 # every entry of the current list.
 record_variant=release
@@ -250,5 +273,14 @@ printf 'External cached-build fixture\nnative tests content_unittests Fixture.*:
   >"$work/ci/builds/$release_inputs/STAGED.txt"
 stage >"$work/cached.log"
 grep -qF "staged already" "$work/cached.log"
+# A release build staged for real: the newest hundred release stages stay,
+# this one, the first cached-build fixture and old-release-4 to -101, and so
+# does main's, the oldest of all.
+rm -rf "${work:?}/ci/builds/$release_inputs"
+PATH="$work/stand-ins:$PATH" stage >"$work/release.log"
+grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
+[[ ! -e $work/ci/builds/old-release-2 && ! -e $work/ci/builds/old-release-3 && -e $work/ci/builds/old-release-4 ]] ||
+  { echo "Retention did not keep the newest hundred release stages" >&2; exit 1; }
+[[ -e $work/ci/builds/$main_release ]] || { echo "Retention removed main's release stage" >&2; exit 1; }
 echo "Provenance controls passed: cached staging, six stale/missing rejections and one concurrent source rejection"
-echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, empty, malformed and missing tests refused, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, and retention by variant"
+echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, empty, malformed and missing tests refused, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, retention by variant, and main's release stage kept by retention, as record-main-inputs.sh records it"

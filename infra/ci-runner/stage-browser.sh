@@ -26,9 +26,11 @@
 # (chrome/installer/linux/common/installer.py), with libffmpeg.so, which our
 # build keeps apart, and the test-only native Persona fixture when
 # the repository includes its source. Binaries are stripped. A build goes
-# under a new name, never over one a job may be using; the newest twenty of
-# each variant stay, enough for the branches of two people working on the
-# browser at once.
+# under a new name, never over one a job may be using. The newest hundred of
+# each variant stay, about 100 GB in all: more than twice the most staged so
+# far while one browser pull request was open, with up to four browser
+# branches staging. Main's release build, which record-main-inputs.sh names,
+# stays however old it is.
 set -euo pipefail
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
@@ -276,11 +278,16 @@ chmod -R a+rX "$next"
 # the build or none of it.
 mv -T "$next" "$builds/$inputs"
 trap - EXIT
-# The oldest builds of this variant go, beyond the newest twenty. A build
-# staged before variants were recorded is a release build.
+# The oldest builds of this variant go, beyond the newest hundred, but never
+# main's release build. A build staged before variants were recorded is a
+# release build.
+main_inputs=
+if [[ -f $ci/main-inputs.txt ]]; then main_inputs=$(<"$ci/main-inputs.txt"); fi
 find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
   while read -r staged; do
     staged_variant=$(sed -n 's/^variant //p' "$staged/STAGED.txt" 2>/dev/null || true)
     if [[ ${staged_variant:-release} == "$variant" ]]; then echo "$staged"; fi
-  done | tail -n +21 | while read -r old; do rm -rf "$old"; done
+  done | tail -n +101 | while read -r old; do
+    [[ ${old##*/} == "$main_inputs" ]] || rm -rf "$old"
+  done
 cat "$builds/$inputs/STAGED.txt"
