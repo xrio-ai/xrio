@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Built into content_unittests, which links ANGLE's translator through the
-// GPU service.
+// Built into content_unittests, which links ANGLE's translator through
+// //xrio/gpu:session_webgl.
 #include "xrio/gpu/direct3d11_link.h"
 
 #include <string>

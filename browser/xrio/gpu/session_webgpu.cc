@@ -18,8 +18,6 @@
 
 namespace xrio {
 
-BASE_FEATURE(kXrioSessionWebGpuAdapters, base::FEATURE_DISABLED_BY_DEFAULT);
-
 namespace {
 
 // Returns the presentation of the decoder whose commands are running.
@@ -422,8 +420,7 @@ WGPUTexture DeviceCreateTexture(WGPUDevice device,
 // static
 std::unique_ptr<SessionWebGpu> SessionWebGpu::Create(
     std::string_view session_graphics) {
-  if (session_graphics.empty() ||
-      !base::FeatureList::IsEnabled(kXrioSessionWebGpuAdapters)) {
+  if (session_graphics.empty()) {
     return nullptr;
   }
   // The browser encoded these from a Persona the schema admits, so a string

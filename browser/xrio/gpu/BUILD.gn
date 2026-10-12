@@ -60,3 +60,14 @@ source_set("session_webgpu") {
     "//third_party/dawn/src/dawn/native",
   ]
 }
+
+# Whether the GPU service runs WebGPU over software GL, which its shared image
+# backings and its WebGPU decoder ask.
+source_set("webgpu_on_software_gl") {
+  sources = [
+    "webgpu_on_software_gl.cc",
+    "webgpu_on_software_gl.h",
+  ]
+  public_deps = [ "//gpu/config" ]
+  deps = [ "//ui/gl" ]
+}

@@ -49,5 +49,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "preferences",
   "media",
   "graphics",
+  "graphicsWebGpu",
   "audio"
 ])

@@ -17,6 +17,18 @@
 namespace xrio {
 namespace {
 
+// The values the Persona schema admits for its finite fields, as
+// packages/contract/src/Persona.ts states them.
+constexpr std::array<const char*, 3> kOperatingSystemNames = {"windows",
+                                                              "macos", "linux"};
+constexpr std::array<uint32_t, 4> kVendorIds = {0x10de, 0x1002, 0x8086,
+                                                0x4d4f4351};
+constexpr std::array<int, 4> kMaxSamples = {4, 8, 16, 32};
+constexpr std::array<int, 7> kSubgroupSizes = {0, 4, 8, 16, 32, 64, 128};
+constexpr std::array<const char*, 6> kOptionalFeatures = {
+    "timestamp-query",       "shader-f16",         "subgroups",
+    "subgroup-size-control", "bgra8unorm-storage", "texture-formats-tier2"};
+
 SessionGraphics Nvidia() {
   return {.operating_system = SessionGraphics::OperatingSystem::kWindows,
           .vendor = SessionGraphics::Vendor::kNvidia,
@@ -77,16 +89,16 @@ TEST(SessionGraphicsTest, NamesEachVendorAndOperatingSystemItKnows) {
   EXPECT_FALSE(SessionGraphics::OperatingSystemNamed("android"));
 }
 
-// Every value the Persona schema admits for graphics, as
-// packages/contract/src/Persona.ts states it, decodes: the GPU service treats
-// a string from the browser that does not decode as a broken build.
-TEST(SessionGraphicsTest, DecodesEveryValueThePersonaSchemaAdmits) {
+// Every value of the Persona schema's finite graphics fields decodes, with
+// the other fields at their edges: the GPU service treats a string from the
+// browser that does not decode as a broken build.
+TEST(SessionGraphicsTest, DecodesEveryValueOfTheSchemasFiniteFields) {
   const auto decodes = [](const SessionGraphics& graphics) {
     return DecodeSessionGraphics(EncodeSessionGraphics(graphics)) == graphics;
   };
-  for (const char* name : {"windows", "macos", "linux"}) {
-    for (const uint32_t vendor_id : {0x10de, 0x1002, 0x8086, 0x4d4f4351}) {
-      for (const int max_samples : {4, 8, 16, 32}) {
+  for (const char* name : kOperatingSystemNames) {
+    for (const uint32_t vendor_id : kVendorIds) {
+      for (const int max_samples : kMaxSamples) {
         SessionGraphics graphics = Nvidia();
         graphics.operating_system =
             *SessionGraphics::OperatingSystemNamed(name);
@@ -96,7 +108,6 @@ TEST(SessionGraphicsTest, DecodesEveryValueThePersonaSchemaAdmits) {
       }
     }
   }
-  constexpr int kSubgroupSizes[] = {0, 4, 8, 16, 32, 64, 128};
   for (const int min_size : kSubgroupSizes) {
     for (const int max_size : kSubgroupSizes) {
       if (min_size > max_size) {
@@ -109,9 +120,8 @@ TEST(SessionGraphicsTest, DecodesEveryValueThePersonaSchemaAdmits) {
     }
   }
   SessionGraphics graphics = Nvidia();
-  graphics.webgpu->optional_features = {
-      "timestamp-query",       "shader-f16",         "subgroups",
-      "subgroup-size-control", "bgra8unorm-storage", "texture-formats-tier2"};
+  graphics.webgpu->optional_features.assign(kOptionalFeatures.begin(),
+                                            kOptionalFeatures.end());
   EXPECT_TRUE(decodes(graphics));
   graphics.description = std::string(127, '~');
   graphics.device_id = 0xffffffff;
@@ -137,16 +147,6 @@ class Generator {
  private:
   uint64_t state_;
 };
-
-constexpr std::array<const char*, 3> kOperatingSystemNames = {"windows",
-                                                              "macos", "linux"};
-constexpr std::array<uint32_t, 4> kVendorIds = {0x10de, 0x1002, 0x8086,
-                                                0x4d4f4351};
-constexpr std::array<int, 4> kMaxSamples = {4, 8, 16, 32};
-constexpr std::array<int, 7> kSubgroupSizes = {0, 4, 8, 16, 32, 64, 128};
-constexpr std::array<const char*, 6> kOptionalFeatures = {
-    "timestamp-query",       "shader-f16",         "subgroups",
-    "subgroup-size-control", "bgra8unorm-storage", "texture-formats-tier2"};
 
 // A description the Persona admits: 1 to 127 bytes of printable ASCII
 // without commas or edge spaces, often with the characters JSON escapes.

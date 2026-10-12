@@ -3,21 +3,19 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Sun, 11 Oct 2026 17:46:59 +0000
 Subject: Present Session WebGPU adapters
 
-Behind the XrioSessionWebGpuAdapters feature, off until the host can
-draw WebGPU canvases, the WebGPU decoder gives a Session whose Persona
-has an adapter the host's, without Chrome's CPU-adapter refusal, and
-presents the adapter Chrome reports for that GPU through the wire
-server's procs. Only the browser names a channel's Session, so no
-renderer can lift the refusal for itself. A request for a fallback
-adapter gets none, as Chrome's only fallbacks are CPU adapters. A
-Windows Persona's adapter runs without Chrome's limit tiers, and device
-requests within the presented limits and features are clamped to the
-host's. Blink answers getPreferredCanvasFormat() for the Session's
-operating system.
+The WebGPU decoder gives a Session whose Persona has an adapter the
+host's, without Chrome's CPU-adapter refusal, and presents the adapter
+Chrome reports for that GPU through the wire server's procs. Only the
+browser names a channel's Session, so no renderer can lift the refusal
+for itself. A request for a fallback adapter gets none, as Chrome's
+only fallbacks are CPU adapters. A Windows Persona's adapter runs
+without Chrome's limit tiers, and device requests within the presented
+limits and features are clamped to the host's. Blink answers
+getPreferredCanvasFormat() for the Session's operating system.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: tests/parity/SessionWebGpu.test.ts
+Verified-By: tests/persona/Graphics.test.ts; tests/parity/SessionWebGpu.test.ts
 ---
  gpu/command_buffer/service/BUILD.gn           |  1 +
  .../service/webgpu_decoder_impl.cc            | 44 +++++++++++++++++--

@@ -38,3 +38,4 @@ Present-Session-WebGPU-adapters.patch
 Keep-a-Session-s-generated-code-in-memory.patch
 Present-Session-audio-devices-to-Web-Audio.patch
 Compute-Windows-Session-decibels-as-Windows-does.patch
+Draw-WebGPU-canvases-over-software-GL.patch

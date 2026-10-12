@@ -9,20 +9,11 @@
 #include <vector>
 
 #include "base/containers/flat_map.h"
-#include "base/feature_list.h"
 #include "third_party/dawn/include/dawn/dawn_proc_table.h"
 #include "third_party/dawn/include/dawn/webgpu_cpp.h"
 #include "xrio/common/session_graphics.h"
 
 namespace xrio {
-
-// Gives Sessions whose Persona has a WebGPU adapter the presented adapter.
-// Off until the host can back WebGPU canvases: on a host without a GPU, a
-// canvas's swap chain fails in the GPU service, which then stops the
-// renderer's whole GPU channel, losing its WebGL contexts and its other
-// WebGPU devices. Off, a Session gets no adapter, as Chrome gives a regular
-// page on the host.
-BASE_DECLARE_FEATURE(kXrioSessionWebGpuAdapters);
 
 // The WebGPU adapter a Session's renderer is given: the adapter Chrome on the
 // Session's operating system reports for its GPU, backed by the host's own.
@@ -34,8 +25,7 @@ BASE_DECLARE_FEATURE(kXrioSessionWebGpuAdapters);
 // holds, its identity and its optional features.
 class SessionWebGpu {
  public:
-  // Null outside a Session, so that other renderers keep Chrome's adapter,
-  // and while kXrioSessionWebGpuAdapters is off.
+  // Null outside a Session, so that other renderers keep Chrome's adapter.
   static std::unique_ptr<SessionWebGpu> Create(
       std::string_view session_graphics);
 
