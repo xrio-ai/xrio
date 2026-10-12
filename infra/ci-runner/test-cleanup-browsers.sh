@@ -88,5 +88,5 @@ if ! bash "$here/cleanup-browsers.sh" > "$fixture/empty" 2>&1; then
   cat "$fixture/empty"
   fail 'the empty second cleanup failed'
 fi
-grep -qx 'No leftover browser processes.' "$fixture/empty" || fail 'the empty second cleanup did not log an empty process list'
+grep -qx 'No browser processes to end.' "$fixture/empty" || fail 'the empty second cleanup did not log an empty process list'
 echo 'Browser cleanup tests passed.'

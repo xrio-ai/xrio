@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Run immediately after checkout, before this job starts any browsers. A
-# runner container takes one job at a time, so every browser here is leftover.
+# Run at job start or after the cancellation wrapper stops this job's command.
+# A runner container takes one job at a time, so every browser here belongs to
+# this job or an earlier one. The wrapper prevents further browser starts.
 # Never use this on the build host, where other tasks have live browsers.
 set -euo pipefail
 
@@ -34,7 +35,7 @@ signal_browsers() {
 
 processes=$(browser_processes)
 if [[ -z $processes ]]; then
-  echo 'No leftover browser processes.'
+  echo 'No browser processes to end.'
   exit 0
 fi
 signal_browsers SIGTERM "$processes"
@@ -44,7 +45,7 @@ signal_browsers SIGKILL "$(browser_processes)"
 for _ in {1..20}; do
   processes=$(browser_processes)
   if [[ -z $processes ]]; then
-    echo 'All leftover browser processes ended.'
+    echo 'All browser processes ended.'
     exit 0
   fi
   sleep 0.1

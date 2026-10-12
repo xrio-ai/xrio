@@ -46,9 +46,10 @@ jobs:
       - run: bash infra/ci-runner/test-stage-browser.sh
       - run: bash infra/ci-runner/test-deploy.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
-      # This regression ends every browser in the container, so it stays
+      # These regressions end every browser in the container, so they stay
       # before any suite that starts browsers.
       - run: bash infra/ci-runner/test-cleanup-browsers.sh
+      - run: bash infra/ci-runner/test-run-browser-tests.sh
       - run: bash browser/tools/test-build-targets.sh
       - name: Check the shell scripts
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
@@ -82,14 +83,16 @@ jobs:
           echo "XRIO_REFERENCE_PATH=$reference" >>"$GITHUB_ENV"
       - name: Check generated native Persona artifacts
         run: pnpm --filter @xrio/driver generate:persona --check
-      - run: pnpm test:integration
+      # exec makes the wrapper the runner's signal target. It stops the test
+      # command's group, then its browser processes before cancellation ends.
+      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:integration
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
-      - run: pnpm test:parity
+      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
       # The parity harness, in a network namespace with loopback alone, so
       # that no browser reaches outside the host. Its report is kept either way.
       - name: Compare Xrio Browser with Chrome for Testing
-        run: bash tests/reference/isolated.sh pnpm test:reference
+        run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/reference/isolated.sh pnpm test:reference
         env:
           XRIO_REFERENCE_REPORT: ${{ runner.temp }}/parity
       - name: Keep the parity report
@@ -103,8 +106,8 @@ jobs:
       # The leak tests, in a network namespace with addresses and resolvers
       # that a leak outside a Session's proxy would reach.
       - name: Check that a Session leaks nothing outside its proxy
-        run: bash tests/leaks/network.sh pnpm exec vitest run --project leaks
-      - run: pnpm test:persona
+        run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/leaks/network.sh pnpm exec vitest run --project leaks
+      - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
 
   # Parity and Persona against the DCHECK build of a pull request whose browser
   # inputs change, beside the release job, so that what DCHECKs assert is
@@ -172,13 +175,13 @@ jobs:
       # and that the check fails on it though the test around it passes.
       - name: Check that a renderer's failed DCHECK is caught
         if: steps.inputs.outputs.changed == 'true'
-        run: pnpm exec vitest run --project integration packages/driver/test/BrowserLog.integration.test.ts
+        run: exec bash infra/ci-runner/run-browser-tests.sh pnpm exec vitest run --project integration packages/driver/test/BrowserLog.integration.test.ts
       - if: steps.inputs.outputs.changed == 'true'
         id: parity
-        run: pnpm test:parity
+        run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
       - if: steps.inputs.outputs.changed == 'true'
         id: persona
-        run: pnpm test:persona
+        run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
       # Fails the job on a native fatal assertion in any browser the parity or
       # Persona suite started, whether its tests passed or not. Each suite that
       # ran must have kept its browsers' stderr; the script says which ran.
