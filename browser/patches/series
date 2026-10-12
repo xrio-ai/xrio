@@ -29,3 +29,4 @@ Apply-Session-input-and-preferences.patch
 Present-Session-hardware-codecs-in-renderers.patch
 Start-each-Session-with-empty-decode-history.patch
 Skip-incognito-notification-delay-in-Sessions.patch
+Refuse-incognito-push-as-a-regular-profile-does.patch

@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 11 Oct 2026 22:55:03 +0000
+Subject: Refuse incognito push as a regular profile does
+
+Off the record there is no push service. A document's subscription asks
+for the notification permission, which Chromium expects to be denied
+there, and a service worker's is refused at once; both refuse with
+INCOGNITO_PERMISSION_DENIED. Its comment says that status is split out
+for UMA only and must be indistinguishable to JavaScript, and its message
+is the regular refusal's, but it mapped to AbortError, where a regular
+profile refuses with NotAllowedError. A page could tell a Session from a
+regular profile by the error's name. It now maps to NotAllowedError.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/PushMessaging.test.ts, "a Session refuses a push subscription without permission as a regular profile does"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../renderer/modules/push_messaging/push_messaging_utils.cc    | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/blink/renderer/modules/push_messaging/push_messaging_utils.cc b/third_party/blink/renderer/modules/push_messaging/push_messaging_utils.cc
+index 4e4eaa2d2d778af57e17aae63a4beb5050e93746..66fe08c536050785cdd01e32868b73f29033ebd3 100644
+--- a/third_party/blink/renderer/modules/push_messaging/push_messaging_utils.cc
++++ b/third_party/blink/renderer/modules/push_messaging/push_messaging_utils.cc
+@@ -80,6 +80,8 @@ mojom::PushErrorType PushRegistrationStatusToPushErrorType(
+   mojom::PushErrorType error_type = mojom::PushErrorType::ABORT;
+   switch (status) {
+     case mojom::PushRegistrationStatus::PERMISSION_DENIED:
++    // Split out for UMA only: incognito must deny as a regular profile does.
++    case mojom::PushRegistrationStatus::INCOGNITO_PERMISSION_DENIED:
+       error_type = mojom::PushErrorType::NOT_ALLOWED;
+       break;
+     case mojom::PushRegistrationStatus::SENDER_ID_MISMATCH:
+@@ -96,7 +98,6 @@ mojom::PushErrorType PushRegistrationStatusToPushErrorType(
+     case mojom::PushRegistrationStatus::STORAGE_ERROR:
+     case mojom::PushRegistrationStatus::SUCCESS_FROM_CACHE:
+     case mojom::PushRegistrationStatus::NETWORK_ERROR:
+-    case mojom::PushRegistrationStatus::INCOGNITO_PERMISSION_DENIED:
+     case mojom::PushRegistrationStatus::PUBLIC_KEY_UNAVAILABLE:
+     case mojom::PushRegistrationStatus::MANIFEST_EMPTY_OR_MISSING:
+     case mojom::PushRegistrationStatus::STORAGE_CORRUPT:

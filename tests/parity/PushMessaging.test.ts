@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
+import type { Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { createServer as createTcpServer } from "node:net"
 import { openRegularPage } from "../RegularPage.ts"
+import { openSessionPage } from "../SessionPage.ts"
 import { launch } from "./Launch.ts"
 
 // Chromium's endpoint overrides let the real GCM client reach a local service.
@@ -38,14 +40,24 @@ const serve = Effect.fn("PushMessaging.serve")(function*() {
         response.writeHead(200, { "content-type": "text/plain" }).end("token=fixture-token")
       })
     } else if (url === "/service.js") {
-      response.writeHead(200, { "content-type": "text/javascript" }).end("oninstall=()=>skipWaiting()")
-    } else if (url === "/subscribe") {
+      // The service worker subscribes when a page sends it the key.
+      response.writeHead(200, { "content-type": "text/javascript" }).end(`oninstall=()=>skipWaiting();
+        onmessage=(event)=>registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:event.data})
+          .then((subscription)=>({endpoint:subscription.endpoint}),(error)=>({error:error.name,message:error.message}))
+          .then((report)=>event.source.postMessage(report));`)
+    } else if (url === "/subscribe" || url === "/subscribe?from=worker") {
       response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><script>
         window.report=(async()=>{
           try {
             await navigator.serviceWorker.register('/service.js');
             const registration=await navigator.serviceWorker.ready;
             const key=Uint8Array.from(atob('${applicationServerKey}'),c=>c.charCodeAt(0));
+            if (location.search==='?from=worker') {
+              return await new Promise((resolve)=>{
+                navigator.serviceWorker.onmessage=(event)=>resolve(event.data);
+                registration.active.postMessage(key);
+              });
+            }
             const subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
             return {endpoint:subscription.endpoint};
           } catch(error) { return {error:error.name,message:error.message}; }
@@ -98,6 +110,19 @@ const serve = Effect.fn("PushMessaging.serve")(function*() {
   }
 })
 
+const Refusal = Schema.Struct({ error: Schema.String, message: Schema.String })
+
+/** What the fixture page's subscription attempt answered, which the page runs itself; CDP only reads it. */
+const report = Effect.fn("PushMessaging.report")(function*(page: Page.Page) {
+  const reading = yield* page.send("Runtime.evaluate", {
+    expression: "window.report",
+    awaitPromise: true,
+    returnByValue: true
+  })
+  assert.isUndefined(reading.exceptionDetails)
+  return reading.result.value
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("Push messaging", (it) => {
   it.effect("an empty browser makes no push requests while idle or loading a local page", () =>
     Effect.gen(function*() {
@@ -127,15 +152,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("Push messaging", (it) 
       const connection = yield* launch(fixture.switches)
       yield* connection.send("Browser.grantPermissions", { origin: fixture.url, permissions: ["notifications"] })
       const page = yield* openRegularPage(connection, `${fixture.url}subscribe`)
-      // The fixture runs the probe itself; CDP only reads its result.
-      const reading = yield* page.send("Runtime.evaluate", {
-        expression: "window.report",
-        awaitPromise: true,
-        returnByValue: true
-      })
-      assert.isUndefined(reading.exceptionDetails)
-      const report = yield* Schema.decodeUnknownEffect(Schema.Struct({ endpoint: Schema.String }))(reading.result.value)
-      assert.match(report.endpoint, /^https:\/\/[^/]+\/(?:fcm\/send|(?:preprod\/)?wp)\/fixture-token$/)
+      const subscribed = yield* Schema.decodeUnknownEffect(Schema.Struct({ endpoint: Schema.String }))(
+        yield* report(page)
+      )
+      assert.match(subscribed.endpoint, /^https:\/\/[^/]+\/(?:fcm\/send|(?:preprod\/)?wp)\/fixture-token$/)
       assert.isTrue(fixture.registrations.some((app) => app.startsWith("wp:")), fixture.registrations.join(", "))
+    }))
+  it.effect("a Session refuses a push subscription without permission as a regular profile does", () =>
+    Effect.gen(function*() {
+      const fixture = yield* serve()
+      const connection = yield* launch(fixture.switches)
+      const refusals: Array<typeof Refusal.Type> = []
+      // A page asks for permission, which a headless screen denies; a service
+      // worker cannot ask, so it is refused without a prompt. The worker goes
+      // first, so that every case meets the origin with no decision stored.
+      for (const path of ["subscribe?from=worker", "subscribe"]) {
+        const regular = yield* report(yield* openRegularPage(connection, `${fixture.url}${path}`))
+        const session = yield* report(yield* openSessionPage(connection, `${fixture.url}${path}`))
+        refusals.push(
+          yield* Schema.decodeUnknownEffect(Refusal)(regular),
+          yield* Schema.decodeUnknownEffect(Refusal)(session)
+        )
+      }
+      // Off the record, Chromium refused with an AbortError, though with the
+      // same message.
+      const refused = { error: "NotAllowedError", message: "Registration failed - permission denied" }
+      assert.deepEqual(refusals, [refused, refused, refused, refused])
     }))
 })

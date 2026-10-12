@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, type Connection, Page } from "@xrio/driver"
+import { type Connection, Page } from "@xrio/driver"
 import { Effect, FileSystem, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
+import { openSessionPage } from "../SessionPage.ts"
 import { launch } from "./Launch.ts"
 
 class PermissionFixtureError extends Schema.TaggedError<PermissionFixtureError>()("PermissionFixtureError", {
@@ -70,15 +71,6 @@ const attribute = Effect.fn("SessionPermissions.attribute")(function*(page: Page
     yield* Effect.sleep("20 millis")
   }
 }, Effect.timeout("10 seconds"))
-
-const openSessionPage = Effect.fn("SessionPermissions.openSessionPage")(
-  function*(connection: Connection.Connection, url: string) {
-    const context = yield* BrowserContext.make(connection)
-    const page = yield* Page.open(context)
-    yield* Page.navigate(page, url, { until: "load", maxWait: "10 seconds" })
-    return page
-  }
-)
 
 const Request = Schema.Struct({
   permission: Schema.Literals(["default", "denied", "granted"]),

@@ -45,14 +45,6 @@ export const allowed: ReadonlyArray<Allowed> = [
     reason: "A Session's BrowserContext is off the record, and its HTTP cache, held in memory, keeps no response " +
       "this large, where a regular profile's keeps it: an incognito tell until Sessions have disk-backed storage"
   })),
-  {
-    path: "page.profile.push",
-    xrio: "AbortError",
-    reference: "NotAllowedError",
-    category: "tell",
-    reason: "Off the record, Chrome has no push service and aborts a subscription, where a regular profile asks " +
-      "for permission, which headless Chrome denies: an incognito tell until Sessions answer as a regular profile does"
-  },
   ...([
     ["storage.cacheStorage", 5_242_974, 5_243_392],
     ["storage.indexedDb", 5_328_896, 5_252_913],
