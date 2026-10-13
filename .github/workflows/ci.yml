@@ -44,6 +44,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: bash infra/ci-runner/test-stage-browser.sh
+      - run: bash infra/ci-runner/test-check-main-inputs.sh
       - run: bash infra/ci-runner/test-deploy.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       # These regressions end every browser in the container, so they stay
@@ -108,6 +109,9 @@ jobs:
       - name: Check that a Session leaks nothing outside its proxy
         run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/leaks/network.sh pnpm exec vitest run --project leaks
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
+      - name: Check main build retention
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: bash infra/ci-runner/check-main-inputs.sh .
 
   # Parity and Persona against the DCHECK build of a pull request whose browser
   # inputs change, beside the release job, so that what DCHECKs assert is
