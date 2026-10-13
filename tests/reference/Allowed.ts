@@ -37,28 +37,6 @@ export const allowed: ReadonlyArray<Allowed> = [
     reason: "Chrome for Testing ships Widevine's CDM, as Google Chrome installs it, and Xrio Browser has none: " +
       "a page that asks for Widevine is refused until Xrio Browser can load a CDM its user supplies"
   })),
-  ...[8, 16, 32].map((size): Allowed => ({
-    path: `page.profile.cache.${size} MiB`,
-    xrio: false,
-    reference: true,
-    category: "tell",
-    reason: "A Session's BrowserContext is off the record, and its HTTP cache, held in memory, keeps no response " +
-      "this large, where a regular profile's keeps it: an incognito tell until Sessions have disk-backed storage"
-  })),
-  ...([
-    ["storage.cacheStorage", 5_242_974, 5_243_392],
-    ["storage.indexedDb", 5_328_896, 5_252_913],
-    ["opfs.writesWithin100ms", false, true],
-    ["opfs.readsWithin20ms", false, true]
-  ] as const).map(([path, xrio, reference]): Allowed => ({
-    path: `page.profile.${path}`,
-    xrio,
-    reference,
-    category: "tell",
-    reason: "A Session's BrowserContext is off the record, and keeps its storage in memory, which accounts for " +
-      "Cache Storage and IndexedDB differently and makes synchronous OPFS access many times slower than a regular " +
-      "profile's on disk: an incognito tell until Sessions have disk-backed storage"
-  })),
   // The fingerprinting libraries read the reference's automation flag, as the webdriver entries above do.
   ...([
     ["botd.detections.detectWebDriver", false, true],

@@ -1,0 +1,338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 02:01:23 +0000
+Subject: Keep each Session's storage on disk
+
+A Session's BrowserContext is the off-the-record profile Chrome creates
+for DevTools, which keeps its storage in memory, and a page can measure
+that: its HTTP cache keeps no response of more than a few megabytes,
+Cache Storage and IndexedDB account for data differently, and
+synchronous OPFS access is many times slower than a regular profile's.
+
+A Session now keeps its storage on disk, as a regular profile does, in
+a directory of its own beside the profiles in the user data directory:
+its storage partitions, its network data and HTTP cache, its code cache
+and the blobs it pages out, under the quota the disk gives. Where
+Chromium chooses memory because a BrowserContext is off the record, it
+asks xrio::KeepsStorageInMemory instead, and where it builds a path from
+the BrowserContext's, which an off-the-record profile shares with its
+regular one, it asks xrio::StorageDirectory. The Session's mark owns the
+directory and deletes it after the BrowserContext's storage partitions.
+The code cache a Session kept in memory is now in the directory too.
+
+License: AGPL-3.0-only
+Verified-By: tests/reference/Parity.test.ts; tests/parity/SessionStorage.test.ts; tests/parity/CodeCache.test.ts; content_unittests --gtest_filter=SessionStorageTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/BUILD.gn                               |  1 +
+ chrome/browser/chrome_content_browser_client.cc       |  5 +++++
+ chrome/browser/net/BUILD.gn                           |  1 +
+ chrome/browser/net/profile_network_context_service.cc | 10 ++++++++--
+ content/BUILD.gn                                      |  3 ++-
+ content/browser/BUILD.gn                              |  2 ++
+ .../blob_storage/chrome_blob_storage_context.cc       | 11 +++++++----
+ content/browser/browser_context.cc                    |  4 +++-
+ content/browser/storage_partition_impl.cc             |  8 +++++---
+ content/public/browser/BUILD.gn                       |  1 +
+ content/public/browser/storage_partition_config.cc    |  9 ++++++---
+ content/test/BUILD.gn                                 |  2 ++
+ 12 files changed, 43 insertions(+), 14 deletions(-)
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 59b6de0eb58d5a892d5425e48e21fc3381b7b1aa..f310075a1b52b7d6ad2bfb0f4e3f2117b4abe3b6 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1271,6 +1271,7 @@ source_set("core") {
+     "//ui/webui/tracked_element",
+     "//xrio/browser:field_trial_state",
+     "//xrio/browser:input_preferences",
++    "//xrio/browser:session_context",
+     "//xrio/browser:session_settings",
+   ]
+ 
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 50626f563b0b66f8a5c81e6cc59a5b4c0f23ae75..a5392f88ee67d3b7b19f5e6440aa6923a69945ed 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -460,6 +460,7 @@
+ #include "xrio/browser/input_preferences.h"
+ #include "url/third_party/mozilla/url_parse.h"
+ #include "url/url_constants.h"
++#include "xrio/browser/session_context.h"
+ #include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -3821,6 +3822,10 @@ ChromeContentBrowserClient::GetGeneratedCodeCacheSettings(
+       cache_path = disk_cache_dir.Append(cache_path.BaseName());
+     }
+   }
++  // A Session's code cache stays in its directory, which is deleted with it.
++  if (xrio::IsSessionContext(*context)) {
++    cache_path = xrio::StorageDirectory(*context);
++  }
+   return content::GeneratedCodeCacheSettings(true, size_in_bytes, cache_path);
+ }
+ 
+diff --git a/chrome/browser/net/BUILD.gn b/chrome/browser/net/BUILD.gn
+index e6891582a2d792aed6ed96229233e1c2214e0c51..05080a19c5e5b764ce28fd2269ecb2c3763cdb08 100644
+--- a/chrome/browser/net/BUILD.gn
++++ b/chrome/browser/net/BUILD.gn
+@@ -219,6 +219,7 @@ source_set("impl") {
+     "//sandbox/policy",
+     "//services/network:network_service",
+     "//services/strings",
++    "//xrio/browser:session_context",
+   ]
+ 
+   if (enable_extensions_core) {
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+index 4c61f80ef86206b42c32f101e063fc909b133912..147436436998dae51af6e93704a298eb9a9c64a4 100644
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -101,6 +101,7 @@
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "services/network/public/mojom/network_service.mojom.h"
+ #include "third_party/blink/public/common/features.h"
++#include "xrio/browser/session_context.h"
+ #include "xrio/browser/session_settings.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -1353,7 +1354,8 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+   TRACE_EVENT0(
+       "startup",
+       "ProfileNetworkContextService::ConfigureNetworkContextParamsInternal");
+-  if (profile_->IsOffTheRecord()) {
++  // A Session's network data is on disk, though it is off the record.
++  if (xrio::KeepsStorageInMemory(*profile_)) {
+     in_memory = true;
+   }
+   base::FilePath path(GetPartitionPath(relative_partition_path));
+@@ -1403,6 +1405,10 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+     if (!disk_cache_dir.empty()) {
+       base_cache_path = disk_cache_dir.Append(base_cache_path.BaseName());
+     }
++    // A Session's cache stays in its directory, which is deleted with it.
++    if (xrio::IsSessionContext(*profile_)) {
++      base_cache_path = path;
++    }
+     const int disk_cache_size = local_state->GetInteger(prefs::kDiskCacheSize);
+     network_context_params->http_cache_max_size = disk_cache_size;
+     if (disk_cache_size > 0) {
+@@ -1655,7 +1661,7 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+ 
+ base::FilePath ProfileNetworkContextService::GetPartitionPath(
+     const base::FilePath& relative_partition_path) {
+-  base::FilePath path = profile_->GetPath();
++  base::FilePath path = xrio::StorageDirectory(*profile_);
+   if (!relative_partition_path.empty()) {
+     path = path.Append(relative_partition_path);
+   }
+diff --git a/content/BUILD.gn b/content/BUILD.gn
+index 0988da2f5000e61c08e33020d42851542f2d3823..2d3d91398baa40f24ee0faf6e4fa674aadb8b5fc 100644
+--- a/content/BUILD.gn
++++ b/content/BUILD.gn
+@@ -103,9 +103,10 @@ grit("content_resources") {
+ # This target exists to "hold" the content_export header so we can do proper
+ # inclusion testing of it.
+ source_set("export") {
+-  # The shared Session settings header is implemented inside content too.
++  # The shared Session headers are implemented inside content too.
+   visibility = [
+     "//content/*",
++    "//xrio/browser:session_context",
+     "//xrio/browser:session_settings",
+   ]
+   sources = [ "common/content_export.h" ]
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 8a084cef432170989d2c3246a98db6eb40fd5dc6..6c3b8377337de968f240d497a2a7f013fada1d12 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -397,6 +397,7 @@ source_set("browser") {
+     "//ui/base/mojom:ui_base_types",
+     "//xrio/browser:proxy_lookup",
+     "//xrio/browser:session_battery",
++    "//xrio/browser:session_context",
+     "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",
+@@ -2394,6 +2395,7 @@ source_set("browser") {
+ 
+   # A public browser dependency would cycle back to this implementation.
+   sources += [
++    "//xrio/browser/session_context.cc",
+     "//xrio/browser/session_context_handler.cc",
+     "//xrio/browser/session_context_handler.h",
+     "//xrio/browser/session_settings.cc",
+diff --git a/content/browser/blob_storage/chrome_blob_storage_context.cc b/content/browser/blob_storage/chrome_blob_storage_context.cc
+index 79ca841754db76187a33f821f0bcc99c31dcf138..ca32322c0265d295bff7ad6806283ea5d3eb51a4 100644
+--- a/content/browser/blob_storage/chrome_blob_storage_context.cc
++++ b/content/browser/blob_storage/chrome_blob_storage_context.cc
+@@ -35,6 +35,7 @@
+ #include "storage/browser/blob/blob_url_loader_factory.h"
+ #include "storage/browser/blob/blob_url_registry.h"
+ #include "storage/browser/file_system/file_system_context.h"
++#include "xrio/browser/session_context.h"
+ 
+ using base::FilePath;
+ using base::UserDataAdapter;
+@@ -112,9 +113,11 @@ ChromeBlobStorageContext* ChromeBlobStorageContext::GetFor(
+     bool io_thread_valid =
+         BrowserThread::IsThreadInitialized(BrowserThread::IO);
+ 
+-    // Resolve our storage directories.
++    // Resolve our storage directories. A Session pages blobs to its own
++    // directory, as a regular profile does to its own.
++    const FilePath storage_directory = xrio::StorageDirectory(*context);
+     FilePath blob_storage_parent =
+-        context->GetPath().Append(kBlobStorageParentDirectory);
++        storage_directory.Append(kBlobStorageParentDirectory);
+     FilePath blob_storage_dir =
+         blob_storage_parent.Append(FilePath::FromUTF8Unsafe(
+             base::Uuid::GenerateRandomV4().AsLowercaseString()));
+@@ -125,7 +128,7 @@ ChromeBlobStorageContext* ChromeBlobStorageContext::GetFor(
+ 
+     // If we're not incognito mode, schedule all of our file tasks to enable
+     // disk on the storage context.
+-    if (!context->IsOffTheRecord() && io_thread_valid) {
++    if (!xrio::KeepsStorageInMemory(*context) && io_thread_valid) {
+       file_task_runner = base::ThreadPool::CreateTaskRunner(
+           {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+            base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
+@@ -140,7 +143,7 @@ ChromeBlobStorageContext* ChromeBlobStorageContext::GetFor(
+       GetIOThreadTaskRunner({})->PostTask(
+           FROM_HERE,
+           base::BindOnce(&ChromeBlobStorageContext::InitializeOnIOThread,
+-                         std::move(blob_storage_context), context->GetPath(),
++                         std::move(blob_storage_context), storage_directory,
+                          std::move(blob_storage_dir),
+                          std::move(file_task_runner)));
+     }
+diff --git a/content/browser/browser_context.cc b/content/browser/browser_context.cc
+index 86e932fd4ff82b09d1d93cdfcc633ec49e332907..7f360033a4f40c1b67e9bf1fb43835629aa0291d 100644
+--- a/content/browser/browser_context.cc
++++ b/content/browser/browser_context.cc
+@@ -70,6 +70,7 @@
+ #include "third_party/perfetto/include/perfetto/tracing/traced_proto.h"
+ #include "third_party/perfetto/include/perfetto/tracing/traced_value.h"
+ #include "url/gurl.h"
++#include "xrio/browser/session_context.h"
+ 
+ namespace content {
+ 
+@@ -143,7 +144,8 @@ StoragePartition* BrowserContext::GetStoragePartition(
+ StoragePartition* BrowserContext::GetStoragePartition(
+     const StoragePartitionConfig& storage_partition_config,
+     bool can_create) {
+-  if (IsOffTheRecord()) {
++  // A Session's storage is on disk, though it is off the record.
++  if (xrio::KeepsStorageInMemory(*this)) {
+     // An off the record profile MUST only use in memory storage partitions.
+     CHECK(storage_partition_config.in_memory());
+   }
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index 8465fb9272061262157e88c96f0cfadaad98f2ad..0fbb0dca614f1faa9d6b695062ac1ed32f590824 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -164,6 +164,7 @@
+ #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-shared.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
+ #include "url/scheme_host_port.h"
++#include "xrio/browser/session_context.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "content/public/browser/android/java_interfaces.h"
+@@ -1375,8 +1376,9 @@ std::unique_ptr<StoragePartitionImpl> StoragePartitionImpl::Create(
+   DCHECK(BrowserThread::CurrentlyOn(BrowserThread::UI) ||
+          !BrowserThread::IsThreadInitialized(BrowserThread::UI));
+ 
++  // A Session's partitions go in its own directory.
+   base::FilePath partition_path =
+-      context->GetPath().Append(relative_partition_path);
++      xrio::StorageDirectory(*context).Append(relative_partition_path);
+ 
+   return base::WrapUnique(new StoragePartitionImpl(
+       context, config, partition_path, relative_partition_path,
+@@ -3356,7 +3358,7 @@ std::optional<base::FilePath> StoragePartitionImpl::GetStoragePartitionPath()
+   if (is_in_memory()) {
+     return std::nullopt;
+   }
+-  return browser_context_->GetPath().Append(relative_partition_path_);
++  return partition_path_;
+ }
+ 
+ // static
+@@ -3473,7 +3475,7 @@ void StoragePartitionImpl::GetQuotaSettings(
+   }
+ 
+   storage::GetNominalDynamicSettings(
+-      GetPath(), browser_context_->IsOffTheRecord(),
++      GetPath(), xrio::KeepsStorageInMemory(*browser_context_),
+       storage::GetDefaultDeviceInfoHelper(), std::move(callback));
+ }
+ 
+diff --git a/content/public/browser/BUILD.gn b/content/public/browser/BUILD.gn
+index 86a0536722bf79c105b0ab416f66158a00f01b06..e27eefb18de9807fbfe189213ef268503c27356c 100644
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -653,6 +653,7 @@ source_set("browser_sources") {
+     "//ui/events",
+     "//ui/gl",
+     "//ui/shell_dialogs",
++    "//xrio/browser:session_context",
+   ]
+ 
+   allow_circular_includes_from = [
+diff --git a/content/public/browser/storage_partition_config.cc b/content/public/browser/storage_partition_config.cc
+index 794f4ba30701e304ca289d0e8148929b6261db4b..df3e0615cc5f62f37615a7dc7b01a8c7f58e6d8a 100644
+--- a/content/public/browser/storage_partition_config.cc
++++ b/content/public/browser/storage_partition_config.cc
+@@ -10,6 +10,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "content/public/browser/browser_context.h"
+ #include "url/gurl.h"
++#include "xrio/browser/session_context.h"
+ 
+ namespace content {
+ 
+@@ -22,7 +23,8 @@ StoragePartitionConfig& StoragePartitionConfig::operator=(
+ // static
+ StoragePartitionConfig StoragePartitionConfig::CreateDefault(
+     BrowserContext* browser_context) {
+-  return StoragePartitionConfig("", "", browser_context->IsOffTheRecord());
++  return StoragePartitionConfig("", "",
++                                xrio::KeepsStorageInMemory(*browser_context));
+ }
+ 
+ // static
+@@ -35,8 +37,9 @@ StoragePartitionConfig StoragePartitionConfig::Create(
+   // wrong or the calling code is not explicitly signalling its desire to create
+   // a default partition by calling CreateDefault().
+   CHECK(!partition_domain.empty());
+-  return StoragePartitionConfig(partition_domain, partition_name,
+-                                in_memory || browser_context->IsOffTheRecord());
++  return StoragePartitionConfig(
++      partition_domain, partition_name,
++      in_memory || xrio::KeepsStorageInMemory(*browser_context));
+ }
+ 
+ StoragePartitionConfig::StoragePartitionConfig(
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 61b52e029330310a65aa9156fd1d3c1d7fc1ff5b..db4d9c79c5eae2c1792f7914f9d6cf4cf5ef9b75 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3035,6 +3035,7 @@ test("content_unittests") {
+     "//xrio/browser/session_media_unittest.cc",
+     "//xrio/browser/session_preferences_unittest.cc",
+     "//xrio/browser/session_speech_tests.inc",
++    "//xrio/browser/session_storage_unittest.cc",
+     "//xrio/browser/session_voices_tests.inc",
+     "//xrio/browser/session_window_tests.inc",
+     "//xrio/common/session_graphics_unittest.cc",
+@@ -3365,6 +3366,7 @@ test("content_unittests") {
+     "//ui/webui:test_support",
+     "//url",
+     "//xrio/browser:field_trial_state",
++    "//xrio/browser:session_context",
+     "//xrio/browser:session_media",
+     "//xrio/browser:session_settings",
+     "//xrio/common:persona",

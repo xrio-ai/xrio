@@ -16,8 +16,8 @@ Verified-By: tests/parity/SessionPermissions.test.ts, "a Session denies a notifi
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  chrome/browser/profiles/BUILD.gn                       | 1 +
- chrome/browser/profiles/off_the_record_profile_impl.cc | 4 ++++
- 2 files changed, 5 insertions(+)
+ chrome/browser/profiles/off_the_record_profile_impl.cc | 5 +++++
+ 2 files changed, 6 insertions(+)
 
 diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
 index 648db49247b853eb76e182f6026a132491e859f8..75bf7dd928d64f6cc834436fe0d37ec1261b3f7e 100644
@@ -32,7 +32,7 @@ index 648db49247b853eb76e182f6026a132491e859f8..75bf7dd928d64f6cc834436fe0d37ec1
  
    if (is_android) {
 diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
-index daebfe4ff9025c3f128a3bc56a93912a3fb2549f..df17946a6a5a05d49e13e62ececa7fc41d677ab6 100644
+index daebfe4ff9025c3f128a3bc56a93912a3fb2549f..7d03fb973ed79fa8063253cdcc3037fce7746b76 100644
 --- a/chrome/browser/profiles/off_the_record_profile_impl.cc
 +++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
 @@ -90,6 +90,7 @@
@@ -43,13 +43,14 @@ index daebfe4ff9025c3f128a3bc56a93912a3fb2549f..df17946a6a5a05d49e13e62ececa7fc4
  
  #if BUILDFLAG(IS_ANDROID)
  #include "components/prefs/scoped_user_pref_update.h"
-@@ -176,6 +177,9 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+@@ -176,6 +177,10 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
    }
  
    if (otr_profile_id.IsDevTools()) {
 +    // Every profile Chrome creates for DevTools is built here, so the mark is
-+    // in place before anything in the Session can ask.
-+    xrio::MarkSessionContext(*this);
++    // in place before anything in the Session can ask. Its storage goes
++    // beside the profiles, in the user data directory.
++    xrio::MarkSessionContext(*this, profile_->GetPath().DirName());
      prefs_ =
          CreateAutomationPrefService(PrefServiceSyncableFromProfile(profile_),
                                      CreateExtensionPrefStore(profile_, true));

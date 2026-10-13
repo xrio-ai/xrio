@@ -150,7 +150,7 @@ index 94b2d7f4d1173526078851cab45163bf927168e4..505afa62052418a6a7b40c2d7d823b4d
 +
 +#include "xrio/renderer/session_audio_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 3de9859106a3cb187459fb93489c9c5f2f95085b..533a92e855ea9cd2e2469c3e73f93226d4d0537a 100644
+index db4d9c79c5eae2c1792f7914f9d6cf4cf5ef9b75..b4a2ce2317034944eb48e58a942448c1e3844d59 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3042,6 +3042,7 @@ test("content_unittests") {

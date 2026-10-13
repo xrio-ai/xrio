@@ -2,6 +2,7 @@
 #ifndef XRIO_BROWSER_SESSION_CONTEXT_H_
 #define XRIO_BROWSER_SESSION_CONTEXT_H_
 
+#include "base/files/file_path.h"
 #include "content/common/content_export.h"
 
 namespace content {
@@ -13,8 +14,12 @@ namespace xrio {
 // Marks a BrowserContext as a Session's while Chrome constructs it, before
 // anything that reads the mark exists: the off-the-record profile Chrome
 // creates for DevTools, which is how Target.createBrowserContext and
-// Xrio.createSessionContext both make a Session's.
-CONTENT_EXPORT void MarkSessionContext(content::BrowserContext& context);
+// Xrio.createSessionContext both make a Session's. The Session keeps its
+// storage in a directory of its own under `user_data_directory`, which is
+// deleted with the BrowserContext.
+CONTENT_EXPORT void MarkSessionContext(
+    content::BrowserContext& context,
+    const base::FilePath& user_data_directory);
 
 // Whether a BrowserContext is a Session's. It is off the record and keeps
 // nothing once the Session ends, as incognito does, but must look like a
@@ -23,6 +28,19 @@ CONTENT_EXPORT void MarkSessionContext(content::BrowserContext& context);
 // BrowserContext, so content and the components below Chrome's profiles can
 // ask too.
 CONTENT_EXPORT bool IsSessionContext(const content::BrowserContext& context);
+
+// Whether a BrowserContext keeps its storage in memory: an off-the-record one
+// does, except a Session's. A page can measure where storage is, from what an
+// HTTP cache keeps to how fast a file is written, so a Session's is on disk,
+// as a regular profile's is. Where Chromium chooses memory for storage because
+// a BrowserContext is off the record, it asks this instead.
+CONTENT_EXPORT bool KeepsStorageInMemory(content::BrowserContext& context);
+
+// The directory a BrowserContext's storage goes in: a Session's own, or the
+// BrowserContext's path for any other, which an off-the-record profile shares
+// with its regular one.
+CONTENT_EXPORT base::FilePath StorageDirectory(
+    const content::BrowserContext& context);
 
 }  // namespace xrio
 

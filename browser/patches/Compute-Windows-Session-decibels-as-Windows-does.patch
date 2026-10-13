@@ -17,7 +17,7 @@ Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=Windo
  3 files changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 533a92e855ea9cd2e2469c3e73f93226d4d0537a..e6e7a46746fda1a8c1fe4d3897004563a4b2ab2c 100644
+index b4a2ce2317034944eb48e58a942448c1e3844d59..4b6f23c06ee0489da6040d8097610ea45e78d54d 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3039,6 +3039,7 @@ test("content_unittests") {

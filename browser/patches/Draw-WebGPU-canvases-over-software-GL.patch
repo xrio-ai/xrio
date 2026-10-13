@@ -36,7 +36,7 @@ Verified-By: tests/parity/SessionWebGpu.test.ts; content_unittests --gtest_filte
  7 files changed, 59 insertions(+), 13 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index e6e7a46746fda1a8c1fe4d3897004563a4b2ab2c..51901cf4f27c2725a1807bec9c1ba2e42eed519e 100644
+index 4b6f23c06ee0489da6040d8097610ea45e78d54d..e09ace6996aa32d702b25eef6422373c744e94b4 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3043,6 +3043,7 @@ test("content_unittests") {
