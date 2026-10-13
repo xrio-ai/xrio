@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 20:39:15 +0000
+Subject: Read back WebGPU canvases without GPU raster
+
+Chrome copies a WebGPU canvas into a snapshot through the renderer's GPU
+raster context, which a renderer gets only when the GPU process runs
+Skia. In a headless launch without a GL or ANGLE switch, as Xrio's, it
+runs none, and every copy Blink made of the canvas read as transparent:
+drawImage(), toDataURL(), toBlob(), createImageBitmap(), WebGL's
+texImage2D() and copyExternalImageToTexture().
+
+Without that context, GPUCanvasContext now reads the canvas's texture
+into memory with xrio::WebGpuCanvasReadback: the canvas's device copies
+it into a shared image, as Chrome copies it into its snapshot, and a GL
+context reads that with ReadPixels, which waits for the GPU process, into
+a software image. Each DawnControlClientHolder keeps one reader, so the
+canvases of a document or worker share one GL context, which goes with
+the WebGPU context. As with Chrome's resource provider, drawImage(),
+createImageBitmap(), texImage2D() and copyExternalImageToTexture() of a
+canvas without a current texture, as after its frame is presented, are
+blank, and of a destroyed device's canvas cleared, while toDataURL() and
+toBlob() read the presented frame. Chrome's path with a GPU raster
+context is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionWebGpu.test.ts
+---
+ content/test/BUILD.gn                         |  2 +
+ .../blink/renderer/modules/webgpu/BUILD.gn    |  1 +
+ .../modules/webgpu/gpu_canvas_context.cc      | 47 +++++++++++++++++++
+ .../modules/webgpu/gpu_canvas_context.h       |  8 ++++
+ third_party/blink/renderer/platform/BUILD.gn  |  1 +
+ .../gpu/dawn_control_client_holder.cc         | 27 +++++++++++
+ .../graphics/gpu/dawn_control_client_holder.h | 11 +++++
+ 7 files changed, 97 insertions(+)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 54ea50d45f51c7b584559fac974891c2e6fd833f..27d744653a7fc994f77c6a588e7cfc2473331fa6 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3045,6 +3045,7 @@ test("content_unittests") {
+     "//xrio/gpu/direct3d11_link_unittest.cc",
+     "//xrio/gpu/image_limits_unittest.cc",
+     "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
++    "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
+     "//xrio/renderer/session_audio_tests.inc",
+     "navigation_simulator_unittest.cc",
+     "test_page_unittest.cc",
+@@ -3388,6 +3389,7 @@ test("content_unittests") {
+     "//xrio/common:windows_log10f",
+     "//xrio/gpu:session_webgl",
+     "//xrio/gpu:webgpu_on_software_gl",
++    "//xrio/renderer:webgpu_canvas_readback",
+   ]
+ 
+   if (is_chromeos) {
+diff --git a/third_party/blink/renderer/modules/webgpu/BUILD.gn b/third_party/blink/renderer/modules/webgpu/BUILD.gn
+index 616810a2a68bddc9fed7a47e7517ec5ed3752095..a430f5eac8eb0fceeef45358aa83c3b42a676806 100644
+--- a/third_party/blink/renderer/modules/webgpu/BUILD.gn
++++ b/third_party/blink/renderer/modules/webgpu/BUILD.gn
+@@ -117,6 +117,7 @@ blink_modules_sources("webgpu") {
+     "//skia:skcms",
+     "//third_party/blink/renderer/modules/webcodecs",
+     "//xrio/common:session_platform",
++    "//xrio/renderer:webgpu_canvas_readback",
+   ]
+ 
+   if (use_dawn) {
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc
+index 2b33704a99b3854c90da1dc6ec48ac8b67b0fd5a..dcdc9f9b5a2b355157d321ae6dc8ba7bdfd7f8b1 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc
+@@ -40,6 +40,7 @@
+ #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "third_party/skia/include/core/SkImage.h"
++#include "xrio/renderer/webgpu_canvas_readback.h"
+ 
+ namespace blink {
+ 
+@@ -246,6 +247,10 @@ GPUCanvasContext::GetOrCreateCanvasNon2DResourceProvider() {
+ scoped_refptr<StaticBitmapImage>
+ GPUCanvasContext::PaintRenderingResultsToSnapshot(
+     SourceDrawingBuffer source_buffer) {
++  if (!SharedGpuContext::ContextProviderWrapper()) {
++    return PaintRenderingResultsToMemory(source_buffer);
++  }
++
+   if (!swap_buffers_) {
+     return resource_provider_ ? resource_provider_->Snapshot() : nullptr;
+   }
+@@ -301,6 +306,44 @@ GPUCanvasContext::PaintRenderingResultsToSnapshot(
+   return resource_provider->Snapshot();
+ }
+ 
++scoped_refptr<StaticBitmapImage>
++GPUCanvasContext::PaintRenderingResultsToMemory(
++    SourceDrawingBuffer source_buffer) {
++  // As PaintRenderingResultsToSnapshot gives copies with a resource provider:
++  // a destroyed device's canvas reads cleared, and a canvas without a current
++  // texture, as after its frame is presented, reads blank, since the provider
++  // is then made anew. The front buffer, which printing asks for, is not read,
++  // as Chrome on Linux does not read it. Unlike the provider, nothing keeps an
++  // earlier copy for a canvas unconfigured since.
++  if (!swap_buffers_) {
++    return nullptr;
++  }
++  if (device_->IsDestroyed()) {
++    return MakeFallbackStaticBitmapImage(alpha_mode_);
++  }
++  if (source_buffer == kFrontBuffer || !texture_) {
++    return nullptr;
++  }
++  return ReadTextureIntoMemory(texture_->GetHandle());
++}
++
++scoped_refptr<StaticBitmapImage> GPUCanvasContext::ReadTextureIntoMemory(
++    const wgpu::Texture& texture) const {
++  base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider =
++      GetContextProviderWeakPtr();
++  if (!context_provider) {
++    return nullptr;
++  }
++  sk_sp<SkImage> image =
++      device_->GetDawnControlClient()->GetCanvasReadback().Read(
++          context_provider->ContextProvider().WebGPUInterface(),
++          context_provider->ContextProvider().SharedImageInterface(),
++          device_->GetHandle(), texture,
++          {GetSharedImageFormat(), GetAlphaType(), GetColorSpace()});
++  return image ? UnacceleratedStaticBitmapImage::Create(std::move(image))
++               : nullptr;
++}
++
+ bool GPUCanvasContext::CopyRenderingResultsToVideoFrame(
+     WebGraphicsContext3DVideoFramePool* frame_pool,
+     SourceDrawingBuffer src_buffer,
+@@ -1029,6 +1072,10 @@ bool GPUCanvasContext::CopyTextureToResourceProvider(
+ 
+ scoped_refptr<StaticBitmapImage> GPUCanvasContext::SnapshotInternal(
+     const wgpu::Texture& texture) const {
++  if (!SharedGpuContext::ContextProviderWrapper()) {
++    return ReadTextureIntoMemory(texture);
++  }
++
+   gfx::Size size(texture.GetWidth(), texture.GetHeight());
+ 
+   // We tag the SharedImage inside the WebGPUImageProvider with display usages
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
+index 3e462946434ae00fbe960c89716c065e0f5f1647..7767a0d6bc0c3064fcedbceb23399bb85be16c85 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
++++ b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
+@@ -135,6 +135,14 @@ class GPUCanvasContext : public ScriptWrappable,
+       const wgpu::Texture& texture,
+       CanvasNon2DResourceProvider* resource_provider) const;
+ 
++  // Where the renderer has no GPU raster context, as in a headless launch
++  // where the GPU process runs no Skia, copies of the canvas read its texture
++  // into memory.
++  scoped_refptr<StaticBitmapImage> PaintRenderingResultsToMemory(
++      SourceDrawingBuffer source_buffer);
++  scoped_refptr<StaticBitmapImage> ReadTextureIntoMemory(
++      const wgpu::Texture& texture) const;
++
+   void CopyToSwapTexture();
+ 
+   viz::SharedImageFormat GetSharedImageFormat() const;
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 79ef28cc54fddc9e08d174eba64ce48fb94a14de..ff36753d4cf306db5d5021c3210879dfc016153d 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1879,6 +1879,7 @@ component("platform") {
+     "//ui/gl:buildflags",
+     "//ui/native_theme",
+     "//xrio/common:session_audio",
++    "//xrio/renderer:webgpu_canvas_readback",
+   ]
+ 
+   if (has_zstd_compression) {
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
+index 1d537fdbdd18cc119da4e248a586c7b2c075d177..6efeec93ca912897a9f455a06a466a63261d937d 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
+@@ -16,13 +16,31 @@
+ #include "third_party/blink/renderer/platform/graphics/gpu/dawn_command_serializers.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_shared_image_wrapper_cache.h"
++#include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_util.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ #include "ui/gl/buildflags.h"
++#include "xrio/renderer/webgpu_canvas_readback.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++// The canvas reader's GL context: WebGL 2, whose ReadPixels reads a half-float
++// canvas as floats, made as WebGL makes its own, from a worker through the
++// main thread. It names no document, as the shared context Chrome copies
++// canvases through does not.
++std::unique_ptr<WebGraphicsContext3DProvider> CreateCanvasReadbackGlContext() {
++  Platform::WebGLContextInfo info;
++  return CreateWebGLGraphicsContextProvider(
++      /*prefer_low_power_gpu=*/false,
++      /*fail_if_major_performance_caveat=*/false,
++      Platform::kWebGL2ContextType, &info, KURL());
++}
++
++}  // namespace
++
+ // static
+ scoped_refptr<DawnControlClientHolder> DawnControlClientHolder::Create(
+     std::unique_ptr<WebGraphicsContext3DProvider> context_provider,
+@@ -68,6 +86,7 @@ void DawnControlClientHolder::Destroy() {
+     }
+   }
+   DestroyMappableBuffers();
++  canvas_readback_.reset();
+   MarkContextLost();
+ 
+   // Destroy the WebGPU context.
+@@ -90,6 +109,14 @@ void DawnControlClientHolder::Destroy() {
+   }
+ }
+ 
++xrio::WebGpuCanvasReadback& DawnControlClientHolder::GetCanvasReadback() {
++  if (!canvas_readback_) {
++    canvas_readback_ = std::make_unique<xrio::WebGpuCanvasReadback>(
++        BindRepeating(&CreateCanvasReadbackGlContext));
++  }
++  return *canvas_readback_;
++}
++
+ base::WeakPtr<WebGraphicsContext3DProviderWrapper>
+ DawnControlClientHolder::GetContextProviderWeakPtr() const {
+   if (!context_provider_) {
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
+index e4bf62c39614a96deeadffd9ac6d27bab2fc4510..e821d83ab6a66b7431623cbee90b8850ff951a0c 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
+@@ -25,6 +25,10 @@ class SingleThreadTaskRunner;
+ 
+ }  // namespace base
+ 
++namespace xrio {
++class WebGpuCanvasReadback;
++}  // namespace xrio
++
+ namespace blink {
+ 
+ template <>
+@@ -92,6 +96,12 @@ class PLATFORM_EXPORT DawnControlClientHolder
+   void TrackMappableBuffer(const wgpu::Buffer& buffer);
+   void UntrackMappableBuffer(const wgpu::Buffer& buffer);
+ 
++  // Reads this client's WebGPU canvases into memory where the renderer has no
++  // GPU raster context. Made when first needed, so that one GL context serves
++  // every canvas of the document or worker, and destroyed with the WebGPU
++  // context.
++  xrio::WebGpuCanvasReadback& GetCanvasReadback();
++
+  private:
+   friend class RefCounted<DawnControlClientHolder>;
+   ~DawnControlClientHolder();
+@@ -105,6 +115,7 @@ class PLATFORM_EXPORT DawnControlClientHolder
+   WebGpuSharedImageWrapperCache shared_image_wrapper_cache_;
+   Vector<base::WeakPtr<WebGPUMailboxTexture>> mailbox_textures_;
+   HashSet<wgpu::Buffer> mappable_buffers_;
++  std::unique_ptr<xrio::WebGpuCanvasReadback> canvas_readback_;
+ 
+   base::WeakPtrFactory<DawnControlClientHolder> weak_ptr_factory_{this};
+ };

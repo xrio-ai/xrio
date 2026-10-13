@@ -40,3 +40,4 @@ Present-Session-audio-devices-to-Web-Audio.patch
 Compute-Windows-Session-decibels-as-Windows-does.patch
 Draw-WebGPU-canvases-over-software-GL.patch
 Answer-the-cookieless-account-list-locally.patch
+Read-back-WebGPU-canvases-without-GPU-raster.patch

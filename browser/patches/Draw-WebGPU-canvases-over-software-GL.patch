@@ -18,9 +18,10 @@ current for the copies, which copy nothing once that context is lost. A
 presented texture nothing drew to stays uncleared, as nothing composites
 it, and the copies write no minidump, since they are the design there.
 
-Copies Blink makes of the canvas, such as drawImage(), still need a GPU
-raster context, which a renderer gets only with Skia in the GPU process,
-and read as transparent.
+Copies Blink makes of the canvas, such as drawImage(), need a GPU raster
+context, which a renderer gets only with Skia in the GPU process; without
+one, "Read back WebGPU canvases without GPU raster" reads them into
+memory.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
