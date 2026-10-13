@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 20:38:05 +0000
+Subject: Answer the cookieless account list locally
+
+At startup the regular profile asks Gaia which accounts its cookies are
+signed in to, with a POST to ListAccounts that a fresh profile sends
+without a cookie. Gaia can name no account without one: it answers HTTP
+200 with an empty body, the empty list, and sets no cookie. The browser
+now gives that answer itself when the cookie store holds no cookie the
+request would carry, selected as the network service selects the
+request's own, and asks Gaia as before once a page has left one. The
+answer runs Chrome's own success path, so the list is fresh and empty
+and FedCM marks the account origin signed out, as after Gaia's reply.
+
+The cookie store's answer goes with the request it was asked for:
+wherever the service resets its fetcher, which drops a reply, it drops a
+pending answer too.
+
+Sessions keep their cookies apart: only the regular profile has the
+account list, and it reads that profile's own cookie store.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/AccountList.test.ts; content_unittests --gtest_filter=AccountListTest.*:AccountListServiceTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../signin/internal/identity_manager/BUILD.gn |  1 +
+ .../gaia_cookie_manager_service.cc            | 28 +++++++++++++++++++
+ .../gaia_cookie_manager_service.h             |  8 ++++++
+ content/test/BUILD.gn                         |  7 +++++
+ 4 files changed, 44 insertions(+)
+
+diff --git a/components/signin/internal/identity_manager/BUILD.gn b/components/signin/internal/identity_manager/BUILD.gn
+index 1ca4b2cc3552f6fca1a6b2d125648d172b464c3c..869dc5e56877daa5a635c65e702d9a938028156b 100644
+--- a/components/signin/internal/identity_manager/BUILD.gn
++++ b/components/signin/internal/identity_manager/BUILD.gn
+@@ -75,6 +75,7 @@ source_set("identity_manager") {
+     "//crypto",
+     "//services/network/public/cpp",
+     "//ui/gfx",
++    "//xrio/browser:account_list",
+   ]
+ 
+   if (is_android) {
+diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
+index db2e0266aa2200f23d47eba563dac73e96fef1c7..b25bac70b11308bfcdef1fa175190403ccfcd5ac 100644
+--- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
++++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
+@@ -54,6 +54,7 @@
+ #include "services/network/public/cpp/simple_url_loader.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "url/url_util.h"
++#include "xrio/browser/account_list.h"
+ 
+ namespace {
+ 
+@@ -607,6 +608,7 @@ void GaiaCookieManagerService::RemoveLoggedOutAccountByGaiaId(
+ 
+ void GaiaCookieManagerService::CancelAll() {
+   gaia_auth_fetcher_.reset();
++  list_accounts_cookies_weak_ptr_factory_.InvalidateWeakPtrs();
+   oauth_multilogin_helper_.reset();
+   requests_.clear();
+   fetcher_timer_.Stop();
+@@ -867,6 +869,31 @@ void GaiaCookieManagerService::StartGaiaLogOut() {
+ }
+ 
+ void GaiaCookieManagerService::StartFetchingListAccounts() {
++  // Gaia lists the accounts of the cookies a request carries, so it answers a
++  // request that carries none with an empty list. The browser gives that
++  // answer itself rather than tell Gaia it started, and asks only once a page
++  // has left a cookie the request would carry.
++  network::mojom::CookieManager* cookie_manager =
++      signin_client_->GetCookieManager();
++  if (!cookie_manager) {
++    OnListAccountsCookies(/*carries_cookies=*/true);
++    return;
++  }
++  xrio::CarriesCookies(
++      *cookie_manager,
++      xrio::AccountListRequest(
++          GaiaUrls::GetInstance()->ListAccountsURLWithSource(
++              requests_.front().source().ToString())),
++      base::BindOnce(&GaiaCookieManagerService::OnListAccountsCookies,
++                     list_accounts_cookies_weak_ptr_factory_.GetWeakPtr()));
++}
++
++void GaiaCookieManagerService::OnListAccountsCookies(bool carries_cookies) {
++  if (!carries_cookies) {
++    // Gaia's empty list is a zero-byte reply.
++    OnListAccountsSuccess(std::string());
++    return;
++  }
+   gaia_auth_fetcher_ =
+       signin_client_->CreateGaiaAuthFetcher(this, requests_.front().source());
+   gaia_auth_fetcher_->StartListAccounts();
+@@ -907,6 +934,7 @@ void GaiaCookieManagerService::HandleNextRequest() {
+   OptimizeListAccounts();
+ 
+   gaia_auth_fetcher_.reset();
++  list_accounts_cookies_weak_ptr_factory_.InvalidateWeakPtrs();
+   fetcher_retries_ = 0;
+   if (!requests_.empty()) {
+     switch (requests_.front().request_type()) {
+diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
+index 65e5129965b59f7946e5b183b0b0ce4a29d29e8f..69ccb1b6d33b9c0053e9a105954915725e8062ea 100644
+--- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
++++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
+@@ -343,6 +343,10 @@ class GaiaCookieManagerService
+   // Virtual for testing purposes.
+   virtual void StartFetchingListAccounts();
+ 
++  // Fetches the account list if the request would carry a cookie, and
++  // otherwise completes it as Gaia answers a request without one.
++  void OnListAccountsCookies(bool carries_cookies);
++
+   // Prepare for logout and then starts fetching logout request.
+   // Virtual for testing purpose.
+   virtual void StartGaiaLogOut();
+@@ -402,6 +406,10 @@ class GaiaCookieManagerService
+ 
+   bool list_accounts_stale_;
+ 
++  // Drops the cookie store's answer for the account list once the request it
++  // was asked for has gone, as resetting `gaia_auth_fetcher_` drops a reply.
++  base::WeakPtrFactory<GaiaCookieManagerService>
++      list_accounts_cookies_weak_ptr_factory_{this};
+   base::WeakPtrFactory<GaiaCookieManagerService> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index e09ace6996aa32d702b25eef6422373c744e94b4..54ea50d45f51c7b584559fac974891c2e6fd833f 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3027,6 +3027,7 @@ test("content_unittests") {
+     "../renderer/skia_benchmarking_extension_unittest.cc",
+     "../renderer/v8_value_converter_impl_unittest.cc",
+     "../renderer/worker/worker_thread_registry_unittest.cc",
++    "//xrio/browser/account_list_unittest.cc",
+     "//xrio/browser/field_trial_state_unittest.cc",
+     "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+@@ -3230,6 +3231,7 @@ test("content_unittests") {
+     "//components/performance_manager/scenario_api:test_support",
+     "//components/permissions:permissions_common",
+     "//components/permissions:test_support",
++    "//components/prefs:test_support",
+     "//components/services/quarantine/public/mojom",
+     "//components/services/storage",
+     "//components/services/storage:filesystem_proxy_factory",
+@@ -3237,6 +3239,9 @@ test("content_unittests") {
+     "//components/services/storage/dom_storage/leveldb:local_storage_proto",
+     "//components/services/storage/public/cpp",
+     "//components/services/storage/service_worker:service_worker_proto",
++    "//components/signin/internal/identity_manager",
++    "//components/signin/internal/identity_manager:test_support",
++    "//components/signin/public/base:test_support",
+     "//components/system_media_controls:test_support",
+     "//components/ukm:test_support",
+     "//components/user_prefs/test:test_support",
+@@ -3280,6 +3285,7 @@ test("content_unittests") {
+     "//device/gamepad:test_helpers",
+     "//device/gamepad/public/cpp:shared_with_blink",
+     "//gin",
++    "//google_apis",
+     "//gpu:test_support",
+     "//gpu/ipc/common:test_support",
+     "//gpu/ipc/host",
+@@ -3368,6 +3374,7 @@ test("content_unittests") {
+     "//ui/shell_dialogs",
+     "//ui/webui:test_support",
+     "//url",
++    "//xrio/browser:account_list",
+     "//xrio/browser:field_trial_state",
+     "//xrio/browser:session_context",
+     "//xrio/browser:session_media",

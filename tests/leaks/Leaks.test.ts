@@ -40,28 +40,6 @@ const names = {
 const controlName = "control.leak.test"
 
 /**
- * The names the browser may resolve on the machine for now, each with its
- * reason. Each must be seen, so the list never outlives its reasons.
- */
-const allowedLookups: ReadonlyArray<{ readonly name: string; readonly reason: string }> = [{
-  name: "accounts.google.com",
-  reason: "The browser's own account check, which its regular profile makes outside every Session and its proxy, " +
-    "until the request is removed"
-}]
-
-/** The search domains `/etc/resolv.conf` names, which the resolver appends to a name it is refused. */
-const searchDomains = readFileSync("/etc/resolv.conf", "utf8").split("\n")
-  .map((line) => line.trim().split(/\s+/))
-  .filter(([keyword]) => keyword === "search" || keyword === "domain")
-  .flatMap(([, ...domains]) => domains.map((domain) => domain.toLowerCase().replace(/\.$/, "")))
-
-/** The allowed lookup `name` is: the allowed name itself, or it with one of the resolver's search domains. */
-const allowance = (name: string | null) =>
-  allowedLookups.find((allowed) =>
-    name === allowed.name || searchDomains.some((domain) => name === `${allowed.name}.${domain}`)
-  )
-
-/**
  * The leak page for `session`, served by the echo server on `port`. With
  * `withNames`, it hints, prefetches and loads by name, which only the exit may
  * resolve; without, it uses addresses alone, for a route that resolves on the
@@ -322,17 +300,7 @@ layer(
         assert.strictEqual(proxied.state, "complete", "ICE gathering did not complete")
         assert.deepStrictEqual(revealedBy(proxied), [], "WebRTC revealed the machine's addresses")
         const during = resolverQueries().filter((query) => query.name !== controlName)
-        assert.deepStrictEqual(
-          during.filter((query) => allowance(query.name) === undefined),
-          [],
-          `Resolved on the machine: ${counts(during)}`
-        )
-        for (const allowed of allowedLookups) {
-          assert.isTrue(
-            during.some((query) => allowance(query.name) === allowed),
-            `The allowed lookup of ${allowed.name} no longer happens: remove it from the list`
-          )
-        }
+        assert.deepStrictEqual(during, [], `Resolved on the machine: ${counts(during)}`)
 
         // Controls: each check fails where something does leak.
         yield* visit("direct", "Direct", echo, proxy.port)

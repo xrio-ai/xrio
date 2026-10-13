@@ -6,6 +6,7 @@ import { Effect, FileSystem } from "effect"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
+import { awaitParsedAccountList, parsedAccountLists } from "./AccountLists.ts"
 import { eligibilitySettings, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
@@ -89,23 +90,6 @@ const fixture = Effect.fn("Eligibility.fixture")(function*(navigationRules: bool
   }
 })
 
-const parsed = Effect.fn("Eligibility.parsed")(function*(connection: Connection.Connection) {
-  const { histograms } = yield* connection.send("Browser.getHistograms", {
-    query: "Signin.ListAccountsFailure",
-    delta: false
-  })
-  // Error code zero records a successfully parsed native account reply.
-  return histograms.find((histogram) => histogram.name === "Signin.ListAccountsFailure")?.buckets.find((bucket) =>
-    bucket.low <= 0 && bucket.high > 0
-  )
-    ?.count ?? 0
-})
-const awaitParsed = Effect.fn("Eligibility.awaitParsed")(
-  function*(connection: Connection.Connection, before: number) {
-    while ((yield* parsed(connection)) <= before) yield* Effect.sleep("20 millis")
-  },
-  Effect.timeout("10 seconds")
-)
 const histogramSample = Effect.fn("Eligibility.histogramSample")(
   function*(connection: Connection.Connection, name: string) {
     const { histograms } = yield* connection.send("Browser.getHistograms", { query: name, delta: false })
@@ -260,7 +244,7 @@ const start = Effect.fn("Eligibility.start")(function*(
   ]
   const requestSettings = eligibilitySettings(features, selected.enabled)
   const connection = yield* launch(switches, userData, environment, requestSettings)
-  yield* awaitParsed(connection, 0)
+  yield* awaitParsedAccountList(connection, 0)
   return { connection, switches, userData, environment, requestSettings }
 })
 
@@ -343,14 +327,14 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         assert.isAbove(site.eligibility(), beforeDemand)
         for (const account of ["a", "a-repeat", "b", "empty"]) {
           const before = site.eligibility()
-          const beforeParsed = yield* parsed(connection)
+          const beforeParsed = yield* parsedAccountLists(connection)
           const navigation = yield* Page.navigate(page, `${site.url}/set-${account}`, {
             until: "load",
             maxWait: "10 seconds"
           })
           assert.strictEqual(navigation.response?.status, 200)
           assert.isFalse(navigation.errorPage)
-          yield* awaitParsed(connection, beforeParsed)
+          yield* awaitParsedAccountList(connection, beforeParsed)
           yield* Effect.sleep("3 seconds")
           const after = site.eligibility()
           if (variant === "default" && account !== "a-repeat") {
@@ -377,7 +361,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
               account,
               before,
               after,
-              parsed: yield* parsed(connection),
+              parsed: yield* parsedAccountLists(connection),
               requests: site.requests
             })
           )
@@ -425,7 +409,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         yield* connection.send("Browser.close").pipe(Effect.ignore)
         assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
         const restarted = yield* launch(switches, userData, environment, requestSettings)
-        yield* awaitParsed(restarted, 0)
+        yield* awaitParsedAccountList(restarted, 0)
         const cachedPage = yield* openRegularPage(restarted, `${site.url}/ordinary`)
         // This is a two-second cached-response restart control, not another
         // full startup inventory.
@@ -485,13 +469,13 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           const { connection } = yield* start(site, control.setting, { disableBrowserSignin: true })
           assert.deepEqual(yield* histogramSample(connection, "Signin.SigninAllowed"), { count: 1, sum: 0 })
           const page = yield* openRegularPage(connection, `${site.url}/ordinary`)
-          const beforeAccount = yield* parsed(connection)
+          const beforeAccount = yield* parsedAccountLists(connection)
           const firstAccount = yield* Page.navigate(page, `${site.url}/set-a`, {
             until: "load",
             maxWait: "10 seconds"
           })
           assert.strictEqual(firstAccount.response?.status, 200)
-          yield* awaitParsed(connection, beforeAccount)
+          yield* awaitParsedAccountList(connection, beforeAccount)
           yield* diagnostic(page, "chrome://signin-internals", "fixture-a")
           yield* Effect.sleep("2 seconds")
           assert.strictEqual(site.eligibility(), 0)
@@ -504,13 +488,13 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           const request = site.requests.find((value) => value.url.startsWith("/async/folae"))
           assert.include(request?.cookie ?? "", "SAPISID=fixture-a")
           assert.isFalse(request?.authorizationPresent)
-          const beforeChange = yield* parsed(connection)
+          const beforeChange = yield* parsedAccountLists(connection)
           const changed = yield* Page.navigate(page, `${site.url}/set-${control.account}`, {
             until: "load",
             maxWait: "10 seconds"
           })
           assert.strictEqual(changed.response?.status, 200)
-          yield* awaitParsed(connection, beforeChange)
+          yield* awaitParsedAccountList(connection, beforeChange)
           yield* diagnostic(
             page,
             "chrome://signin-internals",

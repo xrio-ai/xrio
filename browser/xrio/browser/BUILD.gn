@@ -1,4 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+source_set("account_list") {
+  sources = [
+    "account_list.cc",
+    "account_list.h",
+  ]
+  public_deps = [
+    "//base",
+    "//services/network/public/cpp",
+  ]
+  deps = [
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/mojom",
+    "//url",
+  ]
+}
+
 source_set("field_trial_state") {
   sources = [
     "field_trial_state.cc",
