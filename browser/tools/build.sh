@@ -12,8 +12,9 @@
 # content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT.
 # The checkout must be on the xrio branch (import.sh). Our own code,
 # browser/xrio, is copied into the checkout first, so a build always
-# compiles the code next to these tools. --gen-only writes the settings
-# and stops before compiling.
+# compiles the code next to these tools. A build of chrome or of the native
+# tests also installs the fonts Sessions present (fetch-fonts.sh).
+# --gen-only writes the settings and stops before compiling.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
 # Native test records cover executables, not locale packs. Use the plain
 # binary names from unit_tests.txt as targets; Session tests need chrome too.
@@ -102,6 +103,11 @@ if $gen_only; then
   exit 0
 fi
 rm -f "$src/$out/XRIO_CHROME_BUILD.txt"
+# Sessions present only these fonts, so a browser or native test without them
+# would be incomplete.
+if $chrome_requested || $native_requested; then
+  "$(dirname "$0")/fetch-fonts.sh" "$src/$out"
+fi
 if $native_requested; then
   rm -f "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi

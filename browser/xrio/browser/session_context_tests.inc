@@ -9,6 +9,7 @@
 
 #include "base/base_paths.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
@@ -310,7 +311,7 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   const auto* result =
       client.SendCommandSync("Xrio.createSessionContext", std::move(params));
   ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
-                                        : "Missing protocol response");
+                                         : "Missing protocol response");
   const auto* id = result->FindString("browserContextId");
   ASSERT_TRUE(id);
   const std::string first_id = *id;
@@ -337,7 +338,7 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   result =
       client.SendCommandSync("Xrio.createSessionContext", std::move(params));
   ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
-                                        : "Missing protocol response");
+                                         : "Missing protocol response");
   id = result->FindString("browserContextId");
   ASSERT_TRUE(id);
   const std::string other_id = *id;
@@ -425,6 +426,40 @@ TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {
   command_line.GetProcessCommandLine()->AppendSwitch(
       network::switches::kForcePermissionPolicyUnloadDefaultEnabled);
   EXPECT_TRUE(refused({deprecate, by_bucket}, {}));
+}
+
+// A Session's pages find only the fonts the browser bundles, so a browser
+// without them refuses to create a Session, rather than leave its pages
+// without fonts.
+TEST_F(SessionContextTest, RefusesWithoutTheBundledFonts) {
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  base::test::ScopedFeatureList unload_deprecation;
+  unload_deprecation.InitWithFeatures(
+      {network::features::kDeprecateUnload,
+       network::features::kDeprecateUnloadByBucket},
+      {});
+  base::ScopedTempDir assets;
+  ASSERT_TRUE(assets.CreateUniqueTempDir());
+  const base::ScopedPathOverride no_fonts(base::DIR_ASSETS, assets.GetPath());
+  auto persona =
+      base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(persona);
+  persona->Set("browserVersion", version_info::GetVersionNumber());
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  EXPECT_FALSE(client.SendCommandSync(
+      "Xrio.createSessionContext",
+      base::DictValue().Set("persona", persona->Clone())));
+  const auto* message =
+      client.error() ? client.error()->FindString("message") : nullptr;
+  ASSERT_TRUE(message);
+  EXPECT_TRUE(message->starts_with("fonts: ")) << *message;
+  EXPECT_TRUE(
+      DevToolsManager::GetInstance()->delegate()->GetBrowserContexts().empty());
 }
 
 // A Session's renderer decides the hosts outside Chrome's list by its

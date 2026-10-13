@@ -9,6 +9,8 @@
 
 #include "base/check.h"
 #include "base/command_line.h"
+#include "base/functional/bind.h"
+#include "base/i18n/rtl.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
@@ -19,15 +21,19 @@
 #include "content/public/browser/storage_partition.h"
 #include "net/http/http_util.h"
 #include "services/network/public/mojom/network_context.mojom.h"
+#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/display/screen_infos.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/display_color_spaces.h"
 #include "ui/gfx/geometry/rect.h"
+#include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_media.h"
 #include "xrio/common/session_audio.h"
 #include "xrio/common/session_field_trials.h"
+#include "xrio/common/session_fonts.h"
 #include "xrio/common/session_graphics.h"
 #include "xrio/common/session_hardware.h"
 #include "xrio/common/session_locale.h"
@@ -130,6 +136,21 @@ std::string WholeNumbers(std::initializer_list<double> numbers) {
   return base::JoinString(parts, ",");
 }
 
+// The locale Chrome's interface has on the Persona's device: Windows is
+// installed in the Session's first language, and Chrome follows it. Without
+// languages, the Session keeps the browser's own.
+std::string BrowserLocale(
+    const std::optional<std::vector<std::string>>& languages) {
+  if (languages && !languages->empty()) {
+    if (const auto locale =
+            l10n_util::CheckAndResolveLocale(languages->front())) {
+      return *locale;
+    }
+  }
+  return l10n_util::CheckAndResolveLocale(base::i18n::GetConfiguredLocale())
+      .value_or(std::string());
+}
+
 gfx::DisplayColorSpaces DisplayColorSpaces(const PersonaDisplay& display) {
   const auto sdr = display.color_gamut == "p3"
                        ? gfx::ColorSpace::CreateDisplayP3D65()
@@ -155,7 +176,9 @@ SessionSettings::SessionSettings(
       navigator_platform_(NavigatorPlatform(this->persona.operating_system)),
       graphics_(Graphics(this->persona)),
       user_agent_(UserAgent(this->persona.operating_system)),
-      user_agent_metadata_(UserAgentMetadata(this->persona.operating_system)) {}
+      user_agent_metadata_(UserAgentMetadata(this->persona.operating_system)),
+      fonts_(SessionFonts::Create(this->persona,
+                                  BrowserLocale(this->languages))) {}
 
 SessionSettings::~SessionSettings() = default;
 
@@ -362,6 +385,44 @@ void SessionSettings::ApplyWebPreferences(
       settings->persona.preferences.reduced_motion;
   preferences.prefers_reduced_transparency =
       settings->persona.preferences.reduced_transparency;
+  settings->fonts_->ApplyWebPreferences(preferences);
+}
+
+void SessionSettings::ApplyRendererPreferences(
+    const content::BrowserContext& context,
+    blink::RendererPreferences& preferences) {
+  if (const auto* settings = Get(context)) {
+    settings->fonts_->ApplyRendererPreferences(preferences);
+  }
+}
+
+SessionSettings::LocalFontsReply SessionSettings::ListSessionFonts(
+    const content::BrowserContext& context,
+    LocalFontsReply reply) {
+  const auto* settings = Get(context);
+  if (!settings) {
+    return reply;
+  }
+  return base::BindOnce(
+      [](base::ReadOnlySharedMemoryRegion session_fonts, LocalFontsReply reply,
+         blink::mojom::FontEnumerationStatus status,
+         base::ReadOnlySharedMemoryRegion) {
+        std::move(reply).Run(status,
+                             status == blink::mojom::FontEnumerationStatus::kOk
+                                 ? std::move(session_fonts)
+                                 : base::ReadOnlySharedMemoryRegion());
+      },
+      settings->fonts_->FaceTable(), std::move(reply));
+}
+
+void SessionSettings::AppendFontSwitches(const content::BrowserContext& context,
+                                         base::CommandLine& command_line) {
+  const auto* settings = Get(context);
+  if (!settings) {
+    return;
+  }
+  command_line.AppendSwitchASCII(kSessionFontsSwitch,
+                                 settings->fonts_->ScaleSwitchValue());
 }
 
 blink::mojom::PreferredColorScheme SessionSettings::GetColorScheme(

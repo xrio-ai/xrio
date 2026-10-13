@@ -24,13 +24,14 @@
 # tests' results in its STAGED.txt. Only the files
 # Chromium's own Linux installer ships are copied
 # (chrome/installer/linux/common/installer.py), with libffmpeg.so, which our
-# build keeps apart, and the test-only native Persona fixture when
-# the repository includes its source. Binaries are stripped. A build goes
-# under a new name, never over one a job may be using. The newest hundred of
-# each variant stay, about 100 GB in all: more than twice the most staged so
-# far while one browser pull request was open, with up to four browser
-# branches staging. Main's release build, which record-main-inputs.sh names,
-# stays however old it is.
+# build keeps apart, the fonts Sessions present, checked against
+# browser/fonts/sources.txt and linked from one shared copy, and the
+# test-only native Persona fixture when the repository includes its source.
+# Binaries are stripped. A build goes under a new name, never over one a job
+# may be using. The newest hundred of each variant stay, about 100 GB in all:
+# more than twice the most staged so far while one browser pull request was
+# open, with up to four browser branches staging. Main's release build, which
+# record-main-inputs.sh names, stays however old it is.
 set -euo pipefail
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
@@ -69,6 +70,23 @@ native_tests() {
 }
 entries=$(native_tests)
 
+# The fonts Sessions present (browser/fonts/sources.txt), each installed with
+# its listed checksum, and nothing else: a build whose fonts are missing or
+# changed is not staged.
+check_fonts() {
+  local name sha256 _ count=0
+  [[ -d $out/xrio_fonts ]] || die "$out has no xrio_fonts: build chrome with build.sh, which installs them"
+  # A last line without its newline counts, as fetch-fonts.sh counts it.
+  while read -r name sha256 _ || [[ -n ${name:-} ]]; do
+    [[ -z $name || $name == \#* ]] && continue
+    [[ -f $out/xrio_fonts/$name && $(sha256sum <"$out/xrio_fonts/$name" | cut -d' ' -f1) == "$sha256" ]] ||
+      die "$out/xrio_fonts/$name is missing or differs from browser/fonts/sources.txt: build again"
+    count=$((count + 1))
+  done <"$browser_dir/fonts/sources.txt"
+  [[ $(find "$out/xrio_fonts" -mindepth 1 | wc -l) == "$count" ]] ||
+    die "$out/xrio_fonts holds files browser/fonts/sources.txt does not list: build again"
+}
+
 # What a staged build holds, relative to the output directory, as Chromium's
 # installer has it: what it requires, its alternatives, and what it ships when
 # the build has it, with libffmpeg.so, and the native Persona fixture and its
@@ -100,6 +118,7 @@ artifacts() {
   for file in "$out"/locales/*.pak; do
     if [[ -e $file ]]; then echo "locales/${file##*/}"; fi
   done
+  if [[ -f $browser_dir/fonts/sources.txt ]]; then echo xrio_fonts; fi
 }
 
 # What staging checks, taken before its first check and again once the build
@@ -130,6 +149,9 @@ fingerprint() {
 verified=$(fingerprint)
 # The hash the build is staged under is the one the fingerprint holds.
 [[ $(head -n 1 <<<"$verified") == "inputs $inputs" ]] || die "the browser inputs changed as staging started: stage it again"
+# Checked after the fingerprint, which holds the fonts, so that a font changed
+# after this check is caught when the fingerprint is taken again.
+if [[ -f $browser_dir/fonts/sources.txt ]]; then check_fonts; fi
 
 require_xrio_branch "$src" "$version"
 require_clean "$src"
@@ -244,13 +266,45 @@ PY
   echo "native tests $binary $filter: $passed passed in $(($(date +%s) - started)) seconds" >>"$tests"
 done <<<"$entries"
 
+# The fonts take about 100 MB and change rarely, so each staged build links
+# one copy of each, kept in <ci-dir>/fonts under its checksum, instead of
+# holding its own. The copies are read-only, as a write through one build's
+# link would change every build's font.
+link_fonts() {
+  local font sha256 part
+  mkdir -p "$ci/fonts" "$next/xrio_fonts"
+  for font in "$out"/xrio_fonts/*; do
+    sha256=$(sha256sum <"$font" | cut -d' ' -f1)
+    if [[ ! -f $ci/fonts/$sha256 ]]; then
+      # A copy of this staging's own, so that two stagings at once never write
+      # one file; whichever is in place first is kept, as both hold the same
+      # bytes, and with it one copy of the font.
+      part=$(mktemp "$ci/fonts/$sha256.XXXXXX")
+      if ! cp "$font" "$part" || ! chmod a=r "$part"; then
+        rm -f "$part"
+        die "could not copy $font to $ci/fonts"
+      fi
+      ln "$part" "$ci/fonts/$sha256" 2>/dev/null || [[ -f $ci/fonts/$sha256 ]] ||
+        { rm -f "$part"; die "could not write $ci/fonts/$sha256"; }
+      rm -f "$part"
+    fi
+    # The shared copy may be another staging's, or older than the checks on
+    # the build: link it only if it is the font it is named after.
+    [[ $(sha256sum <"$ci/fonts/$sha256" | cut -d' ' -f1) == "$sha256" ]] ||
+      die "$ci/fonts/$sha256 is not the font it is named after; remove it and stage again"
+    ln "$ci/fonts/$sha256" "$next/xrio_fonts/${font##*/}"
+  done
+}
+
 # Copies one file or directory of the build, stripping binaries; a missing
 # one stops the staging.
 copy() {
   local file=$1
   [[ -e $out/$file ]] || die "$out has no $file"
   mkdir -p "$(dirname "$next/$file")"
-  if [[ -d $out/$file ]]; then
+  if [[ $file == xrio_fonts ]]; then
+    link_fonts
+  elif [[ -d $out/$file ]]; then
     cp -R "$out/$file" "$next/$file"
   elif [[ $file == chrome || $file == chrome_crashpad_handler || $file == xrio_persona_validator_fixture || $file == *.so || $file == *.so.* ]]; then
     strip --strip-unneeded -o "$next/$file" "$out/$file"

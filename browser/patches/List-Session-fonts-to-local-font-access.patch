@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 16:12:23 +0000
+Subject: List Session fonts to local font access
+
+queryLocalFonts() lists the faces of the host in the browser process,
+outside the font services a Session's renderers use. A Session lists the
+faces its pages find instead, by the names Chrome gives them on Windows.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionFonts.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/browser/font_access/font_access_manager.cc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/content/browser/font_access/font_access_manager.cc b/content/browser/font_access/font_access_manager.cc
+index 8b0e907a3017e24e3c8c5a8b802b7fa440025ec1..f380b3025ae4e80509c2477c9a4ff7d5ce92d544 100644
+--- a/content/browser/font_access/font_access_manager.cc
++++ b/content/browser/font_access/font_access_manager.cc
+@@ -33,6 +33,7 @@
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+ #include "third_party/blink/public/mojom/frame/lifecycle.mojom-shared.h"
+ #include "third_party/blink/public/mojom/permissions/permission_status.mojom-shared.h"
++#include "xrio/browser/session_settings.h"
+ 
+ namespace content {
+ 
+@@ -94,6 +95,10 @@ void FontAccessManager::EnumerateLocalFonts(
+     return;
+   }
+ 
++  // A Session lists the faces its pages find, in place of the host's.
++  callback = xrio::SessionSettings::ListSessionFonts(*rfh->GetBrowserContext(),
++                                                     std::move(callback));
++
+   // Page Visibility is required for the API to function at all.
+   if (rfh->GetVisibilityState() !=
+       blink::mojom::PageVisibilityState::kVisible) {

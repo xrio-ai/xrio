@@ -129,7 +129,7 @@ copy_xrio() {
 browser_input_hash() (
   local variant=${1:-release} patch file checksum checksums=
   cd "$browser_dir" || exit
-  local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt)
+  local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt)
   while IFS= read -r patch; do
     [[ $patch == "" || $patch == \#* ]] || files+=("patches/$patch")
   done <patches/series || exit

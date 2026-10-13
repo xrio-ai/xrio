@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 17:08:31 +0000
+Subject: Draw Session local() faces as Windows does
+
+A Session's renderer finds the face local() names through the Session's
+font data service, whose answer carries a variable stand-in's position
+on its axes; the older font service, which local() uses on Linux, cannot
+carry it. Windows draws a static face at its own weight whatever the
+page's style asks for, so the renderer keeps the stand-in at the face's
+position rather than move it to the style's, and widens the face it
+presents Consolas with to Consolas' advance.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionFonts.test.ts; content_unittests --gtest_filter=SessionFontServiceTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/test/BUILD.gn                           |  1 +
+ third_party/blink/renderer/core/BUILD.gn        |  1 +
+ .../renderer/core/css/local_font_face_source.cc | 17 +++++++++++++++++
+ third_party/blink/renderer/platform/BUILD.gn    |  1 +
+ .../linux/font_unique_name_lookup_linux.cc      | 13 +++++++++++++
+ 5 files changed, 33 insertions(+)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 37e53b3cbf6c676d5d6dcf06c97eb8fa2da9c410..dff374fefef45306ac1def1f1fdcd3416f834d80 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3391,6 +3391,7 @@ test("content_unittests") {
+     "//xrio/common:windows_log10f",
+     "//xrio/gpu:session_webgl",
+     "//xrio/gpu:webgpu_on_software_gl",
++    "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+   ]
+ 
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index f72c24e7aa8ea6ba0fd1740b6676226ffba5c036..4f1b4fda6b4ad3498d4349aaba182104109a4293 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -444,6 +444,7 @@ component("core") {
+     "//ui/gfx/geometry",
+     "//ui/gfx/geometry:geometry_skia",
+     "//ui/strings",
++    "//xrio/common:session_fonts",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_platform",
+     "//xrio/common:session_timezone",
+diff --git a/third_party/blink/renderer/core/css/local_font_face_source.cc b/third_party/blink/renderer/core/css/local_font_face_source.cc
+index ab4e6a9bedfed3f638920641bd58b0a2f3b0e15f..abd5b8b52be7475c961b33981ccf65665359c63e 100644
+--- a/third_party/blink/renderer/core/css/local_font_face_source.cc
++++ b/third_party/blink/renderer/core/css/local_font_face_source.cc
+@@ -19,6 +19,7 @@
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "xrio/common/session_fonts.h"
+ 
+ namespace blink {
+ 
+@@ -138,6 +139,22 @@ const SimpleFontData* LocalFontFaceSource::CreateFontData(
+           font_description.Orientation(), font_description.VariationSettings(),
+           font_description.GetFontPalette());
+ 
++  // A Session presents Windows' static faces with open fonts, some of them
++  // variable. It draws a face local() finds at the face's own position, as
++  // Windows draws a static face whatever position the page's style asks for,
++  // and widens the face it presents Consolas with to Consolas' advance.
++  if (xrio::IsSessionFontRenderer()) {
++    platform_data = MakeGarbageCollected<FontPlatformData>(
++        typeface, xrio::SessionLocalFaceName(font_name_.Utf8()),
++        font_description.EffectiveFontSize(),
++        font_description.IsSyntheticBold() &&
++            font_description.SyntheticBoldAllowed() && !typeface->isBold(),
++        font_description.IsSyntheticItalic() &&
++            font_description.SyntheticItalicAllowed() && !typeface->isItalic(),
++        font_description.TextRendering(),
++        font_description.ResolveFontFeatures(), font_description.Orientation());
++  }
++
+   FontPlatformData* platform_data_avoid_bitmaps =
+       MakeGarbageCollected<FontPlatformData>(*platform_data);
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 4f916d71b5e0b69320811bba60536302d1e284ab..d018d2a56cea39bf4ab5e540d3e63af49ee9e19e 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1880,6 +1880,7 @@ component("platform") {
+     "//ui/native_theme",
+     "//xrio/common:session_audio",
+     "//xrio/common:session_fonts",
++    "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+   ]
+ 
+diff --git a/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc b/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc
+index f53333da410197ee29ba547acf928dcc9aa8120e..8e8b81a0ba0b310e906ee5d8b35b1d2805684a0b 100644
+--- a/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc
++++ b/third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.cc
+@@ -5,10 +5,12 @@
+ #include "third_party/blink/renderer/platform/fonts/linux/font_unique_name_lookup_linux.h"
+ 
+ #include "base/logging.h"
++#include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/linux/web_sandbox_support.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/platform/fonts/skia/sktypeface_factory.h"
+ #include "ui/gfx/font_fallback_linux.h"
++#include "xrio/renderer/session_local_fonts.h"
+ 
+ namespace blink {
+ 
+@@ -16,6 +18,17 @@ FontUniqueNameLookupLinux::~FontUniqueNameLookupLinux() = default;
+ 
+ sk_sp<SkTypeface> FontUniqueNameLookupLinux::MatchUniqueName(
+     const String& font_unique_name) {
++  // A Session finds the face through its font data service, which keeps a
++  // variable stand-in at the face's weight.
++  if (auto session_face = xrio::MatchSessionLocalFace(
++          font_unique_name.Utf8(Utf8ConversionMode::kStrict),
++          [](mojo::GenericPendingReceiver receiver) {
++            Platform::Current()->GetBrowserInterfaceBroker()->GetInterface(
++                std::move(receiver));
++          })) {
++    return *session_face;
++  }
++
+   gfx::FallbackFontData uniquely_matched_font;
+   if (!Platform::Current()->GetSandboxSupport()) {
+     LOG(ERROR) << "@font-face src: local() instantiation only available when "

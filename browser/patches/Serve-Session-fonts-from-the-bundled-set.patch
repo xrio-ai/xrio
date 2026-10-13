@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 15:58:20 +0000
+Subject: Serve Session fonts from the bundled set
+
+A Session's renderers bind font services that find only the Session's
+fonts: Windows' own families for the Persona's release, its packs and
+other families, each drawn by a bundled open font, matched as Chrome on
+Windows matches names. Its pages get Chrome's Windows default fonts and
+system font, and text laid out with natural advances.
+
+License: AGPL-3.0-only
+Verified-By: tests/persona/Fonts.test.ts; tests/parity/SessionFonts.test.ts; content_unittests --gtest_filter=SessionFontsTest.*:SessionFontServiceTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/browser/BUILD.gn                      | 14 ++++++++++++++
+ ...der_process_host_impl_receiver_bindings.cc | 19 +++++++++++++++----
+ .../browser/web_contents/web_contents_impl.cc |  3 +++
+ content/test/BUILD.gn                         |  2 ++
+ 4 files changed, 34 insertions(+), 4 deletions(-)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 4bbc44f7635c52ae91e2a410b2d62eb512356207..b70fc6b9f3a20f0f37581b3694e7ebdaea4e98d1 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -403,6 +403,7 @@ source_set("browser") {
+     "//xrio/common:persona",
+     "//xrio/common:session_audio",
+     "//xrio/common:session_field_trials",
++    "//xrio/common:session_fonts",
+     "//xrio/common:session_graphics",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_locale",
+@@ -2399,6 +2400,8 @@ source_set("browser") {
+     "//xrio/browser/session_context.cc",
+     "//xrio/browser/session_context_handler.cc",
+     "//xrio/browser/session_context_handler.h",
++    "//xrio/browser/session_fonts.cc",
++    "//xrio/browser/session_fonts.h",
+     "//xrio/browser/session_settings.cc",
+     "//xrio/browser/session_speech.cc",
+     "//xrio/browser/session_speech.h",
+@@ -2408,6 +2411,8 @@ source_set("browser") {
+     "//xrio/browser/session_window.h",
+     "//xrio/browser/speech_connection.h",
+     "//xrio/browser/window_geometry.cc",
++    "//xrio/browser/windows_fonts.cc",
++    "//xrio/browser/windows_fonts.h",
+   ]
+ 
+   if (is_android) {
+@@ -2522,9 +2527,18 @@ source_set("browser") {
+     }
+     public_deps += [ "//components/services/font/public/mojom" ]
+ 
++    # A Session's renderers bind these in place of the browser's font
++    # services.
++    sources += [
++      "//xrio/browser/session_font_service.cc",
++      "//xrio/browser/session_font_service.h",
++    ]
++
+     deps += [
+       "//components/services/font:lib",
++      "//components/services/font_data/public/mojom",
+       "//content/common:sandbox_support_linux",
++      "//pdf:buildflags",
+       "//third_party/blink/public/mojom:memory_usage_monitor_linux_mojo_bindings",
+     ]
+   }
+diff --git a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
+index 490eed63f58b189ea059c8e773a80047af57fb92..8bb5cdab18d3725016edf205eaacd907eda21db4 100644
+--- a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
++++ b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
+@@ -59,6 +59,7 @@
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ #include "components/services/font/public/mojom/font_service.mojom.h"  // nogncheck
+ #include "content/browser/font_service.h"  // nogncheck
++#include "xrio/browser/session_font_service.h"
+ #endif
+ 
+ #if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
+@@ -333,6 +334,11 @@ void RenderProcessHostImpl::RegisterMojoInterfaces() {
+   // the last registration for the name allows us to easily override interfaces.
+   GetContentClient()->browser()->ExposeInterfacesToRenderer(
+       registry.get(), associated_interfaces_.get(), this);
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++  // After the embedder's, so that a Session's renderers bind its own font
++  // services, which find only its fonts, whatever the embedder registers.
++  xrio::AddSessionFontServices(*GetBrowserContext(), *registry);
++#endif
+ 
+   CHECK(child_host_pending_receiver_, base::NotFatalUntil::M154);
+   io_thread_host_impl_.emplace(
+@@ -351,7 +357,10 @@ void RenderProcessHostImpl::IOThreadHostImpl::BindHostReceiver(
+   }
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+-  if (features::IsFontDataServiceEnabled()) {
++  // A Session's font services are in the registry, which binds them below.
++  if (features::IsFontDataServiceEnabled() &&
++      !binders_->CanBindInterface(
++          font_data_service::mojom::FontDataService::Name_)) {
+     if (auto font_data_receiver =
+             receiver.As<font_data_service::mojom::FontDataService>()) {
+       font_data_service::FontDataServiceImpl::ConnectToFontService(
+@@ -362,9 +371,11 @@ void RenderProcessHostImpl::IOThreadHostImpl::BindHostReceiver(
+ #endif
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+-  if (auto font_receiver = receiver.As<font_service::mojom::FontService>()) {
+-    ConnectToFontService(std::move(font_receiver));
+-    return;
++  if (!binders_->CanBindInterface(font_service::mojom::FontService::Name_)) {
++    if (auto font_receiver = receiver.As<font_service::mojom::FontService>()) {
++      ConnectToFontService(std::move(font_receiver));
++      return;
++    }
+   }
+ #endif
+ 
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 28b9095357c2dcf7bb33b46f2b5381e4faf037e2..ccb60d6b181fa18aba9fa65bda97c806a3a149b0 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -239,6 +239,7 @@
+ #include "ui/display/types/display_constants.h"
+ #include "ui/events/base_event_utils.h"
+ #include "ui/gfx/animation/animation.h"
++#include "xrio/browser/session_settings.h"
+ #include "xrio/browser/session_window.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -9909,6 +9910,8 @@ const blink::RendererPreferences& WebContentsImpl::GetRendererPrefs(
+     return guest->GetRendererPrefs();
+   }
+   RenderViewHostImpl::GetPlatformSpecificPrefs(&renderer_preferences_);
++  xrio::SessionSettings::ApplyRendererPreferences(*GetBrowserContext(),
++                                                  renderer_preferences_);
+   return renderer_preferences_;
+ }
+ 
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 27d744653a7fc994f77c6a588e7cfc2473331fa6..37e53b3cbf6c676d5d6dcf06c97eb8fa2da9c410 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3032,6 +3032,7 @@ test("content_unittests") {
+     "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_decode_history_unittest.cc",
++    "//xrio/browser/session_fonts_unittest.cc",
+     "//xrio/browser/session_media_devices_unittest.cc",
+     "//xrio/browser/session_media_unittest.cc",
+     "//xrio/browser/session_preferences_unittest.cc",
+@@ -3383,6 +3384,7 @@ test("content_unittests") {
+     "//xrio/common:persona",
+     "//xrio/common:session_audio",
+     "//xrio/common:session_field_trials",
++    "//xrio/common:session_fonts",
+     "//xrio/common:session_graphics",
+     "//xrio/common:session_media_devices",
+     "//xrio/common:session_platform",

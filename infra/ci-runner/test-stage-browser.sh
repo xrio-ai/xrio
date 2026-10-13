@@ -11,6 +11,11 @@ mkdir -p "$work/repo" "$work/chromium/src/chrome"
 cp -R "$repo/browser" "$work/repo/browser"
 # A native test list without entries, until the native test checks below.
 printf '# Fixture list: no entries\n' >"$work/repo/browser/unit_tests.txt"
+# One font, in place of the real list's, which the fixture build installs,
+# on a last line without its newline, which still counts.
+printf 'External font fixture\n' >"$work/Fixture.ttf"
+printf 'Fixture.ttf %s https://example.invalid/Fixture.ttf' "$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1)" \
+  >"$work/repo/browser/fonts/sources.txt"
 fixture_src=$work/chromium/src
 fixture_out=$fixture_src/out/xrio-release
 touch "$work/chromium/.gclient"
@@ -38,7 +43,13 @@ done
 for file in resources.pak icudtl.dat chrome_100_percent.pak chrome_200_percent.pak snapshot_blob.bin locales/en-US.pak; do
   printf 'External asset fixture\n' >"$fixture_out/$file"
 done
+mkdir "$fixture_out/xrio_fonts"
+cp "$work/Fixture.ttf" "$fixture_out/xrio_fonts/Fixture.ttf"
 stage() { bash "$here/stage-browser.sh" "$work/repo" "$fixture_out" "$work/ci"; }
+# Another staging's unfinished copy of the font, under the name every staging
+# once wrote, a directory so that nothing can write over it: each staging
+# must write a copy of its own.
+mkdir -p "$work/ci/fonts/$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1).part"
 persona_record() (
   # shellcheck source-path=SCRIPTDIR/../..
   # shellcheck source=browser/tools/common.sh
@@ -52,6 +63,16 @@ reject() {
   fi
   grep -qF "$2" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
 }
+# Fonts that differ from the list, are missing or are not listed.
+printf 'Changed\n' >>"$fixture_out/xrio_fonts/Fixture.ttf"
+reject "a changed font" "xrio_fonts/Fixture.ttf is missing or differs"
+cp "$work/Fixture.ttf" "$fixture_out/xrio_fonts/Fixture.ttf"
+touch "$fixture_out/xrio_fonts/Unlisted.ttf"
+reject "an unlisted font" "holds files browser/fonts/sources.txt does not list"
+rm -r "$fixture_out/xrio_fonts"
+reject "missing fonts" "has no xrio_fonts"
+mkdir "$fixture_out/xrio_fonts"
+cp "$work/Fixture.ttf" "$fixture_out/xrio_fonts/Fixture.ttf"
 reject "missing native Persona provenance" "native Persona build record is missing or stale"
 # A completed external build supplies this boundary record. Actual GN builds
 # separately verify build.sh writes it only after the target completes.
@@ -291,11 +312,32 @@ for index in $(seq 1 101); do
 done
 bash "$here/record-main-inputs.sh" "$work/main" "$work/ci" >"$work/record.log"
 grep -qx "main's release build $main_release is staged" "$work/record.log"
+# A shared copy under the font's checksum that is not the font, damaged or
+# left by another staging, is refused rather than linked.
+shared_font=$work/ci/fonts/$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1)
+rm -f "$shared_font"
+printf 'Damaged\n' >"$shared_font"
+if (cd "$work" && PATH="$work/stand-ins:$PATH" \
+  bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" ci) >"$work/damaged.log" 2>&1; then
+  echo "A damaged shared font copy was staged" >&2
+  exit 1
+fi
+grep -q "is not the font it is named after" "$work/damaged.log" ||
+  { cat "$work/damaged.log" >&2; exit 1; }
+rm -f "$shared_font"
 # Staged with a CI directory relative to where staging starts, and an
 # environment that asks for sharding.
 (cd "$work" && GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX=1 PATH="$work/stand-ins:$PATH" \
   bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" ci) >"$work/dcheck.log"
 grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
+# The staged font is the one shared copy, kept under its checksum.
+[[ $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf -ef \
+  $work/ci/fonts/$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1) ]] ||
+  { echo "The staged font is not linked to the shared copy" >&2; exit 1; }
+[[ $(stat -c %a "$work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf") == 444 ]] ||
+  { echo "The shared font copy is writable" >&2; exit 1; }
+[[ -z $(compgen -G "$work/ci/fonts/*.??????") ]] ||
+  { echo "Staging left a copy of its own beside the shared ones" >&2; exit 1; }
 grep -qx "native tests content_unittests Fixture.\*: 2 passed in [0-9]* seconds" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
 [[ $(compgen -G "$work/ci/builds/old-release-*" | wc -l) -eq 100 && -e $work/ci/builds/$main_release ]] ||
   { echo "A DCHECK staging removed release stages" >&2; exit 1; }
@@ -323,5 +365,7 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ ! -e $work/ci/builds/old-release-2 && ! -e $work/ci/builds/old-release-3 && -e $work/ci/builds/old-release-4 ]] ||
   { echo "Retention did not keep the newest hundred release stages" >&2; exit 1; }
 [[ -e $work/ci/builds/$main_release ]] || { echo "Retention removed main's release stage" >&2; exit 1; }
-echo "Provenance controls passed: cached staging, six stale/missing rejections and one concurrent source rejection"
-echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, empty, malformed and missing tests refused, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, retention by variant, and main's release stage kept by retention, as record-main-inputs.sh records it"
+[[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
+  { echo "Two stages hold their own copies of one font" >&2; exit 1; }
+echo "Provenance controls passed: cached staging, three font rejections, six stale/missing rejections and one concurrent source rejection"
+echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, empty, malformed and missing tests refused, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"

@@ -41,3 +41,8 @@ Compute-Windows-Session-decibels-as-Windows-does.patch
 Draw-WebGPU-canvases-over-software-GL.patch
 Answer-the-cookieless-account-list-locally.patch
 Read-back-WebGPU-canvases-without-GPU-raster.patch
+Serve-Session-fonts-from-the-bundled-set.patch
+Draw-Consolas-at-its-advance-in-Sessions.patch
+Round-Session-font-heights-as-Windows-does.patch
+List-Session-fonts-to-local-font-access.patch
+Draw-Session-local-faces-as-Windows-does.patch

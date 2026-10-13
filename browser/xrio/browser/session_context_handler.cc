@@ -10,6 +10,7 @@
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
@@ -34,6 +35,7 @@
 #include "ui/display/display.h"
 #include "ui/display/util/display_util.h"
 #include "ui/gfx/switches.h"
+#include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/browser/window_geometry.h"
 #include "xrio/common/persona.h"
@@ -172,6 +174,41 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
       std::move(languages), std::move(locale_pack));
 }
 #endif
+
+// Loads a Session's settings, which reads its locale pack, and checks that
+// the browser has the fonts the Session presents: its pages find no other,
+// so without them they would find none.
+base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
+    Persona persona,
+    SessionWindowGeometry window,
+    std::optional<std::string> timezone,
+    std::optional<std::vector<std::string>> languages) {
+  std::unique_ptr<SessionSettings> settings;
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  if (languages) {
+    settings = LoadLanguageSettings(std::move(persona), std::move(window),
+                                    std::move(timezone), std::move(languages));
+    if (!settings) {
+      return base::unexpected(
+          "languages: first language requires a readable native locale pack");
+    }
+  }
+#endif
+  if (!settings) {
+    settings =
+        std::make_unique<SessionSettings>(std::move(persona), std::move(window),
+                                          std::move(timezone), std::nullopt);
+  }
+  const base::FilePath directory = SessionFonts::Directory();
+  for (const auto& file : settings->fonts()->files()) {
+    if (!base::PathExists(directory.AppendASCII(file))) {
+      return base::unexpected(
+          base::StrCat({"fonts: the browser's bundled fonts are missing from ",
+                        directory.value()}));
+    }
+  }
+  return settings;
+}
 
 class ContextCreated final
     : public content::protocol::Target::Backend::CreateBrowserContextCallback {
@@ -314,37 +351,26 @@ void SessionContextHandler::CreateSessionContext(
     }
 #endif
   }
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-  if (language_list) {
-    // File validation must not block other commands or delay browser shutdown.
-    // A weak reply also drops the request if its DevTools owner has gone away.
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE,
-        {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
-        base::BindOnce(&LoadLanguageSettings, std::move(*decoded),
-                       std::move(*window), std::move(timezone),
-                       std::move(language_list)),
-        base::BindOnce(&SessionContextHandler::CreateContext,
-                       weak_factory_.GetWeakPtr(), std::move(proxy_server),
-                       std::move(proxy_bypass_list), std::move(callback)));
-    return;
-  }
-#endif
-  CreateContext(
-      std::move(proxy_server), std::move(proxy_bypass_list),
-      std::move(callback),
-      std::make_unique<SessionSettings>(std::move(*decoded), std::move(*window),
-                                        std::move(timezone), std::nullopt));
+  // Reading the locale pack and checking the fonts must not block other
+  // commands or delay browser shutdown. A weak reply also drops the request
+  // if its DevTools owner has gone away.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+      base::BindOnce(&LoadSettings, std::move(*decoded), std::move(*window),
+                     std::move(timezone), std::move(language_list)),
+      base::BindOnce(&SessionContextHandler::CreateContext,
+                     weak_factory_.GetWeakPtr(), std::move(proxy_server),
+                     std::move(proxy_bypass_list), std::move(callback)));
 }
 
 void SessionContextHandler::CreateContext(
     std::optional<std::string> proxy_server,
     std::optional<std::string> proxy_bypass_list,
     std::unique_ptr<CreateSessionContextCallback> callback,
-    std::unique_ptr<SessionSettings> settings) {
-  if (!settings) {
-    callback->sendFailure(Response::InvalidParams(
-        "languages: first language requires a readable native locale pack"));
+    base::expected<std::unique_ptr<SessionSettings>, std::string> settings) {
+  if (!settings.has_value()) {
+    callback->sendFailure(Response::InvalidParams(settings.error()));
     return;
   }
   // An absent Session proxy means direct even when the browser has a default.
@@ -361,7 +387,7 @@ void SessionContextHandler::CreateContext(
       ->CreateBrowserContext(std::nullopt, std::move(proxy_server),
                              std::move(proxy_bypass_list), nullptr,
                              std::make_unique<ContextCreated>(
-                                 std::move(settings), std::move(callback)));
+                                 std::move(*settings), std::move(callback)));
 }
 
 }  // namespace xrio

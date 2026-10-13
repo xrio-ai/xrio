@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 22:42:36 +0000
+Subject: Round Session font heights as Windows does
+
+A Session's renderers lay text out with subpixel positioning, for
+Windows' unrounded advances, and Blink on Linux then moves a pixel from
+a font's ascent to its descent whenever the descent rounds down. Windows
+rounds both and never moves one, so a Session's renderers do not either,
+and text in a font with Windows' metrics has Windows' line height.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionFonts.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ third_party/blink/renderer/platform/fonts/font_metrics.cc | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_metrics.cc b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+index 11f9a7e8fcdc5b02852867412f9c0ad1f93d3516..5359a51fbefdd12c8a1d49866faa1bccc3dc37c4 100644
+--- a/third_party/blink/renderer/platform/fonts/font_metrics.cc
++++ b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+@@ -38,6 +38,7 @@
+ #include "third_party/skia/include/core/SkFont.h"
+ #include "third_party/skia/include/core/SkFontMetrics.h"
+ #include "third_party/skia/include/core/SkTypeface.h"
++#include "xrio/common/session_fonts.h"
+ 
+ namespace blink {
+ 
+@@ -123,9 +124,10 @@ void FontMetrics::AscentDescentWithHacks(
+     // the descent part of the glyph may be truncated when displayed in a
+     // 'overflow: hidden' container.  To avoid that, borrow 1 unit from the
+     // ascent when possible.
++    // A Session rounds both as Windows does, which never borrows.
+     if (descent < metrics.fDescent &&
+         platform_data.GetFontRenderStyle().use_subpixel_positioning &&
+-        ascent >= 1) {
++        ascent >= 1 && !xrio::IsSessionFontRenderer()) {
+       ++descent;
+       --ascent;
+     }

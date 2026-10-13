@@ -7,6 +7,7 @@
 #include <string>
 
 #include "base/memory/weak_ptr.h"
+#include "base/types/expected.h"
 #include "content/browser/devtools/protocol/devtools_domain_handler.h"
 #include "content/browser/devtools/protocol/xrio.h"
 
@@ -36,10 +37,13 @@ class SessionContextHandler final
       std::unique_ptr<CreateSessionContextCallback> callback) override;
 
  private:
-  void CreateContext(std::optional<std::string> proxy_server,
-                     std::optional<std::string> proxy_bypass_list,
-                     std::unique_ptr<CreateSessionContextCallback> callback,
-                     std::unique_ptr<SessionSettings> settings);
+  // Creates the context with settings loaded off the UI thread, or refuses
+  // the command with the reason they could not be.
+  void CreateContext(
+      std::optional<std::string> proxy_server,
+      std::optional<std::string> proxy_bypass_list,
+      std::unique_ptr<CreateSessionContextCallback> callback,
+      base::expected<std::unique_ptr<SessionSettings>, std::string> settings);
 
   base::WeakPtrFactory<SessionContextHandler> weak_factory_{this};
 };

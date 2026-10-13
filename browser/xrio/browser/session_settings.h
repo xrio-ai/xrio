@@ -9,10 +9,14 @@
 
 #include "base/files/file.h"
 #include "base/files/platform_file.h"
+#include "base/functional/callback.h"
+#include "base/memory/read_only_shared_memory_region.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/supports_user_data.h"
 #include "content/common/content_export.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-shared.h"
+#include "third_party/blink/public/mojom/font_access/font_access.mojom-shared.h"
 #include "xrio/browser/window_geometry.h"
 #include "xrio/common/persona.h"
 
@@ -29,11 +33,16 @@ namespace display {
 struct ScreenInfos;
 }
 
-namespace blink::web_pref {
+namespace blink {
+struct RendererPreferences;
+namespace web_pref {
 struct WebPreferences;
 }
+}  // namespace blink
 
 namespace xrio {
+
+class SessionFonts;
 
 // The BrowserContext owns these settings so other Sessions cannot read them.
 // Hardware validation excludes null APIs before construction.
@@ -109,9 +118,30 @@ class CONTENT_EXPORT SessionSettings final
   static std::optional<int> GetCpuPerformance(
       const content::BrowserContext& context);
 
-  // Replaces host input and accessibility preferences for assigned Sessions.
+  // Replaces host input and accessibility preferences, and Chrome's default
+  // fonts, for assigned Sessions.
   static void ApplyWebPreferences(const content::BrowserContext& context,
                                   blink::web_pref::WebPreferences& preferences);
+
+  // Replaces the host's system font and text layout with the Persona's.
+  static void ApplyRendererPreferences(const content::BrowserContext& context,
+                                       blink::RendererPreferences& preferences);
+
+  // Marks the renderer as a Session's, whose fonts come from the Session,
+  // and supplies the faces it draws wider than their fonts' design, so that
+  // a bundled font's advance is the presented font's.
+  static void AppendFontSwitches(const content::BrowserContext& context,
+                                 base::CommandLine& command_line);
+
+  // A Local Font Access reply that gives a Session's pages the table of its
+  // faces in place of the host's, once they may list fonts; the reply
+  // itself for contexts without Session settings.
+  using LocalFontsReply =
+      base::OnceCallback<void(blink::mojom::FontEnumerationStatus,
+                              base::ReadOnlySharedMemoryRegion)>;
+  static LocalFontsReply ListSessionFonts(
+      const content::BrowserContext& context,
+      LocalFontsReply reply);
 
   // Keeps initial loads, navigation updates and preference hints in agreement.
   static blink::mojom::PreferredColorScheme GetColorScheme(
@@ -143,6 +173,10 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendLocaleFile(const content::BrowserContext& context,
                                content::ChildProcessLauncherFileData& files);
 
+  // The fonts the Session's pages find, which its renderers' font services
+  // read.
+  const scoped_refptr<const SessionFonts>& fonts() const { return fonts_; }
+
   const Persona persona;
   const std::optional<std::string> timezone;
   const std::optional<std::vector<std::string>> languages;
@@ -154,6 +188,7 @@ class CONTENT_EXPORT SessionSettings final
   const std::string graphics_;
   const std::string user_agent_;
   const blink::UserAgentMetadata user_agent_metadata_;
+  const scoped_refptr<const SessionFonts> fonts_;
 };
 
 }  // namespace xrio

@@ -28,6 +28,20 @@ source_set("session_audio") {
   ]
 }
 
+source_set("session_local_fonts") {
+  sources = [
+    "session_local_fonts.cc",
+    "session_local_fonts.h",
+  ]
+  public_deps = [
+    "//base",
+    "//components/services/font_data/public/mojom",
+    "//mojo/public/cpp/bindings",
+    "//skia",
+  ]
+  deps = [ "//xrio/common:session_fonts" ]
+}
+
 # Copies of a WebGPU canvas where the renderer has no GPU raster context.
 source_set("webgpu_canvas_readback") {
   sources = [

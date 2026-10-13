@@ -104,3 +104,8 @@ source_set("session_audio") {
     ":windows_log10f",
   ]
 }
+
+source_set("session_fonts") {
+  sources = [ "session_fonts.h" ]
+  public_deps = [ "//base" ]
+}

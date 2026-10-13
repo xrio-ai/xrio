@@ -67,6 +67,16 @@ fi
 EOF
 chmod +x "$work/bin/gn" "$work/bin/autoninja"
 export PATH="$work/bin:$PATH"
+# One font, already downloaded into the font cache, in place of the real
+# list, which would be downloaded. Beside it, another run's unfinished file
+# under the name every run once wrote, a directory so that nothing can write
+# over it: this run must write a file of its own.
+printf 'Font fixture\n' >"$work/Fixture.ttf"
+font_sha256=$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1)
+printf 'Fixture.ttf %s https://example.invalid/Fixture.ttf\n' "$font_sha256" >"$work/browser/fonts/sources.txt"
+mkdir -p "$work/font-cache/files/$font_sha256.part" "$work/font-cache/downloads"
+cp "$work/Fixture.ttf" "$work/font-cache/downloads/$(printf %s https://example.invalid/Fixture.ttf | sha256sum | cut -c1-32)"
+export XRIO_FONT_CACHE=$work/font-cache
 export XRIO_TEST_TARGETS="$work/targets.txt" XRIO_TEST_VERSION="$version"
 export XRIO_TEST_PRIORITY="$work/priority.txt"
 unset XRIO_BUILD_JOBS
@@ -117,8 +127,46 @@ for variant in release dcheck; do
   test -f "$src/out/xrio-$variant/XRIO_PERSONA_VALIDATOR_BUILD.txt"
   check_chrome_record "$variant"
   check_native_record "$variant" content_unittests
+  cmp -s "$work/Fixture.ttf" "$src/out/xrio-$variant/xrio_fonts/Fixture.ttf" || die "the build did not install its fonts"
+  cmp -s "$work/Fixture.ttf" "$work/font-cache/files/$font_sha256" || die "the build did not cache its fonts"
+  [[ -d $work/font-cache/files/$font_sha256.part && -z $(compgen -G "$work/font-cache/files/$font_sha256.??????") ]] ||
+    die "the build wrote over another run's file or left its own"
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
+
+# A font the list no longer names is removed, and one whose checksum differs
+# from the list's stops the build before it compiles.
+touch "$src/out/xrio-release/xrio_fonts/Unlisted.ttf"
+"$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+[[ ! -e $src/out/xrio-release/xrio_fonts/Unlisted.ttf ]] || die "a font the list does not name was kept"
+cp "$work/browser/fonts/sources.txt" "$work/sources.txt"
+printf 'Other.ttf %064d https://example.invalid/Other.ttf\n' 0 >>"$work/browser/fonts/sources.txt"
+mkdir -p "$work/font-cache/downloads"
+printf 'Not the listed font\n' >"$work/font-cache/downloads/$(printf %s https://example.invalid/Other.ttf | sha256sum | cut -c1-32)"
+rm -f "$XRIO_TEST_TARGETS"
+if "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; then
+  die "a font with the wrong checksum was installed"
+fi
+grep -qF "Other.ttf from https://example.invalid/Other.ttf does not have the checksum" "$work/build.log" ||
+  { cat "$work/build.log" >&2; die "the checksum failure was not reported"; }
+[[ ! -e $work/font-cache/downloads/$(printf %s https://example.invalid/Other.ttf | sha256sum | cut -c1-32) ]] ||
+  die "a download without the listed font stayed in the cache"
+[[ ! -e $XRIO_TEST_TARGETS && ! -e $src/out/xrio-release/xrio_fonts/Other.ttf ]] ||
+  die "a build with a font of the wrong checksum compiled or installed it"
+# A download that is not a valid archive is removed too, so that the next
+# run fetches it again.
+cp "$work/sources.txt" "$work/browser/fonts/sources.txt"
+printf 'Packed.ttf %064d https://example.invalid/Packed.zip Packed.ttf\n' 0 >>"$work/browser/fonts/sources.txt"
+packed=$work/font-cache/downloads/$(printf %s https://example.invalid/Packed.zip | sha256sum | cut -c1-32)
+printf 'Not an archive\n' >"$packed"
+if "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; then
+  die "a font from a download that is not an archive was installed"
+fi
+grep -qF "https://example.invalid/Packed.zip has no Packed.ttf, or is not a valid archive" "$work/build.log" ||
+  { cat "$work/build.log" >&2; die "the invalid archive was not reported"; }
+[[ ! -e $packed ]] || die "a download that is not an archive stayed in the cache"
+cp "$work/sources.txt" "$work/browser/fonts/sources.txt"
+"$work/browser/tools/build.sh" "$src" release >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
 
 rm "$src/out/xrio-release/xrio_persona_validator_fixture" "$src/out/xrio-release/XRIO_PERSONA_VALIDATOR_BUILD.txt" \
   "$src/out/xrio-release/XRIO_CHROME_BUILD.txt"
@@ -177,4 +225,7 @@ dcheck_before=$(hash_variant dcheck)
 printf '\n# Test-list change\n' >>"$work/browser/unit_tests.txt"
 [[ $release_before != "$(hash_variant release)" ]] || die "release inputs ignore the unit-test list"
 [[ $dcheck_before != "$(hash_variant dcheck)" ]] || die "DCHECK inputs ignore the unit-test list"
-echo "Default targets, build priority, browser and native build records and unit-test input identity passed."
+release_before=$(hash_variant release)
+printf '\n# Font-list change\n' >>"$work/browser/fonts/sources.txt"
+[[ $release_before != "$(hash_variant release)" ]] || die "release inputs ignore the font list"
+echo "Default targets, build priority, fonts, browser and native build records and unit-test and font input identity passed."
