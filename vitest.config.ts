@@ -42,13 +42,20 @@ export default defineConfig({
           name: "parity",
           include: ["tests/parity/**/*.test.ts"],
           // Twelve files at once: the tests mostly wait on their browsers'
-          // timers. Measured in the runner's image when a runner had eight
-          // CPUs, with the concurrent waits: release and DCHECK runs side
-          // by side, as on CI's two runners of that time, took 82 and 108
-          // seconds. Twelve is kept as measured; more workers without a CPU
-          // limit are unmeasured. Vitest runs projects with different worker
-          // counts in separate groups, so a run of several projects takes
-          // this one after the others.
+          // timers. Measured on 2026-10-10 in containers of CI's runner image
+          // with eight CPUs each, as CI's runners then had, and concurrent
+          // waits in six files: five consecutive passing release runs, each
+          // in a fresh repository and pnpm store with no DCHECK run beside
+          // it, took 146.91, 147.09, 147.58, 146.63 and 147.10 seconds. One run
+          // of release and DCHECK side by side, as on CI's two runners then,
+          // took 82.26 and 108.30 seconds, respectively. The release runs alone
+          // were about 65 seconds slower than that run's release side and that
+          // period's CI release runs; the cause was not investigated. Twelve is
+          // kept as measured; these runs do not prove general reliability.
+          // More workers without a CPU limit are unmeasured.
+          // Vitest runs projects with different worker counts in separate
+          // groups, so a run of several projects takes this one after the
+          // others.
           maxWorkers: 12,
           sequence: { groupOrder: 1 },
           testTimeout: 120_000,
