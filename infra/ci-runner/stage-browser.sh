@@ -31,7 +31,9 @@
 # may be using. The newest hundred of each variant stay, about 100 GB in all:
 # more than twice the most staged so far while one browser pull request was
 # open, with up to four browser branches staging. Main's release build, which
-# record-main-inputs.sh names, stays however old it is.
+# record-main-inputs.sh names, stays however old it is. After retention, shared
+# font files that no stage links are removed, with linking and removal both
+# holding <ci-dir>/fonts.lock.
 set -euo pipefail
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
@@ -204,6 +206,7 @@ fi
 mkdir -p "$ci/builds"
 ci=$(cd "$ci" && pwd)
 builds=$ci/builds
+readonly fonts_lock=$ci/fonts.lock
 chmod 755 "$ci" "$builds"
 
 if [[ -d $builds/$inputs ]]; then
@@ -270,15 +273,17 @@ done <<<"$entries"
 # one copy of each, kept in <ci-dir>/fonts under its checksum, instead of
 # holding its own. The copies are read-only, as a write through one build's
 # link would change every build's font.
-link_fonts() {
+link_fonts() (
   local font sha256 part
+  # A copy this staging writes or reuses has one link until this staging
+  # links it; pruning must not remove it in that interval.
+  flock -x 9
   mkdir -p "$ci/fonts" "$next/xrio_fonts"
   for font in "$out"/xrio_fonts/*; do
     sha256=$(sha256sum <"$font" | cut -d' ' -f1)
     if [[ ! -f $ci/fonts/$sha256 ]]; then
-      # A copy of this staging's own, so that two stagings at once never write
-      # one file; whichever is in place first is kept, as both hold the same
-      # bytes, and with it one copy of the font.
+      # An interrupted copy must not leave partial bytes under the checksum.
+      # Keep a complete copy an older staging without the lock put there.
       part=$(mktemp "$ci/fonts/$sha256.XXXXXX")
       if ! cp "$font" "$part" || ! chmod a=r "$part"; then
         rm -f "$part"
@@ -294,7 +299,7 @@ link_fonts() {
       die "$ci/fonts/$sha256 is not the font it is named after; remove it and stage again"
     ln "$ci/fonts/$sha256" "$next/xrio_fonts/${font##*/}"
   done
-}
+) 9>"$fonts_lock"
 
 # Copies one file or directory of the build, stripping binaries; a missing
 # one stops the staging.
@@ -344,4 +349,12 @@ find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n
   done | tail -n +101 | while read -r old; do
     [[ ${old##*/} == "$main_inputs" ]] || rm -rf "$old"
   done
+# Retention drops the stages' links first. Under the same lock as linking,
+# one remaining link means only the shared copy's own name refers to it.
+(
+  flock -x 9
+  if [[ -d $ci/fonts ]]; then
+    find "$ci/fonts" -maxdepth 1 -type f -links 1 -delete
+  fi
+) 9>"$fonts_lock"
 cat "$builds/$inputs/STAGED.txt"

@@ -325,10 +325,71 @@ fi
 grep -q "is not the font it is named after" "$work/damaged.log" ||
   { cat "$work/damaged.log" >&2; exit 1; }
 rm -f "$shared_font"
+# Font copies used only by a removed stage become unlinked during retention.
+# Other copies must survive, including one an unfinished staging has linked.
+for font in orphan released retained staging; do
+  printf '%s font fixture\n' "$font" >"$work/ci/fonts/$font"
+done
+mkdir -p "$work/ci/builds/old-dcheck-1/xrio_fonts" "$work/ci/builds/old-dcheck-101/xrio_fonts" \
+  "$work/ci/builds/.staging.fixture/xrio_fonts"
+ln "$work/ci/fonts/released" "$work/ci/builds/old-dcheck-1/xrio_fonts/Released.ttf"
+ln "$work/ci/fonts/retained" "$work/ci/builds/old-dcheck-101/xrio_fonts/Retained.ttf"
+ln "$work/ci/fonts/staging" "$work/ci/builds/.staging.fixture/xrio_fonts/Staging.ttf"
+# Adding the font directories must not change which stages are oldest.
+touch -d "@$((1767225600 + 1 * 60))" "$work/ci/builds/old-dcheck-1"
+touch -d "@$((1767225600 + 101 * 60))" "$work/ci/builds/old-dcheck-101"
+# Pause after the shared copy exists but before this stage links it. Another
+# staging must not be able to acquire the pruning lock in that interval.
+cat >"$work/stand-ins/ln" <<'SH'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+if [[ ${XRIO_FIXTURE_FONT_BARRIER:-} && $2 == */xrio_fonts/Fixture.ttf ]]; then
+  printf 'ready\n' >"$XRIO_FIXTURE_FONT_BARRIER/ready"
+  read -r _ <"$XRIO_FIXTURE_FONT_BARRIER/continue"
+fi
+exec /bin/ln "$@"
+SH
+chmod +x "$work/stand-ins/ln"
+# Probe the other half of the lock at the real pruning call. No other find
+# invocation operates on the shared fonts directory.
+cat >"$work/stand-ins/find" <<'SH'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+if [[ ${XRIO_FIXTURE_FONT_CACHE:-} == "$1" ]]; then
+  if flock -n "$XRIO_FIXTURE_FONT_CACHE.lock" true; then
+    echo "Font pruning ran without the shared font lock" >&2
+    exit 1
+  fi
+  printf 'locked\n' >"$XRIO_FIXTURE_FONT_BARRIER/pruning-locked"
+fi
+exec /usr/bin/find "$@"
+SH
+chmod +x "$work/stand-ins/find"
+mkdir "$work/font-barrier"
+mkfifo "$work/font-barrier/ready" "$work/font-barrier/continue"
 # Staged with a CI directory relative to where staging starts, and an
-# environment that asks for sharding.
+# environment that asks for sharding. Bound the paused child if a check fails.
 (cd "$work" && GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX=1 PATH="$work/stand-ins:$PATH" \
-  bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" ci) >"$work/dcheck.log"
+  XRIO_FIXTURE_FONT_BARRIER="$work/font-barrier" \
+  XRIO_FIXTURE_FONT_CACHE="$work/ci/fonts" \
+  timeout 1m bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" ci) >"$work/dcheck.log" &
+staging_pid=$!
+timeout 30s cat "$work/font-barrier/ready" >"$work/font-ready.log"
+font_locked=true
+if flock -n "$work/ci/fonts.lock" true; then font_locked=false; fi
+# shellcheck disable=SC2016 # The child shell expands its positional argument.
+timeout 30s bash -c 'printf "continue\n" >"$1"' _ "$work/font-barrier/continue"
+wait "$staging_pid"
+$font_locked || { echo "Pruning could lock the shared font before the stage linked it" >&2; exit 1; }
+[[ -s $work/font-barrier/pruning-locked ]] || { echo "The font pruning lock was not checked" >&2; exit 1; }
+for font in orphan released; do
+  [[ ! -e $work/ci/fonts/$font ]] || { echo "Pruning kept the $font font copy, which no stage links" >&2; exit 1; }
+done
+for font in retained staging; do
+  [[ -f $work/ci/fonts/$font && $(stat -c %h "$work/ci/fonts/$font") -eq 2 ]] ||
+    { echo "Retention removed the linked $font font copy" >&2; exit 1; }
+done
+echo "Font retention passed: unlinked copies removed after stage retention, retained and unfinished stages' links kept"
 grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
 # The staged font is the one shared copy, kept under its checksum.
 [[ $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf -ef \
