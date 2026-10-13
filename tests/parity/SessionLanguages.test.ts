@@ -356,6 +356,36 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       yield* connection.send("Browser.close", {})
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
     }).pipe(Effect.scoped))
+  it.effect("navigator preserves language preferences while native headers expand and deduplicate them", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
+      const site = yield* serve()
+      const cases = [
+        { languages: ["de-DE", "en", "de-DE"], header: "de-DE,de;q=0.9,en;q=0.8" },
+        // Native expansion keeps case, so exact-string deduplication retains both DE and de.
+        { languages: ["DE-de", "de", "en"], header: "DE-de,DE;q=0.9,de;q=0.8,en;q=0.7" },
+        { languages: ["en-US", "fr", "en"], header: "en-US,en;q=0.9,fr;q=0.8" }
+      ] as const
+      const first = new URL(site.url)
+      for (const entry of cases) {
+        const context = yield* BrowserContext.make(connection, { session: { persona, languages: entry.languages } })
+        const { report } = yield* readContext(context, site)
+        const label = JSON.stringify(entry.languages)
+        for (const scope of scopes) {
+          assert.strictEqual(report[scope].language, entry.languages[0], `${label}: ${scope}`)
+          assert.deepStrictEqual(report[scope].languages, [...entry.languages], `${label}: ${scope}`)
+        }
+        assert.strictEqual(
+          site.requests.get(`${first.host}${first.pathname}`),
+          entry.header,
+          `${label}: first navigation`
+        )
+      }
+      yield* connection.send("Browser.close", {})
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+    }).pipe(Effect.scoped))
   it.effect("native language packs localize ordinary contexts", () =>
     Effect.gen(function*() {
       yield* nativeText("en_US.UTF-8", "Please fill out this field.")
