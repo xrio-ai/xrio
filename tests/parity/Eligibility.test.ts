@@ -196,7 +196,7 @@ const requestEligibility = Effect.fn("Eligibility.requestEligibility")(function*
 // configured primary-account and token callbacks can still make requests.
 //
 // Native comparison settings replace only eligibility entries in the driver's
-// request settings, retaining the time, search and sync settings.
+// request settings, retaining the others.
 const identityParameters = "AimEligibilityServiceIdentityImprovements:"
   + "refresh_on_cookie_changes/false"
 const featureSettings = {

@@ -397,12 +397,21 @@ export interface RequestSettings {
  *   `AimEligibilityServiceIdentityImprovements` off: no AI Mode eligibility
  *   request at startup or when cookies change. The service still attributes
  *   its answers to the signed-in account; a fresh profile has none.
+ * - `AutofillServerCommunication` off: Autofill neither asks Google's server
+ *   about the forms of a page, which it did for any page with a form field,
+ *   nor uploads votes on a submitted form. Autofill classifies fields by its
+ *   own heuristics, as when that server cannot be reached.
  * - Sync off: no spelling dictionary downloaded at startup. Xrio does not
  *   use Chrome sync. Xrio Browser downloads no dictionary at all, so this is
  *   for browsers without its patches, such as Google Chrome.
  */
 export const requestSettings: RequestSettings = {
-  disabledFeatures: ["NetworkTimeServiceQuerying", "PreconnectToSearch", "AimServerRequestOnStartupEnabled"],
+  disabledFeatures: [
+    "NetworkTimeServiceQuerying",
+    "PreconnectToSearch",
+    "AimServerRequestOnStartupEnabled",
+    "AutofillServerCommunication"
+  ],
   enabledFeatures: ["AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false"],
   sync: false
 }

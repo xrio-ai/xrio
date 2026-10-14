@@ -13,7 +13,7 @@ class ParitySetupError extends Schema.TaggedError<ParitySetupError>()("ParitySet
 
 /**
  * Selects native eligibility comparison entries while keeping the driver's
- * time, search and sync settings. Empty lists use Chromium's eligibility defaults.
+ * other request settings. Empty lists use Chromium's eligibility defaults.
  */
 export const eligibilitySettings = (
   disabledFeatures: ReadonlyArray<string> = [],

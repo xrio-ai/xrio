@@ -114,7 +114,7 @@ describe("xauthority", () => {
 describe("requestSwitches", () => {
   it("gives each feature list as one switch, and turns sync off", () => {
     assert.deepStrictEqual(Browser.requestSwitches(Browser.requestSettings), [
-      "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled",
+      "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled,AutofillServerCommunication",
       "--enable-features=AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",
       "--disable-sync"
     ])
