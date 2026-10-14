@@ -21,9 +21,6 @@ const markdown = ({ comparison, name }: Pass): string => {
     `${
       passes(comparison) ? "Passes" : "Fails"
     }: ${comparison.compared} paths compared, ${comparison.differences.length} differ, ${unexplained.length} not allowed, ${comparison.stale.length} allowed differences stale.`,
-    ...(comparison.intermittent.length === 0
-      ? []
-      : ["", `Intermittent differences this run showed, each allowed: ${comparison.intermittent.join(", ")}.`]),
     "",
     "| Path | Xrio Browser | Reference | Label | Allowed |",
     "|---|---|---|---|---|",

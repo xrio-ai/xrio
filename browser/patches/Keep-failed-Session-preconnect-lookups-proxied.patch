@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 14 Oct 2026 01:48:52 +0000
+Subject: Keep failed Session preconnect lookups proxied
+
+A preconnect, the loading predictor's or one a page asks for with link
+rel=preconnect, and a page's rel=dns-prefetch first ask the network
+context for the URL's proxy, and resolve the name themselves only when
+the answer is DIRECT. A lookup that failed, or that a restarting network
+service cut off, read as DIRECT too, so the name went to the machine's
+resolver, outside the proxy each Session uses. Sessions now preconnect,
+so a Session's lookups take the policy prefetch already takes: an
+unanswered lookup counts as proxied, and no name is resolved. Other
+profiles keep Chromium's fallback.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionPreconnect.test.ts, "a Session resolves no hinted name on the machine when its proxy lookup fails"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../preloading/preconnect/preconnect_manager_impl.cc | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/content/browser/preloading/preconnect/preconnect_manager_impl.cc b/content/browser/preloading/preconnect/preconnect_manager_impl.cc
+index f02d06162ba9b37938038fc2371701ef1f0e1b6a..c3ab0edf8a5700b40688a75867d20872c7b79b84 100644
+--- a/content/browser/preloading/preconnect/preconnect_manager_impl.cc
++++ b/content/browser/preloading/preconnect/preconnect_manager_impl.cc
+@@ -24,6 +24,8 @@
+ #include "services/network/public/cpp/constants.h"
+ #include "services/network/public/mojom/connection_change_observer_client.mojom.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
++#include "xrio/browser/proxy_lookup.h"
++#include "xrio/browser/session_context.h"
+ 
+ namespace content {
+ 
+@@ -332,8 +334,14 @@ void PreconnectManagerImpl::LookupProxyForUrl(
+ 
+   auto* network_context = GetNetworkContext(storage_partition_config);
+ 
+-  ProxyLookupClientImpl::CreateAndStart(url, network_anonymization_key,
+-                                        std::move(callback), network_context);
++  // A Session's names go only to its proxy. A lookup that fails or is cut
++  // off, as when the network service restarts, is taken as proxied, so that
++  // the name is not resolved on the machine as after a DIRECT answer.
++  ProxyLookupClientImpl::CreateAndStart(
++      url, network_anonymization_key, std::move(callback), network_context,
++      xrio::IsSessionContext(*browser_context_)
++          ? xrio::ProxyLookupFailurePolicy::kReject
++          : xrio::ProxyLookupFailurePolicy::kAllowDirect);
+ }
+ 
+ void PreconnectManagerImpl::TryToLaunchPreresolveJobs() {

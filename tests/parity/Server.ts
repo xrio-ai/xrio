@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { Server, Socket } from "node:net"
 
 /** A local site whose pages report what a page can read about its browser. */
 interface Site {
@@ -24,8 +25,16 @@ class FixtureServerError extends Schema.TaggedError<FixtureServerError>()("Fixtu
   message: Schema.String
 }) {}
 
-/** Binds a fixture to loopback and closes its sockets when the scope ends. */
+/**
+ * Binds a fixture, an HTTP server or any other TCP server, to loopback, and
+ * closes every connection it accepted when the scope ends.
+ */
 export const listen = Effect.fn("Server.listen")(function*(server: Server) {
+  const sockets = new Set<Socket>()
+  server.on("connection", (socket: Socket) => {
+    sockets.add(socket)
+    socket.once("close", () => sockets.delete(socket))
+  })
   return yield* Effect.acquireRelease(
     Effect.callback<number, FixtureServerError>((resume) => {
       const onError = (error: Error) => resume(Effect.fail(new FixtureServerError({ message: error.message })))
@@ -42,7 +51,7 @@ export const listen = Effect.fn("Server.listen")(function*(server: Server) {
     }),
     () =>
       Effect.callback<void>((resume) => {
-        server.closeAllConnections()
+        for (const socket of sockets) socket.destroy()
         server.close(() => resume(Effect.void))
       })
   )

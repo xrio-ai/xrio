@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Allowed, Flat, Intermittent } from "./Compare.ts"
+import type { Allowed } from "./Compare.ts"
 
 /** What Chrome for Testing grants a page that asks for Widevine with the probe's configuration. */
 const widevineGranted = `granted ${
@@ -53,66 +53,3 @@ export const allowed: ReadonlyArray<Allowed> = [
       "reference, and the libraries read that flag; a person's Chrome reports false, and so does Xrio Browser"
   }))
 ]
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-const json = (value: unknown) => JSON.stringify(value)
-
-/** The paths of the n-th tunnel the upstream proxy opened to the TLS site, the origin the TLS probe loads. */
-const tunnel = (n: number) => `proxy.CONNECT tls-site#${n}.`
-
-/** The paths under `prefix`, without it, with their values, in their order. */
-const under = (flat: Flat, prefix: string): ReadonlyArray<readonly [string, unknown]> =>
-  [...flat].filter(([path]) => path.startsWith(prefix)).map(([path, value]) => [path.slice(prefix.length), value])
-
-/**
- * The pre-shared key every recorded resumption offered, as the parser reads
- * it: one ticket of the fixture's TLS server, 192 bytes, and its binder, a
- * SHA-256 HMAC of 32 bytes. Each of the 16 resumptions in CI's retained
- * reports and the 2 of the live check had it.
- */
-const knownPresharedKey = { identities: [192], binders: [32] }
-
-/** Whether `resumption` is the ClientHello `full` with the known pre-shared key added, and nothing else changed. */
-const addsOnlyKnownPresharedKey = (resumption: unknown, full: unknown) => {
-  if (!isRecord(full)) return false
-  const { extensions, extensionTypes } = full
-  return isRecord(extensions) && Array.isArray(extensionTypes) &&
-    json(resumption) === json({
-        ...full,
-        extensionTypes: [...extensionTypes, 41].toSorted((a, b) => Number(a) - Number(b)),
-        extensions: { ...extensions, "41": knownPresharedKey }
-      })
-}
-
-/**
- * Differences a run shows only sometimes, each accepted whole when it does,
- * which the Proxy Source pass alone uses: no other pass goes through the
- * upstream proxy.
- */
-export const intermittent: ReadonlyArray<Intermittent> = [{
-  name: "the reference's preconnect to the TLS site",
-  category: "tell",
-  reason: "A regular profile's loading predictor preconnects two sockets to a page's origin, and an off-the-record " +
-    "one, as a Session's BrowserContext is, does not. When the second socket opens before the first connection's " +
-    "HTTP/2 session is ready, as in some runs through the proxy, it resumes that session through a tunnel of its " +
-    "own and is never used: an incognito tell until Sessions preconnect as a regular profile does",
-  // The reference's one additional connection, a resumption of its one full
-  // handshake's session, through one more tunnel to the TLS site than Xrio
-  // Browser's, the same as its first; Xrio Browser made no resumption.
-  explains: (xrio, reference) => {
-    const fulls = reference.get("network.tls.hellos")
-    const resumptions = reference.get("network.tls.resumptions")
-    const second = under(reference, tunnel(2))
-    const known = xrio.get("network.tls.connections.resumed") === 0 &&
-      reference.get("network.tls.connections.resumed") === 1 &&
-      Array.isArray(fulls) && fulls.length === 1 && Array.isArray(resumptions) && resumptions.length === 1 &&
-      addsOnlyKnownPresharedKey(resumptions[0], fulls[0]) &&
-      under(xrio, tunnel(1)).length > 0 && under(xrio, tunnel(2)).length === 0 &&
-      second.length > 0 && under(reference, tunnel(3)).length === 0 &&
-      json(second) === json(under(reference, tunnel(1)))
-    return known
-      ? ["network.tls.connections.resumed", "network.tls.resumptions", ...second.map(([rest]) => `${tunnel(2)}${rest}`)]
-      : undefined
-  }
-}]

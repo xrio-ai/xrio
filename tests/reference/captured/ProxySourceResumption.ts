@@ -4,10 +4,10 @@ import type { Reading } from "../Browsers.ts"
 /**
  * The Proxy Source pass of a CI run in which the headful reference opened a
  * second connection to the TLS site after its first: Chrome's preconnect to
- * a page's origin, which a regular profile makes and an off-the-record one,
- * as a Session's is, does not. That connection resumed the first one's
- * session and closed after its handshake. Each browser's network as the
- * fixture recorded it, and the upstream proxy's tunnels to the TLS site.
+ * a page's origin, which a regular profile makes and an off-the-record one
+ * does not, nor did a Session's then. That connection resumed the first
+ * one's session and closed after its handshake. Each browser's network as
+ * the fixture recorded it, and the upstream proxy's tunnels to the TLS site.
  */
 export const proxySourceResumption: Readonly<
   Record<"xrio" | "headful" | "withoutInfobar", Pick<Reading, "network" | "proxied">>

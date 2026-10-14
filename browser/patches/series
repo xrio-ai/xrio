@@ -48,3 +48,5 @@ List-Session-fonts-to-local-font-access.patch
 Draw-Session-local-faces-as-Windows-does.patch
 Download-no-spelling-dictionaries.patch
 Present-Windows-system-colors-in-Sessions.patch
+Preconnect-in-Sessions-as-a-regular-profile-does.patch
+Keep-failed-Session-preconnect-lookups-proxied.patch

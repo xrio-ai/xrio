@@ -194,22 +194,6 @@ export interface Allowed {
   readonly reason: string
 }
 
-/**
- * A known difference that a run shows only sometimes, which an exact
- * allowance cannot hold: it would go stale in every run without it. It is
- * accepted whole or not at all. `explains` is given Xrio Browser's paths and
- * the reference's, and returns the paths of the difference when the
- * reference shows exactly the known behavior, or undefined. A run without it
- * leaves it unused, and is not stale for that; every other difference stays
- * as strict as before. Each one is temporary, until the task that fixes it.
- */
-export interface Intermittent {
-  readonly name: string
-  readonly category: Category
-  readonly reason: string
-  readonly explains: (xrio: Flat, reference: Flat) => ReadonlyArray<string> | undefined
-}
-
 /** A difference the comparison found, with its label and the allowance that accepts it, if any. */
 interface Difference {
   readonly path: string
@@ -224,8 +208,6 @@ export interface Comparison {
   readonly differences: ReadonlyArray<Difference>
   /** Allowed differences that no path differs by any more. */
   readonly stale: ReadonlyArray<Allowed>
-  /** The intermittent differences this run showed, by name, each allowed as its entry says. */
-  readonly intermittent: ReadonlyArray<string>
   /** Paths compared. */
   readonly compared: number
   /** Probes that read nothing in Xrio Browser and its reference alike, which this host did not exercise. */
@@ -326,9 +308,7 @@ export const compare = (
    * Values Xrio Browser must show at some paths whatever the reference
    * shows, such as Google Chrome's brands, which Chrome for Testing lacks.
    */
-  expected: ReadonlyMap<string, Value> = new Map(),
-  /** Known differences a run may or may not show, which this comparison accepts when it does. */
-  intermittent: ReadonlyArray<Intermittent> = []
+  expected: ReadonlyMap<string, Value> = new Map()
 ): Comparison => {
   const xrio = flatten(readings.xrio)
   const headful = flatten(readings.headful)
@@ -339,12 +319,6 @@ export const compare = (
     .filter(covers).toSorted()
   const ownList = allowedList.filter((entry) => covers(entry.path))
   const used = new Set<Allowed>()
-  // Compared with the headful reference, as every network path is.
-  const shown = intermittent.flatMap((entry) => {
-    const explained = entry.explains(xrio, headful)
-    return explained === undefined ? [] : [{ entry, explained: new Set(explained) }]
-  })
-  const seen = new Set<string>()
   const differences: Array<Difference> = []
   const uncovered: Array<string> = []
   for (const path of paths) {
@@ -381,16 +355,11 @@ export const compare = (
       entry.path === path && same(path, entry.xrio, found.xrio) && same(path, entry.reference, found.reference)
     )
     if (exact !== undefined) used.add(exact)
-    const known = exact === undefined ? shown.find(({ explained }) => explained.has(path))?.entry : undefined
-    if (known !== undefined) seen.add(known.name)
-    const allowed = exact ??
-      (known === undefined ? undefined : { path, ...found, category: known.category, reason: known.reason })
-    differences.push({ path, ...found, label, allowed })
+    differences.push({ path, ...found, label, allowed: exact })
   }
   return {
     differences,
     stale: ownList.filter((entry) => !used.has(entry)),
-    intermittent: [...seen],
     compared: paths.length,
     uncovered
   }

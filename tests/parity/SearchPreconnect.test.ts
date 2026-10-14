@@ -7,27 +7,11 @@ import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { eligibilitySettings, launch } from "./Launch.ts"
+import { NetLog, resolvers } from "./NetLog.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
 
-const NetLog = Schema.fromJsonString(Schema.Struct({
-  constants: Schema.Struct({
-    logEventTypes: Schema.Record(Schema.String, Schema.Number),
-    logSourceType: Schema.Record(Schema.String, Schema.Number),
-    logEventPhase: Schema.Record(Schema.String, Schema.Number),
-    timeTickOffset: Schema.Union([Schema.Number, Schema.String])
-  }),
-  events: Schema.Array(Schema.Struct({
-    type: Schema.Number,
-    phase: Schema.Number,
-    time: Schema.String,
-    source: Schema.Struct({ id: Schema.Number, type: Schema.Number }),
-    params: Schema.optional(Schema.Unknown)
-  }))
-}))
-
-const Resolver = Schema.Struct({ host: Schema.String, is_speculative: Schema.Boolean })
 const Request = Schema.Struct({ url: Schema.String })
 
 const capture = Effect.fn("SearchPreconnect.capture")(function*(disabled: boolean) {
@@ -88,28 +72,6 @@ const capture = Effect.fn("SearchPreconnect.capture")(function*(disabled: boolea
     })
   }
 })
-
-const resolvers = Effect.fn("SearchPreconnect.resolvers")(
-  function*(log: typeof NetLog.Type, origin: string, beforeEvent: number = log.events.length) {
-    assert.isNumber(log.constants.logEventTypes.HOST_RESOLVER_MANAGER_REQUEST)
-    assert.isNumber(log.constants.logSourceType.NETWORK_SERVICE_HOST_RESOLVER)
-    assert.isNumber(log.constants.logEventPhase.PHASE_BEGIN)
-    const selected: Array<{ id: number; time: string }> = []
-    for (const event of log.events.slice(0, beforeEvent)) {
-      if (
-        event.type !== log.constants.logEventTypes.HOST_RESOLVER_MANAGER_REQUEST ||
-        event.phase !== log.constants.logEventPhase.PHASE_BEGIN ||
-        event.source.type !== log.constants.logSourceType.NETWORK_SERVICE_HOST_RESOLVER
-      ) continue
-      const params = yield* Schema.decodeUnknownEffect(Resolver)(event.params)
-      if (params.host === origin && params.is_speculative) {
-        assert.isTrue(Number.isSafeInteger(Number(event.time)))
-        selected.push({ id: event.source.id, time: event.time })
-      }
-    }
-    return selected
-  }
-)
 
 const requestJobs = Effect.fn("SearchPreconnect.requestJobs")(function*(log: typeof NetLog.Type) {
   assert.isNumber(log.constants.logEventTypes.URL_REQUEST_START_JOB)

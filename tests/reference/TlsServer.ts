@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, FileSystem } from "effect"
+import { Duration, Effect, FileSystem } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, createPublicKey } from "node:crypto"
 import { createServer as createHttp2Server } from "node:http2"
@@ -162,9 +162,15 @@ const tapped = (inner: TLSSocket, seen: (chunk: Buffer) => void) => {
  * Serves HTTPS on a free port of 127.0.0.1 while the scope is open, with a
  * certificate for localhost, HTTP/2 only. It reads each connection's
  * ClientHello before TLS starts, and each HTTP/2 connection's first frames
- * after, and answers every request with an empty page.
+ * after, and answers every request with an empty page. It answers each
+ * ClientHello `answerAfter` after reading it, as a distant server would
+ * answer; a connection the client closes meanwhile is abandoned during its
+ * handshake.
  */
-export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEvents) {
+export const serveTls = Effect.fn("TlsServer.serveTls")(function*(
+  events: TlsEvents,
+  answerAfter: Duration.Duration = Duration.zero
+) {
   const { cert, key, pin } = yield* makeCertificate()
   const secureContext = createSecureContext({ key, cert })
   const sessions = new WeakMap<object, Ends>()
@@ -241,56 +247,78 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(events: TlsEve
       })
       if ("error" in parsed) events.hello(parsed, peer, evidence([]))
       else events.hello(parsed.hello, peer, evidence(parsed.extensionOrder))
-      const tls = new TLSSocket(replaying(socket, head), { isServer: true, secureContext, ALPNProtocols: ["h2"] })
-      closing += 1
-      tls.once("close", finished)
-      // What TLS failed with, if it did: a connection the browser simply
-      // abandons, as Chrome does with one that lost a race, fails nothing.
-      let failure: string | undefined
-      tls.on("error", (error) => {
-        failure = error.message
-        tls.destroy()
-      })
-      // TLS reads the socket through a stream of its own, which does not close it when the socket does.
-      socket.once("close", () => tls.destroy())
-      // A handshake that fails after the ClientHello is recorded too, or a
-      // failed connection with the same ClientHello as a good one would vanish.
-      let secured = false
-      tls.once("close", () => {
-        if (secured) return
-        if (failure === undefined) events.abandoned("during its TLS handshake", peer)
-        else events.http2Start({ error: `The TLS handshake failed: ${failure}` }, peer)
-      })
-      tls.once("secure", () => {
-        secured = true
-        let sent = Buffer.alloc(0)
-        let started = false
-        const startOf = (closed: boolean) =>
-          Effect.runSync(
-            parseHttp2Start(sent, closed).pipe(Effect.catch((error) => Effect.succeed({ error: error.message })))
-          )
-        const stream = tapped(tls, (data) => {
-          if (started) return
-          sent = Buffer.concat([sent, data])
-          const start = startOf(false)
-          if (start === undefined) return
-          started = true
-          events.http2Start(start, peer)
+      let answered = false
+      const answer = () => {
+        answered = true
+        const tls = new TLSSocket(replaying(socket, head), { isServer: true, secureContext, ALPNProtocols: ["h2"] })
+        closing += 1
+        tls.once("close", finished)
+        // What TLS failed with, if it did: a connection the browser simply
+        // abandons, as Chrome does with one that lost a race, fails nothing.
+        let failure: string | undefined
+        tls.on("error", (error) => {
+          failure = error.message
+          tls.destroy()
         })
-        // A connection that closes before its first request still sent its
-        // first frames, or failed to, unless it sent nothing at all.
+        // TLS reads the socket through a stream of its own, which does not close it when the socket does.
+        socket.once("close", () => tls.destroy())
+        // A handshake that fails after the ClientHello is recorded too, or a
+        // failed connection with the same ClientHello as a good one would vanish.
+        let secured = false
         tls.once("close", () => {
-          if (started) return
-          started = true
-          if (sent.length === 0 && failure === undefined) {
-            events.abandoned("after its TLS handshake, before HTTP/2", peer)
-            return
-          }
-          events.http2Start(startOf(true) ?? { error: "The connection closed before its first frames" }, peer)
+          if (secured) return
+          if (failure === undefined) events.abandoned("during its TLS handshake", peer)
+          else events.http2Start({ error: `The TLS handshake failed: ${failure}` }, peer)
         })
-        peerOfNext = peer
-        http2.emit("connection", stream)
-      })
+        tls.once("secure", () => {
+          secured = true
+          let sent = Buffer.alloc(0)
+          let started = false
+          const startOf = (closed: boolean) =>
+            Effect.runSync(
+              parseHttp2Start(sent, closed).pipe(Effect.catch((error) => Effect.succeed({ error: error.message })))
+            )
+          // HTTP/2 starts on the client's first bytes. A session started at
+          // once would send its SETTINGS to a client that may close without a
+          // word, as Chrome closes a preconnected connection it does not need,
+          // and Node's HTTP/2 over a stream can then write while that stream is
+          // shutting down, which fails one of Node's internal assertions.
+          let session = false
+          const stream = tapped(tls, (data) => {
+            if (!session) {
+              session = true
+              peerOfNext = peer
+              http2.emit("connection", stream)
+            }
+            if (started) return
+            sent = Buffer.concat([sent, data])
+            const start = startOf(false)
+            if (start === undefined) return
+            started = true
+            events.http2Start(start, peer)
+          })
+          // A connection that closes before its first request still sent its
+          // first frames, or failed to, unless it sent nothing at all.
+          tls.once("close", () => {
+            if (started) return
+            started = true
+            if (sent.length === 0 && failure === undefined) {
+              events.abandoned("after its TLS handshake, before HTTP/2", peer)
+              return
+            }
+            events.http2Start(startOf(true) ?? { error: "The connection closed before its first frames" }, peer)
+          })
+        })
+      }
+      if (Duration.isZero(answerAfter)) answer()
+      else {
+        const answering = setTimeout(answer, Duration.toMillis(answerAfter))
+        socket.once("close", () => {
+          if (answered) return
+          clearTimeout(answering)
+          events.abandoned("during its TLS handshake", peer)
+        })
+      }
     }
     socket.on("data", read)
     socket.on("error", () => socket.destroy())

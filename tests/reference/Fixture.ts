@@ -513,6 +513,14 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
     tlsFrom.set(peer, found)
     return found
   }
+  // The TLS site answers each ClientHello a quarter second after it
+  // arrives, as a distant server would, rather than at once over loopback.
+  // A regular profile's loading predictor preconnects a second socket to the
+  // origin a page is navigating to, a few milliseconds after the
+  // navigation's own; at loopback speed, it raced the first connection's
+  // HTTP/2 session, and opened only in some runs. With the delay it opens in
+  // every run, and makes a full handshake of its own, since the first has no
+  // session yet for it to resume.
   const tls = yield* serveTls({
     hello: (hello, peer, evidence) => networkOf(active).hellos.push({ hello, from: fromOnce(peer), evidence }),
     http2Start: (start, peer) => networkOf(active).http2.push({ start, from: fromOnce(peer) }),
@@ -526,7 +534,7 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
         peer
       )
     }
-  })
+  }, Duration.millis(250))
   tlsPort = tls.port
 
   const decodeReport = Schema.decodeUnknownEffect(Schema.fromJsonString(ProbeReport))

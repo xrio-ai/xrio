@@ -10,8 +10,9 @@ class ProxyInfo;
 
 namespace xrio {
 
-// Preconnect retains its existing fallback. Isolated prefetch must establish a
-// DIRECT result because its network context does not inherit the page's proxy.
+// Preconnect retains its existing fallback, except in a Session, whose names
+// go only to its proxy. Isolated prefetch must establish a DIRECT result
+// because its network context does not inherit the page's proxy.
 enum class ProxyLookupFailurePolicy { kAllowDirect, kReject };
 
 // Treats an unresolved lookup as proxied under kReject. The prefetch

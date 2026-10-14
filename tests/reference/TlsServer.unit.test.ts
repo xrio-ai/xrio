@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Schedule } from "effect"
+import { Duration, Effect, Schedule } from "effect"
 import { connect as connectHttp2 } from "node:http2"
 import { connect } from "node:net"
 import { connect as connectTls } from "node:tls"
@@ -174,6 +174,100 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         ),
         JSON.stringify(starts)
       )
+    }))
+
+  it.effect("records each ClientHello at once and answers it only after the time it is given", () =>
+    Effect.gen(function*() {
+      const answerAfter = Duration.millis(300)
+      const hellos: Array<number> = []
+      const server = yield* serveTls({
+        hello: () => hellos.push(performance.now()),
+        http2Start: () => {},
+        abandoned: () => {},
+        request: () => {}
+      }, answerAfter)
+      const secured = yield* Effect.callback<number>((resume) => {
+        const client = connectTls({
+          port: server.port,
+          host: "127.0.0.1",
+          servername: "localhost",
+          ALPNProtocols: ["h2"],
+          rejectUnauthorized: false
+        }, () => {
+          resume(Effect.succeed(performance.now()))
+          client.destroy()
+        })
+      })
+      const [hello] = hellos
+      assert.isDefined(hello)
+      // A timer may fire up to a millisecond early, as Node rounds it.
+      assert.isAtLeast(secured - hello, Duration.toMillis(answerAfter) - 1)
+    }))
+
+  it.effect("records a connection the client closes while its answer waits as abandoned during its handshake", () =>
+    Effect.gen(function*() {
+      const hellos: Array<unknown> = []
+      const starts: Array<unknown> = []
+      const abandoned: Array<string> = []
+      const server = yield* serveTls({
+        hello: (hello) => hellos.push(hello),
+        http2Start: (start) => starts.push(start),
+        abandoned: (when) => abandoned.push(when),
+        request: () => {}
+      }, Duration.millis(300))
+      yield* Effect.callback<void>((resume) => {
+        const client = connectTls({
+          port: server.port,
+          host: "127.0.0.1",
+          servername: "localhost",
+          ALPNProtocols: ["h2"],
+          rejectUnauthorized: false
+        })
+        client.on("error", () => client.destroy())
+        client.on("close", () => resume(Effect.void))
+        setTimeout(() => client.destroy(), 50)
+      })
+      yield* Effect.sync(server.open).pipe(
+        Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("5 seconds")
+      )
+      assert.lengthOf(hellos, 1)
+      // Once, though both the close and the answer could record it.
+      assert.deepStrictEqual(abandoned, ["during its TLS handshake"])
+      assert.deepStrictEqual(starts, [])
+    }))
+
+  it.effect("starts no HTTP/2 session for a connection the client ends right after its handshake", () =>
+    Effect.gen(function*() {
+      const starts: Array<unknown> = []
+      const abandoned: Array<string> = []
+      const server = yield* serveTls({
+        hello: () => {},
+        http2Start: (start) => starts.push(start),
+        abandoned: (when) => abandoned.push(when),
+        request: () => {}
+      })
+      // As Chrome ends a preconnected connection it does not need. A session
+      // started at once failed one of Node's internal assertions here, which
+      // Vitest reports as an unhandled error.
+      yield* Effect.callback<void>((resume) => {
+        const client = connectTls({
+          port: server.port,
+          host: "127.0.0.1",
+          servername: "localhost",
+          ALPNProtocols: ["h2"],
+          rejectUnauthorized: false
+        }, () => client.end())
+        client.resume()
+        client.on("error", () => client.destroy())
+        client.on("close", () => resume(Effect.void))
+      })
+      yield* Effect.sync(server.open).pipe(
+        Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("5 seconds")
+      )
+      assert.deepStrictEqual(abandoned, ["after its TLS handshake, before HTTP/2"])
+      assert.deepStrictEqual(starts, [])
     }))
 
   it.effect("closes when its scope does, even with a connection stuck partway through its ClientHello", () =>

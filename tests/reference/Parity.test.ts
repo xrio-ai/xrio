@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
-import { allowed, intermittent } from "./Allowed.ts"
+import { allowed } from "./Allowed.ts"
 import { readReference, readXrio, sameVersion } from "./Browsers.ts"
 import { compare, flatten, passes } from "./Compare.ts"
 import { serve } from "./Fixture.ts"
@@ -95,7 +95,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
           { name: "Direct", comparison: compare(direct, allowed), readings: direct },
           {
             name: "Through a Proxy Source",
-            comparison: compare(proxied, allowed, network, undefined, intermittent),
+            comparison: compare(proxied, allowed, network),
             readings: proxied
           },
           {

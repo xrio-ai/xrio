@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 14 Oct 2026 00:30:35 +0000
+Subject: Preconnect in Sessions as a regular profile does
+
+A regular profile's loading predictor preconnects two sockets to the
+origin a tab navigates to, and to the origins it learned that page
+uses, opens the connection a page asks for with link rel=preconnect, and
+acts on rel=dns-prefetch. An off-the-record profile has no predictor, so
+a Session, whose BrowserContext is one, did none of it, and a server
+could tell that it was not a regular profile.
+
+A Session now has a loading predictor of its own. What it learns stays
+in memory and goes with the Session: no other Session and no regular
+profile reads it. Other off-the-record profiles still have none.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionPreconnect.test.ts; tests/reference/Parity.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/predictors/BUILD.gn                      | 1 +
+ chrome/browser/predictors/loading_predictor_config.cc   | 6 +++++-
+ chrome/browser/predictors/loading_predictor_factory.cc  | 4 +++-
+ chrome/browser/predictors/predictor_database.cc         | 9 +++++++--
+ chrome/browser/predictors/predictor_database_factory.cc | 9 ++++++++-
+ 5 files changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/predictors/BUILD.gn b/chrome/browser/predictors/BUILD.gn
+index cc771a480cd03380ec188bff0275580ba3c12012..c1952db910dba51219af1c947a83625cda172f37 100644
+--- a/chrome/browser/predictors/BUILD.gn
++++ b/chrome/browser/predictors/BUILD.gn
+@@ -23,6 +23,7 @@ source_set("config") {
+     "//chrome/browser/preloading:prefs",
+     "//chrome/browser/profiles:profile",
+     "//third_party/blink/public/common:headers",
++    "//xrio/browser:session_context",
+   ]
+ }
+ 
+diff --git a/chrome/browser/predictors/loading_predictor_config.cc b/chrome/browser/predictors/loading_predictor_config.cc
+index a878c25f851187e0f79f507d4eb4bbe828850d2c..fa12bc0a76f46bc4ee0f832271c94c29276e42dc 100644
+--- a/chrome/browser/predictors/loading_predictor_config.cc
++++ b/chrome/browser/predictors/loading_predictor_config.cc
+@@ -9,12 +9,16 @@
+ #include "chrome/browser/preloading/preloading_prefs.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "third_party/blink/public/common/features.h"
++#include "xrio/browser/session_context.h"
+ 
+ namespace predictors {
+ 
+ bool IsLoadingPredictorEnabled(Profile* profile) {
+   // Disabled for off-the-record. Policy choice, not a technical limitation.
+-  return profile && !profile->IsOffTheRecord();
++  // A Session's BrowserContext is off the record too, but a server sees a
++  // regular profile's predictor preconnect, so a Session has one of its own.
++  return profile &&
++         (!profile->IsOffTheRecord() || xrio::IsSessionContext(*profile));
+ }
+ 
+ bool IsPreconnectAllowed(Profile* profile) {
+diff --git a/chrome/browser/predictors/loading_predictor_factory.cc b/chrome/browser/predictors/loading_predictor_factory.cc
+index 931f1bc0a9b7bc3e70a40a84a8f1bcfb0ed0c5b7..174d744aa22fa6d9b586ee839c618b0f2e392a34 100644
+--- a/chrome/browser/predictors/loading_predictor_factory.cc
++++ b/chrome/browser/predictors/loading_predictor_factory.cc
+@@ -27,7 +27,9 @@ LoadingPredictorFactory::LoadingPredictorFactory()
+     : ProfileKeyedServiceFactory(
+           "LoadingPredictor",
+           ProfileSelections::Builder()
+-              .WithRegular(ProfileSelection::kOriginalOnly)
++              // Off the record, only a Session's BrowserContext gets one,
++              // its own: IsLoadingPredictorEnabled() is false for the others.
++              .WithRegular(ProfileSelection::kOwnInstance)
+               // TODO(crbug.com/40257657): Check if this service is needed in
+               // Guest mode.
+               .WithGuest(ProfileSelection::kOriginalOnly)
+diff --git a/chrome/browser/predictors/predictor_database.cc b/chrome/browser/predictors/predictor_database.cc
+index 29bd286fdd4b138d5c3976a739970eda1a6b4e86..3bfa80b6b56ef0eadae4425254bc602b50c29085 100644
+--- a/chrome/browser/predictors/predictor_database.cc
++++ b/chrome/browser/predictors/predictor_database.cc
+@@ -89,7 +89,12 @@ class PredictorDatabaseInternal
+ PredictorDatabaseInternal::PredictorDatabaseInternal(
+     Profile* profile,
+     scoped_refptr<base::SequencedTaskRunner> db_task_runner)
+-    : db_path_(profile->GetPath().Append(kPredictorDatabaseName)),
++    // Off the record, only a Session has a database, and it is in memory:
++    // the profile's path is the regular profile's, and what the Session
++    // learns goes with it.
++    : db_path_(profile->IsOffTheRecord()
++                   ? base::FilePath()
++                   : profile->GetPath().Append(kPredictorDatabaseName)),
+       db_(std::make_unique<sql::Database>(
+           sql::DatabaseOptions()
+               // TODO(pwnall): Add a meta table and remove this option.
+@@ -131,7 +136,7 @@ void PredictorDatabaseInternal::Initialize() {
+     return;
+   }
+ 
+-  if (!db_->Open(db_path_)) {
++  if (!(db_path_.empty() ? db_->OpenInMemory() : db_->Open(db_path_))) {
+     return;
+   }
+ 
+diff --git a/chrome/browser/predictors/predictor_database_factory.cc b/chrome/browser/predictors/predictor_database_factory.cc
+index 1ec2791e63b911c55ce8a291dc886f29e67a1076..f36a91aeb7804f169f273a6369245891b4e79258 100644
+--- a/chrome/browser/predictors/predictor_database_factory.cc
++++ b/chrome/browser/predictors/predictor_database_factory.cc
+@@ -9,6 +9,7 @@
+ #include "base/functional/bind.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
++#include "chrome/browser/predictors/loading_predictor_config.h"
+ #include "chrome/browser/predictors/predictor_database.h"
+ #include "chrome/browser/profiles/profile.h"
+ 
+@@ -30,7 +31,9 @@ PredictorDatabaseFactory::PredictorDatabaseFactory()
+     : ProfileKeyedServiceFactory(
+           "PredictorDatabase",
+           ProfileSelections::Builder()
+-              .WithRegular(ProfileSelection::kOriginalOnly)
++              // Off the record, only a Session's BrowserContext gets one,
++              // for its loading predictor.
++              .WithRegular(ProfileSelection::kOwnInstance)
+               // TODO(crbug.com/40257657): Check if this service is needed in
+               // Guest mode.
+               .WithGuest(ProfileSelection::kOriginalOnly)
+@@ -44,6 +47,10 @@ PredictorDatabaseFactory::~PredictorDatabaseFactory() = default;
+ std::unique_ptr<KeyedService>
+ PredictorDatabaseFactory::BuildServiceInstanceForBrowserContext(
+     content::BrowserContext* profile) const {
++  if (profile->IsOffTheRecord() &&
++      !IsLoadingPredictorEnabled(static_cast<Profile*>(profile))) {
++    return nullptr;
++  }
+   scoped_refptr<base::SequencedTaskRunner> db_task_runner =
+       base::ThreadPool::CreateSequencedTaskRunner(
+           {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
