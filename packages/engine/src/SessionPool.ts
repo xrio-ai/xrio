@@ -224,6 +224,23 @@ export const presentation = (
 }
 
 /**
+ * Warns that pages get no WebGL or WebGPU when the browser presents no
+ * Persona on Linux, where that means it is not Xrio Browser. In the driver's
+ * launches there, only Xrio Browser's GPU sandbox starts, and the driver's
+ * switches make the browser stop a GPU process whose sandbox cannot start and
+ * run it without GL.
+ */
+export const warnOfGpuSandbox = (machine: PersonaOs, presentsPersonas: boolean): Effect.Effect<void> =>
+  machine === "linux" && !presentsPersonas
+    ? Effect.logWarning("WebGL and WebGPU are off: use Xrio Browser for them").pipe(
+      Effect.annotateLogs({
+        reason:
+          "the browser is not Xrio Browser, so its GPU sandbox cannot start on Linux, and the browser runs no GL without it"
+      })
+    )
+    : Effect.void
+
+/**
  * Refuses, before the browser starts, an operating system that no browser on
  * this machine can present: on macOS and Windows, any but the machine's own.
  * On Linux, it depends on the browser.
@@ -362,6 +379,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   yield* library === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
     : Effect.logInfo(`Sessions present Personas from a library of ${library.length} devices`)
+  const presentsPersonas = library !== undefined
+  yield* warnOfGpuSandbox(machineOs, presentsPersonas)
   const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
 
   const fresh = Effect.fn("SessionPool.fresh")(
@@ -466,7 +485,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     (effect) => Scopes.releaseOnFailure(effect)
   )
 
-  return SessionPool.of({ presentsPersonas: library !== undefined, fresh })
+  return SessionPool.of({ presentsPersonas, fresh })
 })
 
 /** The Session Pool as a Layer, for the Engine to provide. */

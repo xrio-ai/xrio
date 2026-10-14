@@ -4,8 +4,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
-import { CountryCode } from "@xrio/contract"
-import { Effect, Layer, Schema } from "effect"
+import { CountryCode, type PersonaOs } from "@xrio/contract"
+import { Effect, Layer, Logger, References, Schema } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as Relay from "../src/Relay.ts"
@@ -18,6 +18,39 @@ const proxy = "http://user-country-us-session-abc123:secret@proxy.example:8000"
 /** A user name's two flags, in either order. */
 const flags = (countryFirst: boolean, country: string, session: string) =>
   countryFirst ? `-country-${country}-session-${session}` : `-session-${session}-country-${country}`
+
+/** What `warnOfGpuSandbox` logs, by level, message and reason. */
+const logged = (machine: PersonaOs, presentsPersonas: boolean) =>
+  Effect.gen(function*() {
+    const entries: Array<{ level: string; message: unknown; reason: unknown }> = []
+    const logger = Logger.make((options) => {
+      entries.push({
+        level: options.logLevel,
+        message: options.message,
+        reason: options.fiber.getRef(References.CurrentLogAnnotations)["reason"]
+      })
+    })
+    yield* SessionPool.warnOfGpuSandbox(machine, presentsPersonas).pipe(Effect.provide(Logger.layer([logger])))
+    return entries
+  })
+
+describe("warnOfGpuSandbox", () => {
+  it.effect("warns on Linux when the browser presents no Persona, as any but Xrio Browser", () =>
+    Effect.gen(function*() {
+      const [entry, ...others] = yield* logged("linux", false)
+      assert.lengthOf(others, 0)
+      assert.strictEqual(entry?.level, "Warn")
+      assert.deepStrictEqual(entry?.message, ["WebGL and WebGPU are off: use Xrio Browser for them"])
+      assert.include(String(entry?.reason), "not Xrio Browser")
+    }))
+
+  it.effect("stays quiet with Xrio Browser, and off Linux, where Chromium ignores the switch that stops the GPU process", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* logged("linux", true), [])
+      assert.deepStrictEqual(yield* logged("macos", false), [])
+      assert.deepStrictEqual(yield* logged("windows", false), [])
+    }))
+})
 
 describe("presentation", () => {
   it.effect("presents Windows by default where there are Windows Personas, and otherwise the machine", () =>

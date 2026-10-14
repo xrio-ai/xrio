@@ -27,7 +27,11 @@ export type WebRtcPolicy = "default" | "disable_non_proxied_udp"
 
 /** How to start a browser. */
 export interface LaunchOptions {
-  /** The browser to run: a build of Xrio Browser, or Chrome in tests. */
+  /**
+   * The browser to run: a build of Xrio Browser, or Chrome in tests. On Linux,
+   * Chrome runs without WebGL or WebGPU in the driver's launches: see
+   * `switches`.
+   */
   readonly executablePath: string
   /**
    * Run without windows. With windows on Linux, the browser gets an X server

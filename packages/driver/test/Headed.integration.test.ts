@@ -208,8 +208,12 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
       Effect.gen(function*() {
         const headless = yield* read(true)
         const headed = yield* read(false)
-        assert.isNotNull(headed.surfaces["webgl"])
-        assert.isNotNull(headed.surfaces["webgl2"])
+        // Only Xrio Browser's GPU sandbox starts here, and without it the
+        // driver's switches leave a browser no GL, so this needs Xrio Browser.
+        const noWebGl =
+          "no WebGL: on Linux, only Xrio Browser's GPU sandbox starts here, and the driver's switches leave a browser without it no GL"
+        assert.isNotNull(headed.surfaces["webgl"], noWebGl)
+        assert.isNotNull(headed.surfaces["webgl2"], noWebGl)
         assert.deepStrictEqual(headed.surfaces, headless.surfaces)
         // On X11, Chrome makes a window exactly the size of a screen one
         // pixel smaller, so that window managers do not take it for full
