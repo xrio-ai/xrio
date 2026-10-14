@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 14 Oct 2026 16:13:44 +0000
+Subject: Open no shared UDP socket without UDP ports
+
+A peer connection puts WebRTC's port allocator in shared socket mode,
+in which each allocation sequence opens a UDP socket as it starts, for
+its UDP, STUN and UDP relay ports to share. Under a WebRTC IP handling
+policy without non-proxied UDP, such as disable_non_proxied_udp, the
+allocator makes none of those ports, yet it opened the socket all the
+same, on the wildcard address of each address family, where it
+listened on every network of the machine for as long as the peer
+connection lived. Under such a policy the allocator now gathers without
+the shared socket. It makes the same ports, so pages read the same
+candidates, gathering state and SDP.
+
+License: AGPL-3.0-only
+Verified-By: tests/leaks/Leaks.test.ts, "a Session through a Proxy Source lets nothing out but through the exit, and each control shows a leak"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../renderer/platform/p2p/port_allocator.cc   | 20 +++++++++++++++++++
+ .../renderer/platform/p2p/port_allocator.h    |  7 +++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/third_party/blink/renderer/platform/p2p/port_allocator.cc b/third_party/blink/renderer/platform/p2p/port_allocator.cc
+index 1da016bb58542291e6fd5a95a1b6354dd1438962..a3f5cd5e133d8b666ecd06c0f4ab0212b06135f9 100644
+--- a/third_party/blink/renderer/platform/p2p/port_allocator.cc
++++ b/third_party/blink/renderer/platform/p2p/port_allocator.cc
+@@ -12,6 +12,7 @@
+ #include "base/check.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/webrtc/api/local_network_access_permission.h"
++#include "third_party/webrtc/p2p/base/port_allocator.h"
+ #include "third_party/webrtc_overrides/environment.h"
+ 
+ namespace blink {
+@@ -55,4 +56,23 @@ void P2PPortAllocator::Initialize() {
+   network_manager_->Initialize();
+ }
+ 
++webrtc::PortAllocatorSession* P2PPortAllocator::CreateSessionInternal(
++    std::string_view content_name,
++    int component,
++    std::string_view ice_ufrag,
++    std::string_view ice_pwd) {
++  webrtc::PortAllocatorSession* session =
++      BasicPortAllocator::CreateSessionInternal(content_name, component,
++                                                ice_ufrag, ice_pwd);
++  // In shared socket mode, which the peer connection sets, WebRTC opens a UDP
++  // socket on each network for its UDP, STUN and UDP relay ports to share,
++  // even when it may make none of them. Without non-proxied UDP it makes
++  // none, and the socket would only listen on the machine's network.
++  if (!config_.enable_nonproxied_udp) {
++    session->set_flags(session->flags() &
++                       ~webrtc::PORTALLOCATOR_ENABLE_SHARED_SOCKET);
++  }
++  return session;
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/p2p/port_allocator.h b/third_party/blink/renderer/platform/p2p/port_allocator.h
+index b071e643d1d66f46e5e816e67ea741799975a401..121bb1cad831360e11c427a8e23508fb576ea501 100644
+--- a/third_party/blink/renderer/platform/p2p/port_allocator.h
++++ b/third_party/blink/renderer/platform/p2p/port_allocator.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_P2P_PORT_ALLOCATOR_H_
+ 
+ #include <memory>
++#include <string_view>
+ 
+ #include "third_party/blink/renderer/platform/platform_export.h"
+ #include "third_party/webrtc/p2p/client/basic_port_allocator.h"
+@@ -50,6 +51,12 @@ class PLATFORM_EXPORT P2PPortAllocator : public webrtc::BasicPortAllocator {
+   // Will also initialize the network manager passed into the constructor.
+   void Initialize() override;
+ 
++  webrtc::PortAllocatorSession* CreateSessionInternal(
++      std::string_view content_name,
++      int component,
++      std::string_view ice_ufrag,
++      std::string_view ice_pwd) override;
++
+  private:
+   std::unique_ptr<webrtc::NetworkManager> network_manager_;
+   Config config_;

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 14 Oct 2026 16:13:45 +0000
+Subject: Bind no mDNS responder WebRTC cannot use
+
+A renderer asks the browser for an mDNS responder as it first sets up
+WebRTC, so that WebRTC can hide its host candidates behind .local
+names. Binding it makes the frame's network context start its responder
+manager, which opens an mDNS socket on each network of the machine and
+joins the mDNS group there until the context ends. Only under the
+default IP handling policy does Blink gather through a network manager
+that can give WebRTC the responder. Under any other, such as
+disable_non_proxied_udp, it gathers through one that gives none, so the
+responder is never used. The browser now leaves the request unbound for
+a frame whose policy is not the default, whichever renderer makes it.
+Pages read the same candidates, gathering state and SDP.
+
+License: AGPL-3.0-only
+Verified-By: tests/leaks/Leaks.test.ts, "a Session through a Proxy Source lets nothing out but through the exit, and each control shows a leak"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../browser/renderer_host/render_frame_host_impl.cc | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 035639846958cf41eac2427365e2b491537a1d01..0c5372e130c18cc7f5faa724b0e19ee599d277a9 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -306,6 +306,7 @@
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+ #include "third_party/blink/public/common/permissions_policy/document_policy.h"
+ #include "third_party/blink/public/common/permissions_policy/policy_helper_public.h"
++#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+ #include "third_party/blink/public/common/runtime_feature_state/runtime_feature_state_context.h"
+ #include "third_party/blink/public/common/scheduler/web_scheduler_tracked_feature.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -324,6 +325,7 @@
+ #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom.h"
+ #include "third_party/blink/public/mojom/opengraph/metadata.mojom.h"
+ #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
++#include "third_party/blink/public/mojom/peerconnection/webrtc_ip_handling_policy.mojom.h"
+ #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom.h"
+ #include "third_party/blink/public/mojom/storage_key/ancestor_chain_bit.mojom.h"
+ #include "third_party/blink/public/mojom/timing/resource_timing.mojom.h"
+@@ -19916,6 +19918,17 @@ RenderFrameHostImpl::CreateDeviceBoundSessionObserver() {
+ #if BUILDFLAG(ENABLE_MDNS)
+ void RenderFrameHostImpl::CreateMdnsResponder(
+     mojo::PendingReceiver<network::mojom::MdnsResponder> receiver) {
++  // Under any WebRTC IP handling policy but the default, Blink gathers through
++  // a network manager that gives WebRTC no mDNS responder, so it never uses
++  // this one. Starting it would open an mDNS socket on each network of the
++  // machine and join the mDNS group there, so it is not bound.
++  if (render_view_host()
++          ->GetDelegate()
++          ->GetRendererPrefs(render_view_host())
++          .webrtc_ip_handling_policy !=
++      blink::mojom::WebRtcIpHandlingPolicy::kDefault) {
++    return;
++  }
+   GetStoragePartition()->GetNetworkContext()->CreateMdnsResponder(
+       std::move(receiver));
+ }

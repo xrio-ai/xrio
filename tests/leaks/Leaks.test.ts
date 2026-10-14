@@ -20,6 +20,7 @@ import {
   serveEcho,
   serveStun
 } from "./Fixtures.ts"
+import { described, isLoopback, multicastGroups, udpSockets } from "./Sockets.ts"
 
 const screen = { width: 1920, height: 1080 }
 
@@ -83,9 +84,9 @@ window.leaks = async () => {
   await Promise.race([gathered, new Promise((resolve) => setTimeout(resolve, 10000))])
   // A few more seconds for STUN packets a browser might still send.
   await new Promise((resolve) => setTimeout(resolve, 3000))
-  const result = { candidates, sdp: peer.localDescription.sdp, state: peer.iceGatheringState }
-  peer.close()
-  return result
+  // Left open for the test to read the browser's sockets, then closed.
+  window.closePeer = () => peer.close()
+  return { candidates, sdp: peer.localDescription.sdp, state: peer.iceGatheringState }
 }
 </script>`
 }
@@ -125,8 +126,9 @@ const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLoca
  * Runs the leak page in one Session of a browser started as the Engine starts
  * it, or as `control` says: through the exit as a Proxy Source, with a Windows
  * Persona, or on the Direct route. Types into the page's spell-checked field
- * first. Returns what WebRTC gathered and how Chromium handled the page's
- * prefetch.
+ * first. Returns what WebRTC gathered, the browser's UDP sockets off the
+ * loopback and the multicast groups joined while the page's peer connection
+ * was open, and how Chromium handled the page's prefetch.
  */
 const visit = Effect.fn("Leaks.visit")(
   function*(
@@ -153,7 +155,7 @@ const visit = Effect.fn("Leaks.visit")(
       disabledFeatures: [...Browser.requestSettings.disabledFeatures, "WebRtcHideLocalIpsWithMdns"]
     }
     const userDataDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-leaks-" })
-    const { connection, version } = yield* start(
+    const { connection, pid, version } = yield* start(
       executablePath,
       [
         `--ignore-certificate-errors-spki-list=${echo.pin}`,
@@ -208,6 +210,12 @@ const visit = Effect.fn("Leaks.visit")(
     })
     assert.isUndefined(evaluated.exceptionDetails, `${session}: the leak page failed`)
     const webRtc = yield* Schema.decodeUnknownEffect(WebRtcReading)(evaluated.result.value)
+    // A socket off the loopback listens on the machine's network, and a group
+    // joined there brings its traffic in: with no firewall, on a public
+    // address too. The kernel lists groups by device, for the namespace.
+    const udp = (yield* udpSockets(pid)).filter((socket) => !isLoopback(socket.local.address)).map(described)
+    const groups = yield* multicastGroups(pid)
+    yield* page.send("Runtime.evaluate", { expression: "window.closePeer()" })
     if (route === "ProxySource") {
       // The cross-site prefetch's last word, before the page that asked for it goes.
       yield* Effect.sleep(Duration.millis(200)).pipe(
@@ -222,7 +230,7 @@ const visit = Effect.fn("Leaks.visit")(
         until: "load"
       })
     }
-    return { ...webRtc, prefetches }
+    return { ...webRtc, udp, groups, prefetches }
   },
   Effect.scoped
 )
@@ -316,7 +324,11 @@ layer(
         )
         assert.deepStrictEqual(stun, { v4: 0, v6: 0 }, "WebRTC sent STUN packets outside the proxy")
         assert.strictEqual(proxied.state, "complete", "ICE gathering did not complete")
+        assert.deepStrictEqual(proxied.candidates, [], "WebRTC gathered candidates")
+        assert.deepStrictEqual(addressLines(proxied.sdp), ["c=IN IP4 0.0.0.0"], "The SDP holds other addresses")
         assert.deepStrictEqual(revealedBy(proxied), [], "WebRTC revealed the machine's addresses")
+        assert.deepStrictEqual(proxied.udp, [], "The browser held UDP sockets off the loopback")
+        assert.deepStrictEqual(proxied.groups, [], "The browser joined multicast groups")
         const during = resolverQueries().filter((query) => query.name !== controlName)
         assert.deepStrictEqual(during, [], `Resolved on the machine: ${counts(during)}`)
 
@@ -332,6 +344,18 @@ layer(
         assert.isAbove(stun.v4, 0, "The control without the WebRTC policy sent no IPv4 STUN packet")
         assert.isAbove(stun.v6, 0, "The control without the WebRTC policy sent no IPv6 STUN packet")
         assert.isNotEmpty(revealedBy(unprotected), `The control that shows local addresses revealed none`)
+        yield* Effect.logInfo(`The unprotected control's UDP sockets: ${JSON.stringify(unprotected.udp)}`)
+        assert.isNotEmpty(unprotected.udp, "The control without the WebRTC policy held no UDP socket off the loopback")
+        // Chromium's mDNS responder, which names the local addresses it hides.
+        const hidden = yield* visit("hidden", "Direct", echo, proxy.port, {
+          webRtcPolicy: "default",
+          hideLocalIps: true
+        })
+        yield* Effect.logInfo(`The hidden control's multicast groups: ${JSON.stringify(hidden.groups)}`)
+        assert.isNotEmpty(
+          hidden.groups,
+          "The control that hides local addresses behind names joined no multicast group"
+        )
       }).pipe(Effect.scoped),
     { timeout: 180_000 }
   )

@@ -51,3 +51,5 @@ Present-Windows-system-colors-in-Sessions.patch
 Preconnect-in-Sessions-as-a-regular-profile-does.patch
 Keep-failed-Session-preconnect-lookups-proxied.patch
 Start-the-GPU-sandbox-over-SwiftShader-s-threads.patch
+Open-no-shared-UDP-socket-without-UDP-ports.patch
+Bind-no-mDNS-responder-WebRTC-cannot-use.patch
