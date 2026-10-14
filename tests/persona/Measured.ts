@@ -604,3 +604,343 @@ export const windowsMedia = {
     "audio/x-m4a": false
   }
 } as const
+
+/** The CSS system color keywords a page may use: CSS Color 4's, then those it deprecates. */
+export const systemColorKeywords = [
+  "AccentColor",
+  "AccentColorText",
+  "ActiveText",
+  "ButtonBorder",
+  "ButtonFace",
+  "ButtonText",
+  "Canvas",
+  "CanvasText",
+  "Field",
+  "FieldText",
+  "GrayText",
+  "Highlight",
+  "HighlightText",
+  "LinkText",
+  "Mark",
+  "MarkText",
+  "SelectedItem",
+  "SelectedItemText",
+  "VisitedText",
+  "ActiveBorder",
+  "ActiveCaption",
+  "AppWorkspace",
+  "Background",
+  "ButtonHighlight",
+  "ButtonShadow",
+  "CaptionText",
+  "InactiveBorder",
+  "InactiveCaption",
+  "InactiveCaptionText",
+  "InfoBackground",
+  "InfoText",
+  "Menu",
+  "MenuText",
+  "Scrollbar",
+  "ThreeDDarkShadow",
+  "ThreeDFace",
+  "ThreeDHighlight",
+  "ThreeDLightShadow",
+  "ThreeDShadow",
+  "Window",
+  "WindowFrame",
+  "WindowText"
+] as const
+
+/** A CSS system color keyword. */
+export type SystemColorKeyword = typeof systemColorKeywords[number]
+
+/** What one color scheme gives a page: each keyword's color, and those of a canvas and controls. */
+interface SchemeColors {
+  readonly keywords: Readonly<Record<SystemColorKeyword, string>>
+  /** Each keyword as the fill style of a canvas in the scheme, null where the canvas refuses it. */
+  readonly canvas: Readonly<Record<SystemColorKeyword, string | null>>
+  /** A select's background, a range input's color and a button's background, from Chrome's style sheets. */
+  readonly controls: { readonly select: string; readonly range: string; readonly button: string }
+}
+
+/**
+ * What Google Chrome 155.0.8059.40 resolved on the same Windows 11 laptop,
+ * in 26H2 with Windows' default colors, apps in light mode and forced colors
+ * off, for each CSS system color keyword, in a light and a dark color scheme,
+ * with the colors of a canvas in each and of controls, and the fill styles of
+ * an OffscreenCanvas, which no document's colors reach. Chrome takes a light
+ * scheme's colors from Windows' current system colors, here its defaults, and
+ * gives a dark scheme Chromium's own; Chrome on Windows takes `Highlight` as
+ * given, where Chromium's own theme, which an OffscreenCanvas uses, blends it
+ * with white. Headless and headed Chrome, in SSH's session and in the
+ * desktop's, read the same. A device with apps in dark mode was not measured;
+ * it is expected to read the same, since Chrome builds a page's light colors
+ * in a light mode whatever its own (`WebContentsImpl::GetColorProviderColorMaps`)
+ * and Windows' system colors do not follow the app mode
+ * (`ui/color/win/css_system_color_mixer_win.cc`). A Windows 10 Session is
+ * expected to read the same, though none was measured: Windows 10 22H2's
+ * install image holds the same default colors and new-user template as the
+ * laptop's Windows 11 26H2, and a new Windows 10 profile is inferred to
+ * replace the template's older `Hilight` with the default, as Windows 11's did.
+ * Chrome 154 derives these in the same code, from the same values.
+ */
+export const windowsSystemColors = {
+  light: {
+    keywords: {
+      AccentColor: "rgb(0, 117, 255)",
+      AccentColorText: "rgb(255, 255, 255)",
+      ActiveText: "rgb(0, 102, 204)",
+      ButtonBorder: "rgb(0, 0, 0)",
+      ButtonFace: "rgb(240, 240, 240)",
+      ButtonText: "rgb(0, 0, 0)",
+      Canvas: "rgb(255, 255, 255)",
+      CanvasText: "rgb(0, 0, 0)",
+      Field: "rgb(255, 255, 255)",
+      FieldText: "rgb(0, 0, 0)",
+      GrayText: "rgb(109, 109, 109)",
+      Highlight: "rgb(0, 120, 215)",
+      HighlightText: "rgb(255, 255, 255)",
+      LinkText: "rgb(0, 102, 204)",
+      Mark: "rgb(255, 255, 0)",
+      MarkText: "rgb(0, 0, 0)",
+      SelectedItem: "rgb(25, 103, 210)",
+      SelectedItemText: "rgb(255, 255, 255)",
+      VisitedText: "rgb(0, 102, 204)",
+      ActiveBorder: "rgb(0, 0, 0)",
+      ActiveCaption: "rgb(255, 255, 255)",
+      AppWorkspace: "rgb(255, 255, 255)",
+      Background: "rgb(255, 255, 255)",
+      ButtonHighlight: "rgb(240, 240, 240)",
+      ButtonShadow: "rgb(240, 240, 240)",
+      CaptionText: "rgb(0, 0, 0)",
+      InactiveBorder: "rgb(0, 0, 0)",
+      InactiveCaption: "rgb(255, 255, 255)",
+      InactiveCaptionText: "rgb(128, 128, 128)",
+      InfoBackground: "rgb(255, 255, 255)",
+      InfoText: "rgb(0, 0, 0)",
+      Menu: "rgb(255, 255, 255)",
+      MenuText: "rgb(0, 0, 0)",
+      Scrollbar: "rgb(255, 255, 255)",
+      ThreeDDarkShadow: "rgb(0, 0, 0)",
+      ThreeDFace: "rgb(240, 240, 240)",
+      ThreeDHighlight: "rgb(0, 0, 0)",
+      ThreeDLightShadow: "rgb(0, 0, 0)",
+      ThreeDShadow: "rgb(0, 0, 0)",
+      Window: "rgb(255, 255, 255)",
+      WindowFrame: "rgb(0, 0, 0)",
+      WindowText: "rgb(0, 0, 0)"
+    },
+    canvas: {
+      AccentColor: null,
+      AccentColorText: null,
+      ActiveText: "#0066cc",
+      ButtonBorder: "#000000",
+      ButtonFace: "#f0f0f0",
+      ButtonText: "#000000",
+      Canvas: "#ffffff",
+      CanvasText: "#000000",
+      Field: "#ffffff",
+      FieldText: "#000000",
+      GrayText: "#6d6d6d",
+      Highlight: "#0078d7",
+      HighlightText: "#ffffff",
+      LinkText: "#0066cc",
+      Mark: "#ffff00",
+      MarkText: "#000000",
+      SelectedItem: "#1967d2",
+      SelectedItemText: "#ffffff",
+      VisitedText: "#0066cc",
+      ActiveBorder: "#000000",
+      ActiveCaption: "#ffffff",
+      AppWorkspace: "#ffffff",
+      Background: "#ffffff",
+      ButtonHighlight: "#f0f0f0",
+      ButtonShadow: "#f0f0f0",
+      CaptionText: "#000000",
+      InactiveBorder: "#000000",
+      InactiveCaption: "#ffffff",
+      InactiveCaptionText: "#808080",
+      InfoBackground: "#ffffff",
+      InfoText: "#000000",
+      Menu: "#ffffff",
+      MenuText: "#000000",
+      Scrollbar: "#ffffff",
+      ThreeDDarkShadow: "#000000",
+      ThreeDFace: "#f0f0f0",
+      ThreeDHighlight: "#000000",
+      ThreeDLightShadow: "#000000",
+      ThreeDShadow: "#000000",
+      Window: "#ffffff",
+      WindowFrame: "#000000",
+      WindowText: "#000000"
+    },
+    controls: { select: "rgb(255, 255, 255)", range: "rgb(16, 16, 16)", button: "rgb(240, 240, 240)" }
+  },
+  dark: {
+    keywords: {
+      AccentColor: "rgb(0, 117, 255)",
+      AccentColorText: "rgb(255, 255, 255)",
+      ActiveText: "rgb(255, 0, 0)",
+      ButtonBorder: "rgb(255, 255, 255)",
+      ButtonFace: "rgb(107, 107, 107)",
+      ButtonText: "rgb(255, 255, 255)",
+      Canvas: "rgb(18, 18, 18)",
+      CanvasText: "rgb(255, 255, 255)",
+      Field: "rgb(59, 59, 59)",
+      FieldText: "rgb(255, 255, 255)",
+      GrayText: "rgb(128, 128, 128)",
+      Highlight: "rgb(25, 103, 210)",
+      HighlightText: "rgb(255, 255, 255)",
+      LinkText: "rgb(158, 158, 255)",
+      Mark: "rgb(255, 255, 0)",
+      MarkText: "rgb(0, 0, 0)",
+      SelectedItem: "rgb(153, 200, 255)",
+      SelectedItemText: "rgb(59, 59, 59)",
+      VisitedText: "rgb(208, 173, 240)",
+      ActiveBorder: "rgb(255, 255, 255)",
+      ActiveCaption: "rgb(18, 18, 18)",
+      AppWorkspace: "rgb(18, 18, 18)",
+      Background: "rgb(18, 18, 18)",
+      ButtonHighlight: "rgb(107, 107, 107)",
+      ButtonShadow: "rgb(107, 107, 107)",
+      CaptionText: "rgb(255, 255, 255)",
+      InactiveBorder: "rgb(255, 255, 255)",
+      InactiveCaption: "rgb(18, 18, 18)",
+      InactiveCaptionText: "rgb(128, 128, 128)",
+      InfoBackground: "rgb(18, 18, 18)",
+      InfoText: "rgb(255, 255, 255)",
+      Menu: "rgb(18, 18, 18)",
+      MenuText: "rgb(255, 255, 255)",
+      Scrollbar: "rgb(18, 18, 18)",
+      ThreeDDarkShadow: "rgb(255, 255, 255)",
+      ThreeDFace: "rgb(107, 107, 107)",
+      ThreeDHighlight: "rgb(255, 255, 255)",
+      ThreeDLightShadow: "rgb(255, 255, 255)",
+      ThreeDShadow: "rgb(255, 255, 255)",
+      Window: "rgb(18, 18, 18)",
+      WindowFrame: "rgb(255, 255, 255)",
+      WindowText: "rgb(255, 255, 255)"
+    },
+    canvas: {
+      AccentColor: null,
+      AccentColorText: null,
+      ActiveText: "#ff0000",
+      ButtonBorder: "#ffffff",
+      ButtonFace: "#6b6b6b",
+      ButtonText: "#ffffff",
+      Canvas: "#121212",
+      CanvasText: "#ffffff",
+      Field: "#3b3b3b",
+      FieldText: "#ffffff",
+      GrayText: "#808080",
+      Highlight: "#1967d2",
+      HighlightText: "#ffffff",
+      LinkText: "#9e9eff",
+      Mark: "#ffff00",
+      MarkText: "#000000",
+      SelectedItem: "#99c8ff",
+      SelectedItemText: "#3b3b3b",
+      VisitedText: "#d0adf0",
+      ActiveBorder: "#ffffff",
+      ActiveCaption: "#121212",
+      AppWorkspace: "#121212",
+      Background: "#121212",
+      ButtonHighlight: "#6b6b6b",
+      ButtonShadow: "#6b6b6b",
+      CaptionText: "#ffffff",
+      InactiveBorder: "#ffffff",
+      InactiveCaption: "#121212",
+      InactiveCaptionText: "#808080",
+      InfoBackground: "#121212",
+      InfoText: "#ffffff",
+      Menu: "#121212",
+      MenuText: "#ffffff",
+      Scrollbar: "#121212",
+      ThreeDDarkShadow: "#ffffff",
+      ThreeDFace: "#6b6b6b",
+      ThreeDHighlight: "#ffffff",
+      ThreeDLightShadow: "#ffffff",
+      ThreeDShadow: "#ffffff",
+      Window: "#121212",
+      WindowFrame: "#ffffff",
+      WindowText: "#ffffff"
+    },
+    controls: { select: "rgb(59, 59, 59)", range: "rgb(255, 255, 255)", button: "rgb(107, 107, 107)" }
+  },
+  offscreenCanvas: {
+    AccentColor: null,
+    AccentColorText: null,
+    ActiveText: "#ff0000",
+    ButtonBorder: "#767676",
+    ButtonFace: "#efefef",
+    ButtonText: "#000000",
+    Canvas: "#ffffff",
+    CanvasText: "#000000",
+    Field: "#ffffff",
+    FieldText: "#000000",
+    GrayText: "#808080",
+    Highlight: "rgba(0, 65, 198, 0.8)",
+    HighlightText: "#ffffff",
+    LinkText: "#0000ee",
+    Mark: "#ffff00",
+    MarkText: "#000000",
+    SelectedItem: "#1967d2",
+    SelectedItemText: "#ffffff",
+    VisitedText: "#551a8b",
+    ActiveBorder: "#767676",
+    ActiveCaption: "#ffffff",
+    AppWorkspace: "#ffffff",
+    Background: "#ffffff",
+    ButtonHighlight: "#efefef",
+    ButtonShadow: "#efefef",
+    CaptionText: "#000000",
+    InactiveBorder: "#767676",
+    InactiveCaption: "#ffffff",
+    InactiveCaptionText: "#808080",
+    InfoBackground: "#ffffff",
+    InfoText: "#000000",
+    Menu: "#ffffff",
+    MenuText: "#000000",
+    Scrollbar: "#ffffff",
+    ThreeDDarkShadow: "#767676",
+    ThreeDFace: "#efefef",
+    ThreeDHighlight: "#767676",
+    ThreeDLightShadow: "#767676",
+    ThreeDShadow: "#767676",
+    Window: "#ffffff",
+    WindowFrame: "#767676",
+    WindowText: "#000000"
+  }
+} as const satisfies {
+  readonly light: SchemeColors
+  readonly dark: SchemeColors
+  readonly offscreenCanvas: Readonly<Record<SystemColorKeyword, string | null>>
+}
+
+/**
+ * Where Chromium 154 on Linux gives a page other colors than Chrome on
+ * Windows, measured in Xrio Browser without a Persona: the keywords that
+ * differ in each scheme, and the controls Linux's own style sheet colors.
+ */
+export const linuxSystemColors = {
+  light: {
+    keywords: {
+      ActiveText: "rgb(255, 0, 0)",
+      ButtonFace: "rgb(239, 239, 239)",
+      GrayText: "rgb(128, 128, 128)",
+      Highlight: "rgba(0, 65, 198, 0.8)",
+      LinkText: "rgb(0, 0, 238)",
+      VisitedText: "rgb(85, 26, 139)",
+      ButtonHighlight: "rgb(239, 239, 239)",
+      ButtonShadow: "rgb(239, 239, 239)",
+      ThreeDFace: "rgb(239, 239, 239)"
+    },
+    controls: { select: "rgb(239, 239, 239)", range: "rgb(157, 150, 142)" }
+  },
+  dark: {
+    keywords: {
+      Highlight: "rgba(0, 65, 198, 0.8)"
+    },
+    controls: { select: "rgb(107, 107, 107)", range: "rgb(157, 150, 142)" }
+  }
+} as const

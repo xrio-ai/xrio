@@ -12,6 +12,7 @@ import {
   serve,
   type Site,
   SoundReport,
+  SystemColorsReport,
   TextScaledReport,
   ViewportReport
 } from "./Site.ts"
@@ -281,6 +282,34 @@ export const readMedia = Effect.fn("Sessions.readMedia")(function*(
     })
   }
   return yield* Schema.decodeUnknownEffect(MediaReport)(evaluation.result.value)
+}, Effect.scoped)
+
+/**
+ * Reads, in a new BrowserContext, created with `session` when given, the
+ * system colors page, its cross-site frame and its worker.
+ */
+export const readSystemColors = Effect.fn("Sessions.readSystemColors")(function*(
+  browser: Browser.Browser,
+  site: Site,
+  session?: BrowserContext.SessionSettings
+) {
+  const page = yield* Page.open(
+    yield* BrowserContext.make(browser.connection, session === undefined ? {} : { session })
+  )
+  yield* Page.navigate(page, pageUrl(site, session, "/system-colors"), { maxWait: "30 seconds" })
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression: "window.report",
+    awaitPromise: true,
+    returnByValue: true
+  })
+  if (evaluation.exceptionDetails !== undefined) {
+    return yield* new AcceptanceError({
+      message: `The system colors page failed: ${
+        evaluation.exceptionDetails.exception?.description ?? "no description"
+      }`
+    })
+  }
+  return yield* Schema.decodeUnknownEffect(SystemColorsReport)(evaluation.result.value)
 }, Effect.scoped)
 
 /** A Session with its Persona changed by `change`, under its own id. */
@@ -578,6 +607,25 @@ export const preferenceSessionsFor = (version: string): ReadonlyArray<BrowserCon
     preferring("acceptance-windows-motion", { reducedMotion: true }),
     preferring("acceptance-windows-transparency", { reducedTransparency: true }),
     macSession(version)
+  ]
+}
+
+/**
+ * The Windows Session, which prefers a light color scheme, beside one that
+ * prefers dark and one on Windows 10.
+ */
+export const systemColorSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
+  const windows = windowsSession(version)
+  return [
+    windows,
+    variant(windows, "acceptance-windows-dark", (persona) => ({
+      ...persona,
+      preferences: { ...persona.preferences, colorScheme: "dark" }
+    })),
+    variant(windows, "acceptance-windows-10", (persona) => ({
+      ...persona,
+      operatingSystem: { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "64", wow64: false }
+    }))
   ]
 }
 

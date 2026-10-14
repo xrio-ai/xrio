@@ -12,6 +12,7 @@ export type Surface =
   | "window"
   | "preferences"
   | "fonts"
+  | "systemColors"
   | "graphics"
   | "graphicsWebGpu"
   | "audio"

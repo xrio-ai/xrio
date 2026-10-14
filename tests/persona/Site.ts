@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
-import { windowsGraphics } from "./Measured.ts"
+import { systemColorKeywords, windowsGraphics } from "./Measured.ts"
 
 const DetailedScreen = Schema.Struct({
   width: Schema.Finite,
@@ -205,6 +205,30 @@ const MediaScopeReport = Schema.Struct({
 
 /** What the media page, its cross-site frame and a dedicated worker report. */
 export const MediaReport = Schema.Struct({ page: MediaScopeReport, frame: MediaScopeReport, worker: MediaScopeReport })
+
+/** Each keyword as a canvas fill style, or null where the canvas refuses it. */
+const FillStyles = Schema.Record(Schema.String, Schema.NullOr(Schema.String))
+
+/** The colors one color scheme gives a window: each keyword's, a canvas's and those of controls. */
+const SchemeColors = Schema.Struct({
+  keywords: Schema.Record(Schema.String, Schema.String),
+  canvas: FillStyles,
+  /** A select's background, a range input's color and a button's background, from Chrome's style sheets. */
+  controls: Schema.Struct({ select: Schema.String, range: Schema.String, button: Schema.String })
+})
+
+/** What one scope reads of the system colors: only windows have elements and canvas elements. */
+const SystemColorsScopeReport = Schema.Struct({
+  schemes: Schema.NullOr(Schema.Struct({ light: SchemeColors, dark: SchemeColors, "light dark": SchemeColors })),
+  offscreenCanvas: FillStyles
+})
+
+/** What the system colors page, its cross-site frame and a dedicated worker read. */
+export const SystemColorsReport = Schema.Struct({
+  page: SystemColorsScopeReport,
+  frame: SystemColorsScopeReport,
+  worker: SystemColorsScopeReport
+})
 
 /**
  * The media types, decoder codecs and sizes, and encoder codecs and modes the
@@ -974,6 +998,57 @@ async function readMedia(askUser) {
   return report
 }`
 
+/**
+ * Reads the colors a scope resolves for each CSS system color keyword: in a
+ * window, in a light, a dark and a "light dark" color scheme, which follows
+ * the preference, as an element's color and a canvas's fill style, with the
+ * colors Chrome's style sheets give a select, a range input and a button;
+ * and as the fill style of an OffscreenCanvas, which a worker has too.
+ * Declares `readSystemColors`.
+ */
+const readSystemColors = `const systemColorKeywords = ${JSON.stringify(systemColorKeywords)}
+function readFillStyles(context) {
+  const unset = "#010203"
+  return Object.fromEntries(systemColorKeywords.map((keyword) => {
+    context.fillStyle = unset
+    context.fillStyle = keyword
+    return [keyword, context.fillStyle === unset ? null : context.fillStyle]
+  }))
+}
+function readSystemColors() {
+  const offscreenCanvas = readFillStyles(new OffscreenCanvas(1, 1).getContext("2d"))
+  if (typeof document === "undefined") return { schemes: null, offscreenCanvas }
+  const schemes = {}
+  for (const scheme of ["light", "dark", "light dark"]) {
+    const holder = document.createElement("div")
+    holder.style.colorScheme = scheme
+    holder.innerHTML =
+      '<span></span><canvas></canvas><select><option>One</option></select><input type="range"><button>Go</button>'
+    document.body.append(holder)
+    const [probe, canvas, select, range, button] = holder.children
+    const context = canvas.getContext("2d")
+    // A context takes its canvas's color scheme once the canvas's style is
+    // computed.
+    void getComputedStyle(canvas).color
+    const keywords = {}
+    for (const keyword of systemColorKeywords) {
+      probe.style.color = keyword
+      keywords[keyword] = getComputedStyle(probe).color
+    }
+    schemes[scheme] = {
+      keywords,
+      canvas: readFillStyles(context),
+      controls: {
+        select: getComputedStyle(select).backgroundColor,
+        range: getComputedStyle(range).color,
+        button: getComputedStyle(button).backgroundColor
+      }
+    }
+    holder.remove()
+  }
+  return { schemes, offscreenCanvas }
+}`
+
 const files = (port: number): Readonly<Record<string, { readonly type: string; readonly body: string }>> => ({
   "/": { type: "text/html", body: page(port) },
   "/hints": { type: "text/plain", body: "" },
@@ -1033,6 +1108,31 @@ window.report = (async () => ({ page: await readMedia(true), frame: await fromFr
     type: "text/html",
     body:
       `<!DOCTYPE html><script>${readMedia}\nreadMedia(false).then((report) => parent.postMessage(report, "*"))</script>`
+  },
+  // A page whose window.report resolves to what it, its cross-site frame and
+  // a dedicated worker read of the system colors.
+  "/system-colors": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body><script>${readSystemColors}
+const fromFrame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)))
+const frame = document.createElement("iframe")
+document.body.append(frame)
+// Resolve the frame's inherited color scheme before it navigates, as the
+// probe page does, so that its script reads the Session's preference.
+void frame.offsetWidth
+frame.src = "http://localhost:${port}/system-colors-frame" + location.search
+const worker = new Worker("/system-colors-worker.js" + location.search)
+const fromWorker = new Promise((resolve) => { worker.onmessage = (event) => resolve(event.data) })
+window.report = (async () => ({ page: readSystemColors(), frame: await fromFrame, worker: await fromWorker }))()
+</script>`
+  },
+  "/system-colors-frame": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body><script>${readSystemColors}\nparent.postMessage(readSystemColors(), "*")</script>`
+  },
+  "/system-colors-worker.js": {
+    type: "text/javascript",
+    body: `${readSystemColors}\npostMessage(readSystemColors())`
   },
   "/media-worker.js": {
     type: "text/javascript",
