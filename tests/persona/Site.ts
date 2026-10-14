@@ -820,7 +820,8 @@ window.report = (async () => {
   const frame = document.createElement("iframe")
   document.body.append(frame)
   // Resolve the owner's inherited color scheme before the child navigates.
-  // Otherwise its first script can read Chrome's initial light frame default.
+  // Otherwise the frame can read Chrome's initial light frame default: it
+  // waits for its window rectangle, not for its color scheme.
   void frame.offsetWidth
   frame.src = "http://localhost:${port}/frame" + location.search
   // A request from the document itself, which carries the Client Hints the
@@ -1145,7 +1146,18 @@ window.report = (async () => ({ page: readSystemColors(), frame: await fromFrame
   },
   "/frame": {
     type: "text/html",
-    body: `<!DOCTYPE html><script>${readScope}\nreadScope().then((report) => parent.postMessage(report, "*"))</script>`
+    // Chrome can deliver a cross-site frame's window rectangle after load.
+    // Its width is positive once the whole rectangle arrives; coordinates can be zero.
+    // Bound the wait so a missing rectangle still fails the window assertion.
+    body: `<!DOCTYPE html><script>${readScope}
+addEventListener("load", async () => {
+  const deadline = performance.now() + 1000
+  while (outerWidth === 0 && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  parent.postMessage(await readScope(), "*")
+})
+</script>`
   },
   "/worker.js": { type: "text/javascript", body: `${readScope}\nreadScope().then((report) => postMessage(report))` },
   "/shared.js": {
