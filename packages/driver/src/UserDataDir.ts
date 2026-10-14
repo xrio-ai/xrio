@@ -9,8 +9,11 @@ const prefix = "xrio-browser-"
 /**
  * How a directory is renamed once judged abandoned, before it is removed:
  * should the removal be cut short, the next scan removes what is left
- * without judging it again, and a late writer cannot put files back under
- * the old name's path.
+ * without judging it again. A writer that holds a file open writes into the
+ * renamed tree, and one that opens a file by path fails while nothing is
+ * under the old path. Only a writer that creates the directories of the
+ * file it writes can put them back, and once it has, others' files can
+ * follow it there.
  */
 const removalPrefix = "xrio-removed-"
 
@@ -276,8 +279,14 @@ const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
  *
  * Two limits. A browser in another PID namespace, as in another container
  * on this kernel, cannot be seen from here and counts as ended: its
- * directory is removed once its launcher has ended, and the rename stops it
- * writing back under the old path. And hosts that share the directory must
+ * directory is removed once its launcher has ended, and should the browser
+ * still be closing, a writer that creates the directories of the file it
+ * writes can put part of the directory back under the old path, some of a
+ * Session's data included, without a socket, where no launch removes it. In
+ * this launch's own PID namespace, a scan waits for the main process of the
+ * browser a record names, and measured on Linux, with the launcher killed
+ * alone and a Session that had stored data, the browser's other processes
+ * wrote nothing after it ended. And hosts that share the directory must
  * have different names: a record is this host's when its kernel's boot id
  * or its host name is this one's.
  */
