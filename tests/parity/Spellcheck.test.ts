@@ -32,7 +32,6 @@ const editorDocument = `<!doctype html><div id="editor" contenteditable spellche
   setInterval(publish, 20);
 </script>`
 
-const dictionaryPath = "/edgedl/chrome/dict/en-us-10-2.bdic"
 const dictionary = readFileSync(new URL("./fixtures/spellcheck.bdic", import.meta.url))
 const fixture = Effect.fn("Spellcheck.fixture")(function*() {
   const requests: Array<string> = []
@@ -99,7 +98,13 @@ const command = Effect.fn("Spellcheck.command")(function*(page: Page.Page, name:
   return yield* readReport(page, before.version)
 })
 
-const spelling = Effect.fn("Spellcheck.spelling")(function*(page: Page.Page) {
+/**
+ * Types a misspelling among correct words and scans for it until the native
+ * checker finds it, or for about five seconds. With `available`, the profile
+ * has a dictionary and the scan must find the misspelling; without, spelling
+ * is off and every scan finds none.
+ */
+const spelling = Effect.fn("Spellcheck.spelling")(function*(page: Page.Page, available: boolean) {
   yield* page.send("Input.insertText", { text: "hello forglobantic water" })
   let mixed = yield* readReport(page)
   assert.strictEqual(mixed.text, "hello forglobantic water")
@@ -114,6 +119,10 @@ const spelling = Effect.fn("Spellcheck.spelling")(function*(page: Page.Page) {
     mixed = yield* command(page, "ToggleSpellPanel")
     if (mixed.selected !== "") break
     yield* Effect.sleep("100 millis")
+  }
+  if (!available) {
+    assert.strictEqual(mixed.selected, "", "spelling is off without a dictionary")
+    return
   }
   assert.strictEqual(mixed.selected, "forglobantic")
   assert.strictEqual(mixed.anchor, 6)
@@ -134,16 +143,23 @@ const spelling = Effect.fn("Spellcheck.spelling")(function*(page: Page.Page) {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Native spelling", (it) => {
-  // Each context starts uncached independently: the original-profile service
-  // is shared, so testing both pages after one download could mask demand.
-  // This fixture pins en-US to test one selected native dictionary.
+  // The browser never downloads a dictionary: the download would be a request
+  // of its own, which the regular profile's network sends even for a
+  // Session's page, outside the Session's proxy. The dictionary host is mapped
+  // to a local server, so a download in any phase shows. Each case starts a
+  // browser of its own, since the original profile's spelling service is
+  // shared and loads its dictionary once. This fixture pins en-US to test one
+  // native dictionary.
   for (const disableSync of [true, false]) {
     for (const cached of [true, false]) {
-      // Uncached sync-on cases supply the baseline; cached cases cover the
-      // selected flag without repeating the already active native checker.
+      // With sync on, the profile loads its dictionary at startup; with sync
+      // off, at a page's first spelling. A dictionary already in the profile
+      // is checked under the driver's setting alone.
       if (cached && !disableSync) continue
       for (const regular of [true, false]) {
-        it.effect(`disable-sync=${disableSync}, cached=${cached}, ${regular ? "regular profile" : "Session"} loads native spelling`, () =>
+        const where = regular ? "regular profile" : "Session"
+        const spelled = cached ? "spells natively" : "has no spelling"
+        it.effect(`disable-sync=${disableSync}, cached=${cached}, ${where} ${spelled} and downloads no dictionary`, () =>
           Effect.gen(function*() {
             const fileSystem = yield* FileSystem.FileSystem
             const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-spellcheck-" })
@@ -161,16 +177,10 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
               { XDG_DATA_HOME: yield* trustDirectory() },
               disableSync ? undefined : { ...Browser.requestSettings, sync: true }
             )
-            const beforeTyping = !cached && !disableSync ? [dictionaryPath] : []
-            if (beforeTyping.length > 0) {
-              yield* Effect.gen(function*() {
-                while (site.requests.length === 0) yield* Effect.sleep("20 millis")
-              }).pipe(Effect.timeout("15 seconds"))
-            }
             // Keep idle and each page resident for their own demand window.
             // These finite waits cover only the mapped dictionary host.
             yield* Effect.sleep("5 seconds")
-            assert.deepEqual(site.requests, beforeTyping, "idle dictionary requests")
+            assert.deepEqual(site.requests, [], "idle dictionary requests")
             const regularPage = regular ? yield* openRegularPage(connection, `${site.url}/ordinary`) : undefined
             const page = regularPage ?? (yield* Page.open(yield* BrowserContext.make(connection)))
             for (const route of ["ordinary", "empty", "prefilled", "edit"]) {
@@ -183,15 +193,14 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
               assert.strictEqual(navigation.response?.status, 200)
               assert.isFalse(navigation.errorPage)
               yield* Effect.sleep("5 seconds")
-              assert.deepEqual(site.requests, beforeTyping, `${route} page dictionary requests before typing`)
+              assert.deepEqual(site.requests, [], `${route} page dictionary requests before typing`)
             }
             yield* connection.send("Target.activateTarget", { targetId: page.targetId })
-            yield* spelling(page)
-            const expected = cached ? [] : [dictionaryPath]
-            assert.deepEqual(site.requests, expected, "successful loading retains native spelling")
+            yield* spelling(page, cached)
+            assert.deepEqual(site.requests, [], "dictionary requests after typing")
             yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
             assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
-            assert.deepEqual(site.requests, expected, "clean shutdown makes no additional download")
+            assert.deepEqual(site.requests, [], "dictionary requests by shutdown")
           }))
       }
     }

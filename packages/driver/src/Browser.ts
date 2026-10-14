@@ -386,7 +386,8 @@ export interface RequestSettings {
  *   request at startup or when cookies change. The service still attributes
  *   its answers to the signed-in account; a fresh profile has none.
  * - Sync off: no spelling dictionary downloaded at startup. Xrio does not
- *   use Chrome sync.
+ *   use Chrome sync. Xrio Browser downloads no dictionary at all, so this is
+ *   for browsers without its patches, such as Google Chrome.
  */
 export const requestSettings: RequestSettings = {
   disabledFeatures: ["NetworkTimeServiceQuerying", "PreconnectToSearch", "AimServerRequestOnStartupEnabled"],

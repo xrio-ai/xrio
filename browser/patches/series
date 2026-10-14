@@ -46,3 +46,4 @@ Draw-Consolas-at-its-advance-in-Sessions.patch
 Round-Session-font-heights-as-Windows-does.patch
 List-Session-fonts-to-local-font-access.patch
 Draw-Session-local-faces-as-Windows-does.patch
+Download-no-spelling-dictionaries.patch

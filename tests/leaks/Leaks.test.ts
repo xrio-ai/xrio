@@ -43,7 +43,7 @@ const controlName = "control.leak.test"
  * The leak page for `session`, served by the echo server on `port`. With
  * `withNames`, it hints, prefetches and loads by name, which only the exit may
  * resolve; without, it uses addresses alone, for a route that resolves on the
- * machine.
+ * machine. Its spell-checked field is for `visit` to type into.
  */
 const leakPage = (port: number, session: string, withNames: boolean) => {
   const query = `session=${session}`
@@ -69,7 +69,7 @@ const leakPage = (port: number, session: string, withNames: boolean) => {
 <img src="https://${names.image}:${port}/image?${query}">
 <script type="speculationrules">${JSON.stringify(prefetch)}</script>`
     : ""
-  return `<!doctype html>${hints}<script>
+  return `<!doctype html>${hints}<textarea id="typed" spellcheck="true"></textarea><script>
 window.leaks = async () => {
   for (const url of ${JSON.stringify(echo)}) await fetch(url, { mode: "no-cors" }).catch(() => undefined)
   const peer = new RTCPeerConnection({ iceServers: [{ urls: ${JSON.stringify(stun)} }] })
@@ -96,6 +96,12 @@ const WebRtcReading = Schema.Struct({
   state: Schema.String
 })
 
+/**
+ * What the test types into the leak page's spell-checked field. The space at
+ * the end finishes the last word, which is what makes Chromium check spelling.
+ */
+const typed = "hello wrold "
+
 const Query = Schema.Struct({ name: Schema.NullOr(Schema.String) })
 
 /** Every query the namespace's resolvers recorded, from the log `network.sh` names. */
@@ -118,8 +124,9 @@ const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLoca
 /**
  * Runs the leak page in one Session of a browser started as the Engine starts
  * it, or as `control` says: through the exit as a Proxy Source, with a Windows
- * Persona, or on the Direct route. Returns what WebRTC gathered and how
- * Chromium handled the page's prefetch.
+ * Persona, or on the Direct route. Types into the page's spell-checked field
+ * first. Returns what WebRTC gathered and how Chromium handled the page's
+ * prefetch.
  */
 const visit = Effect.fn("Leaks.visit")(
   function*(
@@ -183,6 +190,17 @@ const visit = Effect.fn("Leaks.visit")(
       maxWait: Duration.seconds(30),
       until: "load"
     })
+    // Typing into a spell-checked field asks the browser for the dictionaries
+    // of the profile's spelling languages. Chromium downloads one the profile
+    // lacks through the regular profile's network, not the Session's.
+    yield* connection.send("Target.activateTarget", { targetId: page.targetId })
+    yield* page.send("Runtime.evaluate", { expression: "document.querySelector('#typed').focus()" })
+    yield* page.send("Input.insertText", { text: typed })
+    const field = yield* page.send("Runtime.evaluate", {
+      expression: "document.querySelector('#typed').value",
+      returnByValue: true
+    })
+    assert.strictEqual(field.result.value, typed, `${session}: the typing did not reach the field`)
     const evaluated = yield* page.send("Runtime.evaluate", {
       expression: "window.leaks()",
       awaitPromise: true,

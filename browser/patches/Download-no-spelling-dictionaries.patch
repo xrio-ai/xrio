@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 14 Oct 2026 00:40:48 +0000
+Subject: Download no spelling dictionaries
+
+Native spelling needs a Hunspell dictionary for each spelling language.
+When the profile's Dictionaries directory lacks one, Chromium downloads
+it from Google's dictionary server through the original profile's
+default network context. Sessions share the original profile's spelling
+service, so typing a finished word into a spell-checked field of a
+Session's page made the browser send that request itself, outside the
+Session's proxy and from the host's own address.
+
+The download now fails at once, as it does when the server cannot be
+reached: listeners hear of the failure, and renderers keep spelling off,
+as after any failed download. A valid dictionary already in the profile
+loads as before, and spells as Chrome does.
+
+The request's code is removed rather than returned early from, since
+the build treats unreachable code as an error. That leaves four things
+unused: OnSimpleLoaderComplete, which nothing binds now; the saving
+path behind it; simple_loader_, which nothing assigns; and
+DownloadDictionary's url parameter. The spellcheck_hunspell_dictionary
+traffic annotation is no longer in the code.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/Spellcheck.test.ts; tests/leaks/Leaks.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../spellcheck_hunspell_dictionary.cc         | 42 +++----------------
+ 1 file changed, 6 insertions(+), 36 deletions(-)
+
+diff --git a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
+index f2a10504550ef67a73d1dc863a61352ba9cd2142..89543a54993c07884c539699cbf02db11a5d3cf3 100644
+--- a/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
++++ b/chrome/browser/spellchecker/spellcheck_hunspell_dictionary.cc
+@@ -292,42 +292,12 @@ void SpellcheckHunspellDictionary::DownloadDictionary(GURL url) {
+   for (Observer& observer : observers_)
+     observer.OnHunspellDictionaryDownloadBegin(language_);
+ 
+-  net::NetworkTrafficAnnotationTag traffic_annotation =
+-      net::DefineNetworkTrafficAnnotation("spellcheck_hunspell_dictionary", R"(
+-        semantics {
+-          sender: "Spellcheck Dictionary Downloader"
+-          description:
+-            "When user selects a new language for spell checking in Google "
+-            "Chrome, a new dictionary is downloaded for it."
+-          trigger: "User selects a new language for spell checking."
+-          data:
+-            "The spell checking language identifier. No user identifier is "
+-            "sent."
+-          destination: GOOGLE_OWNED_SERVICE
+-        }
+-        policy {
+-          cookies_allowed: NO
+-          setting:
+-            "You can prevent downloading dictionaries by not selecting 'Use "
+-            "this language for spell checking.' in Chrome's settings under "
+-            "Lanugagues -> 'Language and input settings...'."
+-          policy_exception_justification:
+-            "Not implemented, considered not useful."
+-        })");
+-
+-  auto resource_request = std::make_unique<network::ResourceRequest>();
+-  resource_request->url = url;
+-  resource_request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+-  simple_loader_ = network::SimpleURLLoader::Create(std::move(resource_request),
+-                                                    traffic_annotation);
+-  network::mojom::URLLoaderFactory* loader_factory =
+-      browser_context_->GetDefaultStoragePartition()
+-          ->GetURLLoaderFactoryForBrowserProcess()
+-          .get();
+-  simple_loader_->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
+-      loader_factory,
+-      base::BindOnce(&SpellcheckHunspellDictionary::OnSimpleLoaderComplete,
+-                     base::Unretained(this)));
++  // Downloading the dictionary would be a request of the browser's own, and
++  // for a Session's page it would leave through the regular profile's
++  // network, outside the Session's proxy. The download fails as Chrome's does
++  // when the server cannot be reached, so spelling stays off until a valid
++  // dictionary is in the profile.
++  InformListenersOfDownloadFailure();
+ 
+   // Attempt downloading the dictionary only once.
+   browser_context_ = nullptr;
