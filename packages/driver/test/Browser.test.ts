@@ -5,6 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path, PlatformError, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
+import * as UserDataDir from "../src/UserDataDir.ts"
+import { browserScript, standInBrowser } from "./StandInBrowser.ts"
 
 const options: Browser.LaunchOptions = {
   executablePath: "/nonexistent/xrio-browser",
@@ -56,6 +58,10 @@ describe("switches", () => {
   it("stops a GPU process whose sandbox cannot start, headless and with windows", () => {
     assert.include(Browser.switches(options, "/tmp/p"), "--gpu-sandbox-failures-fatal")
     assert.include(Browser.switches({ ...options, headless: false }, "/tmp/p"), "--gpu-sandbox-failures-fatal")
+  })
+
+  it("keeps crash dumps in the user data directory", () => {
+    assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
   })
 
   it("never weakens the sandbox or announces automation", () => {
@@ -148,56 +154,6 @@ describe("environmentFrom", () => {
   })
 })
 
-const isRunning = (pid: number): boolean => {
-  try {
-    // Signal 0 checks that the process exists without signalling it.
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** Writes an executable shell script that stands in for a browser. */
-const fakeBrowser = Effect.fnUntraced(function*(script: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const file = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
-  yield* fileSystem.writeFileString(file, `#!/bin/sh\n${script}\n`)
-  yield* fileSystem.chmod(file, 0o755)
-  return file
-})
-
-/**
- * A browser that answers on the DevTools pipes, prints a line, closes the
- * pipes when asked to close, and prints another line after that, as a
- * process asserting while the browser shuts down does.
- */
-const answeringBrowser = fakeBrowser([
-  "exec node -e '",
-  // Sockets, which never block a thread on the pipes, so that the process can exit.
-  "const net = require(\"node:net\")",
-  "const commands = new net.Socket({ fd: 3, readable: true, writable: false })",
-  "const replies = new net.Socket({ fd: 4, readable: false, writable: true })",
-  "const reply = (message) => replies.write(JSON.stringify(message) + \"\\0\")",
-  "let pending = \"\"",
-  "process.stderr.write(\"Starting\\n\")",
-  "commands.on(\"data\", (chunk) => {",
-  "  pending += chunk",
-  "  for (let end = pending.indexOf(\"\\0\"); end >= 0; end = pending.indexOf(\"\\0\")) {",
-  "    const { id, method } = JSON.parse(pending.slice(0, end))",
-  "    pending = pending.slice(end + 1)",
-  "    if (method === \"Browser.getVersion\") {",
-  "      reply({ id, result: { protocolVersion: \"1.3\", product: \"Chrome/154.0.0.0\", revision: \"\", userAgent: \"\", jsVersion: \"\" } })",
-  "    } else if (method === \"Browser.close\") {",
-  "      reply({ id, result: {} })",
-  "      replies.end(() => setTimeout(() => process.stderr.write(\"Asserted while shutting down\\n\", () => process.exit(0)), 300))",
-  "    }",
-  "  }",
-  "})",
-  "'"
-].join("\n"))
-
 /** A path for a file in a temporary directory, removed with the scope. */
 const temporaryFile = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
@@ -241,7 +197,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
 
   it.effect("reports what a browser that exits at startup printed", () =>
     Effect.gen(function*() {
-      const executablePath = yield* fakeBrowser("echo 'No usable sandbox!' >&2\nexit 1")
+      const executablePath = yield* browserScript("echo 'No usable sandbox!' >&2\nexit 1")
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
       assert.strictEqual(error.message, "The browser did not answer after starting")
       assert.strictEqual(error.stderr, "No usable sandbox!")
@@ -249,7 +205,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
 
   it.effect("starts the browser with the request settings, once each", () =>
     Effect.gen(function*() {
-      const executablePath = yield* fakeBrowser("printf '%s\\n' \"$@\" >&2\nexit 1")
+      const executablePath = yield* browserScript("printf '%s\\n' \"$@\" >&2\nexit 1")
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
       const switches = error.stderr.split("\n")
       for (const expected of Browser.requestSwitches(Browser.requestSettings)) {
@@ -262,7 +218,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
 
   it.effect("starts the browser with exactly the environment it is given", () =>
     Effect.gen(function*() {
-      const executablePath = yield* fakeBrowser("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
+      const executablePath = yield* browserScript("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, environment: { ONLY: "this" } }))
       assert.strictEqual(error.stderr, "this unset")
     }))
@@ -273,7 +229,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const stderrFile = yield* temporaryFile
-        yield* Effect.scoped(Browser.launch({ ...options, executablePath: yield* answeringBrowser, stderrFile }))
+        yield* Effect.scoped(Browser.launch({ ...options, executablePath: yield* standInBrowser(), stderrFile }))
         assert.strictEqual(
           yield* fileSystem.readFileString(stderrFile),
           `Starting\nAsserted while shutting down\n\n${Browser.stderrKeptInFull}\n`
@@ -286,7 +242,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const stderrFile = yield* temporaryFile
-      const executablePath = yield* answeringBrowser
+      const executablePath = yield* standInBrowser()
       yield* Effect.scoped(Browser.launch({ ...options, executablePath, stderrFile })).pipe(
         Effect.provide(firstWriteFails)
       )
@@ -317,7 +273,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       const path = yield* Path.Path
       const state = path.join(yield* fileSystem.makeTempDirectoryScoped(), "state")
       // Records its process id and profile directory, then never answers.
-      const executablePath = yield* fakeBrowser([
+      const executablePath = yield* browserScript([
         "for arg in \"$@\"; do case $arg in --user-data-dir=*) profile=${arg#--user-data-dir=};; esac; done",
         `echo "$$ $profile" > '${state}'`,
         "echo 'Starting' >&2",
@@ -329,7 +285,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
 
       // Checked while this test's own scope is still open.
       const [pid = "", profile = ""] = (yield* fileSystem.readFileString(state)).trim().split(" ")
-      assert.isFalse(isRunning(Number(pid)), "the browser process was stopped")
+      assert.isFalse(yield* UserDataDir.isRunning(Number(pid)), "the browser process was stopped")
       assert.isFalse(yield* fileSystem.exists(profile), "the profile directory was removed")
     }), { timeout: 10_000 })
 })

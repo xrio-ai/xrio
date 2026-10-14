@@ -3,8 +3,9 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Exit, Schedule, Scope } from "effect"
+import { Duration, Effect, Exit, FileSystem, Schedule, Scope } from "effect"
 import * as Browser from "../src/Browser.ts"
+import * as Launcher from "./Launcher.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -74,6 +75,83 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // Xrio Browser's patches remove the token and that automation state.
         const webdriver = version.userAgent.includes("HeadlessChrome")
         assert.strictEqual(result.value, JSON.stringify([1920, 1080, webdriver]))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+    "keeps crash dumps in its user data directory, never in the default profile's",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        // A home of its own, where Chromium keeps its default profile, and
+        // so every launch's crash dumps unless told otherwise.
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-test-home-" })
+        const browser = yield* Browser.launch({
+          ...options(executablePath ?? ""),
+          environment: { ...Browser.environmentFrom(process.env), HOME: home, XDG_CONFIG_HOME: `${home}/.config` }
+        })
+        // The page's renderer takes a dump without crashing, as Chromium
+        // does when some of its checks fail.
+        const { targetId } = yield* browser.connection.send("Target.createTarget", { url: "about:blank" })
+        const { sessionId } = yield* browser.connection.send("Target.attachToTarget", { targetId, flatten: true })
+        yield* browser.connection.attached(sessionId).send("Page.navigate", { url: "chrome://crashdump/" })
+
+        const crashFiles = (directory: string) =>
+          fileSystem.readDirectory(directory, { recursive: true }).pipe(
+            Effect.map((entries) =>
+              entries.filter((entry) => entry.includes("Crash Reports") || entry.endsWith(".dmp"))
+            )
+          )
+        // The folder appears with the first dump.
+        yield* crashFiles(`${browser.userDataDir}/Crash Reports`).pipe(
+          Effect.orElseSucceed(() => []),
+          Effect.repeat({
+            schedule: Schedule.spaced("100 millis"),
+            until: (entries) => entries.some((entry) => entry.endsWith(".dmp"))
+          }),
+          Effect.timeout("10 seconds")
+        )
+        assert.deepStrictEqual(yield* crashFiles(home), [])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "removes, as it starts, what a browser killed with its launcher left, and leaves a running browser's",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const killed = yield* Launcher.start(executablePath ?? "", process.env)
+        const running = yield* Launcher.start(executablePath ?? "", process.env)
+        // The browser first, so that neither cleans up, and its storage is
+        // checked while the launcher still holds the directory, which
+        // another file's launch would otherwise remove.
+        yield* Launcher.killBrowser(killed)
+        if (process.platform === "linux") {
+          // Xrio Browser, which these tests run on Linux, keeps a
+          // BrowserContext's storage on disk, in a directory of its own.
+          const left = yield* fileSystem.stat(`${killed.userDataDir}/Xrio Sessions/${killed.browserContextId}`)
+          assert.strictEqual(left.type, "Directory", "the killed browser's BrowserContext left its storage")
+        }
+        yield* Launcher.killLauncher(killed)
+
+        const browser = yield* Browser.launch(options(executablePath ?? ""))
+        assert.isFalse(yield* fileSystem.exists(killed.userDataDir))
+        assert.isTrue(yield* fileSystem.exists(running.userDataDir))
+        assert.isTrue(yield* fileSystem.exists(browser.userDataDir))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "removes, as it starts at once, the directory of a browser whose launcher alone was killed",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const killed = yield* Launcher.start(executablePath ?? "", process.env)
+        // As a SIGKILL of the Engine alone does, and a supervisor that starts
+        // it again at once: the browser is still closing.
+        yield* Launcher.killLauncher(killed)
+        yield* Browser.launch(options(executablePath ?? ""))
+        assert.isFalse(yield* fileSystem.exists(killed.userDataDir))
       })
   )
 })

@@ -39,7 +39,7 @@ const endRenderer = (connection: Connection.Connection, url: string) =>
 const stderrAfter = (act: (connection: Connection.Connection) => Effect.Effect<unknown, unknown>) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-browser-log-" })
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-log-" })
     const product = yield* Effect.scoped(Effect.gen(function*() {
       const { connection } = yield* Browser.launch({
         executablePath: executablePath ?? "",

@@ -2,10 +2,12 @@
 import { Cause, Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
+import { tmpdir } from "node:os"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
 import { releaseOnFailure } from "./Scopes.ts"
+import * as UserDataDir from "./UserDataDir.ts"
 
 /**
  * The browser could not be started, or did not answer once started. `stderr`
@@ -59,6 +61,13 @@ export interface LaunchOptions {
 export interface Browser {
   readonly connection: Connection.Connection
   readonly version: BrowserDomain.GetVersionResult
+  /**
+   * The browser's temporary user data directory: its profile, its Sessions'
+   * storage and its crash dumps. Closing the browser's scope removes it, and
+   * should the process that launched the browser be killed first, on Linux
+   * and macOS a later launch does: see `launch`.
+   */
+  readonly userDataDir: string
 }
 
 /** How long the browser gets to exit by itself before it is killed. */
@@ -126,6 +135,14 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  * - `--remote-debugging-pipe`: control over private pipes, with no port that a
  *   page or another local process could reach.
  * - `--user-data-dir`: a fresh, temporary profile directory.
+ * - `--breakpad-dump-location`: crash dumps in that directory, so that they
+ *   go with it. On Linux and macOS, Chromium otherwise keeps every launch's
+ *   dumps in its default profile's directory, whatever `--user-data-dir`
+ *   says, and a dump holds the memory of the process it was taken of, pages'
+ *   data included. Besides crashes, Chromium takes one when some internal
+ *   checks fail, without crashing. On Windows, where Chromium ignores the
+ *   switch, its dumps already go in the user data directory. Pages cannot
+ *   observe it.
  * - `--no-first-run`, `--no-default-browser-check`: no first-run pages.
  * - `--disable-background-networking`, `--disable-component-update`:
  *   Chromium's switches against background requests to Google. They do not
@@ -167,6 +184,7 @@ export const switches = (
   return [
     "--remote-debugging-pipe",
     `--user-data-dir=${userDataDir}`,
+    `--breakpad-dump-location=${userDataDir}/Crash Reports`,
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",
@@ -434,17 +452,19 @@ const connect = Effect.fn("Browser.connect")(function*(
 ) {
   const connection = yield* Connection.make(yield* PipeTransport.make(handle))
   const version = yield* connection.send("Browser.getVersion", {}, { timeout: startTimeout })
-  const browser: Browser = { connection, version }
-  return browser
+  return { connection, version }
 })
 
 const start = Effect.fnUntraced(function*(options: LaunchOptions) {
-  const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+  // Where `make` puts the browser's directory, and so where earlier ones are.
+  const temporaryDirectory = tmpdir()
+  yield* UserDataDir.removeAbandoned(temporaryDirectory)
 
   const display = onVirtualDisplay(options, process.platform) ? yield* virtualDisplay(options.screen) : undefined
 
-  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-browser-" }).pipe(
+  const userDataDir = yield* UserDataDir.make(temporaryDirectory).pipe(
     Effect.mapError((cause) =>
       new BrowserLaunchError({ message: "Could not create the browser's profile directory", stderr: "", cause })
     )
@@ -473,12 +493,16 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     )
   )
 
+  yield* UserDataDir.recordBrowser(userDataDir, handle.pid).pipe(
+    Effect.mapError(failed("Could not record the browser in its user data directory"))
+  )
+
   // stderr must be read: a browser whose stderr pipe fills up stops working.
   const { finish, lastWords } = options.stderrFile === undefined
     ? { ...yield* keepStderr(handle.stderr, "browser"), finish: Effect.void }
     : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
-  const browser = yield* connect(handle, options.startTimeout ?? "30 seconds").pipe(
+  const connected = yield* connect(handle, options.startTimeout ?? "30 seconds").pipe(
     Effect.catch((cause) =>
       Effect.flatMap(
         lastWords,
@@ -487,6 +511,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
       )
     )
   )
+  const browser: Browser = { ...connected, userDataDir }
 
   // Added last, so it runs first: the browser closes itself while the
   // connection is still open. Its processes' last lines, an assertion while
@@ -509,7 +534,10 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * closing the scope asks the browser to close, kills it and its child
  * processes if they have not exited after `closeTimeout`, and removes the
  * temporary profile. If the launch fails, all of that happens before the
- * error is returned.
+ * error is returned. First, on Linux and macOS, it removes the temporary
+ * profiles left by launchers killed before they could remove them, once
+ * their browsers have ended too, as far as it can see them: see
+ * `UserDataDir.removeAbandoned`.
  */
 export const launch = Effect.fn("Browser.launch")(function*(options: LaunchOptions) {
   return yield* releaseOnFailure(start(options))
