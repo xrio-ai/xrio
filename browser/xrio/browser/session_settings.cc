@@ -21,6 +21,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "net/http/http_util.h"
 #include "services/network/public/mojom/network_context.mojom.h"
+#include "third_party/blink/public/common/page/color_provider_color_maps.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -31,6 +32,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_media.h"
+#include "xrio/browser/session_system_colors.h"
 #include "xrio/common/session_audio.h"
 #include "xrio/common/session_field_trials.h"
 #include "xrio/common/session_fonts.h"
@@ -423,6 +425,15 @@ void SessionSettings::AppendFontSwitches(const content::BrowserContext& context,
   }
   command_line.AppendSwitchASCII(kSessionFontsSwitch,
                                  settings->fonts_->ScaleSwitchValue());
+}
+
+void SessionSettings::ApplyColorProviderColorMaps(
+    const content::BrowserContext& context,
+    blink::ColorProviderColorMaps& maps) {
+  const auto* settings = Get(context);
+  if (settings && settings->persona.operating_system.name == "windows") {
+    ApplyWindowsSystemColors(maps.light_colors_map);
+  }
 }
 
 blink::mojom::PreferredColorScheme SessionSettings::GetColorScheme(

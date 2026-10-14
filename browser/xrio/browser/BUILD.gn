@@ -105,6 +105,18 @@ source_set("session_settings") {
   ]
 }
 
+source_set("session_system_colors") {
+  sources = [
+    "session_system_colors.cc",
+    "session_system_colors.h",
+  ]
+  public_deps = [ "//ui/color" ]
+  deps = [
+    "//skia",
+    "//ui/color:mojom",
+  ]
+}
+
 source_set("session_battery") {
   sources = [
     "session_battery.cc",

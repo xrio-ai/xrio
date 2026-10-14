@@ -52,5 +52,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "graphics",
   "graphicsWebGpu",
   "audio",
-  "fonts"
+  "fonts",
+  "systemColors"
 ])

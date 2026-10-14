@@ -29,6 +29,11 @@ inline std::optional<std::string> GetSessionPlatform() {
   return std::nullopt;
 }
 
+// Whether this process is a renderer of a Session that presents Windows.
+inline bool IsWindowsSessionRenderer() {
+  return GetSessionPlatform() == kWindowsNavigatorPlatform;
+}
+
 }  // namespace xrio
 
 #endif  // XRIO_COMMON_SESSION_PLATFORM_H_

@@ -34,6 +34,7 @@ struct ScreenInfos;
 }
 
 namespace blink {
+struct ColorProviderColorMaps;
 struct RendererPreferences;
 namespace web_pref {
 struct WebPreferences;
@@ -142,6 +143,12 @@ class CONTENT_EXPORT SessionSettings final
   static LocalFontsReply ListSessionFonts(
       const content::BrowserContext& context,
       LocalFontsReply reply);
+
+  // Gives a Windows Session's pages the CSS system colors of Chrome on
+  // Windows, in place of those Chromium gives on the host.
+  static void ApplyColorProviderColorMaps(
+      const content::BrowserContext& context,
+      blink::ColorProviderColorMaps& maps);
 
   // Keeps initial loads, navigation updates and preference hints in agreement.
   static blink::mojom::PreferredColorScheme GetColorScheme(
