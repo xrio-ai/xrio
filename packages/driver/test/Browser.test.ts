@@ -53,10 +53,21 @@ describe("switches", () => {
     ])
   })
 
+  it("stops a GPU process whose sandbox cannot start, headless and with windows", () => {
+    assert.include(Browser.switches(options, "/tmp/p"), "--gpu-sandbox-failures-fatal")
+    assert.include(Browser.switches({ ...options, headless: false }, "/tmp/p"), "--gpu-sandbox-failures-fatal")
+  })
+
   it("never weakens the sandbox or announces automation", () => {
     const all = [...Browser.switches(options, "/tmp/p"), ...Browser.switches({ ...options, headless: false }, "/tmp/p")]
     for (
-      const forbidden of ["--no-sandbox", "--enable-automation", "--remote-debugging-port", "--disable-blink-features"]
+      const forbidden of [
+        "--no-sandbox",
+        "--disable-gpu-sandbox",
+        "--enable-automation",
+        "--remote-debugging-port",
+        "--disable-blink-features"
+      ]
     ) {
       assert.isFalse(all.some((value) => value.startsWith(forbidden)), forbidden)
     }

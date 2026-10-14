@@ -1,0 +1,290 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 14 Oct 2026 08:50:13 +0000
+Subject: Start the GPU sandbox over SwiftShader's threads
+
+In a headless launch without --use-gl, --use-angle or --enable-gpu, GL
+in the GPU process is ANGLE on SwiftShader, also on a host with a GPU.
+Initializing it starts SwiftShader's worker and queue threads and
+ANGLE's cleanup thread, and on Linux the GPU process starts its sandbox
+after GL and only in a process with a single thread, so it logged a
+warning and went on without it.
+
+When xrio::RequestsAngleOnSwiftShader says GL is ANGLE on SwiftShader,
+GpuInit asks its sandbox helper to fork the sandbox's broker process
+before GL initializes, since only a process with a single thread may
+fork it, and the trace thread stays stopped until the sandbox starts.
+The helper does so only where the sandbox will start, on a kernel with
+seccomp's TSYNC. The sandbox then starts after GL as before, over GL's
+threads: TSYNC applies its system call filter to every thread at once.
+The GPU sandbox engages no semantic layer, so the directories GL's
+threads may hold open do not matter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/GpuSandbox.test.ts
+---
+ content/common/gpu_pre_sandbox_hook_linux.cc | 16 +++-
+ content/common/gpu_pre_sandbox_hook_linux.h  |  8 ++
+ content/gpu/gpu_main.cc                      | 86 +++++++++++++++-----
+ content/test/BUILD.gn                        |  2 +
+ gpu/ipc/service/BUILD.gn                     |  1 +
+ gpu/ipc/service/gpu_init.cc                  |  7 ++
+ gpu/ipc/service/gpu_init.h                   |  6 ++
+ 7 files changed, 105 insertions(+), 21 deletions(-)
+
+diff --git a/content/common/gpu_pre_sandbox_hook_linux.cc b/content/common/gpu_pre_sandbox_hook_linux.cc
+index 2e53794fa3374f62435444755f6ce4be45b63e6f..055407be99fc1fb496336fb4f1a8a78db3438a90 100644
+--- a/content/common/gpu_pre_sandbox_hook_linux.cc
++++ b/content/common/gpu_pre_sandbox_hook_linux.cc
+@@ -48,6 +48,8 @@ using sandbox::syscall_broker::BrokerProcess;
+ namespace content {
+ namespace {
+ 
++bool g_broker_process_started = false;
++
+ inline bool IsChromeOS() {
+ #if BUILDFLAG(IS_CHROMEOS)
+   return true;
+@@ -695,9 +697,21 @@ bool LoadLibrariesForGpu(
+   return true;
+ }
+ 
+-bool GpuPreSandboxHook(sandbox::policy::SandboxLinux::Options options) {
++void StartGpuBrokerProcess(sandbox::policy::SandboxLinux::Options options) {
++  CHECK(!g_broker_process_started);
+   sandbox::policy::SandboxLinux::GetInstance()->StartBrokerProcess(
+       CommandSetForGPU(options), FilePermissionsForGpu(options), options);
++  g_broker_process_started = true;
++}
++
++bool GpuBrokerProcessStarted() {
++  return g_broker_process_started;
++}
++
++bool GpuPreSandboxHook(sandbox::policy::SandboxLinux::Options options) {
++  if (!g_broker_process_started) {
++    StartGpuBrokerProcess(options);
++  }
+ 
+   if (!LoadLibrariesForGpu(options))
+     return false;
+diff --git a/content/common/gpu_pre_sandbox_hook_linux.h b/content/common/gpu_pre_sandbox_hook_linux.h
+index 764a5502bac89acdad846bcd500efbf54d458d2f..beb1be01cb520b6d5a8cd9e9727f84901caea995 100644
+--- a/content/common/gpu_pre_sandbox_hook_linux.h
++++ b/content/common/gpu_pre_sandbox_hook_linux.h
+@@ -19,6 +19,14 @@ namespace content {
+ // require general GPU usage.
+ bool GpuPreSandboxHook(sandbox::policy::SandboxLinux::Options options);
+ 
++// Starts the GPU sandbox's broker process now rather than in
++// GpuPreSandboxHook(), for a GPU process whose GL starts threads before its
++// sandbox starts: only a process with a single thread may fork it.
++void StartGpuBrokerProcess(sandbox::policy::SandboxLinux::Options options);
++
++// Whether the GPU sandbox's broker process has started.
++bool GpuBrokerProcessStarted();
++
+ // These functions can be used by other pre-sandbox hooks that need GPU access
+ // in addition to their other permissions.
+ 
+diff --git a/content/gpu/gpu_main.cc b/content/gpu/gpu_main.cc
+index 4dafd53f6117c7193f868895451adb76324978cd..19c0ae59e69886859ec0fb0bb92a2de3812a86e8 100644
+--- a/content/gpu/gpu_main.cc
++++ b/content/gpu/gpu_main.cc
+@@ -120,6 +120,7 @@
+ #include "content/child/sandboxed_process_thread_type_handler.h"
+ #include "content/common/gpu_pre_sandbox_hook_linux.h"
+ #include "sandbox/policy/linux/sandbox_linux.h"
++#include "sandbox/policy/linux/sandbox_seccomp_bpf_linux.h"
+ #include "sandbox/policy/sandbox_type.h"
+ #endif
+ 
+@@ -138,6 +139,7 @@ namespace content {
+ namespace {
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++void StartSandboxBrokerLinux(const gpu::GPUInfo*, const gpu::GpuPreferences&);
+ bool StartSandboxLinux(gpu::GpuWatchdogThread*,
+                        const gpu::GPUInfo*,
+                        const gpu::GpuPreferences&);
+@@ -224,6 +226,13 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
+ #endif
+   }
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++  void PreGlSandboxStartup(const gpu::GPUInfo* gpu_info,
++                           const gpu::GpuPreferences& gpu_prefs) override {
++    StartSandboxBrokerLinux(gpu_info, gpu_prefs);
++  }
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+   raw_ptr<const sandbox::SandboxInterfaceInfo> sandbox_info_ = nullptr;
+ #endif
+@@ -503,27 +512,15 @@ int GpuMain(MainFunctionParams parameters) {
+ namespace {
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+-bool StartSandboxLinux(gpu::GpuWatchdogThread* watchdog_thread,
+-                       const gpu::GPUInfo* gpu_info,
+-                       const gpu::GpuPreferences& gpu_prefs) {
+-  TRACE_EVENT("gpu,startup", "Initialize sandbox");
+-
+-  if (watchdog_thread) {
+-    // SandboxLinux needs to be able to ensure that the thread
+-    // has really been stopped.
+-    sandbox::policy::SandboxLinux::GetInstance()->StopThread(watchdog_thread);
+-  }
+-
+-  base::Thread* trace_thread =
+-      tracing::IsTracingInitialized()
+-          ? tracing::PerfettoTracedProcess::GetTraceThread()
+-          : nullptr;
+-  if (trace_thread) {
+-    sandbox::policy::SandboxLinux::GetInstance()->StopThread(trace_thread);
+-  }
++base::Thread* TraceThreadLinux() {
++  return tracing::IsTracingInitialized()
++             ? tracing::PerfettoTracedProcess::GetTraceThread()
++             : nullptr;
++}
+ 
+-  // SandboxLinux::InitializeSandbox() must always be called
+-  // with only one thread.
++sandbox::policy::SandboxLinux::Options SandboxOptionsLinux(
++    const gpu::GPUInfo* gpu_info,
++    const gpu::GpuPreferences& gpu_prefs) {
+   sandbox::policy::SandboxLinux::Options sandbox_options;
+   if (gpu_info) {
+     // We have to enable sandbox settings for all GPUs in the system
+@@ -549,6 +546,55 @@ bool StartSandboxLinux(gpu::GpuWatchdogThread* watchdog_thread,
+       !gpu_prefs.disable_accelerated_video_decode;
+   sandbox_options.accelerated_video_encode_enabled =
+       !gpu_prefs.disable_accelerated_video_encode;
++  return sandbox_options;
++}
++
++// Forks the sandbox's broker process while the GPU process has a single
++// thread, where the sandbox will start over GL's threads: where it starts at
++// all, on a kernel that applies a filter to every thread at once. Elsewhere
++// the GPU process keeps Chromium's order. The trace thread stays stopped
++// until StartSandboxLinux() restarts it in the sandbox.
++void StartSandboxBrokerLinux(const gpu::GPUInfo* gpu_info,
++                             const gpu::GpuPreferences& gpu_prefs) {
++  if (sandbox::policy::IsUnsandboxedSandboxType(
++          sandbox::policy::SandboxTypeFromCommandLine(
++              *base::CommandLine::ForCurrentProcess())) ||
++      !sandbox::policy::SandboxSeccompBPF::IsSeccompBPFDesired() ||
++      !sandbox::policy::SandboxSeccompBPF::SupportsSandboxWithTsync()) {
++    return;
++  }
++  if (base::Thread* trace_thread = TraceThreadLinux()) {
++    sandbox::policy::SandboxLinux::GetInstance()->StopThread(trace_thread);
++  }
++  StartGpuBrokerProcess(SandboxOptionsLinux(gpu_info, gpu_prefs));
++}
++
++bool StartSandboxLinux(gpu::GpuWatchdogThread* watchdog_thread,
++                       const gpu::GPUInfo* gpu_info,
++                       const gpu::GpuPreferences& gpu_prefs) {
++  TRACE_EVENT("gpu,startup", "Initialize sandbox");
++
++  if (watchdog_thread) {
++    // SandboxLinux needs to be able to ensure that the thread
++    // has really been stopped.
++    sandbox::policy::SandboxLinux::GetInstance()->StopThread(watchdog_thread);
++  }
++
++  base::Thread* trace_thread = TraceThreadLinux();
++  if (trace_thread && trace_thread->IsRunning()) {
++    sandbox::policy::SandboxLinux::GetInstance()->StopThread(trace_thread);
++  }
++
++  // SandboxLinux::InitializeSandbox() is called with only one thread, unless
++  // the broker process started before GL's threads: the system call filter
++  // then applies to all of them at once, and the open directories they may
++  // hold matter only to a semantic layer the GPU sandbox does not engage.
++  sandbox::policy::SandboxLinux::Options sandbox_options =
++      SandboxOptionsLinux(gpu_info, gpu_prefs);
++  if (GpuBrokerProcessStarted()) {
++    sandbox_options.allow_threads_during_sandbox_init = true;
++    sandbox_options.check_for_open_directories = false;
++  }
+ 
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+   // Video decoding of many video streams can use thousands of FDs as well as
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index dff374fefef45306ac1def1f1fdcd3416f834d80..3da2d4a90771cb057864f18c88cac727efe4e77d 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3042,6 +3042,7 @@ test("content_unittests") {
+     "//xrio/browser/session_window_tests.inc",
+     "//xrio/common/session_graphics_unittest.cc",
+     "//xrio/common/windows_log10f_unittest.cc",
++    "//xrio/gpu/angle_on_swiftshader_unittest.cc",
+     "//xrio/gpu/direct3d11_hlsl_unittest.cc",
+     "//xrio/gpu/direct3d11_link_unittest.cc",
+     "//xrio/gpu/image_limits_unittest.cc",
+@@ -3389,6 +3390,7 @@ test("content_unittests") {
+     "//xrio/common:session_media_devices",
+     "//xrio/common:session_platform",
+     "//xrio/common:windows_log10f",
++    "//xrio/gpu:angle_on_swiftshader",
+     "//xrio/gpu:session_webgl",
+     "//xrio/gpu:webgpu_on_software_gl",
+     "//xrio/renderer:session_local_fonts",
+diff --git a/gpu/ipc/service/BUILD.gn b/gpu/ipc/service/BUILD.gn
+index 71c53f0d23c88327dab65b805f06e9a8ded0d020..2035ca6d60302071dd65dce88fb50ea5988ff97d 100644
+--- a/gpu/ipc/service/BUILD.gn
++++ b/gpu/ipc/service/BUILD.gn
+@@ -86,6 +86,7 @@ component("service") {
+     "//mojo/public/cpp/bindings",
+     "//services/on_device_model:ml_internal_buildflags",
+     "//ui/base:ozone_buildflags",
++    "//xrio/gpu:angle_on_swiftshader",
+   ]
+   libs = []
+   ldflags = []
+diff --git a/gpu/ipc/service/gpu_init.cc b/gpu/ipc/service/gpu_init.cc
+index 1a3ee6b9285bb9cea28e2cf157b36d41b3b9cee0..35a724ed89709e4c4a42f4f9d56e737654767b47 100644
+--- a/gpu/ipc/service/gpu_init.cc
++++ b/gpu/ipc/service/gpu_init.cc
+@@ -51,6 +51,7 @@
+ #include "ui/gl/gl_switches.h"
+ #include "ui/gl/gl_utils.h"
+ #include "ui/gl/init/gl_factory.h"
++#include "xrio/gpu/angle_on_swiftshader.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include <GLES2/gl2.h>
+@@ -431,6 +432,12 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
+   gl_use_swiftshader_ = EnableSwiftShaderIfNeeded(
+       command_line, gpu_feature_info_,
+       gpu_preferences_.disable_software_rasterizer, needs_more_info);
++#if BUILDFLAG(IS_LINUX)
++  if (!gpu_preferences_.gpu_sandbox_start_early &&
++      xrio::RequestsAngleOnSwiftShader(*command_line)) {
++    sandbox_helper_->PreGlSandboxStartup(&gpu_info_, gpu_preferences_);
++  }
++#endif  // BUILDFLAG(IS_LINUX)
+ 
+   bool enable_watchdog = !gpu_preferences_.disable_gpu_watchdog &&
+                          !command_line->HasSwitch(switches::kHeadless);
+diff --git a/gpu/ipc/service/gpu_init.h b/gpu/ipc/service/gpu_init.h
+index a7b1b9ffd9ffaca2cc29441fdb026af9483ec141..475a858f288db83d3b3259127a824b5fe3cd9f52 100644
+--- a/gpu/ipc/service/gpu_init.h
++++ b/gpu/ipc/service/gpu_init.h
+@@ -45,6 +45,12 @@ class GPU_IPC_SERVICE_EXPORT GpuSandboxHelper {
+                                  const GpuDriverBugWorkarounds& workarounds,
+                                  const GPUInfo* gpu_info) = 0;
+ 
++  // Starts, before GL initializes, what the sandbox can start only in a
++  // process with a single thread, when GL starts threads of its own as it
++  // initializes. EnsureSandboxInitialized() then starts the sandbox over them.
++  virtual void PreGlSandboxStartup(const GPUInfo* gpu_info,
++                                   const GpuPreferences& gpu_prefs) {}
++
+   virtual bool EnsureSandboxInitialized(GpuWatchdogThread* watchdog_thread,
+                                         const GPUInfo* gpu_info,
+                                         const GpuPreferences& gpu_prefs) = 0;

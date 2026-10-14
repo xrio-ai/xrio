@@ -132,6 +132,13 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *   dialog. Pages cannot observe either.
  * Xrio Browser's own patch determines `navigator.webdriver`. A launch
  * switch must not hide a missing patch from the Engine or its tests.
+ * - `--gpu-sandbox-failures-fatal`: a GPU process whose sandbox cannot start
+ *   stops, rather than going on without it. Chromium reads it only on Linux,
+ *   where Xrio Browser's GPU sandbox starts in every launch the driver makes.
+ *   Pages see it only when that sandbox fails, as it does in Chrome on Linux
+ *   in both of the driver's launches: the GPU process stops three times, and
+ *   the browser then runs it without GL, so pages get no WebGL and no WebGPU
+ *   adapter.
  * - `--webrtc-ip-handling-policy`: Chrome's profile preference for
  *   `WebRtcPolicy`. The similarly named `--force-webrtc-ip-handling-policy`
  *   belongs to content_shell and is ignored by Chrome.
@@ -162,6 +169,7 @@ export const switches = (
     "--disable-component-update",
     "--password-store=basic",
     "--use-mock-keychain",
+    "--gpu-sandbox-failures-fatal",
     ...(options.webRtcPolicy === "default" ? [] : [`--webrtc-ip-handling-policy=${options.webRtcPolicy}`]),
     `--window-size=${width},${height}`,
     ...(options.headless ? ["--headless", `--screen-info={${width}x${height}}`] : []),

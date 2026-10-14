@@ -50,3 +50,4 @@ Download-no-spelling-dictionaries.patch
 Present-Windows-system-colors-in-Sessions.patch
 Preconnect-in-Sessions-as-a-regular-profile-does.patch
 Keep-failed-Session-preconnect-lookups-proxied.patch
+Start-the-GPU-sandbox-over-SwiftShader-s-threads.patch

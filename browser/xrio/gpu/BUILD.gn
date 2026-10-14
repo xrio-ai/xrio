@@ -71,3 +71,14 @@ source_set("webgpu_on_software_gl") {
   public_deps = [ "//gpu/config" ]
   deps = [ "//ui/gl" ]
 }
+
+# Whether the GPU process asks for GL on ANGLE over SwiftShader, which its
+# initialization asks before it starts the sandbox's broker.
+source_set("angle_on_swiftshader") {
+  sources = [
+    "angle_on_swiftshader.cc",
+    "angle_on_swiftshader.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//ui/gl" ]
+}
