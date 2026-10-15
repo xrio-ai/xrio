@@ -261,7 +261,7 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(
     environment: Browser.environmentFrom(process.env)
   }
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-xrio-" })
-  yield* Browser.writeLocalState(userDataDir)
+  yield* Browser.prepareUserDataDir(userDataDir)
   const { connection, version } = yield* start(executablePath, [
     trustFixture(fixture),
     ...Browser.requestSwitches(Browser.requestSettings),

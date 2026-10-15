@@ -16,6 +16,17 @@ const options: Browser.LaunchOptions = {
   environment: Browser.environmentFrom(process.env)
 }
 
+/** What a browser `launch` starts finds at `path` in its user data directory, or `none`. */
+const userDataFile = (path: string) =>
+  Effect.gen(function*() {
+    const executablePath = yield* browserScript([
+      "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
+      `cat "$directory/${path}" >&2 2>/dev/null || echo none >&2`,
+      "exit 1"
+    ].join("\n"))
+    return (yield* Effect.flip(Browser.launch({ ...options, executablePath }))).stderr
+  })
+
 const webRtcSwitches = (webRtcPolicy: Browser.WebRtcPolicy) =>
   Browser.switches({ ...options, webRtcPolicy }, "/tmp/p").filter((value) =>
     value.startsWith("--webrtc-ip-handling-policy")
@@ -146,6 +157,18 @@ describe("requestSwitches", () => {
   })
 })
 
+layer(NodeServices.layer, { excludeTestServices: true })("writePreferences", (it) => {
+  it.effect("turns the password manager's leak check off in the default profile, on every platform", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      yield* Browser.writePreferences(directory)
+      assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(`${directory}/Default/Preferences`)), {
+        profile: { password_manager_leak_detection: false }
+      })
+    }).pipe(Effect.scoped))
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("writeLocalState", (it) => {
   it.effect("leaves Negotiate authentication out on Linux", () =>
     Effect.gen(function*() {
@@ -254,18 +277,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
 
   it.effect("starts the browser in a user data directory with its Local State, on Linux only", () =>
     Effect.gen(function*() {
-      // Prints the Local State of the directory --user-data-dir names, or that it has none.
-      const executablePath = yield* browserScript([
-        "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
-        "cat \"$directory/Local State\" >&2 2>/dev/null || echo none >&2",
-        "exit 1"
-      ].join("\n"))
-      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
-      if (process.platform === "linux") {
-        assert.deepStrictEqual(JSON.parse(error.stderr), { auth: { schemes: "basic,digest,ntlm" } })
-      } else {
-        assert.strictEqual(error.stderr, "none")
-      }
+      assert.strictEqual(
+        yield* userDataFile("Local State"),
+        process.platform === "linux" ? JSON.stringify({ auth: { schemes: "basic,digest,ntlm" } }) : "none"
+      )
+    }))
+
+  it.effect("starts the browser in a user data directory with its default profile's Preferences", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(
+        yield* userDataFile("Default/Preferences"),
+        JSON.stringify({ profile: { password_manager_leak_detection: false } })
+      )
     }))
 
   it.effect("starts the browser with exactly the environment it is given", () =>

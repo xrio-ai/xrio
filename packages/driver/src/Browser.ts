@@ -496,6 +496,50 @@ export const writeLocalState = Effect.fn("Browser.writeLocalState")(function*(
   )
 })
 
+/**
+ * Writes the `Preferences` of the default profile of a user data directory
+ * the browser has not used yet, with the profile's settings no switch sets:
+ *
+ * - `profile.password_manager_leak_detection` off: once a page's password
+ *   form is submitted, the password manager no longer sends the credential's
+ *   lookup to Google's leak-check server, which it did from the default
+ *   profile, from the host's own address. Only this preference and an
+ *   enterprise policy decide whether the check runs, whatever Safe
+ *   Browsing's protection level. Off-the-record profiles, a Session's among
+ *   them, never check. Measured headless against Chrome of the same version,
+ *   a page saw the same form, submission and landing page with and without
+ *   it.
+ *
+ * With the file there before the first start, Chromium no longer counts the
+ * profile as new. Measured on Linux, the profile then records no
+ * `profile.created_by_version` and marks preinstalled extensions as never to
+ * be installed, of which Xrio Browser ships none; its other settings, as it
+ * writes them back, are the same. On Windows, from source, it also leaves
+ * spellcheck's first language as it is rather than turning it on, and takes
+ * two registry values it would otherwise ignore: a profile reset another
+ * program asked for, and the incidents Safe Browsing's extended reporting,
+ * off by default, has sent.
+ */
+export const writePreferences = Effect.fn("Browser.writePreferences")(function*(userDataDir: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* fileSystem.makeDirectory(`${userDataDir}/Default`)
+  yield* fileSystem.writeFileString(
+    `${userDataDir}/Default/Preferences`,
+    JSON.stringify({ profile: { password_manager_leak_detection: false } })
+  )
+})
+
+/**
+ * Writes what a user data directory the browser has not used yet starts with:
+ * its `Local State` (`writeLocalState`) and its default profile's
+ * `Preferences` (`writePreferences`). Every launch that stands for the
+ * Engine's calls this.
+ */
+export const prepareUserDataDir = Effect.fn("Browser.prepareUserDataDir")(function*(userDataDir: string) {
+  yield* writeLocalState(userDataDir)
+  yield* writePreferences(userDataDir)
+})
+
 /** Connects over the browser's pipes and waits for it to answer. */
 const connect = Effect.fn("Browser.connect")(function*(
   handle: ChildProcessSpawner.ChildProcessHandle,
@@ -520,7 +564,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
       new BrowserLaunchError({ message: "Could not create the browser's profile directory", stderr: "", cause })
     )
   )
-  yield* writeLocalState(userDataDir).pipe(Effect.mapError(failed("Could not write the browser's Local State")))
+  yield* prepareUserDataDir(userDataDir).pipe(
+    Effect.mapError(failed("Could not write the browser's Local State and Preferences"))
+  )
   // Releasing the scope stops the browser's whole process group, waiting
   // `forceKillAfter` before it escalates to SIGKILL.
   const handle = yield* spawner.spawn(
