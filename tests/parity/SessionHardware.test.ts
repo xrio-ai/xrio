@@ -261,6 +261,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
         field: "hardware/deviceMemory"
       },
       {
+        name: "a CPU API disabled before another feature switch",
+        switches: ["--disable-blink-features=CpuPerformance", "--disable-blink-features=ScriptedSpeechRecognition"],
+        requestSettings: Browser.requestSettings,
+        field: "hardware/cpuPerformance"
+      },
+      {
         name: "a disabled CPU API",
         switches: ["--disable-blink-features=CpuPerformance"],
         requestSettings: Browser.requestSettings,
@@ -276,7 +282,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
         const site = yield* serve()
         const regular = yield* openRegularPage(connection, site.url)
         const before = yield* readPageHardware(regular)
-        if (name === "a disabled CPU API") assert.isNull(before.tier)
+        if (field === "hardware/cpuPerformance") assert.isNull(before.tier)
         if (name === "low-end memory") {
           assert.strictEqual(before.memory, 2)
           assert.strictEqual(before.heapLimit, 271581184)
@@ -287,7 +293,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
         }).pipe(Effect.flip)
         assert.include(error.message, field)
         if (name === "low-end memory") assert.include(error.message, "low-end simulation")
-        if (name !== "low-end memory" && name !== "a disabled CPU API") {
+        if (name !== "low-end memory" && field !== "hardware/cpuPerformance") {
           assert.include(error.message, "the browser's custom V8 settings are unsupported")
         }
         assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), contexts)

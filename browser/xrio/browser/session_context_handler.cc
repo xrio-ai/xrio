@@ -24,7 +24,9 @@
 #include "content/browser/devtools/devtools_session.h"
 #include "content/browser/devtools/protocol/browser_handler.h"
 #include "content/browser/devtools/protocol/target_handler.h"
+#include "content/common/content_switches_internal.h"
 #include "content/public/browser/reduce_accept_language_utils.h"
+#include "content/public/common/content_switches.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
@@ -45,6 +47,54 @@
 namespace xrio {
 namespace {
 using content::protocol::Response;
+
+// Identity alone is insufficient: each accepted operating system must have
+// its native surface derivations before any context can use the Persona.
+std::optional<std::string_view> ValidateOperatingSystem(
+    const PersonaOperatingSystem& operating_system) {
+  if (operating_system.name == "windows") {
+    return std::nullopt;
+  }
+  if (operating_system.name == "macos") {
+    return "operatingSystem: macos Personas cannot apply window geometry, "
+           "fonts, graphics, audio, media and system colors";
+  }
+  if (operating_system.name == "linux") {
+    return "operatingSystem: linux Personas cannot apply window geometry, "
+           "fonts, graphics and media";
+  }
+  return "operatingSystem: surface delivery is not supported";
+}
+
+bool FeatureSwitchContains(const char* switch_name, std::string_view name) {
+  for (const auto& feature : content::FeaturesFromSwitch(
+           *base::CommandLine::ForCurrentProcess(), switch_name)) {
+    if (feature == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<std::string_view> ValidateLaunchApis() {
+  const auto& command_line = *base::CommandLine::ForCurrentProcess();
+  if (command_line.HasSwitch(switches::kDisable3DAPIs) ||
+      command_line.HasSwitch(switches::kDisableWebGL)) {
+    return "graphics: the launch disables WebGL required by the Persona";
+  }
+  if (command_line.HasSwitch(switches::kDisableWebGL2)) {
+    return "graphics: the launch disables WebGL 2 required by the Persona";
+  }
+  // The explicit Blink disable list takes precedence over its enable list.
+  if (FeatureSwitchContains(switches::kDisableBlinkFeatures,
+                            "ScriptedSpeechSynthesis") ||
+      (command_line.HasSwitch(switches::kDisableSpeechAPI) &&
+       !FeatureSwitchContains(switches::kEnableBlinkFeatures,
+                              "ScriptedSpeechSynthesis"))) {
+    return "speech: the launch disables the Persona's speech synthesis API";
+  }
+  return std::nullopt;
+}
 
 std::optional<std::string_view> ValidateDisplay(const PersonaDisplay& display) {
   if (!base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kHeadless)) {
@@ -122,15 +172,10 @@ std::optional<std::string_view> ValidateHardware(
   if (hardware.cpu_performance) {
     // Chrome's tier is an asynchronously refined capability class, not a
     // schedulable capacity. Matching device evidence remains admission work.
-    const auto disabled_apis =
-        command_line.GetSwitchValueASCII("disable-blink-features");
-    for (const auto feature :
-         base::SplitStringPiece(disabled_apis, ",", base::TRIM_WHITESPACE,
-                                base::SPLIT_WANT_NONEMPTY)) {
-      if (feature == "CpuPerformance") {
-        return "hardware/cpuPerformance: conflicts with the disabled native "
-               "API";
-      }
+    if (FeatureSwitchContains(switches::kDisableBlinkFeatures,
+                              "CpuPerformance")) {
+      return "hardware/cpuPerformance: conflicts with the disabled native "
+             "API";
     }
   }
   return std::nullopt;
@@ -271,6 +316,15 @@ void SessionContextHandler::CreateSessionContext(
   if (decoded->browser_version != version_info::GetVersionNumber()) {
     callback->sendFailure(Response::InvalidParams(base::StrCat(
         {"browserVersion: must match ", version_info::GetVersionNumber()})));
+    return;
+  }
+
+  if (const auto error = ValidateOperatingSystem(decoded->operating_system)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+  if (const auto error = ValidateLaunchApis()) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }
 
