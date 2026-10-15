@@ -223,6 +223,18 @@ window.readHeaderScopes = async function() {
   return { url: `http://127.0.0.1:${port}/`, frameUrl, requests }
 })
 
+/**
+ * English defaults distinguish the browser from each Session's assigned language.
+ * The calling test's scope owns the browser and local server.
+ */
+const englishBrowser = Effect.fn("SessionLanguages.englishBrowser")(function*() {
+  const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
+  const { product } = yield* connection.send("Browser.getVersion", {})
+  const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
+  const site = yield* serve()
+  return { connection, persona, site }
+})
+
 const read = Effect.fn("SessionLanguages.read")(function*(page: Page.Page) {
   const evaluation = yield* page.send("Runtime.evaluate", {
     expression: "window.readScopes()",
@@ -317,10 +329,7 @@ const resourceFixture = Effect.fn("SessionLanguages.resourceFixture")(function*(
 layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (it) => {
   it.effect("each Session's native language and Intl locale reach every renderer scope", () =>
     Effect.gen(function*() {
-      const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
-      const site = yield* serve()
+      const { connection, persona, site } = yield* englishBrowser()
       const german = yield* BrowserContext.make(connection, {
         session: { persona, languages: ["de-DE", "de", "en-US", "en"] }
       })
@@ -356,17 +365,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       yield* connection.send("Browser.close", {})
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
     }).pipe(Effect.scoped))
-  it.effect("navigator preserves language preferences while native headers expand and deduplicate them", () =>
+  it.effect("navigator preserves language preferences while Intl resolves locales and native headers expand and deduplicate", () =>
     Effect.gen(function*() {
-      const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
-      const site = yield* serve()
+      const { connection, persona, site } = yield* englishBrowser()
       const cases = [
-        { languages: ["de-DE", "en", "de-DE"], header: "de-DE,de;q=0.9,en;q=0.8" },
+        { languages: ["de-DE", "en", "de-DE"], locale: "de-DE", number: "1.234,5", header: "de-DE,de;q=0.9,en;q=0.8" },
         // Native expansion keeps case, so exact-string deduplication retains both DE and de.
-        { languages: ["DE-de", "de", "en"], header: "DE-de,DE;q=0.9,de;q=0.8,en;q=0.7" },
-        { languages: ["en-US", "fr", "en"], header: "en-US,en;q=0.9,fr;q=0.8" }
+        // ICU canonicalizes the default Intl locale without changing navigator spelling.
+        {
+          languages: ["DE-de", "de", "en"],
+          locale: "de-DE",
+          number: "1.234,5",
+          header: "DE-de,DE;q=0.9,de;q=0.8,en;q=0.7"
+        },
+        { languages: ["en-US", "fr", "en"], locale: "en-US", number: "1,234.5", header: "en-US,en;q=0.9,fr;q=0.8" }
       ] as const
       const first = new URL(site.url)
       for (const entry of cases) {
@@ -374,8 +386,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         const { report } = yield* readContext(context, site)
         const label = JSON.stringify(entry.languages)
         for (const scope of scopes) {
-          assert.strictEqual(report[scope].language, entry.languages[0], `${label}: ${scope}`)
-          assert.deepStrictEqual(report[scope].languages, [...entry.languages], `${label}: ${scope}`)
+          assert.deepStrictEqual(report[scope], {
+            language: entry.languages[0],
+            languages: [...entry.languages],
+            locale: entry.locale,
+            number: entry.number,
+            explicitEnglish: "1,234.5"
+          }, `${label}: ${scope}`)
         }
         assert.strictEqual(
           site.requests.get(`${first.host}${first.pathname}`),
@@ -396,10 +413,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     Effect.gen(function*() {
       const nativeGerman = yield* nativeText("de_DE.UTF-8", "Fülle dieses Feld aus.")
       const nativeEnglish = yield* nativeText("en_US.UTF-8", "Please fill out this field.")
-      const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
-      const site = yield* serve()
+      const { connection, persona, site } = yield* englishBrowser()
       const german = yield* BrowserContext.make(connection, { session: { persona, languages: ["de-DE", "de", "en"] } })
       const english = yield* BrowserContext.make(connection, { session: { persona, languages: ["en-US", "en"] } })
       const unassigned = yield* BrowserContext.make(connection, { session: { persona } })
@@ -426,10 +440,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("Spanish regions and Unicode extensions retain their exact native default locale", () =>
     Effect.gen(function*() {
-      const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
-      const site = yield* serve()
+      const { connection, persona, site } = yield* englishBrowser()
       const cases = [
         { languages: ["es-419", "es", "en"], locale: "es-419", number: "1,234.5" },
         { languages: ["es", "en"], locale: "es", number: "1234,5" },
@@ -453,10 +464,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("clearing and detaching temporary overrides restore the Session locale", () =>
     Effect.gen(function*() {
-      const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
-      const site = yield* serve()
+      const { connection, persona, site } = yield* englishBrowser()
       const context = yield* BrowserContext.make(connection, {
         session: { persona, languages: ["es-419", "es", "en"] }
       })
@@ -700,10 +708,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("Session headers reach first and later navigations and every fetch scope", () =>
     Effect.gen(function*() {
-      const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
-      const site = yield* serve()
+      const { connection, persona, site } = yield* englishBrowser()
       const german = yield* BrowserContext.make(connection, { session: { persona, languages: ["de-DE", "de", "en"] } })
       const english = yield* BrowserContext.make(connection, { session: { persona, languages: ["en-US", "en"] } })
       const unassigned = yield* BrowserContext.make(connection, { session: { persona } })
