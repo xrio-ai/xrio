@@ -143,6 +143,38 @@ export const requestHeaders = (site: Site, session: BrowserContext.SessionSettin
  */
 export const hintedRequests = ["/hints", "/next"] as const
 
+/** Reads a probe in a new BrowserContext; the caller owns its scope and any later navigation. */
+const readReport = Effect.fn("Sessions.readReport")(function*<A>(
+  browser: Browser.Browser,
+  site: Site,
+  session: BrowserContext.SessionSettings | undefined,
+  probe: {
+    readonly path: string
+    readonly name: string
+    readonly schema: Schema.Codec<A>
+    readonly expression?: string
+    readonly userGesture?: boolean
+  }
+) {
+  const { path, name, schema, expression = "window.report", userGesture } = probe
+  const context = yield* BrowserContext.make(browser.connection, session === undefined ? {} : { session })
+  const page = yield* Page.open(context)
+  yield* Page.navigate(page, pageUrl(site, session, path), { maxWait: "30 seconds" })
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+    ...(userGesture === undefined ? {} : { userGesture })
+  })
+  if (evaluation.exceptionDetails !== undefined) {
+    return yield* new AcceptanceError({
+      message: `The ${name} page failed: ${evaluation.exceptionDetails.exception?.description ?? "no description"}`
+    })
+  }
+  const report = yield* Schema.decodeUnknownEffect(schema)(evaluation.result.value)
+  return { page, report }
+})
+
 /**
  * Opens the probe page in a new BrowserContext, created with `session` when
  * given, and returns what each of the page's scopes read.
@@ -152,20 +184,11 @@ export const read = Effect.fn("Sessions.read")(function*(
   site: Site,
   session?: BrowserContext.SessionSettings
 ) {
-  const context = yield* BrowserContext.make(browser.connection, session === undefined ? {} : { session })
-  const page = yield* Page.open(context)
-  yield* Page.navigate(page, pageUrl(site, session), { maxWait: "30 seconds" })
-  const evaluation = yield* page.send("Runtime.evaluate", {
-    expression: "window.report",
-    awaitPromise: true,
-    returnByValue: true
+  const { page, report } = yield* readReport(browser, site, session, {
+    path: "/",
+    name: "probe",
+    schema: Report
   })
-  if (evaluation.exceptionDetails !== undefined) {
-    return yield* new AcceptanceError({
-      message: `The probe page failed: ${evaluation.exceptionDetails.exception?.description ?? "no description"}`
-    })
-  }
-  const report = yield* Schema.decodeUnknownEffect(Report)(evaluation.result.value)
   yield* Page.navigate(page, pageUrl(site, session, "/next"), { maxWait: "30 seconds" })
   return report
 }, Effect.scoped)
@@ -247,20 +270,14 @@ export const readSound = Effect.fn("Sessions.readSound")(function*(
   site: Site,
   session: BrowserContext.SessionSettings
 ) {
-  const page = yield* Page.open(yield* BrowserContext.make(browser.connection, { session }))
-  yield* Page.navigate(page, pageUrl(site, session, "/sound"), { maxWait: "30 seconds" })
-  const evaluation = yield* page.send("Runtime.evaluate", {
+  const { report } = yield* readReport(browser, site, session, {
+    path: "/sound",
+    name: "sound",
+    schema: SoundReport,
     expression: "window.readSoundAll()",
-    awaitPromise: true,
-    returnByValue: true,
     userGesture: true
   })
-  if (evaluation.exceptionDetails !== undefined) {
-    return yield* new AcceptanceError({
-      message: `The sound page failed: ${evaluation.exceptionDetails.exception?.description ?? "no description"}`
-    })
-  }
-  return yield* Schema.decodeUnknownEffect(SoundReport)(evaluation.result.value)
+  return report
 }, Effect.scoped)
 
 /** Reads, in a Session's new BrowserContext, the media page, its cross-site frame and its worker. */
@@ -269,19 +286,12 @@ export const readMedia = Effect.fn("Sessions.readMedia")(function*(
   site: Site,
   session: BrowserContext.SessionSettings
 ) {
-  const page = yield* Page.open(yield* BrowserContext.make(browser.connection, { session }))
-  yield* Page.navigate(page, pageUrl(site, session, "/media"), { maxWait: "30 seconds" })
-  const evaluation = yield* page.send("Runtime.evaluate", {
-    expression: "window.report",
-    awaitPromise: true,
-    returnByValue: true
+  const { report } = yield* readReport(browser, site, session, {
+    path: "/media",
+    name: "media",
+    schema: MediaReport
   })
-  if (evaluation.exceptionDetails !== undefined) {
-    return yield* new AcceptanceError({
-      message: `The media page failed: ${evaluation.exceptionDetails.exception?.description ?? "no description"}`
-    })
-  }
-  return yield* Schema.decodeUnknownEffect(MediaReport)(evaluation.result.value)
+  return report
 }, Effect.scoped)
 
 /**
@@ -293,23 +303,12 @@ export const readSystemColors = Effect.fn("Sessions.readSystemColors")(function*
   site: Site,
   session?: BrowserContext.SessionSettings
 ) {
-  const page = yield* Page.open(
-    yield* BrowserContext.make(browser.connection, session === undefined ? {} : { session })
-  )
-  yield* Page.navigate(page, pageUrl(site, session, "/system-colors"), { maxWait: "30 seconds" })
-  const evaluation = yield* page.send("Runtime.evaluate", {
-    expression: "window.report",
-    awaitPromise: true,
-    returnByValue: true
+  const { report } = yield* readReport(browser, site, session, {
+    path: "/system-colors",
+    name: "system colors",
+    schema: SystemColorsReport
   })
-  if (evaluation.exceptionDetails !== undefined) {
-    return yield* new AcceptanceError({
-      message: `The system colors page failed: ${
-        evaluation.exceptionDetails.exception?.description ?? "no description"
-      }`
-    })
-  }
-  return yield* Schema.decodeUnknownEffect(SystemColorsReport)(evaluation.result.value)
+  return report
 }, Effect.scoped)
 
 /** A Session with its Persona changed by `change`, under its own id. */
@@ -369,6 +368,14 @@ const display: Persona["display"] = {
   availableTop: 0,
   colorGamut: "srgb",
   highDynamicRange: false
+}
+
+const windows10: Persona["operatingSystem"] = {
+  name: "windows",
+  platformVersion: "10.0.0",
+  architecture: "x86",
+  bitness: "64",
+  wow64: false
 }
 
 /** A Windows desktop in Berlin, with separate identity, hardware and screen geometry from the Mac. */
@@ -624,7 +631,7 @@ export const systemColorSessionsFor = (version: string): ReadonlyArray<BrowserCo
     })),
     variant(windows, "acceptance-windows-10", (persona) => ({
       ...persona,
-      operatingSystem: { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "64", wow64: false }
+      operatingSystem: windows10
     }))
   ]
 }
@@ -684,7 +691,7 @@ export const fontSessionsFor = (version: string): ReadonlyArray<BrowserContext.S
     windows,
     variant(windows, "acceptance-windows-10", (persona) => ({
       ...persona,
-      operatingSystem: { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "64", wow64: false }
+      operatingSystem: windows10
     })),
     variant(windows, "acceptance-windows-japanese", (persona) => ({
       ...persona,
@@ -957,7 +964,7 @@ export const mediaSessionsFor = (version: string): ReadonlyArray<BrowserContext.
     })),
     variant(windows, "acceptance-windows-10-media", (persona) => ({
       ...persona,
-      operatingSystem: { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "64", wow64: false }
+      operatingSystem: windows10
     })),
     macSession(version)
   ]
