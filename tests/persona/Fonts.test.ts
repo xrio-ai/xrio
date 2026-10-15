@@ -69,24 +69,6 @@ const packFamilies: Record<Pack, ReadonlyArray<string>> = {
 const windowsMeasuredFaces = ["Segoe UI Light"]
 const windowsLoadedFaces = ["Arial Bold", "ArialMT"]
 
-// Names macOS installs too. Xrio does not present macOS's own fonts yet, so a
-// Mac Session is checked only for the Persona's fonts, Windows' own, and the
-// fonts of a Linux host.
-const macNames = new Set([
-  "Arial",
-  "Arial Black",
-  "Arial Bold",
-  "ArialMT",
-  "Times New Roman",
-  "Comic Sans MS",
-  "Impact",
-  "Yu Gothic",
-  "Noto Sans",
-  "Helvetica Neue",
-  "Menlo",
-  "Plantagenet Cherokee"
-])
-
 // The fonts Chrome on Windows sets for each generic family.
 const windowsGenericFamilies = {
   serif: "Times New Roman",
@@ -110,23 +92,20 @@ const isWindows11 = (session: BrowserContext.SessionSettings) =>
 
 /**
  * Whether a Session's device has a font by a name, as measurement or local()
- * looks it up, or `undefined` where the test does not know.
+ * looks it up.
  */
 const hasFont = (session: BrowserContext.SessionSettings, lookup: "measured" | "loaded") => {
-  const { operatingSystem, fonts } = session.persona
-  const windows = operatingSystem.name === "windows"
-  const ownFonts = windows
-    ? [
-      ...(isWindows11(session) ? windows11Families : windows10Families),
-      ...(lookup === "measured" ? windowsMeasuredFaces : windowsLoadedFaces)
-    ]
-    : []
+  const { fonts } = session.persona
+  const ownFonts = [
+    ...(isWindows11(session) ? windows11Families : windows10Families),
+    ...(lookup === "measured" ? windowsMeasuredFaces : windowsLoadedFaces)
+  ]
   const names = new Set([
     ...ownFonts,
     ...fonts.packs.flatMap((pack) => packFamilies[pack]),
     ...fonts.extraFamilies
   ])
-  return (name: string) => names.has(name) ? true : !windows && macNames.has(name) ? undefined : false
+  return (name: string) => names.has(name)
 }
 
 layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
@@ -147,7 +126,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
         ) => {
           for (const name of names) {
             const expected = expect(name)
-            if (expected === undefined) continue
             if (exact) assert.strictEqual(found.includes(name), expected, `${session.persona.id} ${where} ${name}`)
             else if (found.includes(name)) assert.isTrue(expected, `${session.persona.id} ${where} ${name}`)
           }
@@ -173,7 +151,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
     Effect.gen(function*() {
       const { results } = yield* readSessions(fontSessionsFor)
       for (const { session, report } of results) {
-        if (session.persona.operatingSystem.name !== "windows") continue
         const measurements = [
           ...settingsScopes.map((scope) => [`${scope} canvas`, report[scope].fonts.widths] as const),
           ...windowScopes.map((scope) => [`${scope} elements`, report[scope].view?.fonts.widths ?? {}] as const)
@@ -190,7 +167,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
     Effect.gen(function*() {
       const { results } = yield* readSessions(fontSessionsFor)
       for (const { session, report } of results) {
-        if (session.persona.operatingSystem.name !== "windows") continue
         // Chrome sets Japanese sans-serif to the first of Meiryo and Yu Gothic installed.
         const family = session.persona.fonts.packs.includes("japanese") ? "Meiryo" : "Yu Gothic"
         for (const scope of windowScopes) {

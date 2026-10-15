@@ -3,14 +3,35 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
+import { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
-import { expectedPlatform, expectedUserAgent } from "./Expected.ts"
+import { expectedPlatform, expectedUserAgent, operatingSystemRefusal } from "./Expected.ts"
 import { implemented } from "./implemented.ts"
-import { hintedRequests, readOperatingSystemSessions, requestHeaders } from "./Sessions.ts"
+import {
+  hintedRequests,
+  launch,
+  readOperatingSystemSessions,
+  refusedMacSession,
+  requestHeaders,
+  runningVersion
+} from "./Sessions.ts"
 import { headerValue, scopes } from "./Site.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Operating system", (it) => {
   const run = it.effect.skipIf(!implemented.has("operatingSystem"))
+
+  it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
+    "refuses a macOS Persona before allocating a Session",
+    () =>
+      Effect.gen(function*() {
+        const browser = yield* launch()
+        const session = refusedMacSession(runningVersion(browser))
+        const before = yield* browser.connection.send("Target.getBrowserContexts", {})
+        const error = yield* BrowserContext.make(browser.connection, { session }).pipe(Effect.scoped, Effect.flip)
+        assert.strictEqual(error.message, operatingSystemRefusal("macos"))
+        assert.deepStrictEqual(yield* browser.connection.send("Target.getBrowserContexts", {}), before)
+      }).pipe(Effect.scoped)
+  )
 
   run("every scope reports its own Session's platform, User-Agent and Client Hints", () =>
     Effect.gen(function*() {

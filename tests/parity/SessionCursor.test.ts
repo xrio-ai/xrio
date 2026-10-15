@@ -4,6 +4,8 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
+import { operatingSystemRefusal } from "../persona/Expected.ts"
+import { implemented } from "../persona/implemented.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
@@ -81,50 +83,62 @@ const measure = Effect.fn("SessionCursor.measure")(function*(page: Page.Page, re
   return timing.blocked
 })
 
+/** The Windows cursor fixture as Windows or macOS on x86. */
+const cursorSession = (version: string, name: "windows" | "macos"): BrowserContext.SessionSettings => {
+  const base = windowsSession(version)
+  return {
+    ...base,
+    persona: {
+      ...base.persona,
+      id: `cursor-${name}`,
+      operatingSystem: {
+        name,
+        platformVersion: name === "windows" ? "19.0.0" : "15.5.0",
+        architecture: "x86",
+        bitness: "64",
+        wow64: false
+      }
+    }
+  }
+}
+
 layer(NodeServices.layer, { excludeTestServices: true })("Session cursors", (it) => {
-  it.effect("Windows draws an unsized SVG cursor while Mac skips it", () =>
+  it.effect("Windows draws both sized and unsized SVG cursors", () =>
     Effect.gen(function*() {
       const url = yield* serve()
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
-      const version = product.replace(/^[^/]*\//, "")
-      for (const name of ["windows", "macos"] as const) {
-        const base = windowsSession(version)
-        const session: BrowserContext.SessionSettings = {
-          ...base,
-          persona: {
-            ...base.persona,
-            id: `cursor-${name}`,
-            operatingSystem: {
-              name,
-              platformVersion: name === "windows" ? "19.0.0" : "15.5.0",
-              architecture: "x86",
-              bitness: "64",
-              wow64: false
-            }
-          }
-        }
-        yield* Effect.scoped(Effect.gen(function*() {
-          const page = yield* Page.open(yield* BrowserContext.make(connection, { session }))
-          yield* Page.navigate(page, url, { maxWait: "10 seconds" })
-          const sized: Array<number> = []
-          const unsized: Array<number> = []
-          for (let round = 0; round < 2; round++) {
-            sized.push(yield* measure(page, "sized"))
-            unsized.push(yield* measure(page, "unsized"))
-          }
-          const sizedBlocked = Math.min(...sized)
-          const unsizedBlocked = Math.min(...unsized)
-          const samples = `${sized.join(", ")} / ${unsized.join(", ")}`
-          // The measured unsized/control ratio was 1.03 on Windows and zero
-          // on Mac. Broad cutoffs tolerate machine speed and scheduling noise.
-          assert.isAbove(sizedBlocked, 200, `sized SVG control: ${samples}`)
-          if (name === "windows") {
-            assert.isAbove(unsizedBlocked, sizedBlocked * 0.3, `Windows draws both: ${samples}`)
-          } else {
-            assert.isBelow(unsizedBlocked, sizedBlocked * 0.25, `Mac skips the unsized SVG: ${samples}`)
-          }
-        }))
+      const session = cursorSession(product.replace(/^[^/]*\//, ""), "windows")
+      const page = yield* Page.open(yield* BrowserContext.make(connection, { session }))
+      yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+      const sized: Array<number> = []
+      const unsized: Array<number> = []
+      for (let round = 0; round < 2; round++) {
+        sized.push(yield* measure(page, "sized"))
+        unsized.push(yield* measure(page, "unsized"))
       }
+      const sizedBlocked = Math.min(...sized)
+      const unsizedBlocked = Math.min(...unsized)
+      const samples = `${sized.join(", ")} / ${unsized.join(", ")}`
+      // The measured unsized/control ratio was 1.03 on Windows. Broad cutoffs
+      // tolerate machine speed and scheduling noise.
+      assert.isAbove(sizedBlocked, 200, `sized SVG control: ${samples}`)
+      assert.isAbove(unsizedBlocked, sizedBlocked * 0.3, `Windows draws both: ${samples}`)
     }))
+
+  it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
+    "refuses a macOS cursor Persona before allocating a context",
+    () =>
+      Effect.gen(function*() {
+        const connection = yield* launch()
+        const { product } = yield* connection.send("Browser.getVersion", {})
+        const session = cursorSession(product.replace(/^[^/]*\//, ""), "macos")
+        const before = yield* connection.send("Target.getBrowserContexts", {})
+        const error = yield* connection.send("Xrio.createSessionContext", { persona: session.persona }).pipe(
+          Effect.flip
+        )
+        assert.strictEqual(error.message, operatingSystemRefusal("macos"))
+        assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before)
+      }).pipe(Effect.scoped)
+  )
 })

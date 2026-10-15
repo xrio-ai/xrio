@@ -12,8 +12,8 @@ export interface ExpectedPlatform {
 }
 
 /**
- * Chrome reports 64-bit Windows as Win32 and every Mac as MacIntel in
- * `navigator.platform`, and freezes the User-Agent's platform: Windows NT 10.0
+ * Chrome reports 64-bit Windows as Win32, every Mac as MacIntel and every Linux
+ * as Linux x86_64 in `navigator.platform`, and freezes the User-Agent's platform: Windows NT 10.0
  * on every Windows, macOS 10.15.7 on every Mac and x86_64 on every Linux.
  * The real values go only to the Client Hints that ask for them.
  */
@@ -26,7 +26,7 @@ export const expectedPlatform = (operatingSystem: Persona["operatingSystem"]): E
       clientHintsPlatform: "macOS"
     },
     linux: {
-      platform: operatingSystem.architecture === "arm" ? "Linux aarch64" : "Linux x86_64",
+      platform: "Linux x86_64",
       userAgentPlatform: "X11; Linux x86_64",
       clientHintsPlatform: "Linux"
     }
@@ -36,3 +36,9 @@ export const expectedPlatform = (operatingSystem: Persona["operatingSystem"]): E
 export const expectedUserAgent = (operatingSystem: Persona["operatingSystem"], browserVersion: string) =>
   `Mozilla/5.0 (${expectedPlatform(operatingSystem).userAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) ` +
   `Chrome/${browserVersion.split(".")[0]}.0.0.0 Safari/537.36`
+
+/** Why the browser refuses an operating system whose complete surfaces are not delivered. */
+export const operatingSystemRefusal = (name: "macos" | "linux"): string =>
+  name === "macos"
+    ? "operatingSystem: macos Personas cannot apply window geometry, fonts, graphics, audio, media and system colors"
+    : "operatingSystem: linux Personas cannot apply window geometry, fonts, graphics and media"

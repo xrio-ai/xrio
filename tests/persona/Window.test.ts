@@ -26,32 +26,16 @@ const measuredById = new Map(measuredWindows.map((window) => [window.id, window]
 /** The measured window with an id. */
 const measured = (id: string): MeasuredWindow => {
   const window = measuredById.get(id)
-  if (window === undefined) throw new Error(`no measured window ${id}`)
-  return window
+  return window ?? assert.fail(`no measured window ${id}`)
 }
 
-/** The measured window a Session is in, or `undefined` for the Mac. */
-const measuredFor = (session: BrowserContext.SessionSettings): MeasuredWindow | undefined =>
-  measuredById.get(session.persona.id)
+/** The measured window a Session is in; a missing capture is a test error. */
+const measuredFor = (session: BrowserContext.SessionSettings): MeasuredWindow => measured(session.persona.id)
 
-/** Where a Session's window is, as a page reads it. */
+/** Where a Session's measured window is, as a page reads it. */
 const outerOf = (session: BrowserContext.SessionSettings) => {
-  const window = measuredFor(session)
-  if (window !== undefined) {
-    const { screenX, screenY, outerWidth, outerHeight } = window.geometry
-    return { screenX, screenY, outerWidth, outerHeight }
-  }
-  // The Mac Session's: a Mac has no invisible borders, and at a whole scale a
-  // window's CSS pixels are its device pixels over that scale.
-  const own = session.persona.window
-  if (own.state !== "normal") throw new Error(`${session.persona.id} has no measured maximized window`)
-  const scale = session.persona.display.devicePixelRatio
-  return {
-    screenX: own.x / scale,
-    screenY: own.y / scale,
-    outerWidth: own.width / scale,
-    outerHeight: own.height / scale
-  }
+  const { screenX, screenY, outerWidth, outerHeight } = measuredFor(session).geometry
+  return { screenX, screenY, outerWidth, outerHeight }
 }
 
 layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
@@ -72,7 +56,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
       const { results } = yield* readSessions(windowSessionsFor)
       for (const { session, report } of results) {
         const window = measuredFor(session)
-        if (window === undefined) continue
         const { innerWidth, innerHeight } = window.geometry
         assert.deepInclude(report.page.view, { innerWidth, innerHeight }, session.persona.id)
       }
@@ -83,7 +66,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
       const { site, results } = yield* readSessions(windowSessionsFor)
       for (const { session } of results) {
         const window = measuredFor(session)
-        if (window === undefined) continue
         // The page's fetch carries its renderer's inner size. The navigation
         // after it, which the browser sends, carries the page's size in
         // device-independent pixels (DIPs), the whole CSS pixels the browser

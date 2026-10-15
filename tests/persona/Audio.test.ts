@@ -48,17 +48,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Audio", (it) => {
   run("every window's audio contexts report its own Session's output device", () =>
     Effect.gen(function*() {
       for (const { session, report } of yield* readAudioSessions) {
-        const { audio, operatingSystem } = session.persona
+        const { audio } = session.persona
         for (const scope of windowScopes) {
           for (const hint of hints) {
             const where = `${session.persona.id} ${scope} ${hint}`
             const context = report[scope].contexts[hint]
             assert.strictEqual(context?.sampleRate, audio.sampleRate, where)
             assert.strictEqual(context?.maxChannelCount, audio.maxChannelCount, where)
-            // Xrio does not present macOS's own audio buffers yet.
-            if (operatingSystem.name === "windows") {
-              assert.strictEqual(context?.baseLatency, windowsBaseLatency(audio, hint), where)
-            }
+            assert.strictEqual(context?.baseLatency, windowsBaseLatency(audio, hint), where)
           }
           // A context created with its own sample rate keeps it, whatever the device's.
           for (const sampleRate of [44100, 96000]) {

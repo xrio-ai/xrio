@@ -25,8 +25,7 @@ const architectures: Readonly<Record<number, string>> = {
   [0x4688]: "gen-12lp",
   [0x5917]: "gen-9",
   [0x2860]: "lovelace",
-  [0x36334330]: "adreno-7xx",
-  [0x3ea5]: "gen-9"
+  [0x36334330]: "adreno-7xx"
 }
 
 /** What WebGL on Direct3D 11 reports for a GPU, as Chrome on Windows builds it. */
@@ -56,16 +55,6 @@ const sampleCountsFrom = (maxSamples: number) => {
   for (let count = maxSamples; count >= 1; count /= 2) counts.push(count)
   return { RGBA8: counts, RGBA16F: counts, DEPTH24_STENCIL8: counts, R8UI: [] }
 }
-
-// The WebGPU features that differ between adapters, which a Persona holds.
-const optionalFeatures = new Set<string>([
-  "timestamp-query",
-  "shader-f16",
-  "subgroups",
-  "subgroup-size-control",
-  "bgra8unorm-storage",
-  "texture-formats-tier2"
-])
 
 /** The WebGPU limits on Direct3D 12; Qualcomm GPUs before Adreno 8xx bind less storage. */
 const windowsLimits = (architecture: string) =>
@@ -98,14 +87,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
     Effect.gen(function*() {
       const { results } = yield* readSessions(graphicsSessionsFor)
       for (const { session, report } of results) {
-        const { graphics, operatingSystem } = session.persona
+        const { graphics } = session.persona
         for (const scope of scopes) {
           const where = `${session.persona.id} ${scope}`
           const { webgl, webgl2 } = report[scope].graphics
           assert.strictEqual(webgl2?.parameters["MAX_SAMPLES"], graphics.webgl.maxSamples, where)
-          // Xrio does not present macOS's own graphics yet, so a Mac Session
-          // is checked only for the value the Persona holds.
-          if (operatingSystem.name !== "windows") continue
           for (const [api, context] of [["webgl", webgl], ["webgl2", webgl2]] as const) {
             assert.deepInclude(context, windowsWebGl(graphics.gpu), `${where} ${api}`)
             assert.deepInclude(context?.parameters, nvidiaUniformLimits(graphics.gpu, api), `${where} ${api}`)
@@ -121,8 +107,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
       Effect.gen(function*() {
         const { results } = yield* readSessions(graphicsSessionsFor)
         for (const { session, report } of results) {
-          const { graphics, operatingSystem } = session.persona
-          if (operatingSystem.name !== "windows") continue
+          const { graphics } = session.persona
           for (const scope of scopes) {
             for (const api of ["webgl", "webgl2"] as const) {
               const where = `${session.persona.id} ${scope} ${api}`
@@ -162,7 +147,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
       Effect.gen(function*() {
         const { results } = yield* readSessions(graphicsSessionsFor)
         for (const { session, report } of results) {
-          if (session.persona.operatingSystem.name !== "windows") continue
           for (const scope of scopes) {
             const where = `${session.persona.id} ${scope}`
             const webgpu = report[scope].graphics.webgpu
@@ -181,8 +165,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
     Effect.gen(function*() {
       const { results } = yield* readSessions(graphicsSessionsFor)
       for (const { session, report } of results) {
-        const { graphics, operatingSystem } = session.persona
-        const windows = operatingSystem.name === "windows"
+        const { graphics } = session.persona
         for (const scope of scopes) {
           const where = `${session.persona.id} ${scope}`
           const webgpu = report[scope].graphics.webgpu
@@ -204,21 +187,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
               subgroupMaxSize: graphics.webgpu.subgroupMaxSize,
               isFallbackAdapter: false
             }, at)
-            if (windows) {
-              assert.deepStrictEqual(
-                adapter?.features,
-                [...windowsGraphics.webgpu.features, ...graphics.webgpu.optionalFeatures].toSorted(),
-                at
-              )
-              assert.deepStrictEqual(adapter?.limits, windowsLimits(architecture), at)
-            } else {
-              // A Mac Session is checked only for which of the optional features it has.
-              assert.deepStrictEqual(
-                adapter?.features.filter((feature) => optionalFeatures.has(feature)),
-                graphics.webgpu.optionalFeatures.toSorted(),
-                at
-              )
-            }
+            assert.deepStrictEqual(
+              adapter?.features,
+              [...windowsGraphics.webgpu.features, ...graphics.webgpu.optionalFeatures].toSorted(),
+              at
+            )
+            assert.deepStrictEqual(adapter?.limits, windowsLimits(architecture), at)
           }
         }
       }

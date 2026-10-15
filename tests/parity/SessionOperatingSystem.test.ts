@@ -7,6 +7,8 @@ import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer, type IncomingHttpHeaders } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
+import { expectedPlatform, operatingSystemRefusal } from "../persona/Expected.ts"
+import { implemented } from "../persona/implemented.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
@@ -423,7 +425,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
           const { persona } = windowsSession(version)
           const operatingSystem: typeof persona.operatingSystem = index === 0 ?
             persona.operatingSystem
-            : { name: "macos", platformVersion: "26.7.0", architecture: "arm", bitness: "64", wow64: false }
+            : { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "32", wow64: false }
           const context = yield* BrowserContext.make(connection, {
             session: { persona: { ...persona, operatingSystem } }
           })
@@ -442,8 +444,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
               yield* Effect.sleep("20 millis")
             }
           }).pipe(Effect.timeout("15 seconds"))
-          const platform = index === 0 ? "Windows" : "macOS"
-          const token = index === 0 ? "Windows NT 10.0; Win64; x64" : "Macintosh; Intel Mac OS X 10_15_7"
+          const { clientHintsPlatform: platform, userAgentPlatform: token } = expectedPlatform(operatingSystem)
           for (const [host, path] of [["source", "same"], ["destination", "cross"]]) {
             const request = site.requests.get(`${host}.test:${site.port}/${index}/${path}`)
             assert.strictEqual(request?.["sec-purpose"], "prefetch", `${host}/${path}`)
@@ -457,6 +458,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
               "\"Chromium\";v=\"154\", \"Google Chrome\";v=\"154\", \"Not A(Brand\";v=\"99\""
             )
           }
+          const same = site.requests.get(`source.test:${site.port}/${index}/same`)
+          assert.strictEqual(same?.["sec-ch-ua-platform-version"], JSON.stringify(operatingSystem.platformVersion))
+          assert.strictEqual(same?.["sec-ch-ua-bitness"], JSON.stringify(operatingSystem.bitness))
           const cross = site.requests.get(`destination.test:${site.port}/${index}/cross`)
           for (const hint of hintNames.slice(3)) assert.isUndefined(cross?.[hint.toLowerCase()], hint)
         }
@@ -491,6 +495,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
     }).pipe(Effect.scoped))
 
+  it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
+    "refuses macOS and Linux Personas before allocating a context",
+    () =>
+      Effect.gen(function*() {
+        const connection = yield* launch()
+        const { product } = yield* connection.send("Browser.getVersion", {})
+        const base = windowsSession(product.slice(product.indexOf("/") + 1))
+        const macos = {
+          name: "macos",
+          platformVersion: "26.7.0",
+          architecture: "arm",
+          bitness: "64",
+          wow64: false
+        } as const
+        const fixtures = [
+          { id: "os-macos", operatingSystem: macos },
+          // The macOS prefetch input retains the id it used before refusal.
+          { id: "acceptance-windows", operatingSystem: macos },
+          {
+            id: "os-variant-3",
+            operatingSystem: { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false }
+          },
+          {
+            id: "os-variant-4",
+            operatingSystem: { name: "linux", platformVersion: "", architecture: "arm", bitness: "64", wow64: false }
+          }
+        ] satisfies ReadonlyArray<Pick<BrowserContext.SessionSettings["persona"], "id" | "operatingSystem">>
+        for (const fixture of fixtures) {
+          const before = yield* connection.send("Target.getBrowserContexts", {})
+          const error = yield* connection.send("Xrio.createSessionContext", {
+            persona: { ...base.persona, ...fixture }
+          }).pipe(Effect.flip)
+          assert.strictEqual(error.message, operatingSystemRefusal(fixture.operatingSystem.name), fixture.id)
+          assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before, fixture.id)
+        }
+      }).pipe(Effect.scoped)
+  )
+
   it.effect("each Session supplies native identity in every scope and both header producers", () =>
     Effect.gen(function*() {
       const connection = yield* launch()
@@ -500,50 +542,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const site = yield* serve()
       const regular = yield* openRegularPage(connection, `${site.url}/regular/next`)
       const before = yield* readIdentity(regular)
-      const cases: ReadonlyArray<{
-        settings: BrowserContext.SessionSettings
-        platform: string
-        token: string
-        hint: string
-      }> = [
-        { settings: windowsSession(version), platform: "Win32", token: "Windows NT 10.0; Win64; x64", hint: "Windows" },
-        {
-          settings: {
-            ...windowsSession(version),
-            persona: {
-              ...windowsSession(version).persona,
-              id: "os-macos",
-              operatingSystem: {
-                name: "macos",
-                platformVersion: "26.7.0",
-                architecture: "arm",
-                bitness: "64",
-                wow64: false
-              }
-            }
-          },
-          platform: "MacIntel",
-          token: "Macintosh; Intel Mac OS X 10_15_7",
-          hint: "macOS"
-        },
+      const cases: ReadonlyArray<BrowserContext.SessionSettings> = [
+        windowsSession(version),
         ...([
           { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "32", wow64: false },
           { name: "windows", platformVersion: "15.0.0", architecture: "x86", bitness: "64", wow64: true },
-          { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false },
-          { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false },
-          { name: "linux", platformVersion: "", architecture: "arm", bitness: "64", wow64: false }
+          { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false }
         ] satisfies ReadonlyArray<BrowserContext.SessionSettings["persona"]["operatingSystem"]>).map((
           operatingSystem,
           index
         ) => ({
-          settings: { persona: { ...windowsSession(version).persona, id: `os-variant-${index}`, operatingSystem } },
-          platform: operatingSystem.name === "windows" ? "Win32" : "Linux x86_64",
-          token: operatingSystem.name === "windows" ? "Windows NT 10.0; Win64; x64" : "X11; Linux x86_64",
-          hint: operatingSystem.name === "windows" ? "Windows" : "Linux"
+          persona: { ...windowsSession(version).persona, id: `os-variant-${index}`, operatingSystem }
         }))
       ]
-      yield* Effect.forEach(cases, ({ settings, platform, token, hint }, index) =>
+      yield* Effect.forEach(cases, (settings, index) =>
         Effect.gen(function*() {
+          const { platform, userAgentPlatform: token, clientHintsPlatform: hint } = expectedPlatform(
+            settings.persona.operatingSystem
+          )
           const context = yield* BrowserContext.make(connection, { session: settings })
           const page = yield* Page.open(context)
           const prefix = `/session-${index}`

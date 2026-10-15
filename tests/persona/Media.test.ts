@@ -148,7 +148,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
     () =>
       Effect.gen(function*() {
         for (const { session, report } of yield* readMediaSessions) {
-          if (session.persona.operatingSystem.name !== "windows") continue
           for (const scope of mediaScopes) {
             const where = `${session.persona.id} ${scope}`
             if (scope !== "worker") {
@@ -171,9 +170,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
   run("every scope finds exactly its Session's hardware decoders and encoders", () =>
     Effect.gen(function*() {
       for (const { session, report } of yield* readMediaSessions) {
-        const { media, operatingSystem } = session.persona
-        // Xrio does not present macOS's own codecs yet.
-        if (operatingSystem.name !== "windows") continue
+        const { media } = session.persona
         const decoding = Object.fromEntries(
           Object.keys(decodeCodecs).flatMap((name) =>
             decodeSizes.map(([width, height]) => [
@@ -202,8 +199,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
     () =>
       Effect.gen(function*() {
         for (const { session, report } of yield* readMediaSessions) {
-          const { media, operatingSystem } = session.persona
-          if (operatingSystem.name !== "windows") continue
+          const { media } = session.persona
           const answers = (fromHistory: boolean) =>
             Object.fromEntries(
               Object.keys(decodeCodecs).flatMap((name) =>

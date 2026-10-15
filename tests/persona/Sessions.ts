@@ -353,8 +353,8 @@ export const readSessions = Effect.fn("Sessions.readSessions")(function*(
   return sessionsRead
 })
 
-/** Reads Windows and Mac Sessions with distinct identity, locale, hardware and geometry at once. */
-export const readBothSessions = readSessions((version) => [windowsSession(version), macSession(version)])
+/** Reads two Windows Sessions with distinct locale, hardware and input at once. */
+export const readBothSessions = readSessions((version) => [windowsSession(version), otherWindowsSession(version)])
 
 const display: Persona["display"] = {
   width: 1920,
@@ -378,7 +378,7 @@ const windows10: Persona["operatingSystem"] = {
   wow64: false
 }
 
-/** A Windows desktop in Berlin, with separate identity, hardware and screen geometry from the Mac. */
+/** A Windows desktop in Berlin, with hardware, input and locale distinct from a second Windows device. */
 export const windowsSession = (browserVersion: string): BrowserContext.SessionSettings => ({
   persona: {
     schemaVersion: 1,
@@ -443,11 +443,11 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
 })
 
 /**
- * A Mac in New York with separate identity, locale, hardware and geometry,
- * and a touch-screen pointer. These fixtures separate Session values; they are
- * not library devices. SDR keeps unrelated surface tests independent of HDR.
+ * A macOS Persona in New York, kept for refusal checks until its operating
+ * system is fully delivered. Its SDR display tests operating-system admission
+ * independently of the deferred HDR capability. This is not a library device.
  */
-const macSession = (browserVersion: string): BrowserContext.SessionSettings => ({
+export const refusedMacSession = (browserVersion: string): BrowserContext.SessionSettings => ({
   persona: {
     schemaVersion: 1,
     id: "acceptance-mac",
@@ -497,6 +497,36 @@ const macSession = (browserVersion: string): BrowserContext.SessionSettings => (
   languages: ["en-US", "en"]
 })
 
+/** A 1920x1080 Windows panel at 125% scale, with a 48-DIP taskbar. */
+const scaledWindowsSession = (version: string): BrowserContext.SessionSettings =>
+  variant(windowsSession(version), "acceptance-windows-scaled", (persona) => ({
+    ...persona,
+    display: {
+      ...persona.display,
+      width: 1536,
+      height: 864,
+      availableWidth: 1536,
+      availableHeight: 816,
+      devicePixelRatio: 1.25
+    }
+  }))
+
+/** A second supported device separates hardware, input and locale values between Sessions. */
+const otherWindowsSession = (browserVersion: string): BrowserContext.SessionSettings => {
+  const session = scaledWindowsSession(browserVersion)
+  return {
+    ...session,
+    persona: {
+      ...session.persona,
+      id: "acceptance-windows-other",
+      hardware: { concurrency: 10, deviceMemory: 16, cpuPerformance: 3 },
+      input: { maxTouchPoints: 5, pointer: "coarse", hover: false }
+    },
+    timezone: "America/New_York",
+    languages: ["en-US", "en"]
+  }
+}
+
 /**
  * The Windows Session's operating system with a 32-bit browser, on 32-bit
  * Windows or under WOW64 on 64-bit Windows, for the Client Hints that report
@@ -518,7 +548,7 @@ const windowsVariant = (
 /**
  * SDR screens with independent dimensions, work areas, gamut and scale:
  * Windows taskbars at the bottom, left and top, P3 and Rec.2020 displays,
- * a 1920x1080 panel at 125% display scale, and the Mac below its menu bar.
+ * a 1920x1080 panel at 125% display scale.
  */
 export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -540,25 +570,14 @@ export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext
       ...persona,
       display: { ...persona.display, colorGamut: "rec2020" }
     })),
-    variant(windows, "acceptance-windows-scaled", (persona) => ({
-      ...persona,
-      display: {
-        ...persona.display,
-        width: 1536,
-        height: 864,
-        availableWidth: 1536,
-        availableHeight: 816,
-        devicePixelRatio: 1.25
-      }
-    })),
-    macSession(version)
+    scaledWindowsSession(version)
   ]
 }
 
-/** HDR variants of Windows and Mac Sessions beside the SDR Windows Session they differ from. */
+/** HDR Windows variants beside the SDR Windows Session they differ from. */
 export const hdrScreenSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
   windowsSession(version),
-  ...[windowsSession(version), macSession(version)].map((session) =>
+  ...[windowsSession(version), scaledWindowsSession(version)].map((session) =>
     variant(session, `${session.persona.id}-hdr`, (persona) => ({
       ...persona,
       display: { ...persona.display, colorGamut: "p3", highDynamicRange: true, colorDepth: 30, pixelDepth: 30 }
@@ -594,14 +613,12 @@ export const measuredWindowSession = (
     })
   )
 
-/** Every measured Windows window, beside the Mac's normal window. */
-export const windowSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
-  ...measuredWindows.map((measured) => measuredWindowSession(version, measured)),
-  macSession(version)
-]
+/** Every measured Windows window. */
+export const windowSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> =>
+  measuredWindows.map((measured) => measuredWindowSession(version, measured))
 
 /**
- * Each preference changed alone from the Windows Session, beside the Mac's,
+ * Each preference changed alone from the Windows Session,
  * so that no preference can stand in for another.
  */
 export const preferenceSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
@@ -612,8 +629,7 @@ export const preferenceSessionsFor = (version: string): ReadonlyArray<BrowserCon
     windows,
     preferring("acceptance-windows-dark", { colorScheme: "dark" }),
     preferring("acceptance-windows-motion", { reducedMotion: true }),
-    preferring("acceptance-windows-transparency", { reducedTransparency: true }),
-    macSession(version)
+    preferring("acceptance-windows-transparency", { reducedTransparency: true })
   ]
 }
 
@@ -683,7 +699,7 @@ const fontPacks: Persona["fonts"]["packs"] = [
 /**
  * Fonts changed one at a time from the Windows Session, which is Windows 11
  * with no pack or other font: Windows 10, the Japanese pack, sets of packs,
- * and two fonts Office installs; and the Mac, with one font Office installs.
+ * and two fonts Office installs.
  */
 export const fontSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -708,16 +724,31 @@ export const fontSessionsFor = (version: string): ReadonlyArray<BrowserContext.S
     variant(windows, "acceptance-windows-office", (persona) => ({
       ...persona,
       fonts: { ...persona.fonts, extraFamilies: ["Century Gothic", "Book Antiqua"] }
-    })),
-    macSession(version)
+    }))
   ]
 }
+
+/** Windows on ARM with a Qualcomm Adreno X1-85 GPU. */
+const windowsArmSession = (version: string): BrowserContext.SessionSettings =>
+  variant(windowsSession(version), "acceptance-windows-qualcomm", (persona) => ({
+    ...persona,
+    operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false },
+    graphics: {
+      gpu: { vendorId: 0x4d4f4351, deviceId: 0x36334330, description: "Qualcomm(R) Adreno(TM) X1-85 GPU" },
+      webgl: { maxSamples: 4 },
+      webgpu: {
+        subgroupMinSize: 64,
+        subgroupMaxSize: 128,
+        optionalFeatures: ["timestamp-query", "shader-f16", "subgroups", "subgroup-size-control"]
+      }
+    }
+  }))
 
 /**
  * GPUs that differ from the Windows Session's Intel in every value the
  * graphics surface holds: an NVIDIA laptop GPU, an older Intel GPU without
  * subgroups or the common optional features, an AMD GPU without a WebGPU
- * adapter, and a Qualcomm GPU on Windows on ARM; and the Mac's Intel GPU.
+ * adapter, and a Qualcomm GPU on Windows on ARM.
  */
 export const graphicsSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -761,27 +792,14 @@ export const graphicsSessionsFor = (version: string): ReadonlyArray<BrowserConte
         webgpu: null
       }
     })),
-    variant(windows, "acceptance-windows-qualcomm", (persona) => ({
-      ...persona,
-      operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false },
-      graphics: {
-        gpu: { vendorId: 0x4d4f4351, deviceId: 0x36334330, description: "Qualcomm(R) Adreno(TM) X1-85 GPU" },
-        webgl: { maxSamples: 4 },
-        webgpu: {
-          subgroupMinSize: 64,
-          subgroupMaxSize: 128,
-          optionalFeatures: ["timestamp-query", "shader-f16", "subgroups", "subgroup-size-control"]
-        }
-      }
-    })),
-    macSession(version)
+    windowsArmSession(version)
   ]
 }
 
 /**
  * Output devices that differ from the Windows Session's measured one: a
  * 44.1 kHz surround device, a 96 kHz device, a device whose period does not
- * divide 20 ms, and one with a longer period than 20 ms; and the Mac's.
+ * divide 20 ms, and one with a longer period than 20 ms.
  */
 export const audioSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -811,15 +829,14 @@ export const audioSessionsFor = (version: string): ReadonlyArray<BrowserContext.
       maxChannelCount: 2,
       periodFrames: 1056,
       outputLatencyMs: { interactive: 57, balanced: 57, playback: 65 }
-    }),
-    macSession(version)
+    })
   ]
 }
 
 /**
  * Voices that differ from the Windows Session's measured ones: the same
  * voices with another default, German voices before an English one, and no
- * voice of the device's own; and the Mac's.
+ * voice of the device's own.
  */
 export const speechSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -843,8 +860,7 @@ export const speechSessionsFor = (version: string): ReadonlyArray<BrowserContext
       { name: "Microsoft Jon - Norwegian (Bokmål)", lang: "nb-NO" },
       { name: "Microsoft David - English (United States)", lang: "en-US" }
     ]),
-    speaking("acceptance-windows-no-voices", []),
-    macSession(version)
+    speaking("acceptance-windows-no-voices", [])
   ]
 }
 
@@ -856,7 +872,7 @@ export const speechSessionsFor = (version: string): ReadonlyArray<BrowserContext
  * at 60 and 4K at 30; NVIDIA's and Qualcomm's decoders, whose
  * smallest frames are larger; one with no media device and only Chrome's
  * H.264 fallback; Windows 10 and Windows 11 21H2, without xHE-AAC, and 22H2,
- * with it; and the Mac's devices.
+ * with it.
  */
 export const mediaSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => {
   const windows = windowsSession(version)
@@ -965,15 +981,14 @@ export const mediaSessionsFor = (version: string): ReadonlyArray<BrowserContext.
     variant(windows, "acceptance-windows-10-media", (persona) => ({
       ...persona,
       operatingSystem: windows10
-    })),
-    macSession(version)
+    }))
   ]
 }
 
-/** Every operating system the Persona schema allows on x86 and arm Windows and on macOS, at once. */
+/** Supported Windows identities with distinct release, architecture and bitness settings. */
 export const readOperatingSystemSessions = readSessions((version) => [
   windowsSession(version),
-  macSession(version),
+  windowsArmSession(version),
   windowsVariant(version, "acceptance-windows-32", "32", false),
   windowsVariant(version, "acceptance-windows-wow64", "64", true)
 ])

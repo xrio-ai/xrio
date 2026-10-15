@@ -4,6 +4,8 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingHttpHeaders } from "node:http"
+import { operatingSystemRefusal } from "../persona/Expected.ts"
+import { implemented } from "../persona/implemented.ts"
 import { screenSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
@@ -71,9 +73,8 @@ const probe = `function readDisplay() {
 }`
 
 /**
- * The Windows Session as a Linux desktop, at any display scale: the browser
- * presents a Windows window only at the scales whose invisible frame was
- * measured, and these checks concern the display alone.
+ * Linux display configurations must refuse before allocation, independently
+ * of whether their scale has a measured Windows frame.
  */
 const linuxSession = (browserVersion: string, devicePixelRatio: number) => {
   const session = windowsSession(browserVersion)
@@ -351,39 +352,6 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }
     }).pipe(Effect.scoped))
 
-  it.effect("fractional DPR hints keep the precision of Chromium's native display snapshot", () =>
-    Effect.gen(function*() {
-      const site = yield* serve()
-      const native = yield* openRegularPage(
-        yield* launch(["--screen-info={1800x1200 devicePixelRatio=1.1}"]),
-        site.url
-      )
-      const connection = yield* launch()
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const page = yield* Page.open(
-        yield* BrowserContext.make(connection, {
-          session: linuxSession(product.slice(product.indexOf("/") + 1), 1.1)
-        })
-      )
-      yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
-      for (const [index, current] of [native, page].entries()) {
-        assert.strictEqual((yield* read(current)).devicePixelRatio, Math.fround(1.1))
-        const evaluation = yield* current.send("Runtime.evaluate", {
-          expression: `fetch("/fractional-fetch-${index}")`,
-          awaitPromise: true
-        })
-        assert.isUndefined(evaluation.exceptionDetails)
-        yield* Page.navigate(current, `${site.url}fractional-navigation-${index}`, { maxWait: "15 seconds" })
-      }
-      for (const request of ["fractional-fetch", "fractional-navigation"]) {
-        for (const name of ["dpr", "sec-ch-dpr"]) {
-          const reference = site.headers.get(`/${request}-0`)?.[name]
-          assert.typeOf(reference, "string", `${request}: ${name}`)
-          assert.strictEqual(site.headers.get(`/${request}-1`)?.[name], reference, `${request}: ${name}`)
-        }
-      }
-    }).pipe(Effect.scoped))
-
   for (const [width, height] of [[1080, 1920], [1920, 1920]] as const) {
     it.effect(`an unrotated ${width}x${height} snapshot matches Chromium's native virtual display`, () =>
       Effect.gen(function*() {
@@ -421,13 +389,35 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }).pipe(Effect.scoped))
   }
 
+  it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
+    "refuses Linux Personas at every tested display scale before allocation",
+    () =>
+      Effect.gen(function*() {
+        const connection = yield* launch()
+        const { product } = yield* connection.send("Browser.getVersion", {})
+        for (const scale of [1, 1.1, 1.25, 1.5, 2]) {
+          const session = linuxSession(product.slice(product.indexOf("/") + 1), scale)
+          const before = yield* connection.send("Target.getBrowserContexts", {})
+          const error = yield* connection.send("Xrio.createSessionContext", { persona: session.persona }).pipe(
+            Effect.flip
+          )
+          assert.strictEqual(error.message, operatingSystemRefusal("linux"))
+          assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before)
+        }
+      }).pipe(Effect.scoped)
+  )
+
   it.effect("native screenshot backing dimensions follow the Session scale", () =>
     Effect.gen(function*() {
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
-      for (const devicePixelRatio of [1, 1.25, 1.5, 2]) {
-        const session = linuxSession(product.slice(product.indexOf("/") + 1), devicePixelRatio)
+      for (const devicePixelRatio of [1, 1.25, 1.5]) {
+        const base = windowsSession(product.slice(product.indexOf("/") + 1))
+        const session = {
+          ...base,
+          persona: { ...base.persona, display: { ...base.persona.display, devicePixelRatio } }
+        }
         const context = yield* BrowserContext.make(connection, { session })
         const page = yield* Page.open(context)
         yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })

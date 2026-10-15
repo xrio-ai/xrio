@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-/** A part of what a Session presents, with its own acceptance tests. */
+/** A Session surface or admission capability with its own acceptance tests. */
 export type Surface =
   | "sessionContext"
   | "hardware"
   | "operatingSystem"
+  | "operatingSystemAdmission"
   | "display"
   | "displayHighDynamicRange"
   | "textScale"
@@ -32,7 +33,8 @@ export type Surface =
  * does not claim either capability. Window acceptance assumes display delivery.
  * WebGPU's adapter is a surface of its own, so the rest of graphics
  * acceptance does not wait for it. Adapter acceptance assumes graphics
- * delivery.
+ * delivery. `operatingSystemAdmission` gates refusal cases, including parity
+ * fixtures, and is listed only once unsupported systems refuse before allocation.
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",
