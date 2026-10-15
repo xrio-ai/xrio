@@ -117,9 +117,24 @@ describe("xauthority", () => {
   })
 })
 
+/** The features the request settings for `platform` enable for the network service's sandbox. */
+const networkSandboxFeatures = (platform: NodeJS.Platform) =>
+  Browser.requestSettingsFor(platform).enabledFeatures.filter((feature) => feature.startsWith("NetworkService"))
+
+describe("requestSettingsFor", () => {
+  it("runs the network service in its sandbox, with the fine filter and file allowlist, on Linux only", () => {
+    assert.deepStrictEqual(networkSandboxFeatures("linux"), [
+      "NetworkServiceSandbox",
+      "NetworkServiceSyscallFilter",
+      "NetworkServiceFileAllowlist"
+    ])
+    assert.deepStrictEqual([networkSandboxFeatures("darwin"), networkSandboxFeatures("win32")], [[], []])
+  })
+})
+
 describe("requestSwitches", () => {
   it("gives each feature list as one switch, and turns sync off", () => {
-    assert.deepStrictEqual(Browser.requestSwitches(Browser.requestSettings), [
+    assert.deepStrictEqual(Browser.requestSwitches(Browser.requestSettingsFor("darwin")), [
       "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled,AutofillServerCommunication",
       "--enable-features=AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",
       "--disable-sync"
@@ -129,6 +144,27 @@ describe("requestSwitches", () => {
   it("adds no switch for a setting left as Chrome has it", () => {
     assert.deepStrictEqual(Browser.requestSwitches({ disabledFeatures: [], enabledFeatures: [], sync: true }), [])
   })
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("writeLocalState", (it) => {
+  it.effect("leaves Negotiate authentication out on Linux", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      yield* Browser.writeLocalState(directory, "linux")
+      assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(`${directory}/Local State`)), {
+        auth: { schemes: "basic,digest,ntlm" }
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("writes nothing elsewhere", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      yield* Browser.writeLocalState(directory, "darwin")
+      yield* Browser.writeLocalState(directory, "win32")
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+    }).pipe(Effect.scoped))
 })
 
 describe("environmentFrom", () => {
@@ -213,6 +249,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       }
       for (const name of ["--disable-features", "--enable-features"]) {
         assert.strictEqual(switches.filter((value) => value.startsWith(`${name}=`)).length, 1, name)
+      }
+    }))
+
+  it.effect("starts the browser in a user data directory with its Local State, on Linux only", () =>
+    Effect.gen(function*() {
+      // Prints the Local State of the directory --user-data-dir names, or that it has none.
+      const executablePath = yield* browserScript([
+        "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
+        "cat \"$directory/Local State\" >&2 2>/dev/null || echo none >&2",
+        "exit 1"
+      ].join("\n"))
+      const error = yield* Effect.flip(Browser.launch({ ...options, executablePath }))
+      if (process.platform === "linux") {
+        assert.deepStrictEqual(JSON.parse(error.stderr), { auth: { schemes: "basic,digest,ntlm" } })
+      } else {
+        assert.strictEqual(error.stderr, "none")
       }
     }))
 

@@ -147,14 +147,15 @@ const visit = Effect.fn("Leaks.visit")(
       webRtcPolicy: control.webRtcPolicy,
       environment: Browser.environmentFrom(process.env)
     }
-    // The Engine's switches and request settings, the switch that trusts the
-    // echo server's certificate and no other, and for a control that shows
-    // local addresses, Chromium's hiding of them turned off.
+    // The Engine's switches, request settings and Local State, the switch
+    // that trusts the echo server's certificate and no other, and for a
+    // control that shows local addresses, Chromium's hiding of them turned off.
     const settings: Browser.RequestSettings = control.hideLocalIps ? Browser.requestSettings : {
       ...Browser.requestSettings,
       disabledFeatures: [...Browser.requestSettings.disabledFeatures, "WebRtcHideLocalIpsWithMdns"]
     }
     const userDataDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-leaks-" })
+    yield* Browser.writeLocalState(userDataDir)
     const { connection, pid, version } = yield* start(
       executablePath,
       [

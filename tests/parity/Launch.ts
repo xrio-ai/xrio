@@ -43,8 +43,9 @@ export const eligibilitySettings = (
  * clean shutdown before leaving its scope.
  *
  * `existingUserDataDir` lets a regression prepare installed components before
- * launch. Its caller owns that directory; otherwise this creates and removes
- * a temporary user data directory.
+ * launch. Its caller owns that directory, its `Local State` included;
+ * otherwise this creates and removes a temporary user data directory with the
+ * driver's `Local State`.
  * `environmentOverrides` passes scoped fixture paths through the same driver
  * environment filter without changing the environment of other tests.
  * Variables outside that filter's allowlist are still omitted.
@@ -90,7 +91,10 @@ export const launch = Effect.fn("Launch.launch")(function*(
     webRtcPolicy: "default",
     environment: Browser.environmentFrom({ ...process.env, ...environmentOverrides })
   }
-  const userDataDir = existingUserDataDir ?? (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" }))
+  const userDataDir = existingUserDataDir ??
+    (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-" }).pipe(
+      Effect.tap((created) => Browser.writeLocalState(created))
+    ))
   const nativeScreen = extraSwitches.some((argument) => argument.startsWith("--screen-info="))
   const driverSwitches = Browser.switches(options, userDataDir).filter((argument) =>
     !nativeScreen || !argument.startsWith("--screen-info=")

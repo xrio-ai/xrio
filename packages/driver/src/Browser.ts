@@ -393,7 +393,10 @@ export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(scre
   return virtual
 })
 
-/** Features and sync settings that stop requests the browser makes on its own. */
+/**
+ * Features and sync settings the browser starts with, most of them against
+ * requests it makes on its own.
+ */
 export interface RequestSettings {
   readonly disabledFeatures: ReadonlyArray<string>
   /** Features to enable, each with its parameters, as `Name:parameter/value`. */
@@ -402,9 +405,10 @@ export interface RequestSettings {
 }
 
 /**
- * The settings `launch` adds against the browser's own requests to Google,
- * each measured in Xrio Browser and in Chrome of the same version, which
- * found no difference a page on a fresh profile can observe:
+ * The settings `launch` adds on `platform`, each measured in Xrio Browser and
+ * in Chrome of the same version, which found no difference a page on a fresh
+ * profile can observe. All but the network service's sandbox stop requests
+ * the browser makes to Google on its own:
  *
  * - `NetworkTimeServiceQuerying` off: no network time queries. Certificate
  *   dates are then checked against the system clock alone, which must be
@@ -422,17 +426,37 @@ export interface RequestSettings {
  * - Sync off: no spelling dictionary downloaded at startup. Xrio does not
  *   use Chrome sync. Xrio Browser downloads no dictionary at all, so this is
  *   for browsers without its patches, such as Google Chrome.
+ * - On Linux, `NetworkServiceSandbox` on: the network service, which makes
+ *   every request of the browser and its pages, runs in its sandbox, as it
+ *   always does on macOS; Chromium leaves it out on Linux. With
+ *   `NetworkServiceSyscallFilter` and `NetworkServiceFileAllowlist` on, as
+ *   they are by default, a seccomp filter limits its system calls, socket
+ *   types and socket options, and it opens files only through its broker:
+ *   under the user data directory, and the name resolution files in `/etc`
+ *   and the targets of their links. Without the first, the filter allows
+ *   every system call; without the second, the broker allows every path.
+ *   The parity test, which counts filters, cannot tell either from the fine
+ *   policy, so both are named here rather than left to their defaults. It shares the browser's namespaces,
+ *   and stays in its sandbox only with `writeLocalState`'s settings.
  */
-export const requestSettings: RequestSettings = {
+export const requestSettingsFor = (platform: NodeJS.Platform): RequestSettings => ({
   disabledFeatures: [
     "NetworkTimeServiceQuerying",
     "PreconnectToSearch",
     "AimServerRequestOnStartupEnabled",
     "AutofillServerCommunication"
   ],
-  enabledFeatures: ["AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false"],
+  enabledFeatures: [
+    "AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",
+    ...(platform === "linux"
+      ? ["NetworkServiceSandbox", "NetworkServiceSyscallFilter", "NetworkServiceFileAllowlist"]
+      : [])
+  ],
   sync: false
-}
+})
+
+/** The settings `launch` adds on the platform the driver runs on (`requestSettingsFor`). */
+export const requestSettings: RequestSettings = requestSettingsFor(process.platform)
 
 /**
  * The switches for request settings: one `--disable-features` and one
@@ -444,6 +468,33 @@ export const requestSwitches = (settings: RequestSettings): ReadonlyArray<string
   ...(settings.enabledFeatures.length === 0 ? [] : [`--enable-features=${settings.enabledFeatures.join(",")}`]),
   ...(settings.sync ? [] : ["--disable-sync"])
 ]
+
+/**
+ * Writes the `Local State` of a user data directory the browser has not used
+ * yet, which it reads as it starts, with the browser-wide settings no switch
+ * sets. Nothing on platforms other than Linux. On Linux:
+ *
+ * - `auth.schemes` is `basic,digest,ntlm`, Chromium's default without
+ *   `negotiate`. There, the first server to ask for Negotiate authentication
+ *   makes Chromium restart the network service, so that it can load the
+ *   Kerberos library, and without its sandbox (`requestSettingsFor`) for the
+ *   rest of the browser's life; the restart ends every page's connections.
+ *   Chromium answers Negotiate only with the host's own Kerberos credentials,
+ *   which it offers a server only on an administrator's allowlist, and the
+ *   driver sets none: on a host without credentials, servers saw the same
+ *   requests either way.
+ */
+export const writeLocalState = Effect.fn("Browser.writeLocalState")(function*(
+  userDataDir: string,
+  platform: NodeJS.Platform = process.platform
+) {
+  if (platform !== "linux") return
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* fileSystem.writeFileString(
+    `${userDataDir}/Local State`,
+    JSON.stringify({ auth: { schemes: "basic,digest,ntlm" } })
+  )
+})
 
 /** Connects over the browser's pipes and waits for it to answer. */
 const connect = Effect.fn("Browser.connect")(function*(
@@ -469,6 +520,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
       new BrowserLaunchError({ message: "Could not create the browser's profile directory", stderr: "", cause })
     )
   )
+  yield* writeLocalState(userDataDir).pipe(Effect.mapError(failed("Could not write the browser's Local State")))
   // Releasing the scope stops the browser's whole process group, waiting
   // `forceKillAfter` before it escalates to SIGKILL.
   const handle = yield* spawner.spawn(
