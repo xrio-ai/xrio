@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Effect, Schema } from "effect"
+import { Effect, Schedule, Schema } from "effect"
 import { createServer } from "node:http"
 import { measuredWindows } from "../persona/Measured.ts"
 import { measuredWindowSession, windowsSession } from "../persona/Sessions.ts"
@@ -231,7 +231,16 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.strictEqual(overridden.innerWidth, 800)
       assert.strictEqual(overridden.innerHeight, 600)
       yield* page.send("Emulation.clearDeviceMetricsOverride", {})
-      assert.deepStrictEqual(yield* readGeometry(page), window.geometry)
+      // Clearing emulation can answer before the renderer gets its restored
+      // visual properties.
+      const restored = yield* readGeometry(page).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced("50 millis"),
+          until: (geometry) => geometry.innerWidth !== overridden.innerWidth
+        }),
+        Effect.timeout("10 seconds")
+      )
+      assert.deepStrictEqual(restored, window.geometry)
     }).pipe(Effect.scoped))
 
   for (
