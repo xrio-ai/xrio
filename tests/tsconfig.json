@@ -6,7 +6,7 @@
     "emitDeclarationOnly": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "parity", "persona", "reference"],
+  "include": ["**/*.ts"],
   "references": [
     { "path": "../packages/contract/tsconfig.src.json" },
     { "path": "../packages/driver/tsconfig.src.json" },

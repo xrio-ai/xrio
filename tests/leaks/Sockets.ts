@@ -42,7 +42,7 @@ const kernelAddress = (hex: string, wordsLowestFirst: boolean): string => {
   if (bytes.length === 4) return bytes.join(".")
   const groups = Array.from(
     { length: 8 },
-    (_, group) => ((bytes[2 * group] << 8) | bytes[2 * group + 1]).toString(16)
+    (_, group) => (((bytes[2 * group] ?? 0) << 8) | (bytes[2 * group + 1] ?? 0)).toString(16)
   )
   // The shortest form, as WebRTC and Node write IPv6 addresses.
   return new URL(`http://[${groups.join(":")}]`).hostname.slice(1, -1)
@@ -79,10 +79,10 @@ export const igmpGroups = (text: string, wordsLowestFirst = lowestFirst): Readon
   let device: string | undefined
   for (const line of text.split("\n").slice(1)) {
     const deviceLine = /^\d+\s+(\S+)\s*:/.exec(line)
-    const groupLine = /^\s+([0-9A-Fa-f]{8})\s/.exec(line)
+    const group = /^\s+([0-9A-Fa-f]{8})\s/.exec(line)?.[1]
     if (deviceLine !== null) device = deviceLine[1]
-    else if (groupLine !== null && device !== undefined) {
-      memberships.push({ device, group: kernelAddress(groupLine[1], wordsLowestFirst) })
+    else if (group !== undefined && device !== undefined) {
+      memberships.push({ device, group: kernelAddress(group, wordsLowestFirst) })
     }
   }
   return memberships
@@ -166,7 +166,8 @@ const processTree = Effect.fn("Sockets.processTree")(function*(root: number) {
     children.set(parent, [...(children.get(parent) ?? []), pid])
   }
   const tree = [root]
-  for (let next = 0; next < tree.length; next++) tree.push(...(children.get(tree[next]) ?? []))
+  // The loop reaches the processes it adds, so it goes down every generation.
+  for (const pid of tree) tree.push(...(children.get(pid) ?? []))
   return tree
 })
 

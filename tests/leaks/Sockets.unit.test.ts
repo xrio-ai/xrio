@@ -27,7 +27,7 @@ const table = (local: string, remote: string) =>
 const shortest = (bytes: ReadonlyArray<number>) => {
   const groups = Array.from(
     { length: 8 },
-    (_, group) => ((bytes[2 * group] << 8) | bytes[2 * group + 1]).toString(16)
+    (_, group) => (((bytes[2 * group] ?? 0) << 8) | (bytes[2 * group + 1] ?? 0)).toString(16)
   )
   return new URL(`http://[${groups.join(":")}]`).hostname.slice(1, -1)
 }

@@ -45,10 +45,11 @@ export const addressLines = (sdp: string) =>
 
 /** Every IPv4 and IPv6 address written in `text`, such as a candidate or an SDP line. */
 export const addressesIn = (text: string): ReadonlyArray<string> => [
-  ...text.matchAll(/(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g).map((match) => match[0]),
-  ...text.matchAll(/(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi)
-    .map((match) => match[0].toLowerCase())
-    .filter((candidate) => candidate.includes("::") || candidate.split(":").length === 8)
+  ...Array.from(text.matchAll(/(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g), (match) => match[0]),
+  ...Array.from(
+    text.matchAll(/(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi),
+    (match) => match[0].toLowerCase()
+  ).filter((candidate) => candidate.includes("::") || candidate.split(":").length === 8)
 ]
 
 /** A request the echo server answered: the Session that asked, how it addressed the server, and from where. */
@@ -124,8 +125,8 @@ const serveOn = (
         const url = new URL(request.url ?? "/", "http://echo")
         const session = url.searchParams.get("session")
         const peer = (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "")
-        const purpose = request.headers["sec-purpose"]
-        requests.push({ session, path: url.pathname, via: url.searchParams.get("via"), purpose: purpose ?? null, peer })
+        const purpose = request.headers["sec-purpose"]?.toString() ?? null
+        requests.push({ session, path: url.pathname, via: url.searchParams.get("via"), purpose, peer })
         if (url.pathname === "/page" && session !== null) {
           response.setHeader("content-type", "text/html")
           response.end(page(request.socket.localPort ?? 0, session, url.searchParams.get("names") !== "0"))
@@ -176,7 +177,10 @@ export const serveStun = Effect.fn("Fixtures.serveStun")(function*() {
         )
         socket.bind(3478, addresses.stun[family], () => resume(Effect.succeed(socket)))
       }),
-      (socket) => Effect.callback<void>((resume) => socket.close(() => resume(Effect.void)))
+      (socket) =>
+        Effect.callback<void>((resume) => {
+          socket.close(() => resume(Effect.void))
+        })
     )
   }
   return packets
