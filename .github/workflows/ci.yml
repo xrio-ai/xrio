@@ -43,6 +43,9 @@ jobs:
         run: bash infra/ci-runner/cleanup-browsers.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - name: Check TypeScript project membership
+        run: pnpm exec python3 infra/ci-runner/check-typescript-projects.py
+      - run: pnpm exec python3 infra/ci-runner/test-typescript-projects.py
       - run: bash infra/ci-runner/test-stage-browser.sh
       - run: bash infra/ci-runner/test-check-main-inputs.sh
       - run: bash infra/ci-runner/test-deploy.sh

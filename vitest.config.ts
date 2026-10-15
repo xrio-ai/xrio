@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { defineConfig } from "vitest/config"
+import type { InlineConfig, ProjectConfig } from "vitest/node"
+
+// Vitest's project type omits passWithNoTests, but each project's runner reads
+// it for empty files and suites. Allow only that extra option on the project.
+const integrationTest = {
+  name: "integration",
+  include: ["{apps,packages}/*/test/**/*.integration.test.ts"],
+  passWithNoTests: true,
+  testTimeout: 120_000,
+  hookTimeout: 120_000
+} satisfies ProjectConfig & Pick<InlineConfig, "passWithNoTests">
 
 // Unit tests run anywhere. Integration tests use what the machine has: a real
 // browser named by XRIO_BROWSER_PATH (a build of Xrio Browser, or, off Linux,
@@ -31,13 +42,7 @@ export default defineConfig({
         }
       },
       {
-        test: {
-          name: "integration",
-          include: ["{apps,packages}/*/test/**/*.integration.test.ts"],
-          passWithNoTests: true,
-          testTimeout: 120_000,
-          hookTimeout: 120_000
-        }
+        test: integrationTest
       },
       {
         test: {
