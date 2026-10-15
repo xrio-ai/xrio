@@ -76,8 +76,25 @@ bool FeatureSwitchContains(const char* switch_name, std::string_view name) {
   return false;
 }
 
+// Explicit Blink lists override the base feature state in each renderer.
+bool IsLaunchFeatureEnabled(const base::Feature& feature,
+                            std::string_view name) {
+  if (FeatureSwitchContains(switches::kDisableBlinkFeatures, name)) {
+    return false;
+  }
+  if (FeatureSwitchContains(switches::kEnableBlinkFeatures, name)) {
+    return true;
+  }
+  return base::FeatureList::IsEnabled(feature);
+}
+
 std::optional<std::string_view> ValidateLaunchApis() {
   const auto& command_line = *base::CommandLine::ForCurrentProcess();
+  // Font enumeration also requires the browser-side base feature.
+  if (!base::FeatureList::IsEnabled(blink::features::kFontAccess) ||
+      !IsLaunchFeatureEnabled(blink::features::kFontAccess, "FontAccess")) {
+    return "fonts: the launch disables the local font access API";
+  }
   if (command_line.HasSwitch(switches::kDisable3DAPIs) ||
       command_line.HasSwitch(switches::kDisableWebGL)) {
     return "graphics: the launch disables WebGL required by the Persona";
@@ -172,8 +189,8 @@ std::optional<std::string_view> ValidateHardware(
   if (hardware.cpu_performance) {
     // Chrome's tier is an asynchronously refined capability class, not a
     // schedulable capacity. Matching device evidence remains admission work.
-    if (FeatureSwitchContains(switches::kDisableBlinkFeatures,
-                              "CpuPerformance")) {
+    if (!IsLaunchFeatureEnabled(blink::features::kCpuPerformance,
+                                "CpuPerformance")) {
       return "hardware/cpuPerformance: conflicts with the disabled native "
              "API";
     }
