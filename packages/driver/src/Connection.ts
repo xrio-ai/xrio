@@ -17,6 +17,11 @@ export type EventParams<E extends EventName> = Events[E]
 export type EventMessage<E extends EventName> = {
   readonly [K in E]: { readonly method: K; readonly params: EventParams<K> }
 }[E]
+/** An event with its name and the channel it arrived on, as `listenEverywhere` delivers it. */
+export type ChannelEventMessage<E extends EventName> = EventMessage<E> & {
+  /** The channel of the attached target it arrived on; absent for the browser's own. */
+  readonly cdpSessionId: CdpSessionId | undefined
+}
 
 /**
  * Identifies the protocol's channel to one attached target, such as a page,
@@ -75,6 +80,15 @@ export interface Channel {
 export interface Connection extends Channel {
   /** The channel of one attached target. */
   readonly attached: (cdpSessionId: CdpSessionId) => Channel
+  /**
+   * Subscribes to events on every channel at once, the browser's and every
+   * attached target's, each with the channel it arrived on, as `listenAll`
+   * does on one. Auto-attach reports a target's children on that target's
+   * own channel, so following every target takes every channel.
+   */
+  readonly listenEverywhere: <const E extends EventName>(
+    events: ReadonlyArray<E>
+  ) => Effect.Effect<Stream.Stream<ChannelEventMessage<E>>, never, Scope.Scope>
   /** Completes when the connection has ended. */
   readonly closed: Effect.Effect<void>
 }
@@ -110,10 +124,15 @@ interface Pending {
 interface ReceivedEvent {
   readonly method: string
   readonly params: unknown
+  readonly cdpSessionId: CdpSessionId | undefined
 }
 
+// The channel of a listener that receives every channel's events.
+const everyChannel = Symbol("everyChannel")
+
 interface Listener {
-  readonly cdpSessionId: CdpSessionId | undefined
+  /** The channel whose events it receives: a target's, the browser's (none), or every channel. */
+  readonly channel: CdpSessionId | undefined | typeof everyChannel
   readonly queue: Queue.Queue<ReceivedEvent, Cause.Done>
 }
 
@@ -153,8 +172,12 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
 
   const dispatch = (frame: typeof EventFrame.Type) => {
     for (const listener of listeners.get(frame.method) ?? []) {
-      if (listener.cdpSessionId === frame.sessionId) {
-        Queue.offerUnsafe(listener.queue, { method: frame.method, params: frame.params ?? {} })
+      if (listener.channel === everyChannel || listener.channel === frame.sessionId) {
+        Queue.offerUnsafe(listener.queue, {
+          method: frame.method,
+          params: frame.params ?? {},
+          cdpSessionId: frame.sessionId
+        })
       }
     }
   }
@@ -218,9 +241,9 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       )
     }).pipe(Effect.withSpan("Connection.send", { attributes: { method } }))
 
-  const subscribe = (events: ReadonlyArray<string>, cdpSessionId: CdpSessionId | undefined) =>
+  const subscribe = (events: ReadonlyArray<string>, channel: Listener["channel"]) =>
     Effect.gen(function*() {
-      const listener: Listener = { cdpSessionId, queue: yield* Queue.unbounded<ReceivedEvent, Cause.Done>() }
+      const listener: Listener = { channel, queue: yield* Queue.unbounded<ReceivedEvent, Cause.Done>() }
       yield* Effect.acquireRelease(
         Effect.sync(() => {
           if (closedReason !== undefined) {
@@ -256,10 +279,20 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       subscribe(events, cdpSessionId).pipe(
         // Trusted like `listen`: the method names an event of the same protocol.
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        Effect.map(Stream.map((received) => received as EventMessage<E>))
+        Effect.map(Stream.map(({ method, params }) => ({ method, params }) as EventMessage<E>))
       )
   })
 
-  const connection: Connection = { ...channel(), attached: channel, closed: Deferred.await(closed) }
+  const connection: Connection = {
+    ...channel(),
+    attached: channel,
+    listenEverywhere: <const E extends EventName>(events: ReadonlyArray<E>) =>
+      subscribe(events, everyChannel).pipe(
+        // Trusted like `listen`: the method names an event of the same protocol.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        Effect.map(Stream.map((received) => received as ChannelEventMessage<E>))
+      ),
+    closed: Deferred.await(closed)
+  }
   return connection
 })

@@ -6,7 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Effect, Layer, Path, Schema } from "effect"
+import { Duration, Effect, Layer, Path, Schema } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
@@ -19,6 +19,9 @@ import { makeFakeProxy, makeTextSite } from "./Servers.ts"
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 const countryCode = Schema.decodeSync(CountryCode)
+
+// The operating system a Session presents as the machine.
+const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
 const maxWait = "10 seconds"
 
 // The timezone a page's scripts see, and its offset on 1 January.
@@ -32,14 +35,107 @@ const hardwarePage = `<!DOCTYPE html><p id="hardware"></p><script>
 document.getElementById("hardware").textContent = navigator.hardwareConcurrency + " " + navigator.deviceMemory
 </script>`
 
+// What a script sees of its Session: its timezone and offset on 1 January,
+// locale, languages, user agent and client hints.
+const reading = `const read = () => [
+  Intl.DateTimeFormat().resolvedOptions().timeZone + " " + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset(),
+  Intl.DateTimeFormat().resolvedOptions().locale,
+  navigator.languages.join(","),
+  navigator.userAgent,
+  JSON.stringify(navigator.userAgentData)
+]
+`
+
+// A page whose `readScopes()` reads the page, a frame and a pop-up from
+// another site, and each kind of worker. localhost is another site than
+// 127.0.0.1, so its frames and pop-ups have a renderer of their own.
+const scopesPage = `<!DOCTYPE html><script>${reading}
+const answer = (source) => new Promise((resolve) => addEventListener("message", function answered(event) {
+  if (event.source !== source()) return
+  removeEventListener("message", answered)
+  resolve(event.data)
+}))
+window.readScopes = async () => {
+  const otherSite = location.origin.replace("127.0.0.1", "localhost")
+  const frame = document.createElement("iframe")
+  const frameRead = answer(() => frame.contentWindow)
+  frame.src = otherSite + "/scopes-frame"
+  document.body.append(frame)
+  const popup = open(otherSite + "/scopes-popup")
+  const popupRead = answer(() => popup).finally(() => popup.close())
+  const dedicatedWorker = new Promise((resolve) => {
+    new Worker("/scopes-dedicated.js").onmessage = (event) => resolve(event.data)
+  })
+  const sharedWorker = new Promise((resolve) => {
+    const worker = new SharedWorker("/scopes-shared.js")
+    worker.port.onmessage = (event) => resolve(event.data)
+    worker.port.start()
+  })
+  const serviceWorker = navigator.serviceWorker.register("/scopes-service.js").then(async () => {
+    const registration = await navigator.serviceWorker.ready
+    const channel = new MessageChannel()
+    const read = new Promise((resolve) => { channel.port1.onmessage = (event) => resolve(event.data) })
+    registration.active.postMessage("read", [channel.port2])
+    return read
+  })
+  const [frameReading, popupReading, dedicated, shared, service] =
+    await Promise.all([frameRead, popupRead, dedicatedWorker, sharedWorker, serviceWorker])
+  return { page: read(), frame: frameReading, popup: popupReading, dedicatedWorker: dedicated, sharedWorker: shared, serviceWorker: service }
+}
+</script><body>`
+
+const script = (body: string) => ({ status: 200, body: `${reading}${body}`, type: "text/javascript" })
+
 // A local IP echo endpoint, and pages that show their timezone and hardware.
 const site = makeTextSite({
   "/trace": { status: 200, body: "h=127.0.0.1\nip=93.184.216.34\nloc=de\n" },
   "/broken": { status: 500, body: "failed" },
   "/trace-with-cookie": { status: 200, body: "ip=93.184.216.34\n", headers: { "set-cookie": "seen=1; Max-Age=3600" } },
   "/timezone": { status: 200, body: timezonePage, type: "text/html" },
-  "/hardware": { status: 200, body: hardwarePage, type: "text/html" }
+  "/hardware": { status: 200, body: hardwarePage, type: "text/html" },
+  "/scopes": { status: 200, body: scopesPage, type: "text/html" },
+  "/scopes-frame": {
+    status: 200,
+    body: `<!DOCTYPE html><script>${reading}parent.postMessage(read(), "*")</script>`,
+    type: "text/html"
+  },
+  "/scopes-popup": {
+    status: 200,
+    body: `<!DOCTYPE html><script>${reading}opener.postMessage(read(), "*")</script>`,
+    type: "text/html"
+  },
+  "/scopes-dedicated.js": script("postMessage(read())"),
+  "/scopes-shared.js": script("onconnect = (event) => event.ports[0].postMessage(read())"),
+  "/scopes-service.js": script("onmessage = (event) => event.ports[0].postMessage(read())")
 })
+
+const Reading = Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.String, Schema.String])
+const Scopes = Schema.Struct({
+  page: Reading,
+  frame: Reading,
+  popup: Reading,
+  dedicatedWorker: Reading,
+  sharedWorker: Reading,
+  serviceWorker: Reading
+})
+
+/**
+ * What a Session shows in every scope of the `/scopes` page. Only the test
+ * runs script in the page; the gesture lets it open a pop-up.
+ */
+const scopesShown = (session: SessionPool.Session, origin: string) =>
+  Effect.gen(function*() {
+    const page = yield* session.openPage
+    yield* Page.navigate(page, `${origin}/scopes`, { maxWait })
+    const evaluation = yield* page.send("Runtime.evaluate", {
+      expression: "readScopes()",
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true
+    }, { timeout: Duration.seconds(15) })
+    assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
+    return yield* Schema.decodeUnknownEffect(Scopes)(evaluation.result.value)
+  })
 
 /**
  * A Session Pool on the browser under test. Its Guard opens loopback, where
@@ -64,7 +160,7 @@ const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">) =>
       ...options
     }).pipe(
       Effect.provide(Layer.mergeAll(
-        Relay.layer().pipe(Layer.provide(Guard.layer({ allow: ["127.0.0.1"] }))),
+        Relay.layer().pipe(Layer.provide(Guard.layer({ allow: ["127.0.0.1", "localhost"] }))),
         LocationDatabase.layer(path),
         Content.layer
       ))
@@ -130,14 +226,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const session = yield* pool.fresh()
         const personas = process.platform === "linux" && (yield* isXrioBrowser(session.browserContext.connection))
         assert.strictEqual(pool.presentsPersonas, personas)
-        const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
         assert.strictEqual(session.os, personas ? "windows" : machine)
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
-        if (personas) {
-          // Without the Session Pool's per-page override: the browser sets it for the whole BrowserContext.
-          const page = yield* Page.open(session.browserContext)
-          assert.strictEqual(yield* timezoneIn(page, origin), "Europe/Berlin -60")
-        }
+        // In a page opened without the Session Pool too: the timezone is the whole BrowserContext's.
+        const page = yield* Page.open(session.browserContext)
+        assert.strictEqual(yield* timezoneIn(page, origin), "Europe/Berlin -60")
       })
   )
 
@@ -147,17 +240,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
       Effect.gen(function*() {
         const { origin } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
-        const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
         const session = yield* pool.fresh({ os: machine })
         assert.strictEqual(session.os, machine)
-        // As the machine: the timezone only in the Session's own pages, not for its whole BrowserContext.
+        // As the machine, through DevTools: still for its whole BrowserContext, and no other.
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
         const page = yield* Page.open(session.browserContext)
+        assert.strictEqual(yield* timezoneIn(page, origin), "Europe/Berlin -60")
         const own = yield* Effect.flatMap(
           Page.open(yield* BrowserContext.make(session.browserContext.connection)),
           (p) => timezoneIn(p, origin)
         )
-        assert.strictEqual(yield* timezoneIn(page, origin), own)
+        assert.notStrictEqual(own, "Europe/Berlin -60")
         // No library holds macOS devices yet, and Linux is no other machine's own.
         const unavailable = machine === "linux" ? "macos" : "linux"
         const error = yield* Effect.flip(pool.fresh({ os: unavailable }))
@@ -169,13 +262,48 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "shows a Session's timezone, and the same locale, languages and user agent, in every page, frame and worker",
+    () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        // One that presents the machine, and then, where the browser presents
+        // Personas, a Persona Session while the driver follows the first's targets.
+        for (const os of [machine, undefined] as const) {
+          received.length = 0
+          const session = yield* pool.fresh(os === undefined ? {} : { os })
+          const scopes = yield* scopesShown(session, origin)
+          assert.strictEqual(scopes.page[0], "Europe/Berlin -60", session.os)
+          for (const [scope, shown] of Object.entries(scopes)) {
+            assert.deepStrictEqual(shown, scopes.page, `${session.os}: ${scope}`)
+          }
+          // And the same Accept-Language on the request of each.
+          const scopePaths = [
+            "/scopes",
+            "/scopes-frame",
+            "/scopes-popup",
+            "/scopes-dedicated.js",
+            "/scopes-shared.js",
+            "/scopes-service.js"
+          ]
+          const languages = scopePaths.map((path) =>
+            received.find((request) => request.line.startsWith(`GET ${path} `))?.headers.find((header) =>
+              header.toLowerCase().startsWith("accept-language:")
+            )
+          )
+          assert.isDefined(languages[0], session.os)
+          assert.deepStrictEqual(languages, scopePaths.map(() => languages[0]), session.os)
+        }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "sees the machine as the browser does: no more threads, and the same memory bucket",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
         // The machine's own operating system draws no Persona, so this runs on a machine no device fits.
-        const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
         const { connection } = (yield* pool.fresh({ os: machine })).browserContext
         // A BrowserContext without a Persona shows the machine's own values.
         const page = yield* Page.open(yield* BrowserContext.make(connection))

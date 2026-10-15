@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
 import type { CountryCode, PersonaOs } from "@xrio/contract"
-import { Browser, BrowserContext, type CdpError, type Connection, Page, Scopes } from "@xrio/driver"
+import { Browser, BrowserContext, type CdpError, type Connection, Page, Scopes, Timezones } from "@xrio/driver"
 import { Context, type Duration, Effect, Layer, Schema, type Scope } from "effect"
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
@@ -59,7 +59,7 @@ export interface Session {
   readonly id: string
   /** The operating system it presents: its Persona's, or the machine's own when it presents the machine. */
   readonly os: PersonaOs
-  /** Where the Session's pages live. A page opened here directly, rather than with `openPage`, keeps the browser's own timezone. */
+  /** Where the Session's pages live. */
   readonly browserContext: BrowserContext.BrowserContext
   /** The Exit IP, unless the check could not learn it. */
   readonly exitIp: ExitIp.ExitIp | undefined
@@ -69,12 +69,7 @@ export interface Session {
   readonly exitCountry: CountryCode | undefined
   /** The bytes sent and received through the Session's route so far, the check of its Exit IP included. */
   readonly transferred: Effect.Effect<number>
-  /**
-   * Opens a page in the Session, showing its scripts the Session's timezone.
-   * Closing the scope closes the page. Pages that a site opens itself, such
-   * as pop-ups, keep the browser's own timezone, until Xrio Browser sets it
-   * for a whole BrowserContext.
-   */
+  /** Opens a page in the Session. Closing the scope closes the page. */
   readonly openPage: Effect.Effect<Page.Page, CdpError, Scope.Scope>
 }
 
@@ -97,7 +92,10 @@ export class SessionPool extends Context.Service<SessionPool, {
   /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
-   * from where the Exit IP is. Closing the scope discards it.
+   * from where the Exit IP is. A Session with a Persona shows it in every
+   * page, frame and worker; one without, in every page and frame, and in the
+   * workers that run in their processes (see `Timezones`). Closing the scope
+   * discards it.
    *
    * A Session whose Exit IP or timezone cannot be learned is still handed
    * out, with a warning, since its pages may well load: then its pages keep
@@ -381,6 +379,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     : Effect.logInfo(`Sessions present Personas from a library of ${library.length} devices`)
   const presentsPersonas = library !== undefined
   yield* warnOfGpuSandbox(machineOs, presentsPersonas)
+  // Xrio Browser sets a Session's timezone for its whole BrowserContext;
+  // without a Persona, the Session gets it through DevTools instead.
+  const timezones = yield* Timezones.make(connection)
   const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
 
   const fresh = Effect.fn("SessionPool.fresh")(
@@ -439,6 +440,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const browserContext = settings === undefined
         ? yield* BrowserContext.make(connection, { proxyServer })
         : yield* makeSessionContext(connection, proxyServer, settings, warn)
+      if (settings === undefined && location.timezone !== undefined) {
+        // The browser may not know a name that this machine's newer ICU does.
+        yield* timezones.give(
+          browserContext,
+          location.timezone,
+          (reason) => warn("The Session keeps the browser's own timezone", reason)
+        )
+      }
       if (requested !== undefined && exitCountry !== requested) {
         yield* exitCountry === undefined
           ? warn("The Session's country could not be confirmed", `asked for ${requested}`)
@@ -453,21 +462,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         "session.timezone": location.timezone ?? "unknown"
       })
 
-      const { timezone } = location
-      const openPage = Scopes.releaseOnFailure(Effect.gen(function*() {
-        const page = yield* Page.open(browserContext)
-        // Xrio Browser sets a Session's timezone for its whole BrowserContext.
-        if (timezone !== undefined && settings === undefined) {
-          // A name this machine's ICU knows that the browser's older one may not.
-          yield* Page.setTimezone(page, timezone).pipe(
-            Effect.catchTag(
-              "CdpProtocolError",
-              (error) => warn("The page keeps the browser's own timezone", error.message)
-            )
-          )
-        }
-        return page
-      })).pipe(Effect.withSpan("Session.openPage", { attributes: { "session.id": id } }))
+      const openPage = Page.open(browserContext).pipe(
+        Effect.withSpan("Session.openPage", { attributes: { "session.id": id } })
+      )
 
       const session: Session = {
         id,

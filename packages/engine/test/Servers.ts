@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
-import { createServer as createHttpServer, request } from "node:http"
+import { createServer as createHttpServer, type IncomingMessage, request } from "node:http"
 import { connect, createServer, type Server, type Socket } from "node:net"
 
 /** Listens on a free loopback port until the scope closes. */
@@ -29,6 +29,15 @@ export const listen = (server: Server, connections: Set<Socket>) =>
 export interface Received {
   readonly line: string
   readonly headers: ReadonlyArray<string>
+}
+
+/** A request as a site received it: its request line, and its headers in order. */
+const receivedOf = (req: IncomingMessage): Received => {
+  const headers: Array<string> = []
+  for (let index = 0; index < req.rawHeaders.length; index += 2) {
+    headers.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`)
+  }
+  return { line: `${req.method} ${req.url} HTTP/${req.httpVersion}`, headers }
 }
 
 const parseHead = (head: string): Received => {
@@ -105,11 +114,7 @@ export const makeHttpSite = (headers: Readonly<Record<string, string>> = {}) =>
     const received: Array<Received> = []
     const connections = new Set<Socket>()
     const server = createHttpServer({ maxHeaderSize: 1024 * 1024 }, (req, res) => {
-      const lines: Array<string> = []
-      for (let index = 0; index < req.rawHeaders.length; index += 2) {
-        lines.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`)
-      }
-      received.push({ line: `${req.method} ${req.url} HTTP/${req.httpVersion}`, headers: lines })
+      received.push(receivedOf(req))
       res.writeHead(200, { "content-type": "text/plain", ...headers })
       res.end("from the site")
     })
@@ -125,17 +130,19 @@ export interface TextAnswer {
   readonly headers?: Readonly<Record<string, string>>
 }
 
-/** A site answering each path with its text, and 404 for any other. */
+/** A site answering each path with its text, and 404 for any other, which records each request it receives. */
 export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>) =>
   Effect.gen(function*() {
+    const received: Array<Received> = []
     const connections = new Set<Socket>()
     const server = createHttpServer((req, res) => {
+      received.push(receivedOf(req))
       const answer = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
       res.writeHead(answer.status, { "content-type": answer.type ?? "text/plain", ...answer.headers })
       res.end(answer.body)
     })
     const port = yield* listen(server, connections)
-    return { origin: `http://127.0.0.1:${port}` }
+    return { origin: `http://127.0.0.1:${port}`, received }
   })
 
 /** A site that sends the start of a plain-text answer, `start`, and then nothing more. */

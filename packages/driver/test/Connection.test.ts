@@ -114,6 +114,24 @@ describe("Connection", () => {
       ])
     }))
 
+  it.effect("delivers events from every channel, each with the channel it arrived on", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      const events = yield* connection.listenEverywhere(["Target.detachedFromTarget"])
+      const collected = yield* Effect.forkChild(events.pipe(Stream.take(3), Stream.runCollect))
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "A" })
+      yield* browser.emit("Target.attachedToTarget", { sessionId: "B" }, "P1")
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "B" }, "P1")
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "C" }, "P2")
+      const received = yield* Fiber.join(collected)
+      assert.deepStrictEqual(received.map((event) => [event.cdpSessionId, event.params.sessionId]), [
+        [undefined, "A"],
+        ["P1", "B"],
+        ["P2", "C"]
+      ])
+    }))
+
   it.effect("ignores malformed messages and keeps working", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser()

@@ -132,24 +132,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
     }))
 
   it.effect.skipIf(executablePath === undefined)(
-    "shows the page's scripts the timezone it is given, on the sites it goes on to",
-    () =>
-      Effect.gen(function*() {
-        const server = yield* makeTestServer
-        const page = yield* openPage()
-        yield* Page.setTimezone(page, "Asia/Tokyo")
-        // localhost is another site than 127.0.0.1, so a renderer of its own.
-        for (const origin of [server.origin, server.origin.replace("127.0.0.1", "localhost")]) {
-          yield* Page.navigate(page, `${origin}/timezone`, { maxWait })
-          assert.include(yield* Page.content(page), "<p id=\"timezone\">Asia/Tokyo -540</p>", origin)
-        }
-        // Chrome checks a name only on a page without a timezone of its own.
-        const error = yield* Effect.flip(Page.setTimezone(yield* openPage(), "asia/tokyo"))
-        assert.strictEqual(error._tag, "CdpProtocolError")
-      })
-  )
-
-  it.effect.skipIf(executablePath === undefined)(
     "sends every request of a proxied BrowserContext through the proxy",
     () =>
       Effect.gen(function*() {

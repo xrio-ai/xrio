@@ -9,6 +9,96 @@ const send = (response: ServerResponse, status: number, body: string, headers: R
   response.end(html(body))
 }
 
+// The timezone a script sees, and its offset on 1 January.
+const readTimezone = `const readTimezone = () =>
+  Intl.DateTimeFormat().resolvedOptions().timeZone + " " + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()
+`
+
+/** A worker's script, which reads its timezone. */
+const sendWorker = (response: ServerResponse, script: string) => {
+  response.writeHead(200, { "content-type": "text/javascript" })
+  response.end(`${readTimezone}${script}`)
+}
+
+/**
+ * The page of `/scopes`. `readScopes()` reads the timezone in the page, in a
+ * frame and a pop-up from another site and in each kind of worker.
+ * `readSibling(change)` adds two frames of one other site, which share its
+ * renderer process, removes the first or sends it to the origin `change`, and
+ * reads the second's timezone before and after, and the first's once moved.
+ */
+const scopes = `${readTimezone}
+const fromFrame = (frame) => new Promise((resolve) => addEventListener("message", function answered(event) {
+  if (event.source !== frame.contentWindow) return
+  removeEventListener("message", answered)
+  resolve(event.data)
+}))
+// localhost and 127.0.0.1 are two sites, so a frame of the other has a renderer of its own; the
+// pop-up's site, a third, gives it one apart from theirs. The browser itself resolves *.localhost.
+const otherSite = location.hostname === "localhost"
+  ? location.origin.replace("localhost", "127.0.0.1")
+  : location.origin.replace("127.0.0.1", "localhost")
+const popupSite = location.origin.replace(location.hostname, "popup.localhost")
+const addFrame = async () => {
+  const frame = document.createElement("iframe")
+  const read = fromFrame(frame)
+  frame.src = otherSite + "/scopes-frame"
+  document.body.append(frame)
+  return { frame, timezone: await read }
+}
+window.readScopes = async () => {
+  const popup = open(popupSite + "/scopes-popup")
+  const popupRead = new Promise((resolve) => addEventListener("message", function answered(event) {
+    if (event.source !== popup) return
+    removeEventListener("message", answered)
+    popup.close()
+    resolve(event.data)
+  }))
+  const dedicatedWorker = new Promise((resolve) => {
+    const worker = new Worker("/scopes-dedicated.js")
+    worker.onmessage = (event) => resolve(event.data)
+  })
+  const sharedWorker = new Promise((resolve) => {
+    const worker = new SharedWorker("/scopes-shared.js")
+    worker.port.onmessage = (event) => resolve(event.data)
+    worker.port.start()
+  })
+  const serviceWorker = navigator.serviceWorker.register("/scopes-service.js").then(async () => {
+    const registration = await navigator.serviceWorker.ready
+    const channel = new MessageChannel()
+    const read = new Promise((resolve) => { channel.port1.onmessage = (event) => resolve(event.data) })
+    registration.active.postMessage("read", [channel.port2])
+    return read
+  })
+  const [frame, popupTimezone, dedicated, shared, service] =
+    await Promise.all([addFrame(), popupRead, dedicatedWorker, sharedWorker, serviceWorker])
+  return {
+    page: readTimezone(),
+    frame: frame.timezone,
+    popup: popupTimezone,
+    dedicatedWorker: dedicated,
+    sharedWorker: shared,
+    serviceWorker: service
+  }
+}
+window.readSibling = async (change) => {
+  const first = await addFrame()
+  const second = await addFrame()
+  let moved = null
+  if (change === "remove") {
+    first.frame.remove()
+  } else {
+    const arrived = fromFrame(first.frame)
+    first.frame.src = change + "/scopes-frame"
+    moved = await arrived
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  const read = fromFrame(second.frame)
+  second.frame.contentWindow.postMessage("read", "*")
+  return { before: second.timezone, after: await read, moved }
+}
+`
+
 /** The pages every integration test can use. */
 const route = (proxied: Array<string>) => (request: IncomingMessage, response: ServerResponse) => {
   const target = request.url ?? "/"
@@ -40,16 +130,27 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
       return send(response, 200, "<p id=\"marker\">Loading</p><img src=\"/hang\">")
     case "/hang":
       return
-    case "/timezone":
-      // The timezone the page's scripts see, and its offset on 1 January.
+    case "/scopes":
+      return send(response, 200, `<script>${scopes}</script>`)
+    case "/scopes-frame":
+      // Answers its timezone when it loads, and again when asked.
       return send(
         response,
         200,
-        `<p id="timezone"></p><script>
-document.getElementById("timezone").textContent =
-  Intl.DateTimeFormat().resolvedOptions().timeZone + " " + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()
+        `<script>${readTimezone}
+const answer = () => parent.postMessage(readTimezone(), "*")
+answer()
+addEventListener("message", answer)
 </script>`
       )
+    case "/scopes-popup":
+      return send(response, 200, `<script>${readTimezone}opener.postMessage(readTimezone(), "*")</script>`)
+    case "/scopes-dedicated.js":
+      return sendWorker(response, "postMessage(readTimezone())")
+    case "/scopes-shared.js":
+      return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
+    case "/scopes-service.js":
+      return sendWorker(response, "onmessage = (event) => event.ports[0].postMessage(readTimezone())")
     case "/shadow":
       // Web components with an open and a closed shadow root, next to
       // elements whose controls live in the browser's own shadow roots.
