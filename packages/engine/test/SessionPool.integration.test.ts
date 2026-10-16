@@ -6,7 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Duration, Effect, Layer, Path, Schema } from "effect"
+import { Duration, Effect, Exit, FileSystem, Layer, Path, Schedule, Schema, Scope } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
@@ -142,7 +142,7 @@ const scopesShown = (session: SessionPool.Session, origin: string) =>
  * local sites stand in for the echo endpoint and for sites, and its location
  * database places 93.184.216.0/24 in Berlin.
  */
-const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">) =>
+const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">, browserPath = executablePath ?? "") =>
   Effect.gen(function*() {
     const berlin = {
       city: { names: { en: "Berlin" } },
@@ -152,7 +152,7 @@ const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">) =>
     const path = yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]]))
     return yield* SessionPool.make({
       browser: {
-        executablePath: executablePath ?? "",
+        executablePath: browserPath,
         headless: true,
         screen: { width: 1920, height: 1080 },
         environment: Browser.environmentFrom(process.env)
@@ -201,7 +201,104 @@ const isXrioBrowser = (connection: Connection.Connection) =>
       )
   })
 
+/** The real browser's directory, read from its version page without exposing it through the pool. */
+const browserDirectory = (connection: Connection.Connection) =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    const { targetId } = yield* connection.send("Target.createTarget", { url: "chrome://version" })
+    const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
+    const profile = yield* connection.attached(sessionId).send("Runtime.evaluate", {
+      expression: "document.getElementById('profile_path')?.textContent",
+      returnByValue: true
+    }).pipe(
+      Effect.flatMap(({ result }) =>
+        typeof result.value === "string" && result.value.length > 0
+          ? Effect.succeed(result.value)
+          : Effect.fail("version page not ready")
+      ),
+      Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 100 })
+    )
+    assert.isTrue(path.isAbsolute(profile), "the browser reports an absolute profile path")
+    yield* connection.send("Target.closeTarget", { targetId })
+    return path.dirname(profile)
+  })
+
+/** Crash the browser and require its directory to disappear before the Engine closes. */
+const crashBrowser = (connection: Connection.Connection, directory: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    yield* connection.send("Browser.crash").pipe(Effect.ignore)
+    yield* connection.closed
+    yield* fileSystem.exists(directory).pipe(
+      Effect.filterOrFail((exists) => !exists, () => "crashed browser's directory remains"),
+      Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 100 })
+    )
+  })
+
 layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a browser", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "removes a crashed browser's data while the Engine lives and serves new Sessions",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const { origin } = yield* site
+        const owner = yield* Scope.fork(yield* Scope.Scope)
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` }).pipe(Scope.provide(owner))
+        let session = yield* pool.fresh({ os: machine })
+        for (let crash = 0; crash < 2; crash++) {
+          const { connection } = session.browserContext
+          const userDataDir = yield* browserDirectory(connection)
+          // Also exercise recursive removal in browsers without on-disk Session storage.
+          const storage = path.join(userDataDir, "Xrio Sessions", session.browserContext.id)
+          yield* fileSystem.makeDirectory(storage, { recursive: true })
+          yield* fileSystem.writeFileString(path.join(storage, "crash-test"), "Session data")
+          yield* crashBrowser(connection, userDataDir)
+          assert.strictEqual((yield* Effect.flip(session.openPage))._tag, "CdpConnectionClosed")
+          const replacements = yield* Effect.all(
+            [pool.fresh({ os: machine }), pool.fresh({ os: machine }), pool.fresh({ os: machine })],
+            { concurrency: "unbounded" }
+          )
+          for (const replacement of replacements) {
+            assert.notStrictEqual(replacement.browserContext.connection, connection)
+            assert.strictEqual(replacement.browserContext.connection, replacements[0]?.browserContext.connection)
+            assert.strictEqual(yield* timezoneShown(replacement, origin), "Europe/Berlin -60")
+          }
+          session = replacements[0]
+        }
+        const lastDirectory = yield* browserDirectory(session.browserContext.connection)
+        yield* Scope.close(owner, Exit.void)
+        assert.isFalse(yield* fileSystem.exists(lastDirectory))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "reports a failed replacement launch and lets the next Session try again",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const { origin } = yield* site
+        const wrapper = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+        const wrapperScript = `#!/bin/sh\nexec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"\n`
+        const writeWrapper = fileSystem.writeFileString(wrapper, wrapperScript).pipe(
+          Effect.andThen(fileSystem.chmod(wrapper, 0o755))
+        )
+        yield* writeWrapper
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` }, wrapper)
+        const { connection } = (yield* pool.fresh({ os: machine })).browserContext
+        const directory = yield* browserDirectory(connection)
+        yield* fileSystem.remove(wrapper)
+        yield* crashBrowser(connection, directory)
+        const failure = yield* Effect.flip(pool.fresh({ os: machine }))
+        assert.strictEqual(failure._tag, "CdpConnectionClosed")
+        if (failure._tag === "CdpConnectionClosed") assert.include(failure.reason, "Could not restart the browser")
+        yield* writeWrapper
+        const replacement = yield* pool.fresh({ os: machine })
+        assert.strictEqual(yield* timezoneShown(replacement, origin), "Europe/Berlin -60")
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined)(
     "prepares a Fresh Session: its Exit IP, where that is, and its timezone in every page",
     () =>

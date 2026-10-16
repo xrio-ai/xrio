@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
 import type { CountryCode, PersonaOs } from "@xrio/contract"
-import { Browser, BrowserContext, type CdpError, type Connection, Page, Scopes, Timezones } from "@xrio/driver"
-import { Context, type Duration, Effect, Layer, Schema, type Scope } from "effect"
+import {
+  Browser,
+  BrowserContext,
+  CdpConnectionClosed,
+  type CdpError,
+  type Connection,
+  Page,
+  Scopes,
+  Timezones
+} from "@xrio/driver"
+import { Context, type Duration, Effect, Exit, Layer, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -100,6 +109,11 @@ export class SessionPool extends Context.Service<SessionPool, {
    * A Session whose Exit IP or timezone cannot be learned is still handed
    * out, with a warning, since its pages may well load: then its pages keep
    * the browser's own timezone.
+   *
+   * If the browser's connection ends, its Sessions fail and its resources
+   * are released. The next Fresh Session starts a replacement browser;
+   * concurrent requests share that launch. A failed replacement reports a
+   * connection error and the next request may try again.
    */
   readonly fresh: (
     options?: FreshOptions
@@ -357,7 +371,7 @@ const sessionSettings = Effect.fn("SessionPool.sessionSettings")(
   }
 )
 
-/** Builds the Session Pool and starts its browser, which stops when the scope closes. */
+/** Builds the Session Pool, releasing disconnected browsers and replacing them on demand. */
 export const make = Effect.fn("SessionPool.make")(function*(options: SessionPoolOptions) {
   const relay = yield* Relay
   const locations = yield* LocationDatabase
@@ -369,23 +383,82 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     yield* routeFor(proxySource, "check", undefined)
   }
 
-  const { connection, version } = yield* Browser.launch({
-    ...options.browser,
-    webRtcPolicy: "disable_non_proxied_udp"
+  const startBrowser = Effect.fn("SessionPool.startBrowser")(function*() {
+    const { connection, version } = yield* Browser.launch({
+      ...options.browser,
+      webRtcPolicy: "disable_non_proxied_udp"
+    })
+    const library = yield* personaLibrary(connection, version.product.replace(/^[^/]*\//, ""))
+    // Xrio Browser sets a Persona's timezone itself; other Sessions need
+    // DevTools attachments belonging to this browser connection.
+    const timezones = yield* Timezones.make(connection)
+    return { connection, library, timezones }
   })
-  const library = yield* personaLibrary(connection, version.product.replace(/^[^/]*\//, ""))
-  yield* library === undefined
+  const launchServices = (yield* Effect.context<Effect.Services<ReturnType<typeof startBrowser>>>()).pipe(
+    Context.omit(Scope.Scope)
+  )
+  const owner = yield* Scope.Scope
+  const changing = yield* Semaphore.make(1)
+  let current:
+    | (Effect.Success<ReturnType<typeof startBrowser>> & {
+      readonly scope: Scope.Closeable
+      disconnected: boolean
+    })
+    | undefined
+
+  const getBrowser = Effect.fn("SessionPool.getBrowser")(() =>
+    changing.withPermits(1)(Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function*() {
+        if (owner.state._tag === "Closed") return yield* Effect.interrupt
+        if (current !== undefined && !current.disconnected) return current
+        if (current !== undefined) {
+          yield* Scope.close(current.scope, Exit.void)
+          current = undefined
+        }
+        const scope = yield* Scope.fork(owner)
+        const started = yield* restore(startBrowser().pipe(Effect.provide(launchServices))).pipe(
+          Scope.provide(scope),
+          Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
+        )
+        if (scope.state._tag === "Closed") return yield* Effect.interrupt
+        const browser = { ...started, scope, disconnected: false }
+        current = browser
+        // Owned by the pool, so closing the browser's scope never interrupts
+        // the fiber doing its cleanup. The lock also keeps a new launch from
+        // racing the old browser's last writers.
+        yield* browser.connection.closed.pipe(
+          Effect.andThen(Effect.sync(() => {
+            browser.disconnected = true
+          })),
+          Effect.andThen(Effect.logWarning("The browser connection closed; discarding its Sessions")),
+          Effect.andThen(
+            changing.withPermits(1)(Effect.gen(function*() {
+              if (current !== browser) return
+              yield* Scope.close(browser.scope, Exit.void)
+              current = undefined
+            }))
+          ),
+          Effect.forkIn(owner)
+        )
+        return browser
+      })
+    ))
+  )
+  const { library: initialLibrary } = yield* getBrowser()
+  yield* initialLibrary === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
-    : Effect.logInfo(`Sessions present Personas from a library of ${library.length} devices`)
-  const presentsPersonas = library !== undefined
+    : Effect.logInfo(`Sessions present Personas from a library of ${initialLibrary.length} devices`)
+  const presentsPersonas = initialLibrary !== undefined
   yield* warnOfGpuSandbox(machineOs, presentsPersonas)
-  // Xrio Browser sets a Session's timezone for its whole BrowserContext;
-  // without a Persona, the Session gets it through DevTools instead.
-  const timezones = yield* Timezones.make(connection)
-  const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
 
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
+      const { connection, library, timezones } = yield* getBrowser().pipe(
+        Effect.mapError((error) =>
+          new CdpConnectionClosed({ reason: `Could not restart the browser: ${error.message}` })
+        )
+      )
+      const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
       // Random, so that each Session leaves from an exit of its own.
