@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 16 Oct 2026 15:38:57 +0000
+Subject: Give each Session its own speech controller
+
+A page's speech service takes its controller from xrio::SpeechController:
+its Session's own, which has no speech service, or Chrome's shared one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SpeechSessions.test.ts; content_unittests --gtest_filter=SessionSpeechTest.*
+---
+ .../browser/speech/speech_synthesis_impl.cc   | 21 ++++++++++---------
+ .../browser/speech/speech_synthesis_impl.h    |  3 +++
+ content/test/BUILD.gn                         |  1 +
+ 3 files changed, 15 insertions(+), 10 deletions(-)
+
+diff --git a/content/browser/speech/speech_synthesis_impl.cc b/content/browser/speech/speech_synthesis_impl.cc
+index 3122b26c31a2e57f2bbd15eec32258591ae3cdc7..760417aacd5890459b5cf1511a00683c6f6ab474 100644
+--- a/content/browser/speech/speech_synthesis_impl.cc
++++ b/content/browser/speech/speech_synthesis_impl.cc
+@@ -12,6 +12,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_recorder.h"
++#include "xrio/browser/session_speech.h"
+ 
+ namespace content {
+ namespace {
+@@ -121,15 +122,16 @@ void SendVoiceListToObserver(
+ SpeechSynthesisImpl::SpeechSynthesisImpl(BrowserContext* browser_context,
+                                          RenderFrameHostImpl* rfh)
+     : browser_context_(browser_context),
++      controller_(&xrio::SpeechController(*browser_context)),
+       web_contents_(WebContents::FromRenderFrameHost((rfh))),
+       frame_id_(rfh->GetGlobalId()) {
+   DCHECK(browser_context_);
+   DCHECK(web_contents_);
+-  TtsController::GetInstance()->AddVoicesChangedDelegate(this);
++  controller_->AddVoicesChangedDelegate(this);
+ }
+ 
+ SpeechSynthesisImpl::~SpeechSynthesisImpl() {
+-  TtsController::GetInstance()->RemoveVoicesChangedDelegate(this);
++  controller_->RemoveVoicesChangedDelegate(this);
+ 
+   // NOTE: Some EventThunk instances may outlive this class, and that's okay.
+   // They have their lifetime bound to their associated TtsUtterance instance,
+@@ -148,13 +150,12 @@ void SpeechSynthesisImpl::AddVoiceListObserver(
+       std::move(pending_observer));
+ 
+   std::vector<VoiceData> voices;
+-  TtsController::GetInstance()->GetVoices(browser_context_, GURL(), &voices);
++  controller_->GetVoices(browser_context_, GURL(), &voices);
+   // While the platform voices are still loading the list is not known yet, so
+   // do not report an empty one: the page would see a voiceschanged event for
+   // it and could take that as the answer. OnVoicesChanged() sends the list to
+   // every observer as soon as loading completes.
+-  if (!voices.empty() ||
+-      !TtsControllerImpl::GetInstance()->TtsPlatformLoading()) {
++  if (!voices.empty() || !controller_->TtsPlatformLoading()) {
+     SendVoiceListToObserver(observer.get(), voices);
+   }
+ 
+@@ -197,24 +198,24 @@ void SpeechSynthesisImpl::Speak(
+           frame_id_),
+       is_audible));
+ 
+-  TtsController::GetInstance()->SpeakOrEnqueue(std::move(tts_utterance));
++  controller_->SpeakOrEnqueue(std::move(tts_utterance));
+ }
+ 
+ void SpeechSynthesisImpl::Pause() {
+-  TtsController::GetInstance()->Pause();
++  controller_->Pause();
+ }
+ 
+ void SpeechSynthesisImpl::Resume() {
+-  TtsController::GetInstance()->Resume();
++  controller_->Resume();
+ }
+ 
+ void SpeechSynthesisImpl::Cancel() {
+-  TtsController::GetInstance()->Stop();
++  controller_->Stop();
+ }
+ 
+ void SpeechSynthesisImpl::OnVoicesChanged() {
+   std::vector<VoiceData> voices;
+-  TtsController::GetInstance()->GetVoices(browser_context_, GURL(), &voices);
++  controller_->GetVoices(browser_context_, GURL(), &voices);
+   for (auto& observer : observer_set_)
+     SendVoiceListToObserver(observer.get(), voices);
+ }
+diff --git a/content/browser/speech/speech_synthesis_impl.h b/content/browser/speech/speech_synthesis_impl.h
+index 3777555052039d58f7c4cf8e2bbf3fc64148365d..4395a878c502d300d3fd0be0ed325eb10d7ccfe7 100644
+--- a/content/browser/speech/speech_synthesis_impl.h
++++ b/content/browser/speech/speech_synthesis_impl.h
+@@ -15,6 +15,7 @@
+ namespace content {
+ class BrowserContext;
+ class RenderFrameHostImpl;
++class TtsControllerImpl;
+ 
+ // Back-end for the web speech synthesis API; dispatches speech requests to
+ // content::TtsController and forwards voice lists and events back to the
+@@ -48,6 +49,8 @@ class SpeechSynthesisImpl : public blink::mojom::SpeechSynthesis,
+ 
+  private:
+   raw_ptr<BrowserContext> browser_context_;
++  // A Session's own, or the one every other BrowserContext shares.
++  raw_ptr<TtsControllerImpl> controller_;
+   raw_ptr<WebContents> web_contents_;
+   GlobalRenderFrameHostId frame_id_;
+ 
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 3da2d4a90771cb057864f18c88cac727efe4e77d..187ac7c74e06dbbafd6b3f76facbec42cb2c0b5c 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3037,6 +3037,7 @@ test("content_unittests") {
+     "//xrio/browser/session_media_unittest.cc",
+     "//xrio/browser/session_preferences_unittest.cc",
+     "//xrio/browser/session_speech_tests.inc",
++    "//xrio/browser/session_speech_unittest.cc",
+     "//xrio/browser/session_storage_unittest.cc",
+     "//xrio/browser/session_voices_tests.inc",
+     "//xrio/browser/session_window_tests.inc",

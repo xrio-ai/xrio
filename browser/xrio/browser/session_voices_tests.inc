@@ -191,9 +191,10 @@ TEST_F(TtsControllerTest, XrioSessionStartedOfflineListsNoNetworkVoices) {
   ExpectNetworkVoicesAfter(online, 1);
 }
 
-// Speaking with a Session's voice reaches the host's platform, as speaking
-// with a voice the browser lacks does, rather than an extension engine.
-TEST_F(TtsControllerTest, XrioSessionSpeaksItsVoicesOnTheHostsPlatform) {
+// Speaking with a Session's voice reaches its controller's platform, as
+// speaking with a voice the browser lacks does, rather than an extension
+// engine. A Session's own controller has a platform without a speech service.
+TEST_F(TtsControllerTest, XrioSessionSpeaksItsVoicesOnThePlatform) {
   GiveTheHostVoices(*platform_impl(), *engine_delegate());
   auto session = CreateSpeakingSession({{kDavid, "en-US"}});
 

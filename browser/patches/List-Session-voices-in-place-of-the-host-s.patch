@@ -30,7 +30,7 @@ index 6360be7254e9de6efaed5e35f57c9d14b3b4c6df..74a3ecbb3444088454655ece93010f60
      "//xrio/browser/session_window.h",
      "//xrio/browser/speech_connection.h",
 diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
-index afec6764ba671b5529374b0b73e9aa1ea1a7743e..9a80e01a0655f6ef2e00748ef7dc5ef3d558419c 100644
+index 9576a32499ce6e533bb195c417ac37e57921feb6..6a3908fbf95a0a12ba9f71ad45d766bfc3c76332 100644
 --- a/content/browser/speech/tts_controller_impl.cc
 +++ b/content/browser/speech/tts_controller_impl.cc
 @@ -33,6 +33,7 @@

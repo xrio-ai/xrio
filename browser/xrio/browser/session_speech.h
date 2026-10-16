@@ -8,15 +8,29 @@
 
 namespace content {
 class BrowserContext;
+class TtsControllerImpl;
 class TtsUtterance;
 }  // namespace content
 
 namespace xrio {
 
-// Removes only the destroyed Session's queued speech without notifying its
-// renderers. Clears an owned active utterance's context pointer and returns its
-// identity for deferred stopping, avoiding a dangling context during cleanup.
-std::optional<int> DiscardDestroyedSessionSpeech(
+// The speech controller that the pages of `context` speak through. A
+// Session's is Chrome's controller made for that Session alone, when its first
+// page uses speech, and ended with its BrowserContext: its queue, its pause and
+// its utterances belong to the Session, whose pages share them as the pages of
+// one browser do, and no other Session's commands or events reach them. It has
+// no speech service, since the host's is shared by every program on the
+// machine and one client's speech can interrupt another's there, so each of a
+// Session's utterances fails as in Chrome without a service, which is how the
+// Engine launches the browser. Any other BrowserContext speaks through
+// Chrome's shared controller.
+content::TtsControllerImpl& SpeechController(content::BrowserContext& context);
+
+// Removes only the destroyed BrowserContext's queued speech from Chrome's
+// shared controller, without notifying its renderers. Clears an owned active
+// utterance's context pointer and returns its identity for deferred stopping,
+// avoiding a dangling context during cleanup.
+std::optional<int> DiscardDestroyedContextSpeech(
     content::BrowserContext* browser_context,
     content::TtsUtterance* current_utterance,
     std::list<std::unique_ptr<content::TtsUtterance>>& pending_utterances);

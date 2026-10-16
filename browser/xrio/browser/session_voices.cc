@@ -47,8 +47,9 @@ content::VoiceData Voice(std::string name, std::string lang, bool remote) {
   voice.name = std::move(name);
   voice.lang = std::move(lang);
   voice.remote = remote;
-  // No engine of the browser speaks these voices, so speech goes to the host's
-  // platform, as Chrome sends it for a voice name it does not have.
+  // No engine of the browser speaks these voices, so speech goes to the
+  // controller's platform, as Chrome sends it for a voice name it does not
+  // have. A Session's controller has no speech service (session_speech.h).
   voice.native = true;
   return voice;
 }

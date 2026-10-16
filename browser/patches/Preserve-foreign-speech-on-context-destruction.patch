@@ -5,8 +5,9 @@ Subject: Preserve foreign speech on context destruction
 
 Remove only destroyed-context pending speech. Defer the active stop by utterance identity so a later active utterance is left alone.
 
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: tests/parity/SpeechSessions.test.ts; content_unittests --gtest_filter=TtsControllerTest.Xrio*
+Verified-By: content_unittests --gtest_filter=TtsControllerTest.XrioDestroyed*:TtsControllerTest.XrioDeferred*:TtsControllerTest.XrioPending*
 ---
  content/browser/BUILD.gn                      |  6 +++
  content/browser/speech/tts_controller_impl.cc | 43 ++++++++-----------
@@ -32,7 +33,7 @@ index e8de7c6be8533b096c7839f5b54c3dfa0cfa3ace..89f1a0bb91dc5f2f934007b66bc89adc
      sources += [
        "memory_pressure/user_level_memory_pressure_signal_generator.cc",
 diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
-index 22780f5eabd72a2b7751543b4fe5fe68d1e730df..afec6764ba671b5529374b0b73e9aa1ea1a7743e 100644
+index 22780f5eabd72a2b7751543b4fe5fe68d1e730df..9576a32499ce6e533bb195c417ac37e57921feb6 100644
 --- a/content/browser/speech/tts_controller_impl.cc
 +++ b/content/browser/speech/tts_controller_impl.cc
 @@ -32,6 +32,7 @@
@@ -69,7 +70,7 @@ index 22780f5eabd72a2b7751543b4fe5fe68d1e730df..afec6764ba671b5529374b0b73e9aa1e
 -  // to access the BrowserContext that's being deleted. Note that it's
 -  // safe to use base::Unretained because this is a singleton.
 -  if (did_clear_utterances) {
-+  const auto destroyed_id = xrio::DiscardDestroyedSessionSpeech(
++  const auto destroyed_id = xrio::DiscardDestroyedContextSpeech(
 +      browser_context, current_utterance_.get(), utterance_list_);
 +  if (destroyed_id) {
 +    // Notifications can access the dying BrowserContext, so defer the stop.
