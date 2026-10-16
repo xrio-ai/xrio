@@ -10,6 +10,14 @@ import * as Launcher from "./Launcher.ts"
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
+/**
+ * Whether the browser writes crash dumps. An ASan build, as
+ * `browser/tools/run-asan.sh` starts it, writes none: Crashpad fails to
+ * snapshot the renderer that asks for one ("thread ID 1 not found in
+ * process"). Release and DCHECK builds write them, so both still run the case.
+ */
+const writesCrashDumps = process.env["XRIO_BROWSER_VARIANT"] !== "asan"
+
 const options = (path: string): Browser.LaunchOptions => ({
   executablePath: path,
   headless: true,
@@ -78,7 +86,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux" || !writesCrashDumps)(
     "keeps crash dumps in its user data directory, never in the default profile's",
     () =>
       Effect.gen(function*() {
