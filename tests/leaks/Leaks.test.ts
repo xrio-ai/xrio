@@ -5,24 +5,24 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Guard, Relay } from "@xrio/engine"
-import { Duration, Effect, FileSystem, Layer, Schema, Stream } from "effect"
-import { promises as dns } from "node:dns"
-import { readFileSync } from "node:fs"
+import { Duration, Effect, Layer, Schema, Stream } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
-import { start } from "../reference/Browsers.ts"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
 import {
   addresses,
   addressesIn,
   addressLines,
+  counts,
   type EchoRequest,
   machineAddresses,
+  resolverQueries,
+  resolversListen,
   serveEcho,
-  serveStun
+  serveStun,
+  startAsTheEngine,
+  typed
 } from "./Fixtures.ts"
 import { described, isLoopback, multicastGroups, udpSockets } from "./Sockets.ts"
-
-const screen = { width: 1920, height: 1080 }
 
 /** The names pages use, each resolved by the exit alone, from its table. */
 const names = {
@@ -118,22 +118,6 @@ const LeakReading = Schema.Struct({
   presentation: Schema.Struct({ available: Schema.Boolean, start: Schema.String })
 })
 
-/**
- * What the test types into the leak page's spell-checked field. The space at
- * the end finishes the last word, which is what makes Chromium check spelling.
- */
-const typed = "hello wrold "
-
-const Query = Schema.Struct({ name: Schema.NullOr(Schema.String) })
-
-/** Every query the namespace's resolvers recorded, from the log `network.sh` names. */
-const resolverQueries = () => {
-  const log = process.env["XRIO_LEAK_DNS_LOG"]
-  assert.isDefined(log, "The leak tests run in tests/leaks/network.sh, which names the DNS log")
-  return readFileSync(log, "utf8").split("\n").filter((line) => line.startsWith("{"))
-    .map((line) => Schema.decodeUnknownSync(Query)(JSON.parse(line)))
-}
-
 /** How a control's browser differs from the Engine's. */
 interface Control {
   readonly webRtcPolicy: Browser.WebRtcPolicy
@@ -160,34 +144,16 @@ const visit = Effect.fn("Leaks.visit")(
     proxyPort: number,
     control: Control = asTheEngine
   ) {
-    const executablePath = process.env["XRIO_BROWSER_PATH"]
-    assert.isDefined(executablePath, "XRIO_BROWSER_PATH names the build of Xrio Browser to test")
-    const options: Browser.LaunchOptions = {
-      executablePath,
-      headless: true,
-      screen,
-      webRtcPolicy: control.webRtcPolicy,
-      environment: Browser.environmentFrom(process.env)
-    }
-    // The Engine's switches, request settings, Local State and Preferences,
-    // the switch that trusts the echo server's certificate and no other, and
-    // for a control that shows local addresses, Chromium's hiding of them
-    // turned off.
+    // For a control that shows local addresses, Chromium's hiding of them turned off.
     const settings: Browser.RequestSettings = control.hideLocalIps ? Browser.requestSettings : {
       ...Browser.requestSettings,
       disabledFeatures: [...Browser.requestSettings.disabledFeatures, "WebRtcHideLocalIpsWithMdns"]
     }
-    const userDataDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-leaks-" })
-    yield* Browser.prepareUserDataDir(userDataDir)
-    const { connection, pid, version } = yield* start(
-      executablePath,
-      [
-        `--ignore-certificate-errors-spki-list=${echo.pin}`,
-        ...Browser.requestSwitches(settings),
-        ...Browser.switches(options, userDataDir)
-      ],
-      options.environment
-    )
+    const { connection, pid, version } = yield* startAsTheEngine({
+      pin: echo.pin,
+      webRtcPolicy: control.webRtcPolicy,
+      settings
+    })
     const relay = yield* Relay.Relay
     const { proxyServer } = yield* relay.open(
       route === "Direct"
@@ -274,13 +240,6 @@ const revealedBy = (gathered: { readonly candidates: ReadonlyArray<string>; read
     .filter((address) => machine.has(address))
 }
 
-/** Each name's number of queries, for a failure's message. */
-const counts = (queries: ReadonlyArray<{ readonly name: string | null }>) => {
-  const byName = new Map<string, number>()
-  for (const { name } of queries) byName.set(name ?? "?", (byName.get(name ?? "?") ?? 0) + 1)
-  return JSON.stringify([...byName])
-}
-
 layer(
   Layer.mergeAll(
     NodeServices.layer,
@@ -294,12 +253,7 @@ layer(
     "a Session through a Proxy Source lets nothing out but through the exit, and each control shows a leak",
     () =>
       Effect.gen(function*() {
-        // The resolvers must be listening, or no query could ever show.
-        yield* Effect.promise(() => new dns.Resolver().resolve4(controlName).catch(() => undefined))
-        assert.isTrue(
-          resolverQueries().some((query) => query.name === controlName),
-          "The resolvers did not see the control query"
-        )
+        yield* resolversListen(controlName)
 
         const echo = yield* serveEcho(leakPage)
         const stun = yield* serveStun()
@@ -364,7 +318,8 @@ layer(
         assert.deepStrictEqual(proxied.udp, [], "The browser held UDP sockets off the loopback")
         assert.deepStrictEqual(proxied.groups, [], "The browser joined multicast groups")
         const during = resolverQueries().filter((query) => query.name !== controlName)
-        assert.deepStrictEqual(during, [], `Resolved on the machine: ${counts(during)}`)
+        // On the rewritten list, so that a failure's diff names no search domain of the machine's.
+        assert.strictEqual(counts(during), "[]", "Resolved on the machine")
 
         // Controls: each check fails where something does leak.
         yield* visit("direct", "Direct", echo, proxy.port)

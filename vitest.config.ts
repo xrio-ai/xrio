@@ -26,8 +26,13 @@ const integrationTest = {
 // at least 10 processors and memory bucket 16. The parity harness compares
 // Xrio Browser with Chrome for Testing of the same version, named by
 // XRIO_REFERENCE_PATH, in a network namespace with loopback alone
-// (tests/reference/isolated.sh). CI runs all five, against the
-// build of Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,
+// (tests/reference/isolated.sh). The leak tests and the check that the
+// browser contacts no host but its pages' run on Linux, each in a network
+// namespace of its own from tests/leaks/network.sh, against the build of
+// Xrio Browser in XRIO_BROWSER_PATH; with XRIO_NETLOG_DIR, the check keeps
+// each browser's NetLog there, which CI does not set, since a NetLog holds
+// the machine's DNS settings. CI runs every project, against the build of
+// Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,
 // the parity and Persona tests keep each browser's stderr there, for CI's
 // check of native assertions; XRIO_BROWSER_VARIANT names the build's variant,
 // dcheck or asan, which that check's own tests follow.
@@ -82,7 +87,18 @@ export default defineConfig({
         test: {
           name: "leaks",
           include: ["tests/leaks/**/*.test.ts"],
-          exclude: ["tests/leaks/**/*.unit.test.ts", "**/node_modules/**"],
+          exclude: ["tests/leaks/**/*.unit.test.ts", "tests/leaks/PhoneHome.test.ts", "**/node_modules/**"],
+          testTimeout: 300_000,
+          hookTimeout: 120_000
+        }
+      },
+      {
+        test: {
+          // In a namespace of its own: it counts the queries, packets and
+          // multicast groups of the whole namespace, which the leak tests'
+          // controls would add to.
+          name: "phone-home",
+          include: ["tests/leaks/PhoneHome.test.ts"],
           testTimeout: 300_000,
           hookTimeout: 120_000
         }

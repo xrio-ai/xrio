@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
-import { igmp6Groups, igmpGroups, isLoopback, joinedByTheKernel, parentIn, processType, udpTable } from "./Sockets.ts"
+import { Effect, FileSystem, PlatformError, Schema } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import {
+  hasExited,
+  igmp6Groups,
+  igmpGroups,
+  isLoopback,
+  joinedByTheKernel,
+  listeningSockets,
+  parentIn,
+  processType,
+  socketTable,
+  tcpListening
+} from "./Sockets.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))
@@ -32,13 +45,14 @@ const shortest = (bytes: ReadonlyArray<number>) => {
   return new URL(`http://[${groups.join(":")}]`).hostname.slice(1, -1)
 }
 
-describe("udpTable", () => {
+describe("socketTable", () => {
   it.prop("reads any IPv4 endpoint, whichever byte the machine stores first", [V4, Port, Schema.Boolean], (
     [bytes, port, lowestFirst]
   ) => {
     const field = `${written(bytes, lowestFirst)}:${port.toString(16).toUpperCase().padStart(4, "0")}`
-    assert.deepStrictEqual(udpTable(table(field, "00000000:0000"), lowestFirst), [{
+    assert.deepStrictEqual(socketTable(table(field, "00000000:0000"), lowestFirst), [{
       inode: "391979205",
+      state: 7,
       local: { address: bytes.join("."), port },
       remote: { address: "0.0.0.0", port: 0 }
     }])
@@ -48,7 +62,7 @@ describe("udpTable", () => {
     [bytes, port, lowestFirst]
   ) => {
     const field = `${written(bytes, lowestFirst)}:${port.toString(16).toUpperCase().padStart(4, "0")}`
-    const [row] = udpTable(table(field, `${"0".repeat(32)}:0000`), lowestFirst)
+    const [row] = socketTable(table(field, `${"0".repeat(32)}:0000`), lowestFirst)
     assert.deepStrictEqual(row?.local, { address: shortest(bytes), port })
     assert.deepStrictEqual(row?.remote, { address: "::", port: 0 })
   })
@@ -60,14 +74,16 @@ describe("udpTable", () => {
       "28965: 076433C6:8187 357100CB:0035 01 00000000:00000000 00:00000000 00000000     0        0 392024100 2 0000000000000000 0",
       ""
     ].join("\n")
-    assert.deepStrictEqual(udpTable(text, true), [
+    assert.deepStrictEqual(socketTable(text, true), [
       {
         inode: "391979205",
+        state: 7,
         local: { address: "224.0.0.251", port: 5353 },
         remote: { address: "0.0.0.0", port: 0 }
       },
       {
         inode: "392024100",
+        state: 1,
         local: { address: "198.51.100.7", port: 33159 },
         remote: { address: "203.0.113.53", port: 53 }
       }
@@ -87,11 +103,24 @@ describe("udpTable", () => {
       ),
       ""
     ].join("\n")
-    assert.deepStrictEqual(udpTable(text, true).map((row) => row.local), [
+    assert.deepStrictEqual(socketTable(text, true).map((row) => row.local), [
       { address: "::", port: 57910 },
       { address: "2001:db8::7", port: 5353 },
       { address: "2001:db8::1:0:0:5", port: 53 },
       { address: "::ffff:7f00:1", port: 8080 }
+    ])
+  })
+
+  it("reads a TCP socket that listens, and one connected", () => {
+    const text = [
+      "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+      "   0: 0100007F:A1C3 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 4071 1 0000000000000000 100 0 0 10 0",
+      "   1: 0100007F:A1C3 0100007F:D2F4 01 00000000:00000000 00:00000000 00000000  1001        0 4072 1 0000000000000000 20 4 30 10 -1",
+      ""
+    ].join("\n")
+    assert.deepStrictEqual(socketTable(text, true).map(({ local, state }) => ({ local, state })), [
+      { local: { address: "127.0.0.1", port: 41411 }, state: tcpListening },
+      { local: { address: "127.0.0.1", port: 41411 }, state: 1 }
     ])
   })
 })
@@ -246,4 +275,85 @@ describe("parentIn", () => {
   it("reads past a name that looks like the fields after it", () => {
     assert.strictEqual(parentIn("4321 (x) S 7 (y) R 99 4321 4321 0 -1"), 99)
   })
+})
+
+describe("hasExited", () => {
+  it.prop("reads the state after any process name, spaces and parentheses included", [
+    Pid,
+    Schema.String.check(Schema.isMaxLength(15)),
+    Schema.Literals(["R", "S", "D", "T", "t", "Z", "X", "I"]),
+    Pid
+  ], ([pid, name, state, parent]) => {
+    assert.strictEqual(
+      hasExited(`${pid} (${name}) ${state} ${parent} ${pid} ${pid} 0 -1 4194560 1234 0 0 0`),
+      state === "Z" || state === "X"
+    )
+  })
+
+  it("reads past a name that looks like an exited process's fields", () => {
+    assert.isFalse(hasExited("4321 (x) Z 7 (y) S 99 4321 4321 0 -1"))
+  })
+})
+
+/** A refusal of `method` on `path`, as for a process the reader may not see. */
+const refused = (method: string, path: string) =>
+  PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method, pathOrDescriptor: path })
+
+/**
+ * `/proc` with one running process, 100, whose state reads once, for the
+ * process tree, and is then refused, as its descriptors are.
+ */
+const unreadableProcess = () => {
+  let stateReads = 0
+  return FileSystem.layerNoop({
+    readDirectory: (path) => path === "/proc" ? Effect.succeed(["100"]) : Effect.fail(refused("readDirectory", path)),
+    readFileString: (path) =>
+      path === "/proc/100/stat" && stateReads++ === 0
+        ? Effect.succeed("100 (chrome) S 1 100 100 0 -1")
+        : Effect.fail(refused("readFileString", path))
+  })
+}
+
+describe("listeningSockets", () => {
+  it.live("fails for a running process whose descriptors and state cannot be read", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(listeningSockets(100))
+      assert.strictEqual(error.reason._tag, "PermissionDenied")
+    }).pipe(Effect.provide(unreadableProcess())))
+
+  // A process whose child has exited, unreaped: the shell starts `sleep 0`
+  // and becomes `sleep 30`, which never waits for it. The kernel refuses to
+  // list a zombie's descriptors and has no network tables for it.
+  it.live.skipIf(process.platform !== "linux")(
+    "reads a process tree that holds a zombie, and the zombie",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const parent = yield* spawner.spawn(
+          ChildProcess.make("sh", ["-c", "sleep 0 & exec sleep 30"], { stdin: "ignore", stdout: "ignore" })
+        )
+        const zombie = Effect.gen(function*() {
+          for (const entry of yield* fileSystem.readDirectory("/proc")) {
+            if (!/^\d+$/.test(entry)) continue
+            const stat = yield* fileSystem.readFileString(`/proc/${entry}/stat`).pipe(
+              Effect.catch(() => Effect.succeed(""))
+            )
+            if (stat !== "" && parentIn(stat) === parent.pid && hasExited(stat)) return Number(entry)
+          }
+          return undefined
+        })
+        const zombiePid = yield* Effect.gen(function*() {
+          for (;;) {
+            const found = yield* zombie
+            if (found !== undefined) return found
+            yield* Effect.sleep("50 millis")
+          }
+        }).pipe(Effect.timeout("5 seconds"))
+        // As a descendant, which the tree leaves out, and as the root, which is
+        // read whatever it is, as a process that exits while it is read would be.
+        assert.deepStrictEqual(yield* listeningSockets(parent.pid), [])
+        assert.deepStrictEqual(yield* listeningSockets(zombiePid), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 })

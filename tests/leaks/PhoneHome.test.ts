@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Guard, Relay } from "@xrio/engine"
+import { Cause, Duration, Effect, Fiber, FileSystem, Layer, Schedule, Schema } from "effect"
+import { NetLog } from "../parity/NetLog.ts"
+import { windowsSession } from "../persona/Sessions.ts"
+import { serveProxy } from "../reference/UpstreamProxy.ts"
+import { openRegularPage } from "../RegularPage.ts"
+import * as Destinations from "./Destinations.ts"
+import {
+  addresses,
+  counts,
+  type EchoRequest,
+  resolverQueries,
+  resolversListen,
+  searchDomains,
+  serveEcho,
+  startAsTheEngine,
+  type Started,
+  typed,
+  withoutSearchDomains
+} from "./Fixtures.ts"
+import { sentBetween, sentOffLoopback } from "./Packets.ts"
+import { describedListening, isLoopback, listeningSockets, multicastGroups } from "./Sockets.ts"
+
+/** The page's name in a Session, which only the exit resolves, from its table. */
+const pageName = "page.leak.test"
+
+/** A name the exit also resolves, which a control's page fetches. */
+const otherName = "echo.leak.test"
+
+/** The name the namespace's resolvers must see once, from the test itself, so their check can fail. */
+const controlName = "control.leak.test"
+
+/** Chromium's Autofill server, which a control lets the browser ask about the page's forms. */
+const autofillHost = "content-autofill.googleapis.com"
+
+/**
+ * How long each browser is watched after its last action. Chromium schedules
+ * some of its own work for a minute after it starts, the component updater's
+ * first check among them, which the driver's switches turn off: this outlasts
+ * delays of that kind, should a switch or patch miss such work.
+ */
+const watchedFor = Duration.seconds(90)
+
+/** What the test types into each of the page's forms, by field. */
+const forms = {
+  address: { name: "Jane Doe", email: "jane@example.com", street: "1 Main Street", city: "Springfield", zip: "12345" },
+  password: { username: "jane", password: "correct-horse-battery-staple" }
+}
+
+/**
+ * The local page, for `session`: an address form and a password form, which
+ * the test types into and submits, for Autofill and the password manager; a
+ * spell-checked field, which it types into; `discover`, which asks for
+ * Presentation API and Remote Playback availability, either of which in
+ * Chromium starts the Media Router's discovery of devices on the local
+ * network, and holds a peer connection open with the ICE servers it is given;
+ * `prompted`, which, with user activation, reads how Remote Playback's prompt
+ * answers; and `started`, which, with user activation, starts a presentation,
+ * whose device picker in Chromium starts discovery too.
+ */
+const localPage = (_port: number, session: string) =>
+  `<!doctype html><title>Forms</title>
+<form id="address" method="post" action="/submitted?session=${session}&via=address">
+<input name="name" autocomplete="name"><input name="email" type="email" autocomplete="email">
+<input name="street" autocomplete="street-address"><input name="city" autocomplete="address-level2">
+<input name="zip" autocomplete="postal-code"><button>Send</button></form>
+<form id="password" method="post" action="/submitted?session=${session}&via=password">
+<input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password">
+<button>Sign in</button></form>
+<textarea id="typed" spellcheck="true"></textarea>
+<video id="media" src="/silence.wav" preload="auto"></video>
+<script>
+const media = document.getElementById("media")
+window.discover = async (iceServers) => {
+  const read = async (ask) => { try { return await ask() } catch (error) { return error.name } }
+  const presentation = await read(async () => (await new PresentationRequest("/receiver").getAvailability()).value)
+  const remotePlayback = await read(async () => {
+    if (media.readyState < 1) {
+      await new Promise((resolve, reject) => {
+        media.addEventListener("loadedmetadata", resolve, { once: true })
+        media.addEventListener("error", () => reject(new Error("The media did not load")), { once: true })
+      })
+    }
+    // Chromium asks the browser about a source only on a change after the
+    // element knows its duration: turning remote playback off and on is one.
+    media.disableRemotePlayback = true
+    media.disableRemotePlayback = false
+    return typeof await media.remote.watchAvailability(() => {})
+  })
+  const peer = new RTCPeerConnection({ iceServers })
+  peer.createDataChannel("check")
+  const gathered = new Promise((resolve) => peer.addEventListener("icegatheringstatechange", () => {
+    if (peer.iceGatheringState === "complete") resolve()
+  }))
+  await peer.setLocalDescription(await peer.createOffer())
+  await Promise.race([gathered, new Promise((resolve) => setTimeout(resolve, 10000))])
+  // Held open while the browser is watched.
+  window.peer = peer
+  return { presentation, remotePlayback, gathering: peer.iceGatheringState }
+}
+// Remote Playback's prompt rejects with a NotFoundError only once the
+// browser has answered that no device can play the source.
+window.prompted = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  const timedOut = new Promise((resolve) => setTimeout(() => resolve("pending"), 3000))
+  return Promise.race([media.remote.prompt().then(() => "resolved", (error) => error.name), timedOut])
+}
+// A presentation's promise waits for its device picker, which a headless
+// browser never shows; it is left waiting while the browser is watched.
+window.started = async () => {
+  let outcome = "pending"
+  new PresentationRequest("/receiver").start().then(() => { outcome = "resolved" }, (error) => { outcome = error.name })
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  return outcome
+}
+</script>`
+
+/**
+ * What `discover` must read: an answer to the Presentation API's request,
+ * which a page that asked nothing would not have, a Remote Playback watch,
+ * and gathering complete.
+ */
+const Discovered = Schema.Struct({
+  presentation: Schema.Boolean,
+  remotePlayback: Schema.Literal("number"),
+  gathering: Schema.Literal("complete")
+})
+
+/** What `prompted` must read after `discover`: the browser's answer to the Remote Playback watch. */
+const Prompted = Schema.Literal("NotFoundError")
+
+/**
+ * What `started` must read: the presentation still waiting for its device
+ * picker, as Chrome's does. A browser that answers it at once, as one with
+ * the Media Router off does, fails.
+ */
+const Started = Schema.Literal("pending")
+
+const evaluate = Effect.fn("PhoneHome.evaluate")(function*(page: Page.Page, expression: string, userGesture = false) {
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+    userGesture
+  })
+  assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
+  return evaluation.result.value
+})
+
+/** Waits until `ready` returns true, for at most ten seconds. */
+const until = Effect.fn("PhoneHome.until")(function*(ready: () => boolean, what: string) {
+  yield* Effect.sleep("100 millis").pipe(
+    Effect.repeat({ until: ready }),
+    Effect.timeoutOrElse({
+      duration: "10 seconds",
+      orElse: () => Effect.sync(() => assert.fail(`Not within 10 seconds: ${what}`))
+    })
+  )
+})
+
+/** Puts `text` into the field `selector` finds, as typed text. */
+const typeInto = Effect.fn("PhoneHome.typeInto")(
+  function*(connection: Connection.Connection, page: Page.Page, selector: string, text: string) {
+    yield* connection.send("Target.activateTarget", { targetId: page.targetId })
+    yield* evaluate(page, `document.querySelector(${JSON.stringify(selector)}).focus()`)
+    yield* page.send("Input.insertText", { text })
+  }
+)
+
+/** Whether the echo server has received `session`'s submission of `form`. */
+const submitted = (requests: ReadonlyArray<EchoRequest>, session: string) => (form: string) =>
+  requests.some((request) => request.session === session && request.path === "/submitted" && request.via === form)
+
+/**
+ * Uses the local page at `url` as a person would: fills in the address form
+ * and submits it, then the password form, each on a fresh load of the page,
+ * then types into the spell-checked field and runs `discover`, which leaves
+ * the page open with its peer connection, `prompted` and `started`.
+ */
+const usePage = Effect.fn("PhoneHome.usePage")(function*(
+  connection: Connection.Connection,
+  page: Page.Page,
+  url: string,
+  isSubmitted: (form: string) => boolean
+) {
+  for (const [form, fields] of Object.entries(forms)) {
+    yield* Page.navigate(page, url, { maxWait: Duration.seconds(30), until: "load" })
+    for (const [name, value] of Object.entries(fields)) {
+      yield* typeInto(connection, page, `#${form} [name=${name}]`, value)
+    }
+    assert.deepStrictEqual(
+      yield* evaluate(page, `Object.fromEntries(new FormData(document.querySelector("#${form}")))`),
+      fields,
+      `The typing did not reach the ${form} form`
+    )
+    yield* evaluate(page, `document.querySelector("#${form}").requestSubmit()`)
+    yield* until(() => isSubmitted(form), `the ${form} form's submission`)
+  }
+  yield* Page.navigate(page, url, { maxWait: Duration.seconds(30), until: "load" })
+  yield* typeInto(connection, page, "#typed", typed)
+  const discovered = yield* Schema.decodeUnknownEffect(Discovered)(yield* evaluate(page, "window.discover([])"))
+  const prompted = yield* Schema.decodeUnknownEffect(Prompted)(yield* evaluate(page, "window.prompted()", true))
+  const started = yield* Schema.decodeUnknownEffect(Started)(yield* evaluate(page, "window.started()", true))
+  return { ...discovered, prompted, started }
+})
+
+/**
+ * Reads `read` every 250 milliseconds until `stop`, which gives every line
+ * any reading returned. A reading that fails gives a line saying why, so the
+ * check it serves fails rather than miss what it could not read.
+ */
+const poll = Effect.fn("PhoneHome.poll")(function*<R>(read: Effect.Effect<ReadonlyArray<string>, unknown, R>) {
+  const seen = new Set<string>()
+  const fiber = yield* read.pipe(
+    Effect.catchCause((cause) => Effect.succeed([`could not read: ${Cause.pretty(cause)}`])),
+    Effect.tap((lines) => Effect.sync(() => lines.forEach((line) => seen.add(line)))),
+    Effect.repeat(Schedule.spaced("250 millis")),
+    Effect.forkScoped
+  )
+  return { stop: Effect.andThen(Fiber.interrupt(fiber), Effect.sync(() => [...seen])) }
+})
+
+/** How a control's browser differs from the Engine's. */
+interface Control {
+  readonly settings?: Browser.RequestSettings
+  readonly webRtcPolicy?: Browser.WebRtcPolicy
+  /** How long to watch the browser after `use`; `watchedFor` by default. */
+  readonly watch?: Duration.Input
+}
+
+/**
+ * Starts a browser as the Engine starts it, or as `control` says, with its
+ * NetLog, trusting the echo server's certificate by `pin`. Runs `use`,
+ * watches the browser, then closes it and reads its NetLog, which Chromium
+ * completes as it exits. Returns what `use` returned, what the NetLog names,
+ * the sockets of the browser's processes found listening off the loopback
+ * by readings every 250 milliseconds from when it first answers until it is
+ * asked to close, and its exit code. With `XRIO_NETLOG_DIR`, the NetLog is
+ * written there, as `<name>.json`, so that it is kept whatever happens.
+ */
+const runBrowser = Effect.fn("PhoneHome.runBrowser")(
+  function*<A, E, R>(
+    name: string,
+    pin: string,
+    use: (started: Started) => Effect.Effect<A, E, R>,
+    control: Control = {}
+  ) {
+    const fileSystem = yield* FileSystem.FileSystem
+    const kept = process.env["XRIO_NETLOG_DIR"]
+    if (kept !== undefined) yield* fileSystem.makeDirectory(kept, { recursive: true })
+    const directory = kept ?? (yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-phone-home-" }))
+    const netLog = `${directory}/${name}.json`
+    const browser = yield* startAsTheEngine({
+      pin,
+      ...(control.webRtcPolicy === undefined ? {} : { webRtcPolicy: control.webRtcPolicy }),
+      ...(control.settings === undefined ? {} : { settings: control.settings }),
+      switches: [`--log-net-log=${netLog}`]
+    })
+    const listening = yield* poll(
+      listeningSockets(browser.pid).pipe(
+        Effect.map((sockets) => sockets.filter((socket) => !isLoopback(socket.local.address)).map(describedListening))
+      )
+    )
+    const used = yield* use(browser)
+    yield* Effect.sleep(control.watch ?? watchedFor)
+    const listened = yield* listening.stop
+    yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
+    const exitCode = yield* browser.exitCode.pipe(Effect.timeout("15 seconds"))
+    const reading = Destinations.read(yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(netLog)))
+    return { name, used, netLog: reading, listened, exitCode }
+  },
+  Effect.scoped
+)
+
+/** Starts reading the namespace's multicast memberships, as `poll` does. */
+const watchGroups = poll(
+  multicastGroups(process.pid).pipe(Effect.map((joined) => joined.map(({ device, group }) => `${device}: ${group}`)))
+)
+
+/** The exit, resolving the page's name and the other name to the echo server, which records each target asked for. */
+const serveExit = Effect.fn("PhoneHome.serveExit")(function*() {
+  const targets: Array<string> = []
+  const { port } = yield* serveProxy((request) => targets.push(request.target), {
+    names: new Map([[pageName, addresses.echo.v4], [otherName, addresses.echo.v4]]),
+    sourceV4: addresses.exit.v4,
+    sourceV6: addresses.exit.v6
+  })
+  return { port, targets }
+})
+
+/** A page in a Fresh Session through the exit as its Proxy Source, with a Windows Persona, as the Engine makes one. */
+const sessionPage = Effect.fn("PhoneHome.sessionPage")(function*({ connection, version }: Started, exitPort: number) {
+  const relay = yield* Relay.Relay
+  const { proxyServer } = yield* relay.open({
+    _tag: "ProxySource",
+    url: `http://user-session-phone-home:secret@127.0.0.1:${exitPort}`
+  })
+  return yield* Page.open(yield* BrowserContext.make(connection, { proxyServer, session: windowsSession(version) }))
+})
+
+/**
+ * Whether the browser contacts any host of its own accord: an idle browser,
+ * and one whose page, in a Session or in the regular profile, is used as a
+ * person would use it, may contact no host but the page's. Each browser is
+ * launched as the Engine launches it, in a network namespace from
+ * `network.sh`, and several witnesses watch it, each of which a control shows
+ * can fail:
+ *
+ * - its NetLog: every destination in the fields that name one, which hold
+ *   every connection and datagram of its network service and what asked
+ *   for each, must be the page's or the machine's own loopback, where the
+ *   Relay and the test's servers listen;
+ * - the exit: a Session's proxy may be asked for the page's host alone;
+ * - the machine's resolvers: no name may be resolved on the machine;
+ * - the namespace's devices: no packet may leave the machine, from before the
+ *   browsers start until after they exit, which also covers the browser
+ *   process, whose own NetLog `--log-net-log` does not record, and the
+ *   moments before the network service's NetLog starts;
+ * - the sockets of the browser's processes and the namespace's multicast
+ *   groups, read every 250 milliseconds: none may listen off the loopback,
+ *   and none may be joined, as discovery of devices on the local network
+ *   would do.
+ *
+ * Limits: work Chromium schedules further away than the watch, and a socket
+ * opened and closed between two readings without sending anything, are not
+ * seen.
+ */
+layer(
+  Layer.mergeAll(
+    NodeServices.layer,
+    Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] })))
+  ),
+  { excludeTestServices: true }
+)("Phone home", (it) => {
+  it.effect(
+    "an idle browser, and one using a local page in a Session or the regular profile, contact no host but the page's",
+    () =>
+      Effect.gen(function*() {
+        yield* resolversListen(controlName)
+        const echo = yield* serveEcho(localPage)
+        const exit = yield* serveExit()
+        const sessionUrl = `https://${pageName}:${echo.port}/page?session=session`
+        const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=regular`
+        const joined = yield* watchGroups
+        const sentBefore = yield* sentOffLoopback()
+
+        const [idle, session, regular] = yield* Effect.all([
+          runBrowser("idle", echo.pin, () => Effect.void),
+          runBrowser("session", echo.pin, (started) =>
+            Effect.flatMap(
+              sessionPage(started, exit.port),
+              (opened) => usePage(started.connection, opened, sessionUrl, submitted(echo.requests, "session"))
+            )),
+          runBrowser("regular", echo.pin, ({ connection }) =>
+            Effect.flatMap(
+              openRegularPage(connection, regularUrl),
+              (opened) => usePage(connection, opened, regularUrl, submitted(echo.requests, "regular"))
+            ))
+        ], { concurrency: "unbounded" })
+
+        const sent = sentBetween(sentBefore, yield* sentOffLoopback())
+        yield* Effect.logInfo(
+          `What the pages read: ${JSON.stringify({ session: session.used, regular: regular.used })}`
+        )
+        // Each page loaded through its route, and its NetLog saw it, or the
+        // silence of everything else would mean nothing.
+        for (const [browser, host] of [[session, pageName], [regular, addresses.echo.v4]] as const) {
+          assert.isTrue(
+            browser.netLog.destinations.some((destination) =>
+              destination.event === "URL_REQUEST_START_JOB" && destination.host === host
+            ),
+            `The ${browser.name} NetLog does not show the page's request`
+          )
+        }
+        assert.isNotEmpty(exit.targets, "The Session's page did not go through the exit")
+        const browsers = [[idle, []], [session, [pageName]], [regular, [addresses.echo.v4]]] as const
+        const domains = searchDomains()
+        const findings: Record<string, unknown> = {
+          exitCodes: browsers.map(([browser]) => `${browser.name}: ${browser.exitCode}`),
+          ...Object.fromEntries(browsers.map(([browser, pageHosts]) => [browser.name, {
+            elsewhere: Destinations.described(
+              Destinations.elsewhere(browser.netLog, pageHosts).map((destination) => ({
+                ...destination,
+                host: withoutSearchDomains(destination.host, domains)
+              }))
+            ),
+            unread: browser.netLog.unread,
+            listened: browser.listened
+          }])),
+          exitTargets: exit.targets.filter((target) => Destinations.hostOf(target) !== pageName),
+          resolved: counts(resolverQueries().filter((query) => query.name !== controlName), domains),
+          sent,
+          joined: yield* joined.stop
+        }
+        yield* Effect.logInfo(
+          `Connected only: ${
+            JSON.stringify(browsers.map(([browser]) => Destinations.described(browser.netLog.connectedOnly)))
+          }`
+        )
+        assert.deepStrictEqual(findings, {
+          exitCodes: ["idle: 0", "session: 0", "regular: 0"],
+          idle: { elsewhere: [], unread: [], listened: [] },
+          session: { elsewhere: [], unread: [], listened: [] },
+          regular: { elsewhere: [], unread: [], listened: [] },
+          exitTargets: [],
+          resolved: "[]",
+          sent: [],
+          joined: []
+        })
+      }).pipe(Effect.scoped),
+    { timeout: 300_000 }
+  )
+
+  it.effect("each check fails for a browser that does send", () =>
+    Effect.gen(function*() {
+      const echo = yield* serveEcho(localPage)
+      const exit = yield* serveExit()
+      const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=control`
+
+      // A request of the browser's own: Autofill asks its server about the
+      // page's forms once its server communication is on.
+      const askedBefore = resolverQueries().length
+      const asking = yield* runBrowser("Autofill", echo.pin, ({ connection }) =>
+        Effect.andThen(
+          openRegularPage(connection, regularUrl),
+          until(
+            () => resolverQueries().slice(askedBefore).some((query) => query.name?.startsWith(autofillHost) === true),
+            "a query for Autofill's server at the resolvers"
+          )
+        ), {
+        settings: {
+          ...Browser.requestSettings,
+          disabledFeatures: Browser.requestSettings.disabledFeatures.filter((feature) =>
+            feature !== "AutofillServerCommunication"
+          )
+        },
+        watch: 0
+      })
+      assert.isTrue(
+        Destinations.elsewhere(asking.netLog, [addresses.echo.v4]).some(({ host }) => host === autofillHost),
+        "The NetLog does not show Autofill's server"
+      )
+
+      // A Session's page asking its proxy for another host.
+      const other = yield* runBrowser("other host", echo.pin, (started) =>
+        Effect.gen(function*() {
+          const opened = yield* sessionPage(started, exit.port)
+          yield* Page.navigate(opened, `https://${pageName}:${echo.port}/page?session=other`, {
+            maxWait: Duration.seconds(30),
+            until: "load"
+          })
+          yield* evaluate(opened, `fetch("https://${otherName}:${echo.port}/echo?session=other", { mode: "no-cors" })`)
+        }), { watch: 0 })
+      assert.isTrue(
+        Destinations.elsewhere(other.netLog, [pageName]).some(({ host }) => host === otherName),
+        "The NetLog does not show the other host"
+      )
+      assert.isTrue(
+        exit.targets.some((target) => Destinations.hostOf(target) === otherName),
+        "The exit was not asked for the other host"
+      )
+
+      // A peer connection without the WebRTC policy, which gathers through a
+      // STUN server off the machine, joins the mDNS group to name the local
+      // addresses it hides, and listens on the any-address.
+      const joined = yield* watchGroups
+      const sentBefore = yield* sentOffLoopback()
+      const peer = yield* runBrowser("peer connection", echo.pin, ({ connection }) =>
+        Effect.flatMap(
+          openRegularPage(connection, regularUrl),
+          (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
+        ), { webRtcPolicy: "default", watch: "3 seconds" })
+      assert.isNotEmpty(sentBetween(sentBefore, yield* sentOffLoopback()), "No packet left the machine")
+      assert.isNotEmpty(peer.listened, "No socket listened off the loopback")
+      assert.isNotEmpty(yield* joined.stop, "No multicast group was joined")
+    }).pipe(Effect.scoped), { timeout: 180_000 })
+})

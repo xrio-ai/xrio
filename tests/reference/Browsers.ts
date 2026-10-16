@@ -161,7 +161,7 @@ const finish = Effect.fn("Browsers.finish")(function*(
 /**
  * Starts a browser over its DevTools pipe with `switches`, and returns its
  * connection, which closes the browser when the scope closes, its version,
- * and its process's ID.
+ * its process's ID, and an effect that waits for its exit code.
  */
 export const start = Effect.fn("Browsers.start")(function*(
   executablePath: string,
@@ -194,7 +194,7 @@ export const start = Effect.fn("Browsers.start")(function*(
     )
   )
   const { product } = yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
-  return { connection, version: product.replace(/^[^/]*\//, ""), pid: handle.pid }
+  return { connection, version: product.replace(/^[^/]*\//, ""), pid: handle.pid, exitCode: handle.exitCode }
 })
 
 /**

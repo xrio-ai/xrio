@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, FileSystem, Schema } from "effect"
+import { assert } from "@effect/vitest"
+import { Browser, type Connection } from "@xrio/driver"
+import { Effect, FileSystem, type PlatformError, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, createPublicKey } from "node:crypto"
 import { createSocket } from "node:dgram"
+import { promises as dns } from "node:dns"
+import { readFileSync } from "node:fs"
 import { createServer, type Server } from "node:https"
 import { networkInterfaces } from "node:os"
+import { start } from "../reference/Browsers.ts"
 
 /** A fixture the leak tests stand up could not start. */
 export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSetupError", {
@@ -51,6 +56,123 @@ export const addressesIn = (text: string): ReadonlyArray<string> => [
     (match) => match[0].toLowerCase()
   ).filter((candidate) => candidate.includes("::") || candidate.split(":").length === 8)
 ]
+
+/**
+ * What the tests type into a page's spell-checked field. The space at the
+ * end finishes the last word, which is what makes Chromium check spelling.
+ */
+export const typed = "hello wrold "
+
+/** How a test's browser is started, where it differs from the Engine's launch. */
+export interface Launch {
+  /** The echo server's certificate's pin, by which the browser trusts that certificate and no other. */
+  readonly pin: string
+  /** The Engine's, `disable_non_proxied_udp`, by default. */
+  readonly webRtcPolicy?: Browser.WebRtcPolicy
+  /** The driver's by default. */
+  readonly settings?: Browser.RequestSettings
+  /** Switches to add, such as `--log-net-log`. */
+  readonly switches?: ReadonlyArray<string>
+}
+
+/** A browser `startAsTheEngine` started, as `start` gives it. */
+export interface Started {
+  readonly connection: Connection.Connection
+  /** As `Browser.getVersion` names its product, without the name. */
+  readonly version: string
+  readonly pid: number
+  readonly exitCode: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>
+}
+
+/**
+ * Starts the build of Xrio Browser that `XRIO_BROWSER_PATH` names as the
+ * Engine starts it, but for what `launch` changes: headless, with the
+ * driver's switches and request settings, the files it writes into a new
+ * user data directory, and the Engine's WebRTC policy, in a temporary
+ * profile that goes with the scope. Returns what `start` does.
+ */
+export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*(launch: Launch) {
+  const executablePath = process.env["XRIO_BROWSER_PATH"]
+  assert.isDefined(executablePath, "XRIO_BROWSER_PATH names the build of Xrio Browser to test")
+  const options: Browser.LaunchOptions = {
+    executablePath,
+    headless: true,
+    screen: { width: 1920, height: 1080 },
+    webRtcPolicy: launch.webRtcPolicy ?? "disable_non_proxied_udp",
+    environment: Browser.environmentFrom(process.env)
+  }
+  const userDataDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-leaks-" })
+  yield* Browser.prepareUserDataDir(userDataDir)
+  const started: Started = yield* start(
+    executablePath,
+    [
+      ...(launch.switches ?? []),
+      `--ignore-certificate-errors-spki-list=${launch.pin}`,
+      ...Browser.requestSwitches(launch.settings ?? Browser.requestSettings),
+      ...Browser.switches(options, userDataDir)
+    ],
+    options.environment
+  )
+  return started
+})
+
+const Query = Schema.Struct({ name: Schema.NullOr(Schema.String) })
+
+/** Every query the namespace's resolvers recorded, from the log `network.sh` names. */
+export const resolverQueries = () => {
+  const log = process.env["XRIO_LEAK_DNS_LOG"]
+  assert.isDefined(log, "The leak tests run in tests/leaks/network.sh, which names the DNS log")
+  return readFileSync(log, "utf8").split("\n").filter((line) => line.startsWith("{"))
+    .map((line) => Schema.decodeUnknownSync(Query)(JSON.parse(line)))
+}
+
+/**
+ * Resolves `name` as the machine does and fails unless the namespace's
+ * resolvers recorded it: they must be listening, or no query could ever show.
+ */
+export const resolversListen = Effect.fn("Fixtures.resolversListen")(function*(name: string) {
+  yield* Effect.promise(() => new dns.Resolver().resolve4(name).catch(() => undefined))
+  assert.isTrue(resolverQueries().some((query) => query.name === name), "The resolvers did not see the control query")
+})
+
+/**
+ * The search domains a resolver configuration names, in the text of
+ * `/etc/resolv.conf`: those of its `search` and `domain` lines, which the
+ * machine's resolver appends to a name it cannot resolve as it is.
+ */
+export const searchDomainsIn = (configuration: string): ReadonlyArray<string> =>
+  configuration.split("\n").flatMap((line) => {
+    const [keyword, ...domains] = line.trim().split(/\s+/)
+    return keyword === "search" || keyword === "domain" ? domains : []
+  })
+
+/** The machine's search domains, from its `/etc/resolv.conf`. */
+export const searchDomains = () => searchDomainsIn(readFileSync("/etc/resolv.conf", "utf8"))
+
+/**
+ * `name` with any of `domains` at its end written as `<search domain>`, the
+ * longest that matches, for a failure's message: the machine's search
+ * domains name its network, which a public log should not.
+ */
+export const withoutSearchDomains = (name: string, domains: ReadonlyArray<string>) => {
+  const suffix = domains.map((domain) => `.${domain.toLowerCase().replace(/\.$/, "")}`)
+    .filter((candidate) => name.toLowerCase().endsWith(candidate))
+    .reduce((longest, candidate) => candidate.length > longest.length ? candidate : longest, "")
+  return suffix === "" ? name : `${name.slice(0, -suffix.length)}.<search domain>`
+}
+
+/** Each name's number of queries, for a failure's message, with the machine's search domains as `withoutSearchDomains` writes them. */
+export const counts = (
+  queries: ReadonlyArray<{ readonly name: string | null }>,
+  domains: ReadonlyArray<string> = searchDomains()
+) => {
+  const byName = new Map<string, number>()
+  for (const { name } of queries) {
+    const shown = name === null ? "?" : withoutSearchDomains(name, domains)
+    byName.set(shown, (byName.get(shown) ?? 0) + 1)
+  }
+  return JSON.stringify([...byName])
+}
 
 /** A request the echo server answered: the Session that asked, how it addressed the server, and from where. */
 export interface EchoRequest {
@@ -103,14 +225,37 @@ const makeCertificate = Effect.fn("Fixtures.makeCertificate")(function*() {
   return { key, cert, pin: createHash("sha256").update(spki).digest("base64") }
 }, Effect.scoped)
 
+/**
+ * Sixteen seconds of silence as a WAV file, 8 kHz, 8-bit and mono: longer
+ * than the 15 seconds below which Chromium asks for no Remote Playback
+ * availability.
+ */
+const silence = (() => {
+  const data = Buffer.alloc(8000 * 16, 0x80)
+  const header = Buffer.alloc(44)
+  header.write("RIFF", 0)
+  header.writeUInt32LE(36 + data.length, 4)
+  header.write("WAVEfmt ", 8)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22)
+  header.writeUInt32LE(8000, 24)
+  header.writeUInt32LE(8000, 28)
+  header.writeUInt16LE(1, 32)
+  header.writeUInt16LE(8, 34)
+  header.write("data", 36)
+  header.writeUInt32LE(data.length, 40)
+  return Buffer.concat([header, data])
+})()
+
 /** The leak page for a Session, served on the echo server's `port`, by name or by address alone. */
 export type LeakPage = (port: number, session: string, names: boolean) => string
 
 /**
  * Serves the echo server on port `port` of `address`, or a free one: it
  * records each request's peer address and its `session` and `via` query
- * parameters, and answers `/page` with the leak page and anything else with
- * the peer.
+ * parameters, and answers `/page` with the leak page, `/silence.wav` with
+ * sixteen seconds of silence, and anything else with the peer.
  */
 const serveOn = (
   address: string,
@@ -130,6 +275,11 @@ const serveOn = (
         if (url.pathname === "/page" && session !== null) {
           response.setHeader("content-type", "text/html")
           response.end(page(request.socket.localPort ?? 0, session, url.searchParams.get("names") !== "0"))
+          return
+        }
+        if (url.pathname === "/silence.wav") {
+          response.setHeader("content-type", "audio/wav")
+          response.end(silence)
           return
         }
         response.setHeader("access-control-allow-origin", "*")

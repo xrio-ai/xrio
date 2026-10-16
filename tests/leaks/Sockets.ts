@@ -18,6 +18,17 @@ export interface UdpSocket {
   readonly remote: Endpoint
 }
 
+/**
+ * A socket of one of a browser's processes that any host may send to: a UDP
+ * socket that is not connected, or a TCP socket that listens.
+ */
+export interface ListeningSocket {
+  /** The process, as `UdpSocket` names it. */
+  readonly process: string
+  readonly protocol: "udp" | "tcp"
+  readonly local: Endpoint
+}
+
 /** A multicast group joined on a network device. */
 export interface Membership {
   readonly device: string
@@ -54,25 +65,39 @@ const endpoint = (field: string, wordsLowestFirst: boolean): Endpoint => {
   return { address: kernelAddress(address, wordsLowestFirst), port: Number.parseInt(port, 16) }
 }
 
-/** Each socket a `/proc/<pid>/net/udp` or `udp6` table lists: its inode and its endpoints. */
-export const udpTable = (
-  text: string,
-  wordsLowestFirst = lowestFirst
-): ReadonlyArray<{ readonly inode: string; readonly local: Endpoint; readonly remote: Endpoint }> =>
+/** A socket a kernel table lists. */
+export interface TableRow {
+  readonly inode: string
+  /** The kernel's state, numbered as for TCP: `tcpListening` for a TCP socket that listens. */
+  readonly state: number
+  readonly local: Endpoint
+  readonly remote: Endpoint
+}
+
+/** The state of a TCP socket that listens, as the kernel numbers it. */
+export const tcpListening = 0x0a
+
+/** Each socket a `/proc/<pid>/net/udp`, `udp6`, `tcp` or `tcp6` table lists. */
+export const socketTable = (text: string, wordsLowestFirst = lowestFirst): ReadonlyArray<TableRow> =>
   // A header line, then one line per socket: its slot, local and remote
   // endpoints, state, queues, timers, retransmits, owner, timeout and inode.
   text.split("\n").slice(1).flatMap((line) => {
     const fields = line.trim().split(/\s+/)
-    const [, local, remote] = fields
+    const [, local, remote, state] = fields
     const inode = fields[9]
-    return local === undefined || remote === undefined || inode === undefined
+    return local === undefined || remote === undefined || state === undefined || inode === undefined
       ? []
-      : [{ inode, local: endpoint(local, wordsLowestFirst), remote: endpoint(remote, wordsLowestFirst) }]
+      : [{
+        inode,
+        state: Number.parseInt(state, 16),
+        local: endpoint(local, wordsLowestFirst),
+        remote: endpoint(remote, wordsLowestFirst)
+      }]
   })
 
 /**
  * The groups `/proc/net/igmp` lists: a line for each device, then a line,
- * indented, for each group joined on it, written as `udpTable`'s addresses are.
+ * indented, for each group joined on it, written as `socketTable`'s addresses are.
  */
 export const igmpGroups = (text: string, wordsLowestFirst = lowestFirst): ReadonlyArray<Membership> => {
   const memberships: Array<Membership> = []
@@ -132,26 +157,39 @@ export const processType = (cmdline: string) => {
     .join(" ")
 }
 
+/** The fields of a `/proc/<pid>/stat` after the name in parentheses, which may hold spaces and parentheses itself. */
+const afterName = (stat: string) => stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/)
+
+/** A process's parent, from its `/proc/<pid>/stat`: the field after its state. */
+export const parentIn = (stat: string) => Number(afterName(stat)[1])
+
 /**
- * A process's parent, from its `/proc/<pid>/stat`. The name in parentheses
- * may hold spaces and parentheses itself; the state and the parent follow
- * the last one.
+ * Whether a process has exited and waits for its parent to reap it, from the
+ * state in its `/proc/<pid>/stat`: it holds no descriptors, and the kernel
+ * refuses to list them.
  */
-export const parentIn = (stat: string) => Number(stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/)[1])
+export const hasExited = (stat: string) => afterName(stat)[0] === "Z" || afterName(stat)[0] === "X"
 
 const isNotFound = (error: PlatformError.PlatformError) => error.reason._tag === "NotFound"
 
 /**
  * Runs `read` on the files of process `pid`, or gives `undefined` if the
- * process has exited meanwhile. A file missing from a process that still
- * runs is a failure.
+ * process has exited meanwhile: if, once `read` fails, the process is gone or
+ * has exited a moment later. An exiting process gives up the memory that
+ * lets its descriptors be listed, and its network tables, just before the
+ * kernel marks it exited, so it is judged after that moment. A failure for a
+ * process that still runs, or whose state cannot be read, is a failure.
  */
 const unlessExited = <A, R>(pid: number, read: Effect.Effect<A, PlatformError.PlatformError, R>) =>
-  read.pipe(Effect.catchIf(isNotFound, (error) =>
+  read.pipe(Effect.catch((error) =>
     Effect.gen(function*() {
-      const running = yield* (yield* FileSystem.FileSystem).exists(`/proc/${pid}`)
-      return running ? yield* Effect.fail(error) : undefined
-    })))
+      yield* Effect.sleep("50 millis")
+      const stat = yield* (yield* FileSystem.FileSystem).readFileString(`/proc/${pid}/stat`).pipe(
+        Effect.catchIf(isNotFound, () => Effect.succeed(undefined))
+      )
+      return stat === undefined || hasExited(stat) ? undefined : yield* Effect.fail(error)
+    })
+  ))
 
 /** The process `root` and every process descended from it, by each process's parent in `/proc/<pid>/stat`. */
 const processTree = Effect.fn("Sockets.processTree")(function*(root: number) {
@@ -161,7 +199,7 @@ const processTree = Effect.fn("Sockets.processTree")(function*(root: number) {
     if (!/^\d+$/.test(entry)) continue
     const pid = Number(entry)
     const stat = yield* unlessExited(pid, fileSystem.readFileString(`/proc/${pid}/stat`))
-    if (stat === undefined) continue
+    if (stat === undefined || hasExited(stat)) continue
     const parent = parentIn(stat)
     children.set(parent, [...(children.get(parent) ?? []), pid])
   }
@@ -171,14 +209,21 @@ const processTree = Effect.fn("Sockets.processTree")(function*(root: number) {
   return tree
 })
 
+/** A socket of one of a browser's processes, as its network namespace's tables list it. */
+interface ProcessSocket extends Omit<TableRow, "inode"> {
+  readonly process: string
+  readonly protocol: "udp" | "tcp"
+}
+
 /**
- * Every UDP socket that the process `root` and its descendants hold, found
- * by each process's descriptors in its own network namespace's tables. Fails
- * if a process's descriptors cannot be read, rather than miss its sockets.
+ * The UDP and TCP sockets that the process `root` and its descendants hold,
+ * found by each process's descriptors in its own network namespace's tables.
+ * Fails if a process that still runs cannot be read, rather than miss its
+ * sockets.
  */
-export const udpSockets = Effect.fn("Sockets.udpSockets")(function*(root: number) {
+const processSockets = Effect.fn("Sockets.processSockets")(function*(root: number) {
   const fileSystem = yield* FileSystem.FileSystem
-  const sockets: Array<UdpSocket> = []
+  const sockets: Array<ProcessSocket> = []
   for (const pid of yield* processTree(root)) {
     const found = yield* unlessExited(
       pid,
@@ -193,17 +238,54 @@ export const udpSockets = Effect.fn("Sockets.udpSockets")(function*(root: number
           if (inode !== undefined) inodes.add(inode)
         }
         const process = `${processType(yield* fileSystem.readFileString(`/proc/${pid}/cmdline`))} ${pid}`
-        const table = [
-          ...udpTable(yield* fileSystem.readFileString(`/proc/${pid}/net/udp`)),
-          ...udpTable(yield* fileSystem.readFileString(`/proc/${pid}/net/udp6`))
-        ]
-        return table.filter((row) => inodes.has(row.inode)).map(({ local, remote }) => ({ process, local, remote }))
+        const ofProcess: Array<ProcessSocket> = []
+        for (const protocol of ["udp", "tcp"] as const) {
+          for (const table of [protocol, `${protocol}6`]) {
+            for (
+              const { inode, local, remote, state } of socketTable(
+                yield* fileSystem.readFileString(`/proc/${pid}/net/${table}`)
+              )
+            ) {
+              if (inodes.has(inode)) ofProcess.push({ process, protocol, state, local, remote })
+            }
+          }
+        }
+        return ofProcess
       })
     )
     sockets.push(...(found ?? []))
   }
   return sockets
 })
+
+/** Every UDP socket that the process `root` and its descendants hold, as `processSockets` finds them. */
+export const udpSockets = Effect.fn("Sockets.udpSockets")(function*(root: number) {
+  return (yield* processSockets(root)).flatMap(({ local, process, protocol, remote }): Array<UdpSocket> =>
+    protocol === "udp" ? [{ process, local, remote }] : []
+  )
+})
+
+/** Whether `endpoint` is all zeros, as the kernel lists a socket's remote end until it connects. */
+const isUnset = ({ address, port }: Endpoint) => port === 0 && (address === "0.0.0.0" || address === "::")
+
+/**
+ * Every socket of the process `root` and its descendants that any host may
+ * send to, as `processSockets` finds them: UDP sockets that are not
+ * connected, and TCP sockets that listen. A connected UDP socket takes
+ * datagrams from its peer alone, and those the browser opens to read its
+ * own address send nothing and close at once.
+ */
+export const listeningSockets = Effect.fn("Sockets.listeningSockets")(function*(root: number) {
+  return (yield* processSockets(root)).flatMap(({ local, process, protocol, remote, state }): Array<ListeningSocket> =>
+    (protocol === "udp" && isUnset(remote)) || (protocol === "tcp" && state === tcpListening)
+      ? [{ process, protocol, local }]
+      : []
+  )
+})
+
+/** A listening socket, for a failure's message. */
+export const describedListening = ({ local, process, protocol }: ListeningSocket) =>
+  `${process}: ${protocol} ${written(local)}`
 
 /**
  * The multicast groups joined in the network namespace of process `pid`,

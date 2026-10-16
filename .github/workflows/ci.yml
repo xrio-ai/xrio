@@ -111,6 +111,12 @@ jobs:
       # that a leak outside a Session's proxy would reach.
       - name: Check that a Session leaks nothing outside its proxy
         run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/leaks/network.sh pnpm exec vitest run --project leaks
+      # The browser's own traffic, in a namespace of the same kind but its
+      # own: an idle browser, and pages in a Session and in the regular
+      # profile, contact no host but their pages'. Its NetLogs are not kept:
+      # they hold the build server's DNS settings.
+      - name: Check that the browser contacts no host but its pages'
+        run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/leaks/network.sh pnpm exec vitest run --project phone-home
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
       - name: Check main build retention
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
