@@ -1,0 +1,18 @@
+# The Chrome for Testing archives that fetch-chrome-for-testing.sh installs,
+# one line for each version and platform:
+#
+#   <version> <platform> <SHA-256 of chrome-<platform>.zip>
+#
+# Google publishes each archive at
+# https://storage.googleapis.com/chrome-for-testing-public/<version>/<platform>/chrome-<platform>.zip
+# and never changes it. When browser/chromium_version.txt moves to a new
+# version, replace these lines with that version's: download each archive,
+# check it against the MD5 that the storage reports for it in its x-goog-hash
+# header, and write its SHA-256 here. Until then, the script refuses the new
+# version. The linux64 archive is also the parity harness's reference, which
+# REFERENCE_VERSION and REFERENCE_SHA256 in infra/ci-runner/Dockerfile pin;
+# test-fetch-chrome-for-testing.sh checks that both pins name the same archive,
+# and that this file pins browser/chromium_version.txt's version for linux64
+# and mac-arm64. Chrome for Testing 154.0.8037.97 has no mac-x64 archive.
+154.0.8037.97 linux64 487c3b0e89f786d9257a6265a29bacf18b893e90f29c0ef6f7be9706ecc8c7a2
+154.0.8037.97 mac-arm64 6d1b5a3a9d121ae2b59b23169250cb550353977cfd68a23e8c86dfeacfa8a44f

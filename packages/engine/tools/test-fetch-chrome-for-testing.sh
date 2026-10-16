@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Checks fetch-chrome-for-testing.sh against archives made here, which a
+# stand-in curl serves in place of Google's storage, on platforms a stand-in
+# uname reports. Last, it checks the data the script reads: that the
+# repository's checksums pin browser/chromium_version.txt's version, with the
+# same linux64 archive as infra/ci-runner/Dockerfile, so that a Chromium
+# version update that leaves them behind fails here.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail() {
+  cat "$work/stderr" >&2 2>/dev/null || true
+  echo "$*" >&2
+  exit 1
+}
+
+# The script in a copy of the repository's layout, at a version of its own.
+tools=$work/repo/packages/engine/tools
+mkdir -p "$tools" "$work/repo/browser" "$work/bin" "$work/storage"
+cp "$here/fetch-chrome-for-testing.sh" "$tools/"
+echo 1.2.3.4 >"$work/repo/browser/chromium_version.txt"
+
+cat >"$work/bin/uname" <<'EOF'
+#!/usr/bin/env bash
+case $1 in
+  -s) echo "$XRIO_TEST_SYSTEM" ;;
+  -m) echo "$XRIO_TEST_MACHINE" ;;
+  *) exit 1 ;;
+esac
+EOF
+# Serves the archive under storage/ at the URL's path, and records each URL.
+# With XRIO_TEST_CUT, it writes half the archive and fails as curl does when
+# a transfer is cut short. With XRIO_TEST_OTHER_RUN, another run installs its
+# browser there while this one downloads.
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+while (($# > 1)); do
+  if [[ $1 == --output ]]; then output=$2; fi
+  shift
+done
+echo "$1" >>"$XRIO_TEST_DOWNLOADS"
+source=$XRIO_TEST_STORAGE/${1#https://storage.googleapis.com/chrome-for-testing-public/}
+[[ -f $source ]] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+if [[ -n ${XRIO_TEST_OTHER_RUN:-} ]]; then
+  mkdir -p "$XRIO_TEST_OTHER_RUN"
+  printf '#!/bin/sh\necho Another run\n' >"$XRIO_TEST_OTHER_RUN/chrome"
+  chmod +x "$XRIO_TEST_OTHER_RUN/chrome"
+fi
+if [[ -n ${XRIO_TEST_CUT:-} ]]; then
+  head -c $(($(wc -c <"$source") / 2)) "$source" >"$output"
+  exit 18
+fi
+cp "$source" "$output"
+EOF
+chmod +x "$work/bin/uname" "$work/bin/curl"
+export PATH="$work/bin:$PATH" XRIO_TEST_STORAGE=$work/storage XRIO_TEST_DOWNLOADS=$work/downloads
+export XDG_CACHE_HOME=$work/cache
+: >"$XRIO_TEST_DOWNLOADS"
+
+# Puts an archive that holds one file, executable or not, at the path given
+# in the storage.
+publish() {
+  local version=$1 platform=$2 member=$3 mode=${4:-755} archive
+  archive=$work/storage/$version/$platform/chrome-$platform.zip
+  mkdir -p "$(dirname "$archive")"
+  python3 -I - "$archive" "$member" "$mode" <<'EOF'
+import sys
+import zipfile
+
+path, member, mode = sys.argv[1], sys.argv[2], int(sys.argv[3], 8)
+with zipfile.ZipFile(path, "w") as archive:
+    entry = zipfile.ZipInfo(member)
+    entry.create_system = 3
+    entry.external_attr = (0o100000 | mode) << 16
+    archive.writestr(entry, "#!/bin/sh\necho Chrome for Testing\n")
+EOF
+}
+# Pins the SHA-256 of the archive in the storage, in place of any earlier pin
+# for its version and platform.
+checksums=$tools/chrome-for-testing-checksums.txt
+pin() {
+  local version=$1 platform=$2
+  awk -v version="$version" -v platform="$platform" '!($1 == version && $2 == platform)' "$checksums" >"$work/checksums"
+  echo "$version $platform $(sha256sum <"$work/storage/$version/$platform/chrome-$platform.zip" | cut -d' ' -f1)" \
+    >>"$work/checksums"
+  mv "$work/checksums" "$checksums"
+}
+
+# Runs the script as on the system and machine given, keeping what it prints.
+fetch() {
+  XRIO_TEST_SYSTEM=$1 XRIO_TEST_MACHINE=$2 bash "$tools/fetch-chrome-for-testing.sh" >"$work/stdout" 2>"$work/stderr"
+}
+refused() {
+  if fetch "$1" "$2"; then fail "$3 was not refused"; fi
+  grep -qF "$4" "$work/stderr" || fail "$3 was refused without saying '$4'"
+}
+downloads() { wc -l <"$XRIO_TEST_DOWNLOADS" | tr -d ' '; }
+# Nothing is left of an unfinished download or unpacking.
+clean() {
+  [[ -z $(find "$XDG_CACHE_HOME/xrio/chrome-for-testing" -mindepth 2 -maxdepth 2 -name '.*') ]] || fail "$1 left temporary files"
+}
+
+mac_executable="chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+printf '# Pinned archives\n' >"$checksums"
+publish 1.2.3.4 linux64 chrome-linux64/chrome
+pin 1.2.3.4 linux64
+publish 1.2.3.4 mac-arm64 "$mac_executable"
+pin 1.2.3.4 mac-arm64
+
+# Each platform's browser is installed in its version's directory, and its
+# executable printed alone, ready to run.
+for layout in "Linux x86_64 chrome-linux64/chrome" "Darwin arm64 $mac_executable"; do
+  read -r system machine executable <<<"$layout"
+  fetch "$system" "$machine" || fail "fetching on $system $machine failed"
+  expected=$XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.4/$executable
+  [[ $(<"$work/stdout") == "$expected" ]] || fail "on $system $machine, the script printed $(<"$work/stdout"), not $expected"
+  [[ $("$expected") == "Chrome for Testing" ]] || fail "the browser installed on $system $machine does not run"
+done
+[[ $(downloads) == 2 ]] || fail "the script downloaded $(downloads) archives for two platforms"
+grep -qxF https://storage.googleapis.com/chrome-for-testing-public/1.2.3.4/mac-arm64/chrome-mac-arm64.zip \
+  "$XRIO_TEST_DOWNLOADS" || fail "the script did not download from Google's storage"
+clean "an installation"
+
+# An installed browser is kept, without a download.
+rm -r "$work/storage/1.2.3.4"
+fetch Linux x86_64 || fail "an installed browser was not kept"
+[[ $(<"$work/stdout") == "$XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.4/chrome-linux64/chrome" ]] ||
+  fail "the script printed $(<"$work/stdout") for an installed browser"
+[[ $(downloads) == 2 ]] || fail "an installed browser was downloaded again"
+
+# A browser that another run installed while this one downloaded is kept, and
+# this run's copy is not moved into it.
+publish 1.2.3.4 linux64 chrome-linux64/chrome
+other=$work/cache-other/xrio/chrome-for-testing/1.2.3.4/chrome-linux64
+XDG_CACHE_HOME=$work/cache-other XRIO_TEST_OTHER_RUN=$other fetch Linux x86_64 ||
+  fail "a browser that another run installed first failed this run"
+[[ $(<"$work/stdout") == "$other/chrome" && $("$other/chrome") == "Another run" ]] ||
+  fail "a browser that another run installed first was not kept"
+[[ ! -e $other/chrome-linux64 ]] || fail "this run's copy was moved into another run's browser"
+grep -qF "Another run installed Chrome for Testing 1.2.3.4 in $other first; keeping it" "$work/stderr" ||
+  fail "the script did not say that another run had installed the browser"
+
+# A version or platform that the checksums do not pin is refused before any
+# download, so that a Chromium version update which leaves them behind shows.
+refused Darwin x86_64 "a platform without a checksum" "pins Chrome for Testing 1.2.3.4 for linux64, mac-arm64, not for mac-x64"
+echo 1.2.3.5 >"$work/repo/browser/chromium_version.txt"
+publish 1.2.3.5 linux64 chrome-linux64/chrome
+refused Linux x86_64 "a version without a checksum" \
+  "pins no Chrome for Testing 1.2.3.5, the version in browser/chromium_version.txt; add its checksums there"
+[[ $(downloads) == 3 ]] || fail "the script downloaded an archive without a checksum"
+[[ ! -e $XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.5 ]] || fail "a refused version got a directory"
+refused FreeBSD amd64 "a platform without archives" "Chrome for Testing has no archive for FreeBSD on amd64"
+echo 1.2.3.5 linux64 not-a-checksum >>"$checksums"
+refused Linux x86_64 "a malformed checksum" "has a malformed line for Chrome for Testing 1.2.3.5 on linux64"
+echo 1.2.3.4 >"$work/repo/browser/chromium_version.txt"
+
+# An archive that differs from its checksum, a download cut short, a 404 and an
+# archive without the browser each install nothing.
+publish 1.2.3.4 linux-arm64 chrome-linux-arm64/chrome
+pin 1.2.3.4 linux-arm64
+publish 1.2.3.4 linux-arm64 chrome-linux-arm64/other
+refused Linux aarch64 "a changed archive" "does not have the SHA-256 that"
+publish 1.2.3.4 linux-arm64 chrome-linux-arm64/chrome
+export XRIO_TEST_CUT=yes
+refused Linux aarch64 "a download cut short" "could not download"
+unset XRIO_TEST_CUT
+rm "$work/storage/1.2.3.4/linux-arm64/chrome-linux-arm64.zip"
+refused Linux aarch64 "a missing archive" "could not download"
+publish 1.2.3.4 linux-arm64 chrome-linux-arm64/chrome 644
+pin 1.2.3.4 linux-arm64
+refused Linux aarch64 "an archive without an executable browser" "has no executable chrome-linux-arm64/chrome"
+[[ ! -e $XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.4/chrome-linux-arm64 ]] || fail "a failed download installed a browser"
+clean "a failed download"
+
+# A browser directory without its executable is not taken for an installed
+# browser.
+mkdir "$XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.4/chrome-linux-arm64"
+refused Linux aarch64 "a damaged installation" "has no executable chrome-linux-arm64/chrome; remove it"
+
+# Without XDG_CACHE_HOME, the browser goes under ~/.cache.
+publish 1.2.3.4 mac-arm64 "$mac_executable"
+env -u XDG_CACHE_HOME HOME="$work/home" XRIO_TEST_SYSTEM=Darwin XRIO_TEST_MACHINE=arm64 \
+  bash "$tools/fetch-chrome-for-testing.sh" >"$work/stdout" 2>"$work/stderr" ||
+  fail "fetching without XDG_CACHE_HOME failed"
+[[ $(<"$work/stdout") == "$work/home/.cache/xrio/chrome-for-testing/1.2.3.4/$mac_executable" ]] ||
+  fail "without XDG_CACHE_HOME, the browser went to $(<"$work/stdout")"
+
+# The repository's own checksums pin browser/chromium_version.txt's version for
+# the two platforms Xrio is developed on, and the same linux64 archive as the
+# CI runner image's reference, so that a Chromium version update that misses
+# either fails here rather than on a developer's machine.
+: >"$work/stderr"
+repository=$(cd "$here/../../.." && pwd)
+version=$(<"$repository/browser/chromium_version.txt")
+pinned() {
+  awk -v version="$version" -v platform="$1" '$1 == version && $2 == platform { print $3 }' \
+    "$here/chrome-for-testing-checksums.txt"
+}
+for platform in linux64 mac-arm64; do
+  [[ $(pinned "$platform") =~ ^[0-9a-f]{64}$ ]] ||
+    fail "chrome-for-testing-checksums.txt pins no $platform archive of Chrome for Testing $version, the version in browser/chromium_version.txt"
+done
+[[ $(pinned linux64) == "$(sed -n 's/^ARG REFERENCE_SHA256=//p' "$repository/infra/ci-runner/Dockerfile")" ]] ||
+  fail "chrome-for-testing-checksums.txt and REFERENCE_SHA256 in infra/ci-runner/Dockerfile pin different linux64 archives"
+
+echo "fetch-chrome-for-testing.sh: pinned archives install once per version and platform; unpinned, changed, cut-short and incomplete ones install nothing; the repository pins its Chromium version"

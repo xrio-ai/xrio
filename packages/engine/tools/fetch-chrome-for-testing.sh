@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Downloads Chrome for Testing of Xrio Browser's Chromium version, the browser
+# for integration tests on a machine without a build of Xrio Browser. Unlike
+# Google Chrome, it never updates itself. Xrio itself never downloads it.
+#
+# Usage: fetch-chrome-for-testing.sh
+#
+# The version is the one in browser/chromium_version.txt. The archive for this
+# machine's platform must have the SHA-256 that chrome-for-testing-checksums.txt,
+# beside this script, gives for that version and platform, and a version or
+# platform without one is refused. The browser goes in
+# $XDG_CACHE_HOME/xrio/chrome-for-testing/<version>/, that is under
+# ~/.cache/xrio by default, only once its archive has downloaded whole and
+# passed that check, and a browser already there is kept. The script prints the
+# browser's executable, for the tests' XRIO_BROWSER_PATH, and nothing else on
+# standard output. Run the tests only if it succeeds, since they take an empty
+# XRIO_BROWSER_PATH for a browser that fails to start:
+#
+#   browser=$(packages/engine/tools/fetch-chrome-for-testing.sh) &&
+#     XRIO_BROWSER_PATH=$browser pnpm test:integration
+set -euo pipefail
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+(($# == 0)) || die "usage: fetch-chrome-for-testing.sh"
+for tool in curl sha256sum unzip; do
+  command -v "$tool" >/dev/null || die "$tool not found"
+done
+here=$(cd "$(dirname "$0")" && pwd)
+checksums=$here/chrome-for-testing-checksums.txt
+version=$(<"$here/../../../browser/chromium_version.txt")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "browser/chromium_version.txt holds '$version', not a version"
+
+# Chrome for Testing's names for the platforms it publishes archives for.
+case $(uname -s)/$(uname -m) in
+  Linux/x86_64) platform=linux64 ;;
+  Linux/aarch64) platform=linux-arm64 ;;
+  Darwin/arm64) platform=mac-arm64 ;;
+  Darwin/x86_64) platform=mac-x64 ;;
+  *) die "Chrome for Testing has no archive for $(uname -s) on $(uname -m)" ;;
+esac
+case $platform in
+  linux*) executable=chrome-$platform/chrome ;;
+  mac*) executable="chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" ;;
+esac
+
+sha256=$(awk -v version="$version" -v platform="$platform" '$1 == version && $2 == platform { print $3 }' "$checksums")
+if [[ -z $sha256 ]]; then
+  pinned=$(awk -v version="$version" '$1 == version { printf "%s%s", separator, $2; separator = ", " }' "$checksums")
+  [[ -n $pinned ]] ||
+    die "$checksums pins no Chrome for Testing $version, the version in browser/chromium_version.txt; add its checksums there, as the file says"
+  die "$checksums pins Chrome for Testing $version for $pinned, not for $platform"
+fi
+[[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die "$checksums has a malformed line for Chrome for Testing $version on $platform"
+
+directory=${XDG_CACHE_HOME:-$HOME/.cache}/xrio/chrome-for-testing/$version
+installed=$directory/chrome-$platform
+if [[ -e $installed ]]; then
+  [[ -x $directory/$executable ]] || die "$installed has no executable $executable; remove it and run again"
+  echo "$directory/$executable"
+  exit 0
+fi
+
+mkdir -p "$directory"
+# Downloaded and unpacked next to the browser's place, so that moving it there
+# is atomic.
+archive=$(mktemp "$directory/.chrome-$platform.zip.XXXXXX")
+unpacked=$(mktemp -d "$directory/.chrome-$platform.XXXXXX")
+trap 'rm -rf "$archive" "$unpacked"' EXIT
+
+url=https://storage.googleapis.com/chrome-for-testing-public/$version/$platform/chrome-$platform.zip
+echo "Downloading Chrome for Testing $version for $platform from $url" >&2
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+  --output "$archive" "$url" || die "could not download $url"
+[[ $(sha256sum <"$archive" | cut -d' ' -f1) == "$sha256" ]] ||
+  die "the download from $url does not have the SHA-256 that $checksums gives"
+unzip -q "$archive" -d "$unpacked" || die "could not unpack the download from $url"
+[[ -x $unpacked/$executable ]] || die "the download from $url has no executable $executable"
+# Another run may have finished first while this one downloaded; its browser
+# came from the same archive, so it is kept. The check and the move are two
+# steps: a run that finished between them would get this copy inside its
+# browser's directory, unused.
+if [[ -e $installed ]]; then
+  echo "Another run installed Chrome for Testing $version in $installed first; keeping it" >&2
+else
+  mv "$unpacked/chrome-$platform" "$installed"
+  echo "Installed Chrome for Testing $version in $installed" >&2
+fi
+echo "$directory/$executable"
