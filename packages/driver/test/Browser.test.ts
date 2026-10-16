@@ -164,8 +164,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("writePreferences", (it
       const directory = yield* fileSystem.makeTempDirectoryScoped()
       yield* Browser.writePreferences(directory)
       assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(`${directory}/Default/Preferences`)), {
-        profile: { password_manager_leak_detection: false }
+        profile: { password_manager_leak_detection: false },
+        download: { default_directory: `${directory}/Downloads` },
+        savefile: { default_directory: `${directory}/Downloads` }
       })
+      assert.strictEqual((yield* fileSystem.stat(`${directory}/Downloads`)).type, "Directory")
     }).pipe(Effect.scoped))
 })
 
@@ -285,10 +288,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
 
   it.effect("starts the browser in a user data directory with its default profile's Preferences", () =>
     Effect.gen(function*() {
-      assert.strictEqual(
-        yield* userDataFile("Default/Preferences"),
-        JSON.stringify({ profile: { password_manager_leak_detection: false } })
-      )
+      const preferences = JSON.parse(yield* userDataFile("Default/Preferences"))
+      assert.strictEqual(preferences.profile.password_manager_leak_detection, false)
+      assert.match(preferences.download.default_directory, /\/xrio-browser-[^/]+\/Downloads$/)
+      assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
     }))
 
   it.effect("starts the browser with exactly the environment it is given", () =>

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 16 Oct 2026 16:01:53 +0000
+Subject: Keep Session downloads in their own storage
+
+Give each DevTools profile download and saved-page destinations inside its
+own storage directory. The existing Session cleanup then removes the files,
+while Chrome retains its download policy and security checks.
+
+License: AGPL-3.0-only
+Verified-By: packages/driver/test/Downloads.integration.test.ts, "removes a completed download with its Session while another Session stays open"
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ chrome/browser/profiles/off_the_record_profile_impl.cc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
+index 7d03fb973ed79fa8063253cdcc3037fce7746b76..574be54e9b45969fde8c5402fc5762ee562cdcd7 100644
+--- a/chrome/browser/profiles/off_the_record_profile_impl.cc
++++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
+@@ -62,6 +62,7 @@
+ #include "chrome/common/chrome_constants.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/common/chrome_switches.h"
++#include "chrome/common/pref_names.h"
+ #include "components/background_sync/background_sync_controller_impl.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/guest_view/buildflags/buildflags.h"
+@@ -184,6 +185,10 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+     prefs_ =
+         CreateAutomationPrefService(PrefServiceSyncableFromProfile(profile_),
+                                     CreateExtensionPrefStore(profile_, true));
++    // Keep saved files with the Session, so its existing cleanup removes them.
++    const base::FilePath downloads = xrio::StorageDirectory(*this);
++    prefs_->SetFilePath(prefs::kDownloadDefaultDirectory, downloads);
++    prefs_->SetFilePath(prefs::kSaveFileDefaultDirectory, downloads);
+   } else {
+     prefs_ = CreateIncognitoPrefServiceSyncable(
+         PrefServiceSyncableFromProfile(profile_),

@@ -125,6 +125,17 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
     case "/download":
       response.writeHead(200, { "content-type": "text/csv", "content-disposition": "attachment; filename=data.csv" })
       return response.end("a,b\n1,2\n")
+    case "/script-download":
+      return send(
+        response,
+        200,
+        `<script>
+const link = document.createElement("a")
+link.href = URL.createObjectURL(new Blob(["download data"], { type: "text/plain" }))
+link.download = "data.txt"
+link.click()
+</script>`
+      )
     case "/never-loads":
       // The image never arrives, so the page never fires its load event.
       return send(response, 200, "<p id=\"marker\">Loading</p><img src=\"/hang\">")

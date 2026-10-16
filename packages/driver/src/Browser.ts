@@ -63,7 +63,7 @@ export interface Browser {
   readonly version: BrowserDomain.GetVersionResult
   /**
    * The browser's temporary user data directory: its profile, its Sessions'
-   * storage and its crash dumps. Closing the browser's scope removes it, and
+   * storage, downloads and crash dumps. Closing the browser's scope removes it, and
    * should the process that launched the browser be killed first, on Linux
    * and macOS a later launch does: see `launch`.
    */
@@ -500,6 +500,9 @@ export const writeLocalState = Effect.fn("Browser.writeLocalState")(function*(
  * Writes the `Preferences` of the default profile of a user data directory
  * the browser has not used yet, with the profile's settings no switch sets:
  *
+ * - Downloads and saved pages go in that directory, so they leave with the
+ *   browser instead of remaining in the host's Downloads folder. The directory
+ *   exists before launch because downloads first write a temporary file there.
  * - `profile.password_manager_leak_detection` off: once a page's password
  *   form is submitted, the password manager no longer sends the credential's
  *   lookup to Google's leak-check server, which it did from the default
@@ -523,9 +526,15 @@ export const writeLocalState = Effect.fn("Browser.writeLocalState")(function*(
 export const writePreferences = Effect.fn("Browser.writePreferences")(function*(userDataDir: string) {
   const fileSystem = yield* FileSystem.FileSystem
   yield* fileSystem.makeDirectory(`${userDataDir}/Default`)
+  const downloads = `${userDataDir}/Downloads`
+  yield* fileSystem.makeDirectory(downloads)
   yield* fileSystem.writeFileString(
     `${userDataDir}/Default/Preferences`,
-    JSON.stringify({ profile: { password_manager_leak_detection: false } })
+    JSON.stringify({
+      profile: { password_manager_leak_detection: false },
+      download: { default_directory: downloads },
+      savefile: { default_directory: downloads }
+    })
   )
 })
 
