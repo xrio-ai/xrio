@@ -53,3 +53,4 @@ Keep-failed-Session-preconnect-lookups-proxied.patch
 Start-the-GPU-sandbox-over-SwiftShader-s-threads.patch
 Open-no-shared-UDP-socket-without-UDP-ports.patch
 Bind-no-mDNS-responder-WebRTC-cannot-use.patch
+Start-no-cast-device-discovery-for-pages.patch

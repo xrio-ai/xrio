@@ -44,7 +44,11 @@ const controlName = "control.leak.test"
  * The leak page for `session`, served by the echo server on `port`. With
  * `withNames`, it hints, prefetches and loads by name, which only the exit may
  * resolve; without, it uses addresses alone, for a route that resolves on the
- * machine. Its spell-checked field is for `visit` to type into.
+ * machine. Its spell-checked field is for `visit` to type into, and its
+ * `present`, which starts a presentation, for `visit` to call with a click.
+ * Asking whether a presentation display is available, as it does too, and
+ * starting a presentation are what make Chromium look for cast devices on the
+ * local network, from the machine's own addresses.
  */
 const leakPage = (port: number, session: string, withNames: boolean) => {
   const query = `session=${session}`
@@ -71,7 +75,13 @@ const leakPage = (port: number, session: string, withNames: boolean) => {
 <script type="speculationrules">${JSON.stringify(prefetch)}</script>`
     : ""
   return `<!doctype html>${hints}<textarea id="typed" spellcheck="true"></textarea><script>
+window.present = () => {
+  window.startOutcome = "pending"
+  new PresentationRequest("/receiver").start()
+    .then(() => { window.startOutcome = "resolved" }, (error) => { window.startOutcome = error.name })
+}
 window.leaks = async () => {
+  const available = (await new PresentationRequest("/receiver").getAvailability()).value
   for (const url of ${JSON.stringify(echo)}) await fetch(url, { mode: "no-cors" }).catch(() => undefined)
   const peer = new RTCPeerConnection({ iceServers: [{ urls: ${JSON.stringify(stun)} }] })
   peer.createDataChannel("leak")
@@ -86,15 +96,26 @@ window.leaks = async () => {
   await new Promise((resolve) => setTimeout(resolve, 3000))
   // Left open for the test to read the browser's sockets, then closed.
   window.closePeer = () => peer.close()
-  return { candidates, sdp: peer.localDescription.sdp, state: peer.iceGatheringState }
+  return {
+    candidates,
+    sdp: peer.localDescription.sdp,
+    state: peer.iceGatheringState,
+    presentation: { available, start: window.startOutcome }
+  }
 }
 </script>`
 }
 
-const WebRtcReading = Schema.Struct({
+/**
+ * What the leak page read: WebRTC's gathering, and the browser's answers to
+ * the presentation it asked about and started, which must be Chrome's for the
+ * socket and group checks to guard discovery.
+ */
+const LeakReading = Schema.Struct({
   candidates: Schema.Array(Schema.String),
   sdp: Schema.String,
-  state: Schema.String
+  state: Schema.String,
+  presentation: Schema.Struct({ available: Schema.Boolean, start: Schema.String })
 })
 
 /**
@@ -126,9 +147,10 @@ const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLoca
  * Runs the leak page in one Session of a browser started as the Engine starts
  * it, or as `control` says: through the exit as a Proxy Source, with a Windows
  * Persona, or on the Direct route. Types into the page's spell-checked field
- * first. Returns what WebRTC gathered, the browser's UDP sockets off the
- * loopback and the multicast groups joined while the page's peer connection
- * was open, and how Chromium handled the page's prefetch.
+ * and starts a presentation first. Returns what WebRTC gathered, the browser's
+ * UDP sockets off the loopback and the multicast groups joined while the
+ * page's peer connection was open, and how Chromium handled the page's
+ * prefetch.
  */
 const visit = Effect.fn("Leaks.visit")(
   function*(
@@ -205,13 +227,16 @@ const visit = Effect.fn("Leaks.visit")(
       returnByValue: true
     })
     assert.strictEqual(field.result.value, typed, `${session}: the typing did not reach the field`)
+    // Starting a presentation needs a click, which the user gesture stands for.
+    const presented = yield* page.send("Runtime.evaluate", { expression: "window.present()", userGesture: true })
+    assert.isUndefined(presented.exceptionDetails, `${session}: the page could not start a presentation`)
     const evaluated = yield* page.send("Runtime.evaluate", {
       expression: "window.leaks()",
       awaitPromise: true,
       returnByValue: true
     })
     assert.isUndefined(evaluated.exceptionDetails, `${session}: the leak page failed`)
-    const webRtc = yield* Schema.decodeUnknownEffect(WebRtcReading)(evaluated.result.value)
+    const reading = yield* Schema.decodeUnknownEffect(LeakReading)(evaluated.result.value)
     // A socket off the loopback listens on the machine's network, and a group
     // joined there brings its traffic in: with no firewall, on a public
     // address too. The kernel lists groups by device, for the namespace.
@@ -232,7 +257,7 @@ const visit = Effect.fn("Leaks.visit")(
         until: "load"
       })
     }
-    return { ...webRtc, udp, groups, prefetches }
+    return { ...reading, udp, groups, prefetches }
   },
   Effect.scoped
 )
@@ -329,6 +354,13 @@ layer(
         assert.deepStrictEqual(proxied.candidates, [], "WebRTC gathered candidates")
         assert.deepStrictEqual(addressLines(proxied.sdp), ["c=IN IP4 0.0.0.0"], "The SDP holds other addresses")
         assert.deepStrictEqual(revealedBy(proxied), [], "WebRTC revealed the machine's addresses")
+        // The browser answered the page's availability request, and the Media
+        // Router's device picker still holds its presentation, as Chrome's does.
+        assert.deepStrictEqual(
+          proxied.presentation,
+          { available: false, start: "pending" },
+          "The browser did not answer the page's presentation requests as Chrome does"
+        )
         assert.deepStrictEqual(proxied.udp, [], "The browser held UDP sockets off the loopback")
         assert.deepStrictEqual(proxied.groups, [], "The browser joined multicast groups")
         const during = resolverQueries().filter((query) => query.name !== controlName)

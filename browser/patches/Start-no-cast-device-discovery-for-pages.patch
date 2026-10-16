@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 16 Oct 2026 14:08:48 +0000
+Subject: Start no cast device discovery for pages
+
+A page that asked for Presentation API or Remote Playback availability
+from a secure context, or called PresentationRequest.start() or
+RemotePlayback.prompt() with a click, made the browser look for cast
+devices on the local network. The browser process bound a UDP socket on
+each IPv4 address of the machine and sent SSDP searches from it, and
+bound the mDNS port, joined the mDNS group and sent _googlecast._tcp
+queries. That happened for a Session's page too, from the host's own
+addresses and outside the Session's proxy, and on a server with a
+public address and no firewall the sockets listened publicly.
+
+Discovery started in two places of MediaRouterDesktop, which no longer
+start it:
+
+- RegisterMediaSinksObserver, on Linux. An availability request of
+  either API registers an observer, through
+  PresentationFrame::SetScreenAvailabilityListener. Chrome on Windows
+  and macOS already skips this, since discovery could prompt for a
+  permission there.
+- OnUserGesture, on every platform. Every MediaRouterUI calls it as it
+  is created, and start() and prompt() create one for the media
+  controls' device picker.
+
+With kDelayMediaSinkDiscovery on, as it is by default, neither sink
+service starts discovery by itself, so nothing else starts it on Linux.
+The Media Router stays, so pages read both APIs as Chrome answers them
+on a network with no cast device: availability is false, start() waits
+for the picker, and reconnect() rejects as Chrome's does. On a network
+with a cast device they read the same, as if it were absent, and the
+browser cannot cast to it: the intended cost of starting no discovery,
+which a Session needs, since the device would show the host's network
+through it. Turning the MediaRouter feature off would stop discovery
+too, but the presentation service then answers start() and reconnect()
+itself, differently from Chrome. To keep the patch to the two places,
+DiscoverSinksNow, which only OnUserGesture called, stays, unused, and
+kLoggerComponent, which only Windows' firewall check uses now, is marked
+[[maybe_unused]].
+
+License: AGPL-3.0-only
+Verified-By: tests/leaks/Leaks.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../media/router/mojo/media_router_desktop.cc | 33 +++++++------------
+ 1 file changed, 11 insertions(+), 22 deletions(-)
+
+diff --git a/chrome/browser/media/router/mojo/media_router_desktop.cc b/chrome/browser/media/router/mojo/media_router_desktop.cc
+index 881652de5c628af81c00507789419c4df10fa4e4..44c634b0008e8c6a25045398320cb284d7c0795c 100644
+--- a/chrome/browser/media/router/mojo/media_router_desktop.cc
++++ b/chrome/browser/media/router/mojo/media_router_desktop.cc
+@@ -71,7 +71,9 @@ namespace {
+ 
+ const int kDefaultFrameTreeNodeId = -1;
+ 
+-constexpr char kLoggerComponent[] = "MediaRouterDesktop";
++// Only Windows' firewall check logs with it, now that no page starts
++// discovery.
++[[maybe_unused]] constexpr char kLoggerComponent[] = "MediaRouterDesktop";
+ 
+ DesktopMediaPickerController::Params MakeDesktopPickerParams(
+     content::WebContents* web_contents) {
+@@ -324,16 +326,10 @@ void MediaRouterDesktop::OnUserGesture() {
+     return;
+   }
+ 
+-  if (media_sink_service_->MdnsDiscoveryStarted() &&
+-      media_sink_service_->DialDiscoveryStarted()) {
+-    DiscoverSinksNow();
+-  } else {
+-    GetLogger()->LogInfo(
+-        mojom::LogCategory::kDiscovery, kLoggerComponent,
+-        "The user interacted with MR. Starting dial and mDNS discovery.", "",
+-        "", "");
+-    media_sink_service_->StartDiscovery();
+-  }
++  // Starts no discovery. Every MediaRouterUI calls this as it is created,
++  // which a page's PresentationRequest.start() or RemotePlayback.prompt()
++  // causes, and discovery would send SSDP and mDNS queries from the machine's
++  // own addresses, outside any Session's proxy, and listen there.
+ 
+   if (!media_sink_service_subscription_) {
+     media_sink_service_subscription_ =
+@@ -415,17 +411,10 @@ bool MediaRouterDesktop::RegisterMediaSinksObserver(
+     MediaSinksObserver* observer) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+-#if !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_WIN)
+-  // On Windows and macOS, where discovery might trigger a permission
+-  // prompt, do not start discovery service.
+-  if (media_sink_service_) {
+-    media_sink_service_->StartDiscovery();
+-    GetLogger()->LogInfo(mojom::LogCategory::kDiscovery, kLoggerComponent,
+-                         "Starting the DIAL and mDNS discovery because a media "
+-                         "sink is registered for the first time.",
+-                         "", "", "");
+-  }
+-#endif
++  // Starts no discovery, on any platform. A page registers an observer when it
++  // asks for Presentation API or Remote Playback availability, and discovery
++  // would send SSDP and mDNS queries from the machine's own addresses, outside
++  // any Session's proxy, and listen there.
+ 
+   // Create an observer list for the media source and add `observer`
+   // to it. Fail if `observer` is already registered.
