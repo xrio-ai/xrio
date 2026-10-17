@@ -146,7 +146,7 @@ describe("requestSettingsFor", () => {
 describe("requestSwitches", () => {
   it("gives each feature list as one switch, and turns sync off", () => {
     assert.deepStrictEqual(Browser.requestSwitches(Browser.requestSettingsFor("darwin")), [
-      "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled,AutofillServerCommunication",
+      "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled,AutofillServerCommunication,WebUIOmniboxPopup,WebUIOmniboxAimPopup",
       "--enable-features=AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",
       "--disable-sync"
     ])

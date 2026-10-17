@@ -422,8 +422,8 @@ export interface RequestSettings {
 /**
  * The settings `launch` adds on `platform`, each measured in Xrio Browser and
  * in Chrome of the same version, which found no difference a page on a fresh
- * profile can observe. All but the network service's sandbox stop requests
- * the browser makes to Google on its own:
+ * profile can observe. All but the omnibox popups and the network service's
+ * sandbox stop requests the browser makes to Google on its own:
  *
  * - `NetworkTimeServiceQuerying` off: no network time queries. Certificate
  *   dates are then checked against the system clock alone, which must be
@@ -438,6 +438,14 @@ export interface RequestSettings {
  *   about the forms of a page, which it did for any page with a form field,
  *   nor uploads votes on a submitted form. Autofill classifies fields by its
  *   own heuristics, as when that server cannot be reached.
+ * - `WebUIOmniboxPopup` and `WebUIOmniboxAimPopup` off: a window no longer
+ *   loads the omnibox's two popups as it opens. They are pages of Chrome's
+ *   own, loaded in a renderer of their own for each profile, so a Session
+ *   costs one process less. Should its omnibox ever show suggestions, Chrome
+ *   draws them in its earlier popup, in the browser process, and offers no
+ *   AI Mode popup. With them on, a browser closed seconds after launch could
+ *   see that renderer stop on an assertion: it asks the browser process for
+ *   the shared memory it reads their resources into.
  * - Sync off: no spelling dictionary downloaded at startup. Xrio does not
  *   use Chrome sync. Xrio Browser downloads no dictionary at all, so this is
  *   for browsers without its patches, such as Google Chrome.
@@ -459,7 +467,9 @@ export const requestSettingsFor = (platform: NodeJS.Platform): RequestSettings =
     "NetworkTimeServiceQuerying",
     "PreconnectToSearch",
     "AimServerRequestOnStartupEnabled",
-    "AutofillServerCommunication"
+    "AutofillServerCommunication",
+    "WebUIOmniboxPopup",
+    "WebUIOmniboxAimPopup"
   ],
   enabledFeatures: [
     "AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",
