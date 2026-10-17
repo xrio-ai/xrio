@@ -5,13 +5,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Context, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
+import { Context, Duration, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
+import { eventually, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
+import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -26,16 +27,18 @@ const html = (status: number, body: string, headers: Readonly<Record<string, str
   headers
 })
 
+const article = html(
+  200,
+  page(
+    `<article><h1>Rivers of Europe</h1><p>${paragraph}</p><p>${paragraph}</p><a href="/sources">Sources</a></article>`,
+    "<title>Rivers</title><meta name=\"description\" content=\"About rivers\">"
+  )
+)
+
 // The pages of a local site, and an IP echo endpoint.
 const site = makeTextSite({
   "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-  "/article": html(
-    200,
-    page(
-      `<article><h1>Rivers of Europe</h1><p>${paragraph}</p><p>${paragraph}</p><a href="/sources">Sources</a></article>`,
-      "<title>Rivers</title><meta name=\"description\" content=\"About rivers\">"
-    )
-  ),
+  "/article": article,
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
@@ -184,21 +187,30 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           yield* fileSystem.chmod(wrapper, 0o700)
           const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
           const { origin } = yield* Site
-          const diagnosticRequest = yield* request({ url: `${origin}/article`, timeoutMs: 20_000 })
+          // The article on a site of its own, whose requests show when the page asks for it.
+          const articleSite = yield* makeTextSite({ "/article": article })
+          const diagnosticRequest = yield* request({ url: `${articleSite.origin}/article`, timeoutMs: 20_000 })
+          const options = new DiagnosticOptions({
+            loadTimeoutMs: 3_000,
+            networkIdleTimeoutMs: 1_000,
+            assertionTimeoutMs: 15_000,
+            selector: "#never"
+          })
           const result = yield* Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
             const operations = yield* Effect.all({
-              attempt: fetcher.diagnose(
-                diagnosticRequest,
-                new DiagnosticOptions({
-                  loadTimeoutMs: 3_000,
-                  networkIdleTimeoutMs: 1_000,
-                  assertionTimeoutMs: 15_000,
-                  selector: "#never"
-                })
-              ),
+              attempt: fetcher.diagnose(diagnosticRequest, options),
               exit: Effect.gen(function*() {
-                yield* Effect.sleep("4 seconds")
+                // The page has asked for the article, so its Session is ready,
+                // however long that took. The Fetcher's load wait ends at most 3
+                // seconds later; it then captures the page, which the 2 seconds
+                // allow for, and waits at most 1 second for the network to go
+                // quiet before it waits up to 15 seconds for the selector.
+                yield* eventually(
+                  () => articleSite.received.some(({ line }) => line.startsWith("GET /article ")),
+                  Duration.millis(diagnosticRequest.timeoutMs)
+                )
+                yield* Effect.sleep(Duration.millis(options.loadTimeoutMs + 2_000 + options.networkIdleTimeoutMs))
                 const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
                   Number(yield* fileSystem.readFileString(processFile))
                 )
@@ -272,11 +284,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const fetcher = yield* Fetcher.Fetcher
           const stalled = yield* makeStalledSite("<html><body><h1>Partial article</h1>" + " ".repeat(4_096))
           const options = new DiagnosticOptions({
-            loadTimeoutMs: 750,
+            loadTimeoutMs: 750 * timeScale,
             networkIdleTimeoutMs: 250,
             assertionTimeoutMs: 0
           })
-          const partial = yield* fetcher.diagnose(yield* request({ url: stalled.origin, timeoutMs: 3_000 }), options)
+          const partial = yield* fetcher.diagnose(
+            yield* request({ url: stalled.origin, timeoutMs: 3_000 * timeScale }),
+            options
+          )
           assert.include(partial.html, "Partial article")
           assert.include(partial.notes, "load event timed out")
           assert.include(partial.notes, "network idle timed out")
@@ -441,9 +456,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   )("and an echo endpoint that never answers", (it) => {
     it.effect("fetches the page in the time asked for, without the Exit IP", () =>
       Effect.gen(function*() {
-        const { meta } = yield* fetchPath("/article", { timeoutMs: 5_000 })
+        // Below the Exit IP check's own 20-second default, so that a check that
+        // ignored the fetch's time would overrun it.
+        const timeoutMs = 5_000 * timeScale
+        const { meta } = yield* fetchPath("/article", { timeoutMs })
         assert.deepStrictEqual([meta.status, meta.session.exitCountry], [200, undefined])
-        assert.isBelow(meta.timingsMs.total, 5_000)
+        assert.isBelow(meta.timingsMs.total, timeoutMs)
       }))
   })
 })

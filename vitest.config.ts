@@ -41,8 +41,11 @@ const integrationTest = {
 // the machine's DNS settings. CI runs every project, against the build of
 // Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,
 // the parity and Persona tests keep each browser's stderr there, for CI's
-// check of native assertions; XRIO_BROWSER_VARIANT names the build's variant,
-// dcheck or asan, which that check's own tests follow.
+// check of native assertions. XRIO_BROWSER_VARIANT names the build's variant,
+// dcheck or asan: that check's own tests follow it, as do the parity tests'
+// scheduling and install-prompt control, the driver's crash-dump case, and the
+// Engine's timed integration cases, which give the browser three times as
+// long under ASan.
 export default defineConfig({
   test: {
     projects: [

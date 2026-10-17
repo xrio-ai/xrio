@@ -6,11 +6,12 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
 import { Browser, BrowserContext } from "@xrio/driver"
-import { Effect, Schema } from "effect"
+import { Duration, Effect, Schema } from "effect"
 import * as ExitIp from "../src/ExitIp.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
 import { makeStalledSite, makeTextSite } from "./Servers.ts"
+import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -66,7 +67,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("ExitIp with a browser"
         // mid-way: the endpoint meant 93.184.216.34.
         const { origin } = yield* makeStalledSite(`h=${"a".repeat(4096)}\nip=93.184.216.3`)
         const browserContext = yield* openContext(["127.0.0.1"])
-        const error = yield* Effect.flip(ExitIp.check(browserContext, { endpoint: origin, maxWait: "2 seconds" }))
+        const error = yield* Effect.flip(
+          ExitIp.check(browserContext, { endpoint: origin, maxWait: Duration.seconds(2 * timeScale) })
+        )
         assert.strictEqual(error._tag, "ExitIpUnknown")
         assert.include(reasonOf(error), "did not finish loading")
       }).pipe(Effect.provide(Content.layer))

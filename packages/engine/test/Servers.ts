@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect } from "effect"
+import { type Duration, Effect } from "effect"
 import { createServer as createHttpServer, type IncomingMessage, request } from "node:http"
 import { connect, createServer, type Server, type Socket } from "node:net"
 
@@ -326,11 +326,11 @@ export const askForTunnel = (port: number, authority: string) =>
     ({ abandon }) => Effect.sync(abandon)
   )
 
-/** Waits until `condition` holds, checking every 10 milliseconds, and fails after two seconds. */
-export const eventually = (condition: () => boolean) =>
+/** Waits until `condition` holds, checking every 10 milliseconds, and fails after `limit`. */
+export const eventually = (condition: () => boolean, limit: Duration.Input = "2 seconds") =>
   Effect.gen(function*() {
     while (!condition()) yield* Effect.sleep("10 millis")
-  }).pipe(Effect.timeout("2 seconds"))
+  }).pipe(Effect.timeout(limit))
 
 /** Whether anything accepts connections on a loopback port. */
 export const isListening = (port: number) =>
