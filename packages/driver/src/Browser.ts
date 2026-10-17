@@ -423,7 +423,7 @@ export interface RequestSettings {
  * The settings `launch` adds on `platform`, each measured in Xrio Browser and
  * in Chrome of the same version, which found no difference a page on a fresh
  * profile can observe. All but the omnibox popups and the network service's
- * sandbox stop requests the browser makes to Google on its own:
+ * sandbox settings stop requests the browser makes to Google on its own:
  *
  * - `NetworkTimeServiceQuerying` off: no network time queries. Certificate
  *   dates are then checked against the system clock alone, which must be
@@ -459,8 +459,20 @@ export interface RequestSettings {
  *   and the targets of their links. Without the first, the filter allows
  *   every system call; without the second, the broker allows every path.
  *   The parity test, which counts filters, cannot tell either from the fine
- *   policy, so both are named here rather than left to their defaults. It shares the browser's namespaces,
- *   and stays in its sandbox only with `writeLocalState`'s settings.
+ *   policy, so both are named here rather than left to their defaults. It
+ *   shares the browser's namespaces, and stays in its sandbox only with
+ *   `writeLocalState`'s settings.
+ * - On Linux and macOS, `RestartNetworkServiceUnsandboxedForFailedLaunch`
+ *   off: with it on, once a sandboxed network service fails to start, as
+ *   when the browser cannot fork it at its process limit, Chrome silently
+ *   starts every later one of that browser without the sandbox. Without the
+ *   feature, it starts each one sandboxed, so pages have no network until
+ *   one starts. Measured on Linux: a release build that could not fork the
+ *   network service retried about a thousand times a second on one core,
+ *   with the feature or without it; without it, the first network service
+ *   the browser started once it could fork was sandboxed. On Windows, where
+ *   the driver also leaves the network service's sandbox to Chrome, the
+ *   feature stays on.
  */
 export const requestSettingsFor = (platform: NodeJS.Platform): RequestSettings => ({
   disabledFeatures: [
@@ -469,7 +481,8 @@ export const requestSettingsFor = (platform: NodeJS.Platform): RequestSettings =
     "AimServerRequestOnStartupEnabled",
     "AutofillServerCommunication",
     "WebUIOmniboxPopup",
-    "WebUIOmniboxAimPopup"
+    "WebUIOmniboxAimPopup",
+    ...(platform === "linux" || platform === "darwin" ? ["RestartNetworkServiceUnsandboxedForFailedLaunch"] : [])
   ],
   enabledFeatures: [
     "AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",

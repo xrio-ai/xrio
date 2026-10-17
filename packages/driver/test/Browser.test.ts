@@ -132,6 +132,10 @@ describe("xauthority", () => {
 const networkSandboxFeatures = (platform: NodeJS.Platform) =>
   Browser.requestSettingsFor(platform).enabledFeatures.filter((feature) => feature.startsWith("NetworkService"))
 
+/** Whether the request settings for `platform` turn off Chrome's unsandboxed restart after a failed launch. */
+const keepsSandboxAfterFailedLaunch = (platform: NodeJS.Platform) =>
+  Browser.requestSettingsFor(platform).disabledFeatures.includes("RestartNetworkServiceUnsandboxedForFailedLaunch")
+
 describe("requestSettingsFor", () => {
   it("runs the network service in its sandbox, with the fine filter and file allowlist, on Linux only", () => {
     assert.deepStrictEqual(networkSandboxFeatures("linux"), [
@@ -141,12 +145,23 @@ describe("requestSettingsFor", () => {
     ])
     assert.deepStrictEqual([networkSandboxFeatures("darwin"), networkSandboxFeatures("win32")], [[], []])
   })
+
+  it("keeps a failed launch from turning the network service's sandbox off, on Linux and macOS", () => {
+    assert.deepStrictEqual(
+      [
+        keepsSandboxAfterFailedLaunch("linux"),
+        keepsSandboxAfterFailedLaunch("darwin"),
+        keepsSandboxAfterFailedLaunch("win32")
+      ],
+      [true, true, false]
+    )
+  })
 })
 
 describe("requestSwitches", () => {
   it("gives each feature list as one switch, and turns sync off", () => {
     assert.deepStrictEqual(Browser.requestSwitches(Browser.requestSettingsFor("darwin")), [
-      "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled,AutofillServerCommunication,WebUIOmniboxPopup,WebUIOmniboxAimPopup",
+      "--disable-features=NetworkTimeServiceQuerying,PreconnectToSearch,AimServerRequestOnStartupEnabled,AutofillServerCommunication,WebUIOmniboxPopup,WebUIOmniboxAimPopup,RestartNetworkServiceUnsandboxedForFailedLaunch",
       "--enable-features=AimEligibilityServiceIdentityImprovements:refresh_on_cookie_changes/false",
       "--disable-sync"
     ])

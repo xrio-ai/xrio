@@ -40,8 +40,9 @@ const threads = Effect.fn("Seccomp.threads")(function*(pid: number) {
 
 /**
  * The browser's one process of `type`, as `SystemInfo.getProcessInfo` names
- * it, by its id and threads, once each thread is found to carry more seccomp
- * filters than the browser process: Chromium's sandbox covers them all.
+ * it, by its id and threads, with the browser process's id, once each thread
+ * is found to carry more seccomp filters than the browser process: Chromium's
+ * sandbox covers them all.
  */
 export const sandboxedThreads = Effect.fn("Seccomp.sandboxedThreads")(function*(
   connection: Connection.Connection,
@@ -67,5 +68,5 @@ export const sandboxedThreads = Effect.fn("Seccomp.sandboxedThreads")(function*(
     [],
     `every thread has more filters than the browser process's ${browserFilterCount}`
   )
-  return { processId: sandboxedProcess.id, threads: all }
+  return { processId: sandboxedProcess.id, browserProcessId: browserProcess.id, threads: all }
 })

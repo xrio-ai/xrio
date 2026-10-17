@@ -1,18 +1,117 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio/driver"
-import { Effect, Schedule, Schema } from "effect"
+import { BrowserContext, type Connection, Page } from "@xrio/driver"
+import { Effect, Schedule, Schema, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:http"
 import { openPageIn } from "../SessionPage.ts"
 import { launch } from "./Launch.ts"
 import { sandboxedThreads } from "./Seccomp.ts"
 import { listen, serveBlankPage } from "./Server.ts"
 
+const networkService = "network.mojom.NetworkService"
+
 /** The network service could not be stopped. */
 class NetworkServiceKillError extends Schema.TaggedError<NetworkServiceKillError>()("NetworkServiceKillError", {
   cause: Schema.Defect()
 }) {}
+
+/** A process's limit on processes could not be read or set. */
+class ProcessLimitError extends Schema.TaggedError<ProcessLimitError>()("ProcessLimitError", {
+  message: Schema.String
+}) {}
+
+/** Runs util-linux's `prlimit` on process `processId`, which Node cannot, and returns what it prints. */
+const prlimit = Effect.fn("NetworkSandbox.prlimit")(function*(
+  processId: number,
+  ...limitArguments: ReadonlyArray<string>
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const handle = yield* spawner.spawn(
+    ChildProcess.make("prlimit", ["--pid", String(processId), ...limitArguments], {
+      stdin: "ignore",
+      stderr: "inherit"
+    })
+  )
+  const [output, exitCode] = yield* Effect.all([
+    handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+    handle.exitCode
+  ])
+  if (exitCode !== 0) return yield* new ProcessLimitError({ message: `prlimit exited with ${exitCode}` })
+  return output.trim()
+}, Effect.scoped)
+
+/**
+ * The soft limit of process `processId` on how many processes and threads
+ * its user may have, which the kernel checks as the process forks or starts
+ * a thread: a number, or `unlimited`.
+ */
+const softProcessLimit = Effect.fn("NetworkSandbox.softProcessLimit")(function*(processId: number) {
+  return yield* prlimit(processId, "--nproc", "--raw", "--noheadings", "--output", "SOFT")
+})
+
+/** Sets that soft limit of process `processId` to `limit`, keeping its hard limit. */
+const setSoftProcessLimit = Effect.fn("NetworkSandbox.setSoftProcessLimit")(function*(
+  processId: number,
+  limit: string
+) {
+  yield* prlimit(processId, `--nproc=${limit}:`)
+})
+
+/**
+ * Runs `use` while the browser process `processId`'s soft limit on its
+ * user's processes and threads is 1, which, for a user that is not root,
+ * makes every fork and new thread of that process fail, and restores the
+ * limit after.
+ */
+const withoutForks = Effect.fn("NetworkSandbox.withoutForks")(function*<A, E, R>(
+  processId: number,
+  use: Effect.Effect<A, E, R>
+) {
+  return yield* Effect.acquireUseRelease(
+    softProcessLimit(processId).pipe(Effect.tap(() => setSoftProcessLimit(processId, "1"))),
+    () => use,
+    (limit) => setSoftProcessLimit(processId, limit).pipe(Effect.orDie)
+  )
+})
+
+/** Ends the network service `processId` at once, as a crash would. */
+const kill = Effect.fn("NetworkSandbox.kill")(function*(processId: number) {
+  yield* Effect.try({
+    try: () => process.kill(processId, "SIGKILL"),
+    catch: (cause) => new NetworkServiceKillError({ cause })
+  })
+})
+
+/**
+ * Loads `url` in a new page of `session` once the browser has started a
+ * network service in place of the killed one, `killedProcessId`, and checks
+ * that every thread of the new one carries its system call filter. A page
+ * loading while it starts can fail, as in Chrome.
+ */
+const loadThroughSandboxedReplacement = Effect.fn("NetworkSandbox.loadThroughSandboxedReplacement")(function*(
+  connection: Connection.Connection,
+  session: BrowserContext.BrowserContext,
+  url: string,
+  killedProcessId: number
+) {
+  const page = yield* Page.open(session)
+  const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: "10 seconds" }).pipe(
+    Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 25 })
+  )
+  assert.isTrue(navigation.loaded, "the page loaded through the new network service")
+  const replacement = yield* sandboxedThreads(connection, networkService)
+  assert.notStrictEqual(replacement.processId, killedProcessId, "another network service serves the page")
+})
+
+/** The ids of the browser's network services. */
+const networkServiceIds = Effect.fn("NetworkSandbox.networkServiceIds")(function*(
+  connection: Connection.Connection
+) {
+  const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {})
+  return processInfo.filter((info) => info.type === networkService).map((info) => info.id)
+})
 
 /**
  * Serves a page on 127.0.0.1 whose server asks for Negotiate authentication,
@@ -28,8 +127,6 @@ const serveNegotiateChallenge = Effect.fn("NetworkSandbox.serveNegotiateChalleng
   })
   return { url: `http://127.0.0.1:${yield* listen(server)}/`, requests: () => requests }
 })
-
-const networkService = "network.mojom.NetworkService"
 
 layer(NodeServices.layer, { excludeTestServices: true })("NetworkSandbox", (it) => {
   // The driver's NetworkServiceSandbox, which Chromium leaves off on Linux,
@@ -64,18 +161,35 @@ layer(NodeServices.layer, { excludeTestServices: true })("NetworkSandbox", (it) 
       const blankPage = yield* serveBlankPage()
       yield* openPageIn(session, blankPage)
       const killed = yield* sandboxedThreads(connection, networkService)
-      yield* Effect.try({
-        try: () => process.kill(killed.processId, "SIGKILL"),
-        catch: (cause) => new NetworkServiceKillError({ cause })
-      })
+      yield* kill(killed.processId)
+      yield* loadThroughSandboxedReplacement(connection, session, blankPage, killed.processId)
+    }).pipe(Effect.scoped))
 
-      // A page loading while the browser starts the new network service can fail, as in Chrome.
-      const page = yield* Page.open(session)
-      const navigation = yield* Page.navigate(page, blankPage, { until: "load", maxWait: "10 seconds" }).pipe(
-        Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 25 })
+  // A browser that cannot fork the network service, as at its process limit,
+  // has failed to launch it. Chromium's RestartNetworkServiceUnsandboxedForFailedLaunch
+  // then starts every later network service of that browser unsandboxed; the
+  // driver turns it off, so the browser keeps starting it sandboxed.
+  it.effect("the network service that starts after the browser failed to start one runs every thread under its system call filter", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const session = yield* BrowserContext.make(connection)
+      const blankPage = yield* serveBlankPage()
+      yield* openPageIn(session, blankPage)
+      const killed = yield* sandboxedThreads(connection, networkService)
+
+      yield* withoutForks(
+        killed.browserProcessId,
+        Effect.gen(function*() {
+          yield* kill(killed.processId)
+          // The browser tries again at once, and fails each time until it can fork.
+          yield* Effect.sleep("1 second")
+          assert.deepStrictEqual(
+            yield* networkServiceIds(connection),
+            [],
+            "the browser could not start a network service"
+          )
+        })
       )
-      assert.isTrue(navigation.loaded, "the page loaded through the new network service")
-      const replacement = yield* sandboxedThreads(connection, networkService)
-      assert.notStrictEqual(replacement.processId, killed.processId, "another network service serves the page")
+      yield* loadThroughSandboxedReplacement(connection, session, blankPage, killed.processId)
     }).pipe(Effect.scoped))
 })
