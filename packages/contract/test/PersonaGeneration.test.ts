@@ -89,14 +89,25 @@ const fixture: Persona = {
   }
 }
 
+/**
+ * A strict validator of the generated Persona document, compiled once, on
+ * first use. Generation is deterministic, as a test below checks, so every
+ * use would compile the same document: generating and compiling it took
+ * about 20 ms, and doing so for each of a property's hundred samples went
+ * past the test's 5-second limit on a busy machine.
+ */
+const personaValidator = Effect.runSync(Effect.cached(Effect.gen(function*() {
+  const document = yield* generatePersonaJsonSchema(Persona)
+  const validator = new Ajv2020({ strict: true })
+  validator.addKeyword(propertyRelationsKeyword)
+  validator.addMetaSchema(document.dialect)
+  return validator.compile(document.schema)
+})))
+
 describe("Persona JSON Schema generation", () => {
   it.effect("validates the core and rejects an oversized work area through the generated document", () =>
     Effect.gen(function*() {
-      const document = yield* generatePersonaJsonSchema(Persona)
-      const validator = new Ajv2020({ strict: true })
-      validator.addKeyword(propertyRelationsKeyword)
-      validator.addMetaSchema(document.dialect)
-      const validate = validator.compile(document.schema)
+      const validate = yield* personaValidator
       assert.isTrue(validate(fixture))
       assert.isFalse(validate({ ...fixture, display: { ...fixture.display, availableWidth: 1921 } }))
     }))
@@ -118,11 +129,8 @@ describe("Persona JSON Schema generation", () => {
     { ...fixture, input: { ...fixture.input, undeclared: true } }
   ])("rejects a contradictory or undeclared JSON core %s", (value) =>
     Effect.gen(function*() {
-      const document = yield* generatePersonaJsonSchema(Persona)
-      const validator = new Ajv2020({ strict: true })
-      validator.addKeyword(propertyRelationsKeyword)
-      validator.addMetaSchema(document.dialect)
-      assert.isFalse(validator.compile(document.schema)(value))
+      const validate = yield* personaValidator
+      assert.isFalse(validate(value))
     }))
 
   it.effect.each<PersonaHardware>([
@@ -131,12 +139,9 @@ describe("Persona JSON Schema generation", () => {
     { concurrency: 8, deviceMemory: 8, cpuPerformance: 0 }
   ])("preserves unavailable, unmeasured and zero hardware values %s", (hardware) =>
     Effect.gen(function*() {
-      const document = yield* generatePersonaJsonSchema(Persona)
-      const validator = new Ajv2020({ strict: true })
-      validator.addKeyword(propertyRelationsKeyword)
-      validator.addMetaSchema(document.dialect)
+      const validate = yield* personaValidator
       const value = { ...fixture, hardware }
-      assert.isTrue(validator.compile(document.schema)(value))
+      assert.isTrue(validate(value))
       assert.deepStrictEqual(yield* decodePersona(value, fixture.browserVersion), value)
     }))
 
@@ -275,11 +280,7 @@ describe("Persona JSON Schema generation", () => {
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 }))
   ], ([id, browserVersion, operatingSystem, hardware, width, height]) =>
     Effect.gen(function*() {
-      const document = yield* generatePersonaJsonSchema(Persona)
-      const validator = new Ajv2020({ strict: true })
-      validator.addKeyword(propertyRelationsKeyword)
-      validator.addMetaSchema(document.dialect)
-      const validate = validator.compile(document.schema)
+      const validate = yield* personaValidator
       const value = {
         ...fixture,
         id,
