@@ -6,10 +6,13 @@
 #   XRIO_LOCATION_DATABASE=/path/to/location.mmdb \
 #     browser/tools/run-asan.sh CHROMIUM_SRC RESULTS_DIRECTORY
 #
-# Uses the existing runner image, or XRIO_ASAN_IMAGE. It never stages a build.
+# Uses the existing runner image, or XRIO_ASAN_IMAGE, with a runner's limits
+# (infra/ci-runner/limits.sh). It never stages a build.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
+# shellcheck source=../../infra/ci-runner/limits.sh
+source "$browser_dir/../infra/ci-runner/limits.sh"
 (( $# == 2 )) || die 'usage: run-asan.sh CHROMIUM_SRC RESULTS_DIRECTORY'
 [[ $(uname -s) == Linux ]] || die 'ASan runs require Linux'
 src=$(chromium_src "$1")
@@ -44,12 +47,13 @@ image=${XRIO_ASAN_IMAGE:-xrio-ci-runner}
   printf 'source %s\n' "$source_revision"
   printf 'started %s\n' "$(date -u +%FT%TZ)"
   docker image inspect --format 'image {{.Id}}' "$image"
+  printf 'limits %s\n' "${runner_limits[*]}"
 } > "$results/RUN.txt"
 cp "$out/args.gn" "$results/args.gn"
 cp "$browser_dir/unit_tests.txt" "$results/unit_tests.txt"
 cp "$chrome_record" "$native_record" "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$results/"
 set +e
-docker run --rm --interactive --cpus 8 --memory 16g --shm-size 2g --user "$(id -u):$(id -g)" \
+docker run --rm --interactive "${runner_limits[@]}" --user "$(id -u):$(id -g)" \
   --security-opt "seccomp=$repo/infra/ci-runner/seccomp.json" \
   --env HOME=/tmp/xrio-asan-home --env CI=true \
   --env XRIO_BROWSER_PATH=/tmp/xrio-asan/chrome/chrome \
@@ -61,6 +65,17 @@ docker run --rm --interactive --cpus 8 --memory 16g --shm-size 2g --user "$(id -
   --volume "$location:/location.mmdb:ro" --workdir /work \
   --entrypoint bash "$image" -s <<'CONTAINER'
 set -euo pipefail
+# The container's own cgroup, which each phase's resource record samples.
+cgroup=/sys/fs/cgroup
+for file in memory.current memory.stat memory.events memory.max cpu.max; do
+  if [[ ! -r $cgroup/$file ]]; then
+    printf 'The container has no %s: the resource record needs cgroup v2\n' "$cgroup/$file" >&2
+    exit 1
+  fi
+done
+# The limits the container got, which the results check compares with the
+# ones RUN.txt says it asked for.
+printf 'memory.max %s\ncpu.max %s\n' "$(<"$cgroup/memory.max")" "$(<"$cgroup/cpu.max")" > /reports/limits.txt
 mkdir -p "$HOME" /reports/raw /reports/symbolized
 scratch=/tmp/xrio-asan
 trap 'rm -rf "$scratch"' EXIT
@@ -86,17 +101,25 @@ export G_SLICE=always-malloc NSS_DISABLE_ARENA_FREE_LIST=1 NSS_DISABLE_UNLOAD=1
 failed=0
 printf 'phase\tseconds\texit\n' > /reports/phases.tsv
 phase() {
-  local name=$1 start result directory
+  local name=$1 start result directory resources control=$scratch/resources
   shift
   mkdir -p "/reports/raw/$name"
   # The driver filters environment variables; the sidecar carries this phase.
   for directory in "$scratch/chrome" "$scratch/validator"; do
     printf '/reports/raw/%s\n' "$name" > "$directory/asan-report-directory"
   done
+  rm -rf "$control" && mkdir "$control"
+  python3 /work/browser/tools/asan_resources.py "$cgroup" "$name" /reports/resources.tsv "$control" &
+  resources=$!
+  # The phase starts once the record has its starting counts, or has failed.
+  until [[ -e $control/started ]] || ! kill -0 "$resources" 2>/dev/null; do sleep 0.05; done
   start=$(date +%s)
   set +e
   "$@" </dev/null > "/reports/$name.log" 2>&1
   result=$?
+  touch "$control/stopped"
+  # A record that failed is missing from resources.tsv, which fails validation.
+  wait "$resources"
   set -e
   printf '%s\t%s\t%s\n' "$name" "$(( $(date +%s) - start ))" "$result" >> /reports/phases.tsv
   if (( result != 0 )); then failed=1; fi
@@ -121,12 +144,10 @@ for run in parity:2 persona:1 integration:2; do
   phase "$suite" pnpm "test:$suite" --maxWorkers="${run#*:}" \
     --reporter=json --outputFile="/reports/$suite.json"
 done
-if [[ -r /sys/fs/cgroup/memory.events ]]; then
-  cat /sys/fs/cgroup/memory.events > /reports/memory.events
-fi
+cat "$cgroup/memory.events" > /reports/memory.events
 # A caller can ignore a browser's exit, so a report also fails the whole run.
 if ! python3 /work/browser/tools/asan_results.py /reports /chromium /browser; then failed=1; fi
-cat /reports/phases.tsv
+cat /reports/phases.tsv /reports/resources.tsv
 exit "$failed"
 CONTAINER
 result=$?

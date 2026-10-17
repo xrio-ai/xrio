@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+from asan_resources import COLUMNS as RESOURCE_COLUMNS
 from asan_results import CAPTURE_COMPLETE, check_results, rewrite_modules
 
 
@@ -20,6 +21,9 @@ class AsanResultsTest(unittest.TestCase):
         (self.root / "unit_tests.txt").write_text("content_unittests Owner.*\n")
         self.phases = ["native-content_unittests", "parity", "persona", "integration"]
         self.write_phases(self.phases)
+        self.write_resources(self.phases)
+        (self.root / "RUN.txt").write_text("inputs 0123456789abcdef\nlimits --memory 16g --shm-size 2g\n")
+        self.write_limits("17179869184", "max 100000")
         self.write_json(self.phases[0], {"per_iteration_data": [{
             "Owner.Test": [{"status": "SUCCESS"}]
         }]})
@@ -34,6 +38,13 @@ class AsanResultsTest(unittest.TestCase):
         (self.root / "phases.tsv").write_text("phase\tseconds\texit\n" + "".join(
             phase + "\t1\t0\n" for phase in phases))
 
+    def write_resources(self, phases):
+        (self.root / "resources.tsv").write_text("\t".join(RESOURCE_COLUMNS) + "\n" + "".join(
+            phase + "\t9000\t6000\t12\t0\t0\t0.4\t0.1\t2.5\t-\n" for phase in phases))
+
+    def write_limits(self, memory, cpu):
+        (self.root / "limits.txt").write_text(f"memory.max {memory}\ncpu.max {cpu}\n")
+
     def write_json(self, phase, data):
         (self.root / (phase + ".json")).write_text(json.dumps(data))
 
@@ -47,6 +58,28 @@ class AsanResultsTest(unittest.TestCase):
     def test_missing_phase_fails(self):
         self.write_phases(self.phases[:-1])
         self.assertIn("Missing test phase: integration", check_results(self.root).failures)
+
+    def test_each_phase_needs_its_resource_record(self):
+        self.write_resources(self.phases[:-1])
+        self.assertEqual(check_results(self.root).failures, ["Missing resource record for phase: integration"])
+        (self.root / "resources.tsv").unlink()
+        failures = check_results(self.root).failures
+        self.assertTrue(failures[0].startswith("Invalid resource record: "), failures)
+        self.assertIn("Missing resource record for phase: parity", failures)
+
+    def test_the_container_must_get_the_limits_it_asked_for(self):
+        self.assertEqual(check_results(self.root).failures, [])
+        self.write_limits("8589934592", "max 100000")
+        self.assertEqual(check_results(self.root).failures,
+                         ["The container's memory limit was 8589934592, not the 17179869184 bytes RUN.txt names"])
+        self.write_limits("17179869184", "800000 100000")
+        self.assertEqual(check_results(self.root).failures, ["The container had a CPU limit: cpu.max 800000 100000"])
+        (self.root / "limits.txt").unlink()
+        [failure] = check_results(self.root).failures
+        self.assertTrue(failure.startswith("Invalid limits record: "), failure)
+        self.write_limits("17179869184", "max 100000")
+        (self.root / "RUN.txt").write_text("inputs 0123456789abcdef\n")
+        self.assertEqual(check_results(self.root).failures, ["RUN.txt names no memory limit"])
 
     def test_todo_cases_count_as_skipped(self):
         self.write_json("persona", dict(numTotalTests=3, numPassedTests=1,

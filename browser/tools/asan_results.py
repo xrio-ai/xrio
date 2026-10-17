@@ -23,8 +23,49 @@ class Validation:
     failures: list[str]
 
 
+def docker_bytes(size: str) -> int:
+    """A size as infra/ci-runner/limits.sh gives it to `docker run`, such as 16g, in bytes."""
+    match = re.fullmatch(r"(\d+)([bkmg]?)", size.lower())
+    if match is None:
+        raise ValueError("not a size: " + size)
+    return int(match.group(1)) * 1024 ** "bkmg".index(match.group(2) or "b")
+
+
+def check_resources(root: Path, phases: set[str]) -> list[str]:
+    """Require a resource record for each phase, which shows how close it came to the memory limit."""
+    try:
+        with (root / "resources.tsv").open() as resources:
+            recorded = {row["phase"] for row in csv.DictReader(resources, delimiter="\t")}
+    except (OSError, KeyError) as error:
+        return ["Invalid resource record: " + str(error),
+                *("Missing resource record for phase: " + phase for phase in sorted(phases))]
+    return ["Missing resource record for phase: " + phase for phase in sorted(phases - recorded)]
+
+
+def check_limits(root: Path) -> list[str]:
+    """Require the limits the container got to be the ones RUN.txt names, with no CPU limit."""
+    try:
+        asked = next((line.split()[1:] for line in (root / "RUN.txt").read_text().splitlines()
+                      if line.startswith("limits ")), None)
+        if asked is None or "--memory" not in asked[:-1]:
+            return ["RUN.txt names no memory limit"]
+        memory = docker_bytes(asked[asked.index("--memory") + 1])
+        got = dict(line.split(maxsplit=1) for line in (root / "limits.txt").read_text().splitlines())
+        failures = []
+        if got["memory.max"] != str(memory):
+            failures.append("The container's memory limit was " + got["memory.max"] + ", not the "
+                            + str(memory) + " bytes RUN.txt names")
+        # A runner has no CPU limit, so the ASan run has none either.
+        if got["cpu.max"].split()[0] != "max":
+            failures.append("The container had a CPU limit: cpu.max " + got["cpu.max"])
+        return failures
+    except (OSError, ValueError, KeyError) as error:
+        return ["Invalid limits record: " + str(error)]
+
+
 def check_results(root: Path) -> Validation:
-    """Require every suite and native tests to finish with passing cases."""
+    """Require every suite and native tests to finish with passing cases, each
+    phase's resource record, and the limits the container asked for."""
     counts = {}
     failures = []
     seen = set()
@@ -101,6 +142,8 @@ def check_results(root: Path) -> Validation:
     for phase in ("parity", "persona", "integration"):
         if phase not in counts:
             failures.append("Missing test phase: " + phase)
+    failures.extend(check_resources(root, seen))
+    failures.extend(check_limits(root))
     if not any(phase.startswith("native-") for phase in counts):
         failures.append("No native test results were recorded")
     for phase in native_filters:

@@ -12,6 +12,8 @@
 #                                       of the unnumbered runner of earlier
 #                                       deployments, where they are still here
 set -euo pipefail
+# shellcheck source=limits.sh
+source "$(dirname "$0")/limits.sh"
 
 readonly image=xrio-ci-runner
 readonly usage="usage: remote.sh build | is-registered N | register N NAME | start N | retire-legacy"
@@ -75,16 +77,11 @@ case "${1:-}" in
     fi
     docker rm --force "$container" >/dev/null 2>&1 || true
     # Docker's own seccomp profile plus user namespaces, which Chromium's
-    # sandbox needs; room in /dev/shm, where Chromium keeps shared memory; and
-    # a memory limit for each runner, so that one runaway job cannot take the
-    # memory of the server's other jobs and builds. The CPU is not limited: a
-    # job's bursts are not throttled, and share busy CPUs with whatever else
-    # runs on the server.
+    # sandbox needs, and the runner's limits (limits.sh).
     docker run --detach \
       --name "$container" \
       --restart unless-stopped \
-      --memory 16g \
-      --shm-size 2g \
+      "${runner_limits[@]}" \
       --security-opt "seccomp=$seccomp" \
       --volume "$state_volume:/state" \
       --volume "$ci_dir:/opt/xrio:ro" \
