@@ -77,7 +77,8 @@ export default defineConfig({
           // More workers without a CPU limit are unmeasured.
           // Vitest runs projects with different worker counts in separate
           // groups, so a run of several projects takes this one after the
-          // others.
+          // others, except the reference project, whose files run one at a
+          // time after it.
           maxWorkers: 12,
           sequence: { groupOrder: 1 },
           testTimeout: 120_000,
@@ -89,6 +90,9 @@ export default defineConfig({
           name: "reference",
           include: ["tests/reference/**/*.test.ts"],
           exclude: ["tests/reference/**/*.unit.test.ts", "**/node_modules/**"],
+          // One file at a time: the harness reads its browsers one at a time,
+          // so that no browser's work slows another's readings.
+          fileParallelism: false,
           testTimeout: 300_000,
           hookTimeout: 120_000
         }

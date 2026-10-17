@@ -206,6 +206,21 @@ export const batteryState = `(battery) => {
   }
 }`
 
+/**
+ * How long the fastest of 20 batches of 100 calls of `access` takes, each
+ * call given its index in turn, by `now`, a clock in milliseconds: the host's
+ * load slows some batches, while none goes faster than the cost of each call.
+ */
+export const fastestBatch = `(access, now) => {
+  let least = Infinity
+  for (let batch = 0; batch < 20; batch++) {
+    const started = now()
+    for (let index = batch * 100; index < batch * 100 + 100; index++) access(index)
+    least = Math.min(least, now() - started)
+  }
+  return least
+}`
+
 // The public half of a P-256 key pair made once for the probe, whose private
 // half was never kept: a push subscription needs an application server's key,
 // and none is ever used.
@@ -228,10 +243,16 @@ const cacheSizes = [1, 4, 8, 16, 32]
  * - how many bytes of usage 5 MiB of random bytes add in Cache Storage, and
  *   in 20 IndexedDB values, which compare exactly, since the same browser
  *   and host account for them the same way each time;
- * - whether 2000 synchronous OPFS writes of 4 KiB take less than 100 ms, and
- *   as many reads less than 20 ms, in a dedicated worker. A regular profile
- *   writes them in about 20 to 35 ms and reads them in under 5; an
- *   off-the-record one, kept in memory, takes hundreds;
+ * - whether the fastest of 20 batches of 100 synchronous OPFS writes of
+ *   4 KiB takes less than 5 ms, in a dedicated worker, and the fastest of as
+ *   many batches of reads less than 1 ms (`fastestBatch`). Measured on the
+ *   build server, a regular profile's fastest batches, on disk, took at most
+ *   2.0 ms for writes and 0.1 for reads, even beside a build with every CPU
+ *   busy; an off-the-record one's, kept in memory, at least 7.8 and 3.9,
+ *   since each access crosses to the browser process, and load only slows
+ *   them. The fastest batch is slowed only if the host slows all twenty,
+ *   where any one slowed a whole run: there, beside other work, 2000 writes
+ *   took up to 190 ms, and a flush, which waits for the disk, up to 105;
  * - the platforms the page's `beforeinstallprompt` event offered, which a
  *   regular profile fires for the page and its manifest soon after it loads,
  *   or "never" five seconds after the other profile readings finish.
@@ -291,15 +312,12 @@ const readProfile = (run: string) =>
     const worker = new Worker(URL.createObjectURL(new Blob([\`onmessage = async (event) => {
       const handle = await event.data.createSyncAccessHandle()
       const block = new Uint8Array(4096).fill(1)
-      let started = performance.now()
-      for (let index = 0; index < 2000; index++) handle.write(block, { at: index * 4096 })
-      handle.flush()
-      const writes = performance.now() - started
-      started = performance.now()
-      for (let index = 0; index < 2000; index++) handle.read(block, { at: index * 4096 })
-      const reads = performance.now() - started
+      const fastest = ${fastestBatch}
+      const clock = () => performance.now()
+      const writes = fastest((index) => handle.write(block, { at: index * 4096 }), clock)
+      const reads = fastest((index) => handle.read(block, { at: index * 4096 }), clock)
       handle.close()
-      postMessage({ writesWithin100ms: writes < 100, readsWithin20ms: reads < 20 })
+      postMessage({ writesWithin5ms: writes < 5, readsWithin1ms: reads < 1 })
     }\`])))
     worker.onmessage = (event) => resolve(event.data)
     worker.onerror = (event) => reject(new Error(event.message))
@@ -572,6 +590,27 @@ const loaded =
   `new Promise((resolve) => document.readyState === "complete" ? resolve() : addEventListener("load", () => resolve(), { once: true }))`
 
 /**
+ * Adds a frame of `url` to the page, and resolves with the first message the
+ * frame posts. The frame is laid out before it loads, by reading its
+ * rectangle: a frame's document takes its element's size as it commits only
+ * if the element is laid out by then, and its subresource requests send that
+ * size as client hints, so a document that commits before the page's next
+ * layout, which load decides, would send 0.
+ */
+export const addFrame = `(url) => new Promise((resolve) => {
+  const element = document.createElement("iframe")
+  const listener = (event) => {
+    if (event.source !== element.contentWindow) return
+    removeEventListener("message", listener)
+    resolve(event.data)
+  }
+  addEventListener("message", listener)
+  document.body.append(element)
+  element.getBoundingClientRect()
+  element.src = url
+})`
+
+/**
  * The probe page for the run `run`. It reads the page itself, then each
  * frame and worker in turn; it then makes a `fetch`, an XHR and a WebSocket
  * connection, for their request headers; and last posts every reading to
@@ -593,17 +632,7 @@ const offered = new Promise((resolve) => {
   const read = ${read}
   await ${loaded}
   const results = { main: await read() }
-  const frame = (url) => new Promise((resolve) => {
-    const element = document.createElement("iframe")
-    const listener = (event) => {
-      if (event.source !== element.contentWindow) return
-      removeEventListener("message", listener)
-      resolve(event.data)
-    }
-    addEventListener("message", listener)
-    element.src = url
-    document.body.append(element)
-  })
+  const frame = ${addFrame}
   results.sameSiteFrame = await frame("/frame?run=${run}")
   results.crossSiteFrame = await frame("http://localhost:" + location.port + "/frame?run=${run}")
   results.dedicatedWorker = await new Promise((resolve) => {

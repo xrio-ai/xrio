@@ -138,7 +138,7 @@ const ProbeReport = Schema.Union([
         push: Schema.String,
         cache: Schema.Record(Schema.String, Schema.Boolean),
         storage: Schema.Struct({ cacheStorage: Schema.Number, indexedDb: Schema.Number }),
-        opfs: Schema.Struct({ writesWithin100ms: Schema.Boolean, readsWithin20ms: Schema.Boolean }),
+        opfs: Schema.Struct({ writesWithin5ms: Schema.Boolean, readsWithin1ms: Schema.Boolean }),
         installPrompt: Schema.String
       })
     })

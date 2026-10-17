@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { runInNewContext } from "node:vm"
-import { askUserMedia, batteryState } from "./Probe.ts"
+import { askUserMedia, batteryState, fastestBatch } from "./Probe.ts"
 
 /** Asks through the probe's own source, with `getUserMedia` answering as `answer` does. */
 const ask = (answer: () => Promise<unknown>, bound: number): Promise<unknown> =>
@@ -62,5 +62,26 @@ describe("batteryState", () => {
       state({ charging: true, level: 0.5, chargingTime: 1800, dischargingTime: Infinity }),
       state({ charging: false, level: 0.5, chargingTime: Infinity, dischargingTime: 1800 })
     )
+  })
+})
+
+describe("fastestBatch", () => {
+  const fastest = evaluated(fastestBatch)
+
+  it("times storage on disk as fast though load slows every batch but one", () => {
+    let time = 0
+    // 2 µs an access, as on disk, and 50 ms more at the start of each of the
+    // first 19 batches, where 2000 accesses timed as one run take 950 ms.
+    const access = (index: number) => {
+      if (index % 100 === 0 && index < 1900) time += 50
+      time += 0.002
+    }
+    assert.isBelow(Number(fastest(access, () => time)), 1)
+  })
+
+  it("times storage in memory as slow in every batch", () => {
+    let time = 0
+    // 39 µs an access, as in the fastest batch of reads measured in memory, 3.9 ms for 100.
+    assert.isAtLeast(Number(fastest(() => (time += 0.039), () => time)), 1)
   })
 })
