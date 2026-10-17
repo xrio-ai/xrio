@@ -149,10 +149,10 @@ index 3a090917af39fe1aacfb42eb1b0db51e85b53923..2aca773e40d68bba2fa54b9b17422503
      "//xrio/browser/session_speech.h",
    ]
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 51aef2edb37b40c0f4bef0ebeb448936c2f4816d..160650a0a459b107e1a75d260490b0ff4dba5327 100644
+index 926b6daaeb3a97dae721bce270f1b37161999ce5..08523be6e0a6ff7184638feee34ae44bcf3ff076 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2116,6 +2116,7 @@ bool RenderProcessHostImpl::Init() {
+@@ -2117,6 +2117,7 @@ bool RenderProcessHostImpl::Init() {
      auto file_data = std::make_unique<ChildProcessLauncherFileData>();
  #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
      file_data->files_to_preload = GetV8SnapshotFilesToPreload(*cmd_line);
@@ -160,7 +160,7 @@ index 51aef2edb37b40c0f4bef0ebeb448936c2f4816d..160650a0a459b107e1a75d260490b0ff
  #endif
  
      // Spawn the child process asynchronously to avoid blocking the UI thread.
-@@ -3800,6 +3801,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3801,6 +3802,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
    const std::string locale =
        GetContentClient()->browser()->GetApplicationLocale();
    command_line->AppendSwitchASCII(switches::kLang, locale);

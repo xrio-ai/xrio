@@ -40,10 +40,10 @@ index 74a3ecbb3444088454655ece93010f6025ae1b08..4e66f10c6cd28a9baa9bbea1611346f8
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 610f351d7e5a74d8cb3a770e7c7b7ca0b9cf7228..0f6f12c5e007b0522b1ef5f3b0d9502da887da33 100644
+index 54ea3bc8a1a1a91fe1c1ec217630e82ad2ea2fad..00fa032f3a104570b0ad9b5da7e39618ee3359c5 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3805,6 +3805,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3806,6 +3806,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                   *command_line);
    xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
                                                   *command_line);

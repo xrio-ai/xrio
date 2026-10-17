@@ -97,10 +97,10 @@ index ca7e3fd77f2693a40a7654a6c794d9655a2c5c75..166e4f4cd4e005e302d18ba939ecab64
    if (ShouldAddClientHint(data, WebClientHintsType::kDpr_DEPRECATED)) {
      AddDPRHeader(headers, context, url, /*use_deprecated_version*/ true);
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 160650a0a459b107e1a75d260490b0ff4dba5327..21936b221ee64a89e3d32bb2f5f0179a27b2ae5f 100644
+index 08523be6e0a6ff7184638feee34ae44bcf3ff076..c3035997a36c0bdc5a36c9059ff8e0f57979f6f2 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3794,6 +3794,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3795,6 +3795,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  

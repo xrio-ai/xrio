@@ -23,19 +23,34 @@ export const evaluate = Effect.fn("GraphicsPages.evaluate")(function*<A>(
 })
 
 /**
- * Opens a page on `url` in a Session of the acceptance tests' Windows
- * Persona, whose GPU is an Intel UHD Graphics with 8 samples and a WebGPU
- * adapter. `change` adjusts the settings first.
+ * Creates a Session of the acceptance tests' Windows Persona, whose GPU is an
+ * Intel UHD Graphics with 8 samples and a WebGPU adapter. `change` adjusts the
+ * settings first.
  */
+export const makeWindowsSession = Effect.fn("GraphicsPages.makeWindowsSession")(function*(
+  connection: Connection.Connection,
+  change: (settings: BrowserContext.SessionSettings) => BrowserContext.SessionSettings = (settings) => settings
+) {
+  const { product } = yield* connection.send("Browser.getVersion", {})
+  const settings = change(windowsSession(product.slice(product.indexOf("/") + 1)))
+  return yield* BrowserContext.make(connection, { session: settings })
+})
+
+/** Opens a page on `url` in `session`. */
+export const openPage = Effect.fn("GraphicsPages.openPage")(function*(
+  session: BrowserContext.BrowserContext,
+  url: string
+) {
+  const page = yield* Page.open(session)
+  yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+  return page
+})
+
+/** Opens a page on `url` in a new Session of `makeWindowsSession`'s Persona. */
 export const openWindowsSession = Effect.fn("GraphicsPages.openWindowsSession")(function*(
   connection: Connection.Connection,
   url: string,
   change: (settings: BrowserContext.SessionSettings) => BrowserContext.SessionSettings = (settings) => settings
 ) {
-  const { product } = yield* connection.send("Browser.getVersion", {})
-  const settings = change(windowsSession(product.slice(product.indexOf("/") + 1)))
-  const context = yield* BrowserContext.make(connection, { session: settings })
-  const page = yield* Page.open(context)
-  yield* Page.navigate(page, url, { maxWait: "10 seconds" })
-  return page
+  return yield* openPage(yield* makeWindowsSession(connection, change), url)
 })

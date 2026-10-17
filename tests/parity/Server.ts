@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { assert } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { Server, Socket } from "node:net"
@@ -56,6 +57,17 @@ export const listen = Effect.fn("Server.listen")(function*(server: Server) {
       })
   )
 })
+
+/**
+ * The same address of a fixture served on 127.0.0.1, on `localhost`: another
+ * site, so that its pages run in renderer processes of their own.
+ */
+export const crossSite = (url: string): string => {
+  const other = new URL(url)
+  assert.strictEqual(other.hostname, "127.0.0.1", "a fixture served on 127.0.0.1")
+  other.hostname = "localhost"
+  return other.href
+}
 
 /**
  * Serves an empty page on 127.0.0.1, a secure context like the probe pages,

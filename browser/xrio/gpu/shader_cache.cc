@@ -35,15 +35,16 @@ bool UseContextBlobCache(bool webgl, bool enabled) {
   return webgl || enabled;
 }
 
-std::vector<uint8_t> ShaderCacheKey(bool webgl,
-                                    int32_t renderer_id,
-                                    base::span<const uint8_t> key) {
+std::vector<uint8_t> ShaderCacheKey(
+    bool webgl,
+    const base::UnguessableToken& browser_context,
+    base::span<const uint8_t> key) {
   std::vector<uint8_t> result;
   if (webgl) {
-    const uint32_t id = static_cast<uint32_t>(renderer_id);
-    // ANGLE's fixed-length raw keys cannot equal a key with four extra bytes.
-    result = {static_cast<uint8_t>(id >> 24), static_cast<uint8_t>(id >> 16),
-              static_cast<uint8_t>(id >> 8), static_cast<uint8_t>(id)};
+    // ANGLE's fixed-length raw keys cannot equal a key with sixteen extra
+    // bytes.
+    const base::span<const uint8_t, 16> token = browser_context.AsBytes();
+    result.assign(token.begin(), token.end());
   }
   result.insert(result.end(), key.begin(), key.end());
   return result;

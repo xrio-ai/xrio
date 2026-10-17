@@ -2,6 +2,7 @@
 #include "gpu/command_buffer/service/decoder_client.h"
 
 #include "base/strings/string_util.h"
+#include "base/unguessable_token.h"
 
 namespace gpu {
 
@@ -9,6 +10,10 @@ namespace gpu {
 // defaults in the service target to avoid a cycle with our helpers.
 bool DecoderClient::HasGlShaderDiskCache() const {
   return false;
+}
+
+base::UnguessableToken DecoderClient::BrowserContextToken() const {
+  return base::UnguessableToken();
 }
 
 const std::string& DecoderClient::SessionGraphics() const {

@@ -6,7 +6,8 @@ import { Effect, FileSystem, Option, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
-import { traceDuring } from "./Trace.ts"
+import { crossSite } from "./Server.ts"
+import { markProcesses, traceDuring } from "./Trace.ts"
 
 class ShaderCacheTestError extends Schema.TaggedError<ShaderCacheTestError>()("ShaderCacheTestError", {
   message: Schema.String
@@ -20,6 +21,7 @@ const serve = Effect.fn("ShaderCache.serve")(function*() {
     }
     response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(`<!doctype html>
     <body><script>
+    performance.mark('xrio-shader-cache');
     const marker = new URL(location.href).searchParams.get('marker');
     const mode = new URL(location.href).searchParams.get('mode');
     const compile = () => {
@@ -132,7 +134,7 @@ const measure = Effect.fn("ShaderCache.measure")(
   function*(connection: Connection.Connection, page: Page.Page, url: string) {
     const { result: reading, events } = yield* traceDuring(
       connection,
-      ["disabled-by-default-histogram_samples"],
+      ["disabled-by-default-histogram_samples", "blink.user_timing"],
       Effect.gen(function*() {
         yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
         const { root } = yield* page.send("DOM.getDocument", {})
@@ -158,6 +160,7 @@ const measure = Effect.fn("ShaderCache.measure")(
     return {
       reading,
       gpuPids: [...new Set(samples.map((event) => event.pid))],
+      rendererPids: markProcesses(events, "xrio-shader-cache"),
       misses:
         samples.filter((event) =>
           event.args.chrome_histogram_sample.name === "Gpu.PassthroughProgramCacheLoadHitInCache" &&
@@ -185,7 +188,7 @@ const close = Effect.fn("ShaderCache.close")(
 
 layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) => {
   for (const mode of ["webgl", "webgl2"]) {
-    it.effect(`${mode} keeps ephemeral shader and program blobs within the renderer`, () =>
+    it.effect(`${mode} keeps ephemeral shader and program blobs within the Session`, () =>
       Effect.gen(function*() {
         const base = yield* serve()
         const url = `${base}?mode=${mode}&marker=fresh-${Date.now()}`
@@ -224,6 +227,50 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.strictEqual(other.programs, 0, "a different Session cannot load A's program")
         assert.strictEqual(afterDisposal.hits, 0, "a fresh Session cannot read disposed Sessions' blobs")
         assert.strictEqual(afterDisposal.programs, 0)
+      }))
+
+    it.effect(`${mode} shares programs between the renderers of one BrowserContext, as Chrome does`, () =>
+      Effect.gen(function*() {
+        const base = yield* serve()
+        const otherSite = crossSite(base)
+        const query = `?mode=${mode}&marker=shared-${Date.now()}`
+        const regularQuery = `${query}-regular`
+        const connection = yield* launch()
+        const session = yield* BrowserContext.make(connection)
+        const a = yield* Page.open(session)
+        const b = yield* Page.open(session)
+        const other = yield* Page.open(yield* BrowserContext.make(connection))
+        const regular = yield* openRegularPage(connection, `${base}blank`)
+        const regularOtherSite = yield* openRegularPage(connection, `${otherSite}blank`)
+        const cold = yield* measure(connection, a, `${base}${query}`)
+        assert.isAbove(cold.misses, 0, "real cold cache path")
+        assert.strictEqual(cold.hits, 0)
+        const shared = yield* measure(connection, b, `${otherSite}${query}`)
+        const isolated = yield* measure(connection, other, `${otherSite}${query}`)
+        const regularCold = yield* measure(connection, regular, `${base}${regularQuery}`)
+        const regularShared = yield* measure(connection, regularOtherSite, `${otherSite}${regularQuery}`)
+        for (const result of [shared, isolated, regularCold, regularShared]) {
+          assert.deepEqual(result.gpuPids, cold.gpuPids, "the same GPU process remains alive")
+        }
+        for (const [first, second] of [[cold, shared], [regularCold, regularShared]] as const) {
+          assert.lengthOf(first.rendererPids, 1)
+          assert.lengthOf(second.rendererPids, 1)
+          assert.notDeepEqual(
+            second.rendererPids,
+            first.rendererPids,
+            "the other site's page has a renderer of its own"
+          )
+        }
+        assert.deepEqual(shared.reading, cold.reading)
+        assert.deepEqual(isolated.reading, cold.reading)
+        assert.deepEqual(regularShared.reading, regularCold.reading)
+        yield* close(connection)
+        assert.isAbove(shared.hits, 0, "another renderer of the Session reads the page's blob")
+        assert.isAbove(shared.programs, 0, "another renderer of the Session loads the page's program")
+        assert.strictEqual(isolated.hits, 0, "another Session's renderer of the same site cannot read it")
+        assert.strictEqual(isolated.programs, 0)
+        assert.strictEqual(regularCold.hits, 0, "the regular profile's program is new")
+        assert.isAbove(regularShared.programs, 0, "another renderer of the regular profile loads its program")
       }))
 
     it.effect(`${mode} keeps Session teardown out of a regular page's cache`, () =>

@@ -34,7 +34,7 @@ index 04bc2ec1e16385021a778cd29b4099a7423ea764..3a090917af39fe1aacfb42eb1b0db51e
  
    sources = [
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 0d96dedc4dfeb3dad37231f851af7b4c7e350cf9..51aef2edb37b40c0f4bef0ebeb448936c2f4816d 100644
+index f699995053dc7b022eb3855b6d30891223f7d814..926b6daaeb3a97dae721bce270f1b37161999ce5 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -221,6 +221,7 @@
@@ -45,7 +45,7 @@ index 0d96dedc4dfeb3dad37231f851af7b4c7e350cf9..51aef2edb37b40c0f4bef0ebeb448936
  
  #if BUILDFLAG(IS_ANDROID)
  #include "base/android/child_process_binding_types.h"
-@@ -3792,6 +3793,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3793,6 +3794,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  

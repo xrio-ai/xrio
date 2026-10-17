@@ -241,10 +241,10 @@ index 57a6345fc69bad14f319ab93b0c2cca4d3a294ea..9b7d10d014da750fbabe12d3e41784e4
    // |request_headers_| comes from |begin_params_|. Clear |request_headers_| now
    // so that if |request_headers_| are needed, they will be updated.
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 21936b221ee64a89e3d32bb2f5f0179a27b2ae5f..9a47fcc9c6acb38810f54021f6bdaaf1095c402d 100644
+index c3035997a36c0bdc5a36c9059ff8e0f57979f6f2..25f043c9919e6dd991f00b24ed355c0afe2b3ae8 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2031,8 +2031,11 @@ bool RenderProcessHostImpl::Init() {
+@@ -2032,8 +2032,11 @@ bool RenderProcessHostImpl::Init() {
    TRACE_EVENT("navigation", "RenderProcessHostImpl::Init",
                perfetto::Flow::Global(trace_id));
    GetRendererInterface()->InitializeRenderer(
@@ -258,7 +258,7 @@ index 21936b221ee64a89e3d32bb2f5f0179a27b2ae5f..9a47fcc9c6acb38810f54021f6bdaaf1
        storage_partition_impl_->cors_exempt_header_list(),
        GetContentClient()->browser()->GetOriginTrialsSettings(), cpu_tier,
        trace_id);
-@@ -3794,6 +3797,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3795,6 +3798,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  

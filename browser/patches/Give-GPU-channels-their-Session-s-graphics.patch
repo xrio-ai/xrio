@@ -13,7 +13,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
 Verified-By: tests/parity/SessionGraphics.test.ts; tests/parity/SessionWebGpu.test.ts
 ---
- components/viz/host/gpu_client.cc                        | 7 ++++++-
+ components/viz/host/gpu_client.cc                        | 9 +++++++--
  components/viz/host/gpu_client.h                         | 6 ++++++
  components/viz/host/gpu_host_impl.cc                     | 7 ++++---
  components/viz/host/gpu_host_impl.h                      | 1 +
@@ -27,25 +27,27 @@ Verified-By: tests/parity/SessionGraphics.test.ts; tests/parity/SessionWebGpu.te
  gpu/command_buffer/service/decoder_client.h              | 4 ++++
  gpu/ipc/service/command_buffer_stub.cc                   | 4 ++++
  gpu/ipc/service/command_buffer_stub.h                    | 1 +
- gpu/ipc/service/gpu_channel.h                            | 9 +++++++++
+ gpu/ipc/service/gpu_channel.h                            | 8 ++++++++
  services/viz/privileged/mojom/gl/gpu_service.mojom       | 4 ++++
- 16 files changed, 51 insertions(+), 6 deletions(-)
+ 16 files changed, 51 insertions(+), 7 deletions(-)
 
 diff --git a/components/viz/host/gpu_client.cc b/components/viz/host/gpu_client.cc
-index 2e73f04454c0e860e84cf12c67b31cf568705357..77c62705305c296935298d2fded13d1fd17f11e6 100644
+index 9e191e66f3d8c5399a0ff4dd7d3afa9d174e3512..4c23f72b8d4254f1afb38cb573d9303b88e2f9ae 100644
 --- a/components/viz/host/gpu_client.cc
 +++ b/components/viz/host/gpu_client.cc
-@@ -103,7 +103,7 @@ void GpuClient::EstablishGpuChannelInternal(
+@@ -104,8 +104,8 @@ void GpuClient::EstablishGpuChannelInternal(
      base::TimeTicks start_time) {
    gpu_host->EstablishGpuChannel(
        client_id_, client_tracing_id_, /*is_gpu_host=*/false,
--      enable_extra_handles_validation_, /*sync=*/false,
-+      enable_extra_handles_validation_, session_graphics_, /*sync=*/false,
-       std::move(service_handle),
+-      enable_extra_handles_validation_, browser_context_token_, /*sync=*/false,
+-      std::move(service_handle),
++      enable_extra_handles_validation_, browser_context_token_,
++      session_graphics_, /*sync=*/false, std::move(service_handle),
        base::BindOnce(&GpuClient::OnEstablishGpuChannel,
                       weak_factory_.GetWeakPtr(), reason, start_time,
-@@ -122,6 +122,11 @@ void GpuClient::SetClientPid(base::ProcessId client_pid) {
-     gpu_host->SetChannelClientPid(client_id_, client_pid);
+                      std::move(client_handle)));
+@@ -128,6 +128,11 @@ void GpuClient::SetBrowserContextToken(const base::UnguessableToken& token) {
+   browser_context_token_ = token;
  }
  
 +void GpuClient::SetSessionGraphics(std::string session_graphics) {
@@ -57,7 +59,7 @@ index 2e73f04454c0e860e84cf12c67b31cf568705357..77c62705305c296935298d2fded13d1f
    if (!task_runner_->RunsTasksInCurrentSequence()) {
      task_runner_->PostTask(FROM_HERE,
 diff --git a/components/viz/host/gpu_client.h b/components/viz/host/gpu_client.h
-index 4d963954f16d9bec7104e7a98c467d0f8b43296a..9cd4aec02a011cc69b6c3ba59f6633f0b372c4af 100644
+index 446041d8643430d167795bead80d1b33ca00ba94..de2d6b9526ffe39782bba7e79b8db1abc3e38b1e 100644
 --- a/components/viz/host/gpu_client.h
 +++ b/components/viz/host/gpu_client.h
 @@ -6,6 +6,7 @@
@@ -68,9 +70,9 @@ index 4d963954f16d9bec7104e7a98c467d0f8b43296a..9cd4aec02a011cc69b6c3ba59f6633f0
  
  #include "base/functional/callback_forward.h"
  #include "base/memory/weak_ptr.h"
-@@ -53,6 +54,10 @@ class VIZ_HOST_EXPORT GpuClient : public mojom::Gpu {
-   // known.
-   void SetClientPid(base::ProcessId client_pid);
+@@ -60,6 +61,10 @@ class VIZ_HOST_EXPORT GpuClient : public mojom::Gpu {
+   // keeps a token of its own.
+   void SetBrowserContextToken(const base::UnguessableToken& token);
  
 +  // Sets the graphics of the Session that owns the client, which every channel
 +  // established for it presents.
@@ -79,119 +81,120 @@ index 4d963954f16d9bec7104e7a98c467d0f8b43296a..9cd4aec02a011cc69b6c3ba59f6633f0
    // Sets/removes disk cache handle(s) that can be used by this channel.
    void SetDiskCacheHandle(const gpu::GpuDiskCacheHandle& handle);
    void RemoveDiskCacheHandles();
-@@ -117,6 +122,7 @@ class VIZ_HOST_EXPORT GpuClient : public mojom::Gpu {
-   const int client_id_;
+@@ -125,6 +130,7 @@ class VIZ_HOST_EXPORT GpuClient : public mojom::Gpu {
    const uint64_t client_tracing_id_;
    const bool enable_extra_handles_validation_;
+   base::UnguessableToken browser_context_token_;
 +  std::string session_graphics_;
  
    mojo::ReceiverSet<mojom::Gpu> gpu_receivers_;
    // Whether a channel request that intends to set `channel_handle_` is
 diff --git a/components/viz/host/gpu_host_impl.cc b/components/viz/host/gpu_host_impl.cc
-index 7ddfa110e88f5f8d4cce653135e0815fe2616aa0..c0b21313c1f772e607fffe050a54bf5a8221eb92 100644
+index ab75ab743aa1d2b97634a32b9fbb061bb3d5e723..3b65e20027f3621f013eced9b413a564e0ab5c69 100644
 --- a/components/viz/host/gpu_host_impl.cc
 +++ b/components/viz/host/gpu_host_impl.cc
-@@ -298,6 +298,7 @@ void GpuHostImpl::EstablishGpuChannel(int client_id,
-                                       uint64_t client_tracing_id,
-                                       bool is_gpu_host,
-                                       bool enable_extra_handles_validation,
-+                                      const std::string& session_graphics,
-                                       bool sync,
-                                       mojo::ScopedMessagePipeHandle handle,
-                                       EstablishChannelCallback callback) {
-@@ -328,15 +329,15 @@ void GpuHostImpl::EstablishGpuChannel(int client_id,
-       mojo::SyncCallRestrictions::ScopedAllowSyncCall scoped_allow;
+@@ -300,6 +300,7 @@ void GpuHostImpl::EstablishGpuChannel(
+     bool is_gpu_host,
+     bool enable_extra_handles_validation,
+     const base::UnguessableToken& browser_context_token,
++    const std::string& session_graphics,
+     bool sync,
+     mojo::ScopedMessagePipeHandle handle,
+     EstablishChannelCallback callback) {
+@@ -331,8 +332,8 @@ void GpuHostImpl::EstablishGpuChannel(
        gpu_service_remote_->EstablishGpuChannel(
            client_id, client_tracing_id, is_gpu_host,
--          enable_extra_handles_validation, std::move(handle), &success,
--          &gpu_info, &gpu_feature_info, &shared_image_capabilities);
-+          enable_extra_handles_validation, session_graphics, std::move(handle),
-+          &success, &gpu_info, &gpu_feature_info, &shared_image_capabilities);
+           enable_extra_handles_validation, browser_context_token,
+-          std::move(handle), &success, &gpu_info, &gpu_feature_info,
+-          &shared_image_capabilities);
++          session_graphics, std::move(handle), &success, &gpu_info,
++          &gpu_feature_info, &shared_image_capabilities);
      }
      OnChannelEstablished(client_id, /*sync=*/true, /*success=*/success,
                           gpu_info, gpu_feature_info, shared_image_capabilities);
-   } else {
+@@ -340,7 +341,7 @@ void GpuHostImpl::EstablishGpuChannel(
      gpu_service_remote_->EstablishGpuChannel(
          client_id, client_tracing_id, is_gpu_host,
--        enable_extra_handles_validation, std::move(handle),
-+        enable_extra_handles_validation, session_graphics, std::move(handle),
+         enable_extra_handles_validation, browser_context_token,
+-        std::move(handle),
++        session_graphics, std::move(handle),
          base::BindOnce(&GpuHostImpl::OnChannelEstablished,
                         weak_ptr_factory_.GetWeakPtr(), client_id, false));
    }
 diff --git a/components/viz/host/gpu_host_impl.h b/components/viz/host/gpu_host_impl.h
-index 1263e0e6084532ffaaff9469c7e5f59468b10479..8fbb1fe3760addb98498b467bb232c6feac1a2eb 100644
+index f68471321ea93e446de7337b867fc6d9815bbd9b..885b59c1a5c5472332d97dddbb435caefd1cba83 100644
 --- a/components/viz/host/gpu_host_impl.h
 +++ b/components/viz/host/gpu_host_impl.h
-@@ -218,6 +218,7 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
-                            uint64_t client_tracing_id,
+@@ -220,6 +220,7 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
                             bool is_gpu_host,
                             bool enable_extra_handles_validation,
+                            const base::UnguessableToken& browser_context_token,
 +                           const std::string& session_graphics,
                             bool sync,
                             mojo::ScopedMessagePipeHandle handle,
                             EstablishChannelCallback callback);
 diff --git a/components/viz/service/gl/gpu_service_impl.cc b/components/viz/service/gl/gpu_service_impl.cc
-index 989b160530795ecf0e94dde719f84f8ae2b6306f..e424b88bcbca8b8c56fc249ff66614c9b136b71f 100644
+index 2c2a06f3688673c8618518d12365d2c13f3797c0..cb26c613392657ff73a6881f78f7b4295a9bdf2d 100644
 --- a/components/viz/service/gl/gpu_service_impl.cc
 +++ b/components/viz/service/gl/gpu_service_impl.cc
-@@ -895,6 +895,7 @@ void GpuServiceImpl::EstablishGpuChannel(
-     uint64_t client_tracing_id,
+@@ -896,6 +896,7 @@ void GpuServiceImpl::EstablishGpuChannel(
      bool is_gpu_host,
      bool enable_extra_handles_validation,
+     const base::UnguessableToken& browser_context_token,
 +    const std::string& session_graphics,
      mojo::ScopedMessagePipeHandle channel_handle,
      EstablishGpuChannelCallback callback) {
    if (io_runner_->BelongsToCurrentThread()) {
-@@ -917,7 +918,7 @@ void GpuServiceImpl::EstablishGpuChannel(
-         FROM_HERE,
+@@ -919,7 +920,8 @@ void GpuServiceImpl::EstablishGpuChannel(
          base::BindOnce(&GpuServiceImpl::EstablishGpuChannel, weak_ptr_,
                         client_id, client_tracing_id, is_gpu_host,
--                       enable_extra_handles_validation,
-+                       enable_extra_handles_validation, session_graphics,
-                        std::move(channel_handle), std::move(wrap_callback)));
-     return;
-   }
-@@ -935,6 +936,8 @@ void GpuServiceImpl::EstablishGpuChannel(
+                        enable_extra_handles_validation, browser_context_token,
+-                       std::move(channel_handle), std::move(wrap_callback)));
++                       session_graphics, std::move(channel_handle),
++                       std::move(wrap_callback)));
      return;
    }
  
+@@ -937,6 +939,7 @@ void GpuServiceImpl::EstablishGpuChannel(
+   }
+ 
+   gpu_channel->set_browser_context_token(browser_context_token);
 +  gpu_channel->set_session_graphics(session_graphics);
-+
+ 
    if (features::IsLegacyIpcDisabled()) {
      gpu_channel->Start(std::move(channel_handle));
-   } else {
 diff --git a/components/viz/service/gl/gpu_service_impl.h b/components/viz/service/gl/gpu_service_impl.h
-index 54795e7a6c91eff9d00a647613306afbc385e867..e29db6b3cd5b217ee97b929b32bbcc80d1531538 100644
+index a82fd3e000fdf0b7ceced7a0069e55197c3f106b..26e42195cfb033a7731d2b48335e7dd8969fa0ec 100644
 --- a/components/viz/service/gl/gpu_service_impl.h
 +++ b/components/viz/service/gl/gpu_service_impl.h
-@@ -165,6 +165,7 @@ class VIZ_SERVICE_EXPORT GpuServiceImpl
-                            uint64_t client_tracing_id,
+@@ -167,6 +167,7 @@ class VIZ_SERVICE_EXPORT GpuServiceImpl
                             bool is_gpu_host,
                             bool enable_extra_handles_validation,
+                            const base::UnguessableToken& browser_context_token,
 +                           const std::string& session_graphics,
                             mojo::ScopedMessagePipeHandle channel_handle,
                             EstablishGpuChannelCallback callback) override;
    void SetChannelClientPid(int32_t client_id,
 diff --git a/components/viz/test/stub_gpu_service.cc b/components/viz/test/stub_gpu_service.cc
-index b229f75e2b202e050f2709be7c6ea35e89fde8d6..f4b80e326784199f8278e0f3945260e1ab054ef5 100644
+index c94b9e1b17a3e765392b3a52ba50f9591d995fb3..7cea410b424a6da6930c20d2ba48a46105ec4ddf 100644
 --- a/components/viz/test/stub_gpu_service.cc
 +++ b/components/viz/test/stub_gpu_service.cc
-@@ -18,6 +18,7 @@ void StubGpuService::EstablishGpuChannel(
-     uint64_t client_tracing_id,
+@@ -19,6 +19,7 @@ void StubGpuService::EstablishGpuChannel(
      bool is_gpu_host,
      bool enable_extra_handles_validation,
+     const base::UnguessableToken& browser_context_token,
 +    const std::string& session_graphics,
      mojo::ScopedMessagePipeHandle channel_handle,
      EstablishGpuChannelCallback callback) {}
  
 diff --git a/components/viz/test/stub_gpu_service.h b/components/viz/test/stub_gpu_service.h
-index e879f2116450dd6298e6c8848b2a7d0f4cf15da0..7267f429fdf4eab8e9283b43eca4e9a06edba7f3 100644
+index 4777ce538b2de7979aaaea378e770309e004df09..f7ed3ea92c38b4e9f9a3759100ce057ff9d8df9d 100644
 --- a/components/viz/test/stub_gpu_service.h
 +++ b/components/viz/test/stub_gpu_service.h
-@@ -28,6 +28,7 @@ class StubGpuService : public mojom::GpuService {
-                            uint64_t client_tracing_id,
+@@ -29,6 +29,7 @@ class StubGpuService : public mojom::GpuService {
                             bool is_gpu_host,
                             bool enable_extra_handles_validation,
+                            const base::UnguessableToken& browser_context_token,
 +                           const std::string& session_graphics,
                             mojo::ScopedMessagePipeHandle channel_handle,
                             EstablishGpuChannelCallback callback) override;
@@ -209,39 +212,39 @@ index 4e66f10c6cd28a9baa9bbea1611346f84ab187b0..8a084cef432170989d2c3246a98db6eb
      "//xrio/common:session_locale",
      "//xrio/common:session_media_devices",
 diff --git a/content/browser/gpu/browser_gpu_channel_host_factory.cc b/content/browser/gpu/browser_gpu_channel_host_factory.cc
-index ad53478e86404ff884b06c282e0cabee26592e14..d1f7232853da723622361adfc4992aa353d193bb 100644
+index ebb446de46a9989320a889cfd7b503470b45af41..bc9e4ceeaf1124978f95a481d3dc967a0a007c0c 100644
 --- a/content/browser/gpu/browser_gpu_channel_host_factory.cc
 +++ b/content/browser/gpu/browser_gpu_channel_host_factory.cc
-@@ -172,7 +172,8 @@ void BrowserGpuChannelHostFactory::EstablishRequest::Establish(bool sync) {
-   mojo::MessagePipe pipe;
+@@ -176,7 +176,8 @@ void BrowserGpuChannelHostFactory::EstablishRequest::Establish(bool sync) {
    host->gpu_host()->EstablishGpuChannel(
        gpu_client_id_, gpu_client_tracing_id_, is_gpu_host,
--      /*enable_extra_handles_validation=*/false, sync, std::move(pipe.handle1),
-+      /*enable_extra_handles_validation=*/false, /*session_graphics=*/"", sync,
+       /*enable_extra_handles_validation=*/false,
+-      base::UnguessableToken::Create(), sync, std::move(pipe.handle1),
++      base::UnguessableToken::Create(), /*session_graphics=*/"", sync,
 +      std::move(pipe.handle1),
        base::BindOnce(
            &BrowserGpuChannelHostFactory::EstablishRequest::OnEstablished, this,
            std::move(pipe.handle0)));
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 0f6f12c5e007b0522b1ef5f3b0d9502da887da33..ab7aec5df5e3bda91374704ed86e812d98e6bfa0 100644
+index 00fa032f3a104570b0ad9b5da7e39618ee3359c5..7f0ca33464df404a46691ad2696ee5f9e495e8cc 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -1769,6 +1769,8 @@ RenderProcessHostImpl::RenderProcessHostImpl(
-   gpu_client_ = std::make_unique<viz::GpuClient>(
+@@ -1770,6 +1770,8 @@ RenderProcessHostImpl::RenderProcessHostImpl(
        std::make_unique<BrowserGpuClientDelegate>(), id, tracing_id,
        /*enable_extra_handles_validation=*/false, GetUIThreadTaskRunner({}));
+   gpu_client_->SetBrowserContextToken(browser_context->UniqueToken());
 +  gpu_client_->SetSessionGraphics(
 +      xrio::SessionSettings::GetGraphics(*browser_context));
  }
  
  // static
 diff --git a/gpu/command_buffer/service/decoder_client.h b/gpu/command_buffer/service/decoder_client.h
-index b1fab0626e9d54ed46c55833cfcdd4987326c694..a0a8411da188f0c9795b3d603fe127c08b21962a 100644
+index 148064dfa25049104d3ec7f4b0cf5d3943c11006..7ab140f96f8f3c2e435772579e7a04efea15f45b 100644
 --- a/gpu/command_buffer/service/decoder_client.h
 +++ b/gpu/command_buffer/service/decoder_client.h
-@@ -36,6 +36,10 @@ class GPU_COMMAND_BUFFER_SERVICE_EXPORT DecoderClient {
-   // Only clients with persistent storage may read unpartitioned disk entries.
-   virtual bool HasGlShaderDiskCache() const;
+@@ -43,6 +43,10 @@ class GPU_COMMAND_BUFFER_SERVICE_EXPORT DecoderClient {
+   // an empty one.
+   virtual base::UnguessableToken BrowserContextToken() const;
  
 +  // The graphics of the Session that owns the context's client, which the
 +  // decoder presents in place of the host's; empty outside a Session.
@@ -251,11 +254,11 @@ index b1fab0626e9d54ed46c55833cfcdd4987326c694..a0a8411da188f0c9795b3d603fe127c0
    // reschedule waiting decoders.
    virtual void OnFenceSyncRelease(uint64_t release) = 0;
 diff --git a/gpu/ipc/service/command_buffer_stub.cc b/gpu/ipc/service/command_buffer_stub.cc
-index 0841c7650f3ef27a9a3d2d1678e11cd03024fd3e..7655b2addfbb10665d93248028096e1256ff83f6 100644
+index 6c43c86223399b78763a6648ed3d13515dfde966..a6227086e40de847b8d866c661888b94bc22db86 100644
 --- a/gpu/ipc/service/command_buffer_stub.cc
 +++ b/gpu/ipc/service/command_buffer_stub.cc
-@@ -643,6 +643,10 @@ bool CommandBufferStub::HasGlShaderDiskCache() const {
-       .has_value();
+@@ -647,6 +647,10 @@ base::UnguessableToken CommandBufferStub::BrowserContextToken() const {
+   return channel_->browser_context_token();
  }
  
 +const std::string& CommandBufferStub::SessionGraphics() const {
@@ -266,24 +269,24 @@ index 0841c7650f3ef27a9a3d2d1678e11cd03024fd3e..7655b2addfbb10665d93248028096e12
    destruction_observers_.AddObserver(observer);
  }
 diff --git a/gpu/ipc/service/command_buffer_stub.h b/gpu/ipc/service/command_buffer_stub.h
-index b82f48f8a8e2e858f467d567d77c711a7a799d09..c52664d140ced74478a3d8cd9403f96fe915836f 100644
+index 0d8f78983e5b45b657541795fdb3ea8758cb86ed..c571305b6cdae8d42fb6a43cc01ae3f6b4373baa 100644
 --- a/gpu/ipc/service/command_buffer_stub.h
 +++ b/gpu/ipc/service/command_buffer_stub.h
-@@ -146,6 +146,7 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
-                  const std::string& key,
+@@ -147,6 +147,7 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
                   const std::string& blob) override;
    bool HasGlShaderDiskCache() const override;
+   base::UnguessableToken BrowserContextToken() const override;
 +  const std::string& SessionGraphics() const override;
    void OnFenceSyncRelease(uint64_t release) override;
    void OnDescheduleUntilFinished() override;
    void OnRescheduleAfterFinished() override;
 diff --git a/gpu/ipc/service/gpu_channel.h b/gpu/ipc/service/gpu_channel.h
-index 614aa17741d26d6c1cd59613956d0bdb22ab5948..ad16d3a8ff657eb038821f776513ea709cf719a5 100644
+index 0497bf172008ef35ecd33e3f6422fafa41f57a66..f85870ae551566915950f5bd8527f25e34fa9122 100644
 --- a/gpu/ipc/service/gpu_channel.h
 +++ b/gpu/ipc/service/gpu_channel.h
-@@ -109,6 +109,13 @@ class GPU_IPC_SERVICE_EXPORT GpuChannel : public IPC::Listener,
- 
-   int client_id() const { return client_id_; }
+@@ -118,6 +118,13 @@ class GPU_IPC_SERVICE_EXPORT GpuChannel : public IPC::Listener,
+     browser_context_token_ = token;
+   }
  
 +  // The graphics of the Session that owns the client, as the browser gave them
 +  // when it established the channel. Empty outside a Session.
@@ -295,23 +298,22 @@ index 614aa17741d26d6c1cd59613956d0bdb22ab5948..ad16d3a8ff657eb038821f776513ea70
    uint64_t client_tracing_id() const { return client_tracing_id_; }
  
    const scoped_refptr<base::SingleThreadTaskRunner>& io_task_runner() const {
-@@ -273,6 +280,8 @@ class GPU_IPC_SERVICE_EXPORT GpuChannel : public IPC::Listener,
-   // The id of the client who is on the other side of the channel.
+@@ -283,6 +290,7 @@ class GPU_IPC_SERVICE_EXPORT GpuChannel : public IPC::Listener,
    const int32_t client_id_;
  
+   base::UnguessableToken browser_context_token_;
 +  std::string session_graphics_;
-+
+ 
    const gpu::GPUInfo gpu_info_;
    const gpu::GpuFeatureInfo gpu_feature_info_;
-   gpu::SharedImageCapabilities shared_image_capabilities_;
 diff --git a/services/viz/privileged/mojom/gl/gpu_service.mojom b/services/viz/privileged/mojom/gl/gpu_service.mojom
-index f543ed72fd2dd2f981b26d9ccaf7b26dfe955593..2cbdc59a0ed04ef4de1904ea29374f2e43cfc85d 100644
+index dfac04e5bdde4368b98fce906ebc37d2232e78a6..c3f507473673ac490843a55bc677dfae209de121 100644
 --- a/services/viz/privileged/mojom/gl/gpu_service.mojom
 +++ b/services/viz/privileged/mojom/gl/gpu_service.mojom
-@@ -75,6 +75,10 @@ interface GpuService {
-       uint64 client_tracing_id,
-       bool is_gpu_host,
-       bool enable_extra_handles_validation,
+@@ -78,6 +78,10 @@ interface GpuService {
+       // that belongs to no BrowserContext, such as the browser's own, a
+       // renderer's video decoder or a utility process, has a token of its own.
+       mojo_base.mojom.UnguessableToken browser_context_token,
 +      // The graphics of the Session that owns the client, encoded by the
 +      // browser. The channel's WebGL and WebGPU contexts present them. Empty
 +      // outside a Session.

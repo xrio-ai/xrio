@@ -8,6 +8,19 @@ class TraceError extends Schema.TaggedError<TraceError>()("TraceError", {
 
 const Trace = Schema.Struct({ traceEvents: Schema.Array(Schema.Unknown) })
 
+const Mark = Schema.Struct({ cat: Schema.Literal("blink.user_timing"), name: Schema.String, pid: Schema.Int })
+
+/**
+ * The processes in which a page made the user timing mark `name`, from the
+ * events of a trace of `blink.user_timing`: the renderers that ran the page.
+ */
+export const markProcesses = (events: ReadonlyArray<unknown>, name: string): ReadonlyArray<number> => [
+  ...new Set(events.flatMap((event) => {
+    const mark = Schema.decodeUnknownOption(Mark)(event)
+    return Option.isSome(mark) && mark.value.name === name ? [mark.value.pid] : []
+  }))
+]
+
 /**
  * Traces `categories`, in every process of the browser, while `run` runs,
  * and returns what `run` returned with the trace's events. Fails when the

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
+import type { Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { openRegularPage } from "../RegularPage.ts"
-import { evaluate, openWindowsSession } from "./GraphicsPages.ts"
+import { evaluate, makeWindowsSession, openPage, openWindowsSession } from "./GraphicsPages.ts"
 import { launch } from "./Launch.ts"
-import { serveBlankPage } from "./Server.ts"
+import { crossSite, serveBlankPage } from "./Server.ts"
+import { markProcesses, traceDuring } from "./Trace.ts"
 
 // A Session presents its Persona's GPU in WebGL while the work runs on the
 // host. These cases check what the acceptance tests do not: how the host's
@@ -55,37 +57,50 @@ const readTranslations = `(() => {
   return { uncompiled, compiled, sourceReplaced, recompiled: debug.getTranslatedShaderSource(shader) };
 })()`
 
-const Links = Schema.Struct({
+const Link = Schema.Struct({
   compiled: Schema.String,
-  linked: Schema.String,
-  linkedAgain: Schema.String
+  linked: Schema.String
 })
 
-// A program unique to this run, linked from source, then linked again in
-// another context, where Chrome finds it in its program cache.
-const readLinks = `(() => {
-  const constant = (1 + Math.random()).toFixed(6);
-  const link = () => {
-    const gl = document.createElement("canvas").getContext("webgl");
-    const debug = gl.getExtension("WEBGL_debug_shaders");
-    const compile = (type, source) => {
-      const shader = gl.createShader(type);
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      return shader;
-    };
-    const vertex = compile(gl.VERTEX_SHADER, "attribute vec4 a;varying vec2 uv;void main(){uv=a.xy*" + constant + ";gl_Position=a;}");
-    const fragment = compile(gl.FRAGMENT_SHADER, "precision mediump float;varying vec2 uv;void main(){gl_FragColor=vec4(uv,0.,1.);}");
-    const compiled = debug.getTranslatedShaderSource(vertex);
-    const program = gl.createProgram();
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    return { compiled, linked: debug.getTranslatedShaderSource(vertex) };
+// Links a program in a new context and reads its vertex shader's HLSL before
+// and after the link. A program unique to the run is linked from source the
+// first time, and found in the program cache after that, as in Chrome.
+const linkProgram = (constant: string) =>
+  `(() => {
+  const gl = document.createElement("canvas").getContext("webgl");
+  const debug = gl.getExtension("WEBGL_debug_shaders");
+  const compile = (type, source) => {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    return shader;
   };
-  const first = link();
-  return { compiled: first.compiled, linked: first.linked, linkedAgain: link().linked };
+  const vertex = compile(gl.VERTEX_SHADER, "attribute vec4 a;varying vec2 uv;void main(){uv=a.xy*${constant};gl_Position=a;}");
+  const fragment = compile(gl.FRAGMENT_SHADER, "precision mediump float;varying vec2 uv;void main(){gl_FragColor=vec4(uv,0.,1.);}");
+  const compiled = debug.getTranslatedShaderSource(vertex);
+  const program = gl.createProgram();
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.linkProgram(program);
+  return { compiled, linked: debug.getTranslatedShaderSource(vertex) };
 })()`
+
+const uniqueProgram = () => linkProgram((1 + Math.random()).toFixed(6))
+
+/** The ID of the renderer process that runs `page`, from a user timing mark the page makes while traced. */
+const rendererProcess = Effect.fn("SessionGraphics.rendererProcess")(function*(
+  connection: Connection.Connection,
+  page: Page.Page
+) {
+  const { events } = yield* traceDuring(
+    connection,
+    ["blink.user_timing"],
+    evaluate(page, `(performance.mark("xrio-renderer-process"), true)`, Schema.Boolean)
+  )
+  const processes = markProcesses(events, "xrio-renderer-process")
+  assert.lengthOf(processes, 1, "one renderer process runs the page")
+  return processes[0]
+})
 
 const Samples = Schema.Struct({
   maxSamples: Schema.Finite,
@@ -360,12 +375,37 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
     Effect.gen(function*() {
       const connection = yield* launch()
       const url = yield* serveBlankPage()
-      const links = yield* evaluate(yield* openWindowsSession(connection, url), readLinks, Links)
-      assert.notInclude(links.compiled, "COMPILER INPUT HLSL")
-      assert.isTrue(links.linked.startsWith(links.compiled.replace(/\n\/\/ VERTEX SHADER END\n$/, "")))
-      assert.include(links.linked, "// COMPILER INPUT HLSL BEGIN\n\nstruct VS_OUTPUT\n")
-      assert.include(links.linked, "    float2 v0 : TEXCOORD0;\n")
-      assert.strictEqual(links.linkedAgain, links.compiled)
+      const session = yield* openWindowsSession(connection, url)
+      const program = uniqueProgram()
+      const first = yield* evaluate(session, program, Link)
+      const again = yield* evaluate(session, program, Link)
+      assert.notInclude(first.compiled, "COMPILER INPUT HLSL")
+      assert.isTrue(first.linked.startsWith(first.compiled.replace(/\n\/\/ VERTEX SHADER END\n$/, "")))
+      assert.include(first.linked, "// COMPILER INPUT HLSL BEGIN\n\nstruct VS_OUTPUT\n")
+      assert.include(first.linked, "    float2 v0 : TEXCOORD0;\n")
+      assert.strictEqual(again.linked, again.compiled)
+    }).pipe(Effect.scoped))
+
+  it.effect("a program linked in one renderer of a Session loads from the cache in another, and in no other Session", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const url = yield* serveBlankPage()
+      const session = yield* makeWindowsSession(connection)
+      const page = yield* openPage(session, url)
+      const crossSitePage = yield* openPage(session, crossSite(url))
+      const otherSessionPage = yield* openWindowsSession(connection, crossSite(url))
+      assert.notStrictEqual(
+        yield* rendererProcess(connection, crossSitePage),
+        yield* rendererProcess(connection, page),
+        "the Session's pages run in renderers of their own"
+      )
+      const program = uniqueProgram()
+      const first = yield* evaluate(page, program, Link)
+      const shared = yield* evaluate(crossSitePage, program, Link)
+      const isolated = yield* evaluate(otherSessionPage, program, Link)
+      assert.include(first.linked, "// COMPILER INPUT HLSL BEGIN")
+      assert.strictEqual(shared.linked, shared.compiled)
+      assert.include(isolated.linked, "// COMPILER INPUT HLSL BEGIN")
     }).pipe(Effect.scoped))
 
   it.effect("a multisample renderbuffer reports its samples while it renders with the host's", () =>
