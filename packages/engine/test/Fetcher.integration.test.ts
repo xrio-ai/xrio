@@ -6,6 +6,7 @@ import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Context, Duration, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
+import { existsSync, readFileSync } from "node:fs"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -27,18 +28,16 @@ const html = (status: number, body: string, headers: Readonly<Record<string, str
   headers
 })
 
-const article = html(
-  200,
-  page(
-    `<article><h1>Rivers of Europe</h1><p>${paragraph}</p><p>${paragraph}</p><a href="/sources">Sources</a></article>`,
-    "<title>Rivers</title><meta name=\"description\" content=\"About rivers\">"
-  )
-)
-
 // The pages of a local site, and an IP echo endpoint.
 const site = makeTextSite({
   "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
-  "/article": article,
+  "/article": html(
+    200,
+    page(
+      `<article><h1>Rivers of Europe</h1><p>${paragraph}</p><p>${paragraph}</p><a href="/sources">Sources</a></article>`,
+      "<title>Rivers</title><meta name=\"description\" content=\"About rivers\">"
+    )
+  ),
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
@@ -180,37 +179,45 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-exit-" })
           const wrapper = `${directory}/browser`
           const processFile = `${directory}/process`
+          const commandsFile = `${directory}/commands`
+          // The browser reads the driver's commands on fd 3; tee keeps a copy.
+          // The driver sees the browser gone only when fd 4, the event pipe,
+          // reaches its end, so the substitution closes it before it becomes
+          // tee: neither tee nor a shell left behind by an older Bash holds it.
+          // The close is a command of its own because Bash 3.2 keeps a saved
+          // copy of fd 4 for a redirection on the exec of tee itself.
           yield* fileSystem.writeFileString(
             wrapper,
-            `#!/bin/sh\nprintf '%s' "$$" > ${quote(processFile)}\nexec ${quote(executablePath ?? "")} "$@"\n`
+            [
+              "#!/usr/bin/env bash",
+              `printf '%s' "$$" > ${quote(processFile)}`,
+              `exec 3< <(exec 4>&-; exec tee ${quote(commandsFile)} <&3)`,
+              `exec ${quote(executablePath ?? "")} "$@"`
+            ].join("\n") + "\n"
           )
           yield* fileSystem.chmod(wrapper, 0o700)
           const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
           const { origin } = yield* Site
-          // The article on a site of its own, whose requests show when the page asks for it.
-          const articleSite = yield* makeTextSite({ "/article": article })
-          const diagnosticRequest = yield* request({ url: `${articleSite.origin}/article`, timeoutMs: 20_000 })
+          const diagnosticRequest = yield* request({ url: `${origin}/article`, timeoutMs: 20_000 })
           const options = new DiagnosticOptions({
             loadTimeoutMs: 3_000,
             networkIdleTimeoutMs: 1_000,
             assertionTimeoutMs: 15_000,
             selector: "#never"
           })
+          const query = `"selector":${JSON.stringify(options.selector)}`
           const result = yield* Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
             const operations = yield* Effect.all({
               attempt: fetcher.diagnose(diagnosticRequest, options),
               exit: Effect.gen(function*() {
-                // The page has asked for the article, so its Session is ready,
-                // however long that took. The Fetcher's load wait ends at most 3
-                // seconds later; it then captures the page, which the 2 seconds
-                // allow for, and waits at most 1 second for the network to go
-                // quiet before it waits up to 15 seconds for the selector.
+                // The Fetcher asks for the selector only once it has captured
+                // the page and waited for the network: its first such command
+                // is sent once the assertion wait has begun.
                 yield* eventually(
-                  () => articleSite.received.some(({ line }) => line.startsWith("GET /article ")),
+                  () => existsSync(commandsFile) && readFileSync(commandsFile, "utf8").includes(query),
                   Duration.millis(diagnosticRequest.timeoutMs)
                 )
-                yield* Effect.sleep(Duration.millis(options.loadTimeoutMs + 2_000 + options.networkIdleTimeoutMs))
                 const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
                   Number(yield* fileSystem.readFileString(processFile))
                 )
@@ -234,11 +241,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               allow: ["127.0.0.1"]
             }).pipe(Layer.fresh)
           ))
-          yield* Effect.logInfo()
           assert.include(result.html, "old stone bridges")
           assert.strictEqual(result.status, 200)
           assert.strictEqual(result.verdict, "error")
           assert.strictEqual(result.error?.type, "Internal")
+          // The exit ended the wait, rather than its timeout.
+          assert.notInclude(result.notes, "assertion did not appear within the wait")
           assert.include(result.notes, "final capture failed; retained the last observed document")
           assert.isAbove(result.timingsMs.page, 0)
         })))
