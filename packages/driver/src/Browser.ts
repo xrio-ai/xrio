@@ -52,7 +52,9 @@ export interface LaunchOptions {
   readonly startTimeout?: Duration.Input
   /**
    * A file to keep the browser's stderr in, which the launch otherwise keeps
-   * only to explain a failed start: see `keepStderrIn`.
+   * only to explain a failed start: see `keepStderrIn`. Closing the browser
+   * then waits for its stderr to end, as `keepStderrIn` says, before killing
+   * it.
    */
   readonly stderrFile?: string
 }
@@ -72,6 +74,18 @@ export interface Browser {
 
 /** How long the browser gets to exit by itself before it is killed. */
 const closeTimeout = Duration.seconds(5)
+
+/**
+ * How long a kept stderr waits for every one of the browser's processes to
+ * close it, once the browser has closed its connection or the `closeTimeout`
+ * it gets for that has run out. They exit only once the browser's shutdown
+ * has synced its profile's files to disk, and on a host whose disk other
+ * writes keep busy, each sync waits for the file system's journal. On the
+ * build server, whose disk builds write to, shutdowns took a tenth of a
+ * second at the median, up to 4.3 seconds beside builds, and up to 9.8 under
+ * heavier writes.
+ */
+const stderrEndTimeout = Duration.seconds(30)
 
 /** How many of the browser's last stderr lines a launch error keeps. */
 const stderrLines = 30
@@ -305,8 +319,9 @@ export const stderrKeptInFull = "[xrio] stderr kept in full"
  * arrives: the native log lines of all its processes, renderers included. A
  * failed write leaves the reading going. Returns the browser's last lines on
  * stderr, for a launch error, and `finish`, to run once the browser has
- * closed: it waits up to `closeTimeout` for the last lines, an assertion
- * while shutting down among them, then ends the file with
+ * closed its connection, or `closeTimeout` has run out without it, and before
+ * it is killed: it waits up to `stderrEndTimeout` for the last lines, an
+ * assertion while shutting down among them, then ends the file with
  * `stderrKeptInFull`, or with what may be missing.
  */
 export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
@@ -321,7 +336,7 @@ export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
   const finish = Effect.gen(function*() {
     const complete = yield* ended.pipe(
       Effect.as(true),
-      Effect.timeoutOrElse({ duration: closeTimeout, orElse: () => Effect.succeed(false) })
+      Effect.timeoutOrElse({ duration: stderrEndTimeout, orElse: () => Effect.succeed(false) })
     )
     const unread = yield* readFailure
     const unwritten = yield* writeFailure
@@ -331,7 +346,7 @@ export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
       ? `[xrio] stderr incomplete: a write failed: ${unwritten}`
       : complete
       ? stderrKeptInFull
-      : `[xrio] stderr incomplete: still open ${Duration.format(closeTimeout)} after the browser closed`
+      : `[xrio] stderr incomplete: still open ${Duration.format(stderrEndTimeout)} after the browser closed`
     // Should this write fail too, the file ends without `stderrKeptInFull` all the same.
     yield* Effect.ignore(file.writeAll(new TextEncoder().encode(`\n${last}\n`)))
   })
@@ -639,11 +654,12 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
 /**
  * Starts a browser and connects to it. The browser lives as long as the scope:
  * closing the scope asks the browser to close, kills it and its child
- * processes if they have not exited after `closeTimeout`, and removes the
- * temporary profile. If the launch fails, all of that happens before the
- * error is returned. First, on Linux and macOS, it removes the temporary
- * profiles left by launchers killed before they could remove them, once
- * their browsers have ended too, as far as it can see them: see
+ * processes if they have not exited after `closeTimeout`, or with a
+ * `stderrFile` after `keepStderrIn` stops waiting for its last lines, and
+ * removes the temporary profile. If the launch fails, all of that happens
+ * before the error is returned. First, on Linux and macOS, it removes the
+ * temporary profiles left by launchers killed before they could remove them,
+ * once their browsers have ended too, as far as it can see them: see
  * `UserDataDir.removeAbandoned`.
  */
 export const launch = Effect.fn("Browser.launch")(function*(options: LaunchOptions) {

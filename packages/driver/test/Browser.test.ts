@@ -316,6 +316,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     { timeout: 10_000 }
   )
 
+  it.effect(
+    "keeps the last lines of a browser whose shutdown waits seconds for the disk",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const stderrFile = yield* temporaryFile
+        // Its last line comes 6 seconds after it closes its connection, longer
+        // than the 5 seconds a kept stderr used to wait for it, as a shutdown
+        // whose syncs wait for a busy disk can take.
+        const executablePath = yield* standInBrowser(0, 6_000)
+        yield* Effect.scoped(Browser.launch({ ...options, executablePath, stderrFile }))
+        assert.strictEqual(
+          yield* fileSystem.readFileString(stderrFile),
+          `Starting\nAsserted while shutting down\n\n${Browser.stderrKeptInFull}\n`
+        )
+      }),
+    { timeout: 15_000 }
+  )
+
   it.effect("ends its stderr file as incomplete when a write fails, and keeps reading", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

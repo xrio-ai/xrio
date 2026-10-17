@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Exit, FileSystem, Schedule, Scope } from "effect"
+import { Effect, Exit, FileSystem, Schedule, Scope } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as Launcher from "./Launcher.ts"
 
@@ -36,10 +36,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         assert.match(browser.version.product, /^Chrome\/\d+\./)
         assert.strictEqual(browser.version.protocolVersion, "1.3")
 
-        // A browser that ignored Browser.close would be waited for 5 seconds
-        // and then killed, so a quick close shows that it closed itself.
-        const [closing] = yield* Effect.timed(Scope.close(scope, Exit.void))
-        assert.isBelow(Duration.toMillis(closing), 4_000)
+        // Closing the scope asks the browser to close and gives it 5 seconds to
+        // close its end of the connection, then closes the driver's end and
+        // kills it, so the connection tells whether the browser closed itself.
+        // Nothing is timed: the browser's process ends once its profile is
+        // synced to disk, which on a host busy writing waits seconds.
+        yield* Scope.close(scope, Exit.void)
+        const closed = yield* Effect.flip(browser.connection.send("Browser.getVersion", {}))
+        assert.deepStrictEqual(
+          [closed._tag, closed._tag === "CdpConnectionClosed" ? closed.reason : ""],
+          ["CdpConnectionClosed", "The browser closed the connection"]
+        )
       })
   )
 

@@ -64,8 +64,10 @@ export const eligibilitySettings = (
  * Closing the scope asks the browser to close and kills it if it has not exited
  * after five seconds. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
  * stderr goes to a `parity-*.log` file there, which the native-assertion checker
- * reads. Without it, stderr is ignored and a failed launch must be run by hand
- * to see its output.
+ * reads, and before it is killed the browser gets as long as
+ * `Browser.keepStderrIn` waits for its processes to close their stderr.
+ * Without it, stderr is ignored and a failed launch must be run by hand to see
+ * its output.
  */
 export const launch = Effect.fn("Launch.launch")(function*(
   extraSwitches: ReadonlyArray<string> = [],
