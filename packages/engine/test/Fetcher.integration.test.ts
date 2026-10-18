@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
-import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
+import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { eventually, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -20,6 +20,11 @@ const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
+
+const challenge = page(
+  `<h1>Checking</h1>${checkInAFrame("/diagnostic-check", "location.replace('/diagnostic-final')")}`
+)
+const selfReplace = "<script>setTimeout(() => location.replace('/diagnostic-final'), 2500)</script>"
 
 const html = (status: number, body: string, headers: Readonly<Record<string, string>> = {}) => ({
   status,
@@ -45,10 +50,22 @@ const site = makeTextSite({
   "/diagnostic-late-redirect": html(
     403,
     page(
-      "<h1>Checking</h1><script>setTimeout(() => location.replace('/diagnostic-final'), 1200)</script>"
+      "<h1>Checking</h1><script>setTimeout(() => location.replace('/diagnostic-final'), 3000)</script>"
     )
   ),
   "/diagnostic-final": html(201, page("<h1 id='finished'>Finished article</h1><p>Visible destination content.</p>")),
+  // Refusals whose cross-site frame runs a check and, once it passes, has the
+  // page replace itself; the page's own network is quiet meanwhile.
+  "/diagnostic-challenge": html(403, challenge),
+  "/diagnostic-challenge-429": html(429, challenge),
+  "/diagnostic-check": html(200, passingCheckPage(1_500)),
+  // Pages that replace themselves but are no block: an article, and a site's
+  // own long page for a refusal.
+  "/diagnostic-self-replace": html(200, page(`<h1>First article</h1><p>${paragraph}</p>${selfReplace}`)),
+  "/diagnostic-long-refusal": html(
+    403,
+    page(`<h1>Members only</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
+  ),
   "/diagnostic-text": html(
     200,
     page(
@@ -123,12 +140,12 @@ const fetchPath = (path: string, fields: Readonly<Record<string, unknown>> = {})
     return yield* fetcher.fetch(yield* request({ url: `${origin}${path}`, ...fields }))
   })
 
-const diagnostic = Effect.fn("test.diagnostic")(
-  function*(path: string, fields: Readonly<Record<string, unknown>> = {}) {
+/** Runs a diagnostic attempt on `url` with the tests' budgets, changed by `fields`. */
+const fetcherDiagnose = Effect.fn("test.fetcherDiagnose")(
+  function*(url: string, fields: Readonly<Record<string, unknown>> = {}) {
     const fetcher = yield* Fetcher.Fetcher
-    const { origin } = yield* Site
     return yield* fetcher.diagnose(
-      yield* request({ url: `${origin}${path}` }),
+      yield* request({ url }),
       yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
         loadTimeoutMs: 5_000,
         networkIdleTimeoutMs: 2_000,
@@ -136,6 +153,13 @@ const diagnostic = Effect.fn("test.diagnostic")(
         ...fields
       })
     )
+  }
+)
+
+const diagnostic = Effect.fn("test.diagnostic")(
+  function*(path: string, fields: Readonly<Record<string, unknown>> = {}) {
+    const { origin } = yield* Site
+    return yield* fetcherDiagnose(`${origin}${path}`, fields)
   }
 )
 
@@ -275,6 +299,57 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(result.html, "Visible destination content")
           assert.notInclude(result.html, "Checking")
           assert.deepStrictEqual(result.notes, [])
+        }))
+
+      it.effect("reads the document a refused page replaces itself with once its check passes, within the network-idle budget", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* Site
+          for (const [path, status] of [["/diagnostic-challenge", 403], ["/diagnostic-challenge-429", 429]] as const) {
+            const result = yield* diagnostic(path, { networkIdleTimeoutMs: 4_000 })
+            assert.deepStrictEqual([result.url, result.status, result.verdict], [
+              `${origin}/diagnostic-final`,
+              201,
+              "ok"
+            ])
+            assert.include(result.html, "Visible destination content")
+            assert.deepStrictEqual(result.notes, [`the page navigated itself after its ${status}`])
+          }
+          // The budget bounds the wait: a refusal that never navigates is read
+          // once it runs out, counted from after the page's first capture.
+          // Under twice the budget, so a wait that ran the budget again fails.
+          const refused = yield* diagnostic("/diagnostic-refusal", { networkIdleTimeoutMs: 3_000 })
+          assert.deepStrictEqual([refused.status, refused.verdict, refused.notes], [403, "blocked", []])
+          assert.isAtLeast(refused.timingsMs.page, 3_000)
+          assert.isBelow(refused.timingsMs.page, 5_000)
+        }))
+
+      it.effect("reads the page a check in a frame of another site lets through, at the same address", () =>
+        Effect.gen(function*() {
+          const { origin, served } = yield* makeBlockSite
+          const result = yield* fetcherDiagnose(`${origin}/passed-in-a-frame`, { networkIdleTimeoutMs: 5_000 })
+          assert.deepStrictEqual([result.url, result.status, result.verdict], [
+            `${origin}/passed-in-a-frame`,
+            200,
+            "ok"
+          ])
+          assert.include(result.notes, "the page navigated itself after its 403")
+          assert.deepStrictEqual(
+            served.filter((entry) => entry.path === "/passed-in-a-frame").map((entry) => entry.status),
+            [403, 200]
+          )
+        }))
+
+      it.effect("does not wait for a page's own navigation unless the Verdict reads its first document as a block", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* Site
+          for (
+            const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-long-refusal", 403]] as const
+          ) {
+            // It navigates within this budget, so only a wait after it would read the page it brings.
+            const result = yield* diagnostic(path, { networkIdleTimeoutMs: 4_000 })
+            assert.deepStrictEqual([result.url, result.status, result.verdict], [`${origin}${path}`, status, "ok"])
+            assert.deepStrictEqual(result.notes, [], path)
+          }
         }))
 
       it.effect("waits for whole-page text and captures a missing assertion without failing the attempt", () =>

@@ -36,6 +36,22 @@ const article = page(
 // The cookie with which the check a browser passes lets it through.
 const checked = "xrio-fixture-checked=1"
 
+/** The page of a check that passes after `ms`, and tells the page that holds it in a frame. */
+export const passingCheckPage = (ms: number) =>
+  page(`<script>setTimeout(() => parent.postMessage("passed", "*"), ${ms})</script>`)
+
+/**
+ * A script that loads `framePath` in a frame of another site, localhost
+ * beside the site's 127.0.0.1, and runs `onPassed` once that frame's check
+ * passes.
+ */
+export const checkInAFrame = (framePath: string, onPassed: string) =>
+  `<script>addEventListener("message", () => { ${onPassed} }); const frame = document.createElement("iframe"); frame.src = location.origin.replace("127.0.0.1", "localhost") + "${framePath}"; document.body.append(frame)</script>`
+
+// The block site's own check in a frame, which it serves too. It passes after
+// two seconds, long after the page's own requests have ended.
+const frameCheck = { path: "/check-in-a-frame", body: passingCheckPage(2000) }
+
 const send = (
   response: ServerResponse,
   status: number,
@@ -108,6 +124,24 @@ export const blockPages: ReadonlyArray<BlockPage> = [
         )
   },
   {
+    path: "/passed-in-a-frame",
+    about:
+      "a check a browser passes in a frame of another site, after the page has gone quiet: the page then sets a cookie and loads itself again, which the site serves; a Fetch reads the page before the check ends",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response, cookie) =>
+      cookie.includes(checked)
+        ? send(response, 200, article)
+        : send(
+          response,
+          403,
+          page(
+            `<p>Checking your browser.</p>${
+              checkInAFrame(frameCheck.path, `document.cookie = "${checked}; path=/"; location.reload()`)
+            }`
+          )
+        )
+  },
+  {
     path: "/refused-with-content",
     about: "the site's own long page for a refusal, which is content",
     expected: { _tag: "Result", status: 403, verdict: "ok" },
@@ -156,7 +190,9 @@ export const makeBlockSite = Effect.gen(function*() {
   const server = createServer((request, response) => {
     const path = request.url ?? ""
     const found = blockPages.find((candidate) => candidate.path === path)
-    const status = found === undefined
+    const status = path === frameCheck.path
+      ? send(response, 200, frameCheck.body)
+      : found === undefined
       ? send(response, 404, page("<p>Not found.</p>"))
       : found.answer(response, request.headers.cookie ?? "")
     served.push({ path, status })

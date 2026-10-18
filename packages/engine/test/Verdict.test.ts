@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Content } from "@xrio/content"
-import { judge } from "../src/Verdict.ts"
+import { judge, refuses } from "../src/Verdict.ts"
 
 const thin = 30
 const full = 800
@@ -17,6 +17,19 @@ const loaded = (
     signals: { words: full, captcha: false, refreshAfter: undefined, ...signals },
     refreshHeaderAfter
   })
+
+describe("refuses", () => {
+  it("is true only for the statuses a thin page is a block with", () => {
+    for (const status of [403, 429]) {
+      assert.isTrue(refuses(status), String(status))
+      assert.notStrictEqual(loaded(status, { words: thin }), "ok", String(status))
+    }
+    for (const status of [200, 401, 404, 503]) {
+      assert.isFalse(refuses(status), String(status))
+      assert.strictEqual(loaded(status, { words: thin }), "ok", String(status))
+    }
+  })
+})
 
 describe("judge", () => {
   it("calls a page that could not load an error, and one that never answered a timeout", () => {

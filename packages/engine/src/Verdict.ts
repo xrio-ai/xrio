@@ -21,6 +21,9 @@ export type Attempt =
 // requests.
 const refusals = new Set([403, 429])
 
+/** Whether a site answering with `status` refuses the page: only such a page can be a block. */
+export const refuses = (status: number): boolean => refusals.has(status)
+
 // A page with fewer words than this is too thin to be a site's own page about
 // the refusal. A starting point, which the benchmark's labelled pages are to
 // tune.
@@ -45,7 +48,7 @@ export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "Failed") return "error"
   if (attempt._tag === "TimedOut") return "timeout"
   const { refreshHeaderAfter, signals, status } = attempt
-  if (refusals.has(status) && signals.words < thinPage) {
+  if (refuses(status) && signals.words < thinPage) {
     if (signals.captcha) return "captcha"
     const delays = [signals.refreshAfter, refreshHeaderAfter].filter((delay) => delay !== undefined)
     if (delays.some((delay) => delay <= challengeRefresh)) return "challenge"

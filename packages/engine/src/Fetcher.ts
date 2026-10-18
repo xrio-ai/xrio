@@ -304,10 +304,17 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         })
       )
       let operationError: DiagnosticResult["error"] = navigated.error
-      let retained: { navigation: Page.Navigation & { networkError: string | undefined }; html: string } = {
+      let retained: {
+        navigation: Page.Navigation & {
+          networkError: string | undefined
+          loaderId: Protocol.Network.LoaderId | undefined
+        }
+        html: string
+      } = {
         navigation: {
           ...(navigated.navigation ?? { url: request.url, loaded: false, networkQuiet: false, errorPage: false }),
-          networkError: undefined
+          networkError: undefined,
+          loaderId: undefined
         },
         html: ""
       }
@@ -331,10 +338,56 @@ export const make = Effect.fn("Fetcher.make")(function*() {
           return Effect.succeed(false)
         }))
       })
+      // Whether the page commits and loads a document other than `from` by
+      // `deadline`, a navigation it starts itself; checked at least once.
+      const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
+        from: Protocol.Network.LoaderId | undefined,
+        deadline: number
+      ) {
+        return yield* Effect.gen(function*() {
+          while (true) {
+            const current = yield* snapshot()
+            if (current.loaderId !== from && current.loaded) return true
+            const left = deadline - (yield* Clock.currentTimeMillis)
+            if (left <= 0) return false
+            yield* Effect.sleep(Duration.millis(Math.min(100, left)))
+          }
+        }).pipe(Effect.catch((error) => {
+          operationError = diagnosticError(error)
+          return Effect.succeed(false)
+        }))
+      })
+      // Whether the retained document is one the Verdict reads as a block: a
+      // thin page the site refused, which may still run a check. Only a
+      // refused page's document is inspected, so other pages cost nothing.
+      // A failed inspection waits for nothing; the final inspection, of the
+      // document the attempt then reads, records its error.
+      const retainedIsBlock = Effect.fn("Fetcher.retainedIsBlock")(function*() {
+        const { navigation, html } = retained
+        if (navigation.response === undefined || !Verdict.refuses(navigation.response.status)) return false
+        return yield* inspect({ html, url: navigation.url }, navigation.response).pipe(
+          Effect.map(isBlock),
+          Effect.orElseSucceed(() => false)
+        )
+      })
       yield* capture()
       if (navigated.navigation !== undefined && !navigated.navigation.loaded) notes.push("load event timed out")
       if (operationError === undefined && options.networkIdleTimeoutMs > 0) {
-        const quiet = yield* waitForNetwork(Duration.millis(Math.min(options.networkIdleTimeoutMs, yield* remaining())))
+        const budget = Math.min(options.networkIdleTimeoutMs, yield* remaining())
+        const deadline = (yield* Clock.currentTimeMillis) + budget
+        let quiet = yield* waitForNetwork(Duration.millis(budget))
+        // A site may refuse a page with one that runs a check in the browser
+        // and, once the check passes, replaces itself with the page asked for.
+        // After a document the Verdict reads as a block, the rest of the
+        // budget waits for that navigation, and then for the network of the
+        // page it brings.
+        const status = retained.navigation.response?.status
+        if (
+          (yield* retainedIsBlock()) && (yield* awaitOwnNavigation(retained.navigation.loaderId, deadline))
+        ) {
+          notes.push(`the page navigated itself after its ${status}`)
+          quiet = yield* waitForNetwork(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+        }
         if (!quiet) notes.push("network idle timed out")
       }
       if (operationError === undefined && options.assertionTimeoutMs > 0 && (options.selector || options.text)) {

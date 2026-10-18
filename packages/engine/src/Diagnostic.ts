@@ -6,6 +6,13 @@ const budget = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 
 
 /**
  * Wait budgets for one diagnostic attempt. Zero skips an optional wait.
+ *
+ * After a first document the Verdict reads as a block, the network-idle wait
+ * also waits, until its budget ends, for the page to navigate itself, as a
+ * page running a check does once the check passes; the attempt then reads the
+ * document it brings. A block that never navigates is waited for until the
+ * budget ends.
+ *
  * Selector assertions test attachment. Text assertions use the Content
  * module's whole-page text, which can differ from rendered `innerText`.
  */
