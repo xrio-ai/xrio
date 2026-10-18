@@ -6,6 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect } from "effect"
 import { openRegularPage } from "../RegularPage.ts"
+import { gamutsThrough } from "./Expected.ts"
 import { implemented } from "./implemented.ts"
 import {
   hdrScreenSessionsFor,
@@ -16,10 +17,6 @@ import {
   screenSessionsFor
 } from "./Sessions.ts"
 import { serve, windowScopes } from "./Site.ts"
-
-// A screen matches its own color gamut and every narrower one.
-const gamuts = ["srgb", "p3", "rec2020"] as const
-const gamutsThrough = (gamut: (typeof gamuts)[number]) => gamuts.slice(0, gamuts.indexOf(gamut) + 1)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Display", (it) => {
   for (

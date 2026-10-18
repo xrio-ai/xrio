@@ -7,8 +7,9 @@ import type { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
 import { windowsSound } from "./Measured.ts"
-import { audioSessionsFor, launch, readSound, runningVersion } from "./Sessions.ts"
-import { serve, windowScopes } from "./Site.ts"
+import { linuxSound } from "./MeasuredLinux.ts"
+import { audioSessionsFor, linuxSessionsFor, readEachSession, readSound } from "./Sessions.ts"
+import { windowScopes } from "./Site.ts"
 
 type Audio = BrowserContext.SessionSettings["persona"]["audio"]
 
@@ -31,23 +32,15 @@ const windowsBaseLatency = (audio: Audio, hint: (typeof hints)[number]) => {
 const pageOutputLatency = (milliseconds: number) => Math.round(milliseconds / 1000 / 0.008) * 0.008
 
 /** Reads every audio Session's sound at once, so a value that leaks from one Session into another shows. */
-const readAudioSessions = Effect.gen(function*() {
-  const browser = yield* launch()
-  const site = yield* serve()
-  const sessions = audioSessionsFor(runningVersion(browser))
-  return yield* Effect.forEach(
-    sessions,
-    (session) => Effect.map(readSound(browser, site, session), (report) => ({ session, report })),
-    { concurrency: "unbounded" }
-  )
-})
+const readAudioSessions = readEachSession(audioSessionsFor, readSound)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Audio", (it) => {
   const run = it.effect.skipIf(!implemented.has("audio"))
 
   run("every window's audio contexts report its own Session's output device", () =>
     Effect.gen(function*() {
-      for (const { session, report } of yield* readAudioSessions) {
+      const { results } = yield* readAudioSessions
+      for (const { session, report } of results) {
         const { audio } = session.persona
         for (const scope of windowScopes) {
           for (const hint of hints) {
@@ -75,7 +68,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Audio", (it) => {
     "a running audio context reports its Session's output latency for its hint, and a suspended one none",
     () =>
       Effect.gen(function*() {
-        for (const { session, report } of yield* readAudioSessions) {
+        const { results } = yield* readAudioSessions
+        for (const { session, report } of results) {
           const { audio } = session.persona
           // Only the page has the gesture that lets its contexts run.
           for (const hint of hints) {
@@ -95,7 +89,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Audio", (it) => {
 
   run("a Windows Session renders audio offline exactly as Chrome on Windows does", () =>
     Effect.gen(function*() {
-      for (const { session, report } of yield* readAudioSessions) {
+      const { results } = yield* readAudioSessions
+      for (const { session, report } of results) {
         const { operatingSystem } = session.persona
         // Measured on an x86 CPU with AVX and FMA, which the rendering depends on.
         if (operatingSystem.name !== "windows" || operatingSystem.architecture !== "x86") continue
@@ -104,4 +99,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("Audio", (it) => {
         }
       }
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(!implemented.has("linuxAudio"))(
+    "a Linux Session's audio is its device on PipeWire, with Chrome on Linux's buffers and offline rendering",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readEachSession(linuxSessionsFor, readSound)
+        for (const { session, report } of results) {
+          const { audio } = session.persona
+          for (const scope of windowScopes) {
+            for (const hint of hints) {
+              const where = `${session.persona.id} ${scope} ${hint}`
+              const context = report[scope].contexts[hint]
+              assert.strictEqual(context?.sampleRate, audio.sampleRate, where)
+              assert.strictEqual(context?.maxChannelCount, audio.maxChannelCount, where)
+              assert.strictEqual(context?.baseLatency, linuxSound.baseLatency[hint], where)
+            }
+            // A context created with its own sample rate keeps it, and its buffer.
+            for (const sampleRate of [44100, 96000] as const) {
+              const where = `${session.persona.id} ${scope} rate ${sampleRate}`
+              const context = report[scope].contexts[`rate ${sampleRate}`]
+              assert.strictEqual(context?.sampleRate, sampleRate, where)
+              assert.strictEqual(context?.maxChannelCount, audio.maxChannelCount, where)
+              assert.strictEqual(context?.baseLatency, linuxSound.baseLatency[`rate ${sampleRate}`], where)
+            }
+            assert.deepInclude(report[scope].offline, linuxSound.offline, `${session.persona.id} ${scope} offline`)
+          }
+          // Only the page has the gesture that lets its contexts run.
+          for (const hint of hints) {
+            const where = `${session.persona.id} ${hint}`
+            assert.strictEqual(report.page.contexts[hint]?.state, "running", where)
+            assert.strictEqual(
+              report.page.contexts[hint]?.outputLatency,
+              pageOutputLatency(audio.outputLatencyMs[hint]),
+              where
+            )
+            assert.strictEqual(report.frame.contexts[hint]?.outputLatency, 0, `${where} frame`)
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
 })

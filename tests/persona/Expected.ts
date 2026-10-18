@@ -42,3 +42,8 @@ export const operatingSystemRefusal = (name: "macos" | "linux"): string =>
   name === "macos"
     ? "operatingSystem: macos Personas cannot apply window geometry, fonts, graphics, audio, media and system colors"
     : "operatingSystem: linux Personas cannot apply window geometry, fonts, graphics and media"
+
+const gamuts = ["srgb", "p3", "rec2020"] as const
+
+/** The color gamuts a screen matches: its own and every narrower one. */
+export const gamutsThrough = (gamut: Persona["display"]["colorGamut"]) => gamuts.slice(0, gamuts.indexOf(gamut) + 1)

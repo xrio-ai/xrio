@@ -7,7 +7,8 @@ import type { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
 import { windowsGraphics } from "./Measured.ts"
-import { graphicsSessionsFor, readSessions } from "./Sessions.ts"
+import { linuxGraphics, linuxMeasuredFor } from "./MeasuredLinux.ts"
+import { graphicsSessionsFor, readLinuxSessions, readSessions } from "./Sessions.ts"
 import { scopes } from "./Site.ts"
 
 type Graphics = BrowserContext.SessionSettings["persona"]["graphics"]
@@ -197,4 +198,62 @@ layer(NodeServices.layer, { excludeTestServices: true })("Graphics", (it) => {
         }
       }
     }).pipe(Effect.scoped))
+
+  const runLinux = it.effect.skipIf(!implemented.has("linuxGraphics"))
+
+  runLinux(
+    "a Linux Session's WebGL is Chrome's on Linux for its display server and GPU, in every scope",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readLinuxSessions
+        for (const { session, report } of results) {
+          // Mesa's OpenGL ES under Wayland, and desktop OpenGL under X11, Mesa's or NVIDIA's.
+          const reference = linuxMeasuredFor(session.persona.id).graphics
+          for (const scope of scopes) {
+            for (const api of ["webgl", "webgl2"] as const) {
+              const where = `${session.persona.id} ${scope} ${api}`
+              const context = report[scope].graphics[api]
+              assert.deepStrictEqual(context?.errors, { creation: 0, queries: 0, drawing: 0 }, where)
+              assert.strictEqual(context?.unmaskedVendor, reference.unmaskedVendor, where)
+              assert.strictEqual(context?.unmaskedRenderer, reference.unmaskedRenderer, where)
+              assert.deepStrictEqual(context?.parameters, reference[api].parameters, where)
+              assert.deepStrictEqual(context?.extensions, reference[api].extensions, where)
+              // A page can enable exactly the extensions offered.
+              assert.deepStrictEqual(context?.enabledExtensions.toSorted(), reference[api].extensions.toSorted(), where)
+              assert.deepStrictEqual(context?.extensionParameters, reference[api].extensionParameters, where)
+              // ANGLE translates shaders to ESSL for OpenGL ES and to GLSL 450 for desktop OpenGL.
+              assert.strictEqual(context?.translatedVertexShader, reference.translatedVertexShader, where)
+              assert.deepStrictEqual(context?.precision, reference.precision, where)
+            }
+            assert.deepStrictEqual(
+              report[scope].graphics.webgl2?.sampleCounts,
+              reference.sampleCounts,
+              `${session.persona.id} ${scope}`
+            )
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  runLinux(
+    "a Linux Session's WebGPU gives Chrome on Linux's canvas format and WGSL features, and no adapter",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readLinuxSessions
+        for (const { session, report } of results) {
+          for (const scope of scopes) {
+            const where = `${session.persona.id} ${scope}`
+            const webgpu = report[scope].graphics.webgpu
+            assert.strictEqual(webgpu?.preferredCanvasFormat, linuxGraphics.webgpu.preferredCanvasFormat, where)
+            assert.deepStrictEqual(
+              webgpu?.wgslLanguageFeatures,
+              linuxGraphics.webgpu.wgslLanguageFeatures.toSorted(),
+              where
+            )
+            // Chrome on Linux enables WebGPU for none of these GPUs and display servers.
+            assert.deepStrictEqual(webgpu?.adapters, { default: null, lowPower: null, highPerformance: null }, where)
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
 })

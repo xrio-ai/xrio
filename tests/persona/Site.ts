@@ -89,7 +89,13 @@ const ScopeReport = Schema.Struct({
     /** The families of `loadedFamilies` that `local()` loads. */
     loaded: Schema.Array(Schema.String),
     /** The width of a test string in each generic family and each measured family alone. */
-    widths: Schema.Record(Schema.String, Schema.Number)
+    widths: Schema.Record(Schema.String, Schema.Number),
+    /**
+     * An emoji drawn in a canvas in sans-serif: its width, to the hundredth
+     * of a pixel, and how many of its pixels are colored, which only a color
+     * emoji font gives.
+     */
+    emoji: Schema.Struct({ width: Schema.Number, colored: Schema.Int })
   }),
   graphics: Schema.Struct({
     webgl: Schema.NullOr(WebGlReport),
@@ -128,6 +134,14 @@ const ScopeReport = Schema.Struct({
     colorBits: Schema.NullOr(Schema.Number),
     /** Whether the window's origin may run unload handlers, by its permissions policy. */
     unload: Schema.Boolean,
+    /**
+     * The keyboard layout map, as key code and character pairs in code
+     * order; null where its permissions policy refuses the window, as in a
+     * cross-site frame.
+     */
+    keyboardLayout: Schema.NullOr(Schema.Array(Schema.Tuple([Schema.String, Schema.String]))),
+    /** V8's heap limit, as `performance.memory` reports it. */
+    jsHeapSizeLimit: Schema.NullOr(Schema.Number),
     /** The battery, with Infinity as the string "Infinity". */
     battery: Schema.Struct({
       charging: Schema.Boolean,
@@ -139,7 +153,12 @@ const ScopeReport = Schema.Struct({
     fonts: Schema.Struct({
       measured: Schema.Array(Schema.String),
       /** As the canvas's widths, and the width of Japanese-tagged text in sans-serif. */
-      widths: Schema.Record(Schema.String, Schema.Number)
+      widths: Schema.Record(Schema.String, Schema.Number),
+      /**
+       * The width of a short text in each of several scripts, in the default
+       * font, to the hundredth of a pixel: the fallback font that draws it.
+       */
+      scripts: Schema.Record(Schema.String, Schema.Number)
     })
   }))
 })
@@ -371,11 +390,89 @@ export const headerValue = (rawHeaders: ReadonlyArray<string> | undefined, name:
 }
 
 /**
+ * Families of Linux desktops' font sets, which Windows does not install: the
+ * default fonts of the common distributions and desktops, and fonts their
+ * users often add.
+ */
+const linuxFamilies = [
+  "DejaVu Serif",
+  "DejaVu Sans Mono",
+  "Liberation Serif",
+  "Liberation Mono",
+  "Ubuntu",
+  "Ubuntu Mono",
+  "Ubuntu Sans",
+  "Ubuntu Sans Mono",
+  "Ubuntu Condensed",
+  "Cantarell",
+  "Noto Serif",
+  "Noto Sans Mono",
+  "Noto Mono",
+  "Noto Color Emoji",
+  "Noto Emoji",
+  "Noto Sans CJK SC",
+  "Noto Sans CJK JP",
+  "Noto Serif CJK SC",
+  "Noto Sans Arabic",
+  "Noto Sans Hebrew",
+  "Noto Sans Devanagari",
+  "Noto Sans Thai",
+  "Noto Sans Symbols",
+  "Noto Sans Symbols2",
+  "Noto Sans Math",
+  "FreeSans",
+  "FreeSerif",
+  "FreeMono",
+  "Droid Sans",
+  "Droid Sans Fallback",
+  "Droid Sans Mono",
+  "Roboto",
+  "Roboto Mono",
+  "Open Sans",
+  "Lato",
+  "Source Code Pro",
+  "Source Sans Pro",
+  "Hack",
+  "Fira Sans",
+  "Fira Mono",
+  "Fira Code",
+  "Inter",
+  "Adwaita Sans",
+  "Adwaita Mono",
+  "Nimbus Sans",
+  "Nimbus Sans L",
+  "Nimbus Roman",
+  "Nimbus Mono PS",
+  "URW Bookman",
+  "URW Gothic",
+  "C059",
+  "P052",
+  "Z003",
+  "D050000L",
+  "Bitstream Vera Sans",
+  "Bitstream Vera Serif",
+  "Bitstream Vera Sans Mono",
+  "Lohit Devanagari",
+  "Waree",
+  "Garuda",
+  "Loma",
+  "Purisa",
+  "KacstOne",
+  "Mukti Narrow",
+  "Padauk",
+  "Khmer OS",
+  "Twemoji",
+  "Symbola",
+  "Emoji One",
+  "OpenSymbol"
+] as const
+
+/**
  * Families a page finds by measuring text set in them: Windows' own, a few
- * from its Japanese and Korean packs, a few that Office installs, and fonts
- * of Linux and macOS hosts. "Segoe UI Light" and "Arial Bold" are faces, not
- * families: Chrome on Windows retries a name without a weight suffix such as
- * " light", but not " bold".
+ * from its Japanese and Korean packs, a few that Office installs, fonts of
+ * Linux and macOS hosts, and Linux desktops' families. "Segoe UI Light" and
+ * "Arial Bold" are faces, not families: Chrome on Windows retries a name
+ * without a weight suffix such as " light", but not " bold".
  */
 export const measuredFamilies = [
   "Arial",
@@ -404,7 +501,8 @@ export const measuredFamilies = [
   "Liberation Sans",
   "Noto Sans",
   "Helvetica Neue",
-  "Menlo"
+  "Menlo",
+  ...linuxFamilies
 ] as const
 
 /**
@@ -412,7 +510,8 @@ export const measuredFamilies = [
  * PostScript or full name: fonts whose regular face is named after their
  * family, two icon fonts, which have no letters to measure, two faces named
  * otherwise, one font of each other Windows language pack, many of which
- * have no Latin letters to measure, and fonts of Linux and macOS hosts.
+ * have no Latin letters to measure, fonts of Linux and macOS hosts, and
+ * Linux desktops' families.
  */
 export const loadedFamilies = [
   "Arial",
@@ -456,7 +555,8 @@ export const loadedFamilies = [
   "DejaVu Sans",
   "Liberation Sans",
   "Helvetica Neue",
-  "Menlo"
+  "Menlo",
+  ...linuxFamilies
 ] as const
 
 /** The WebGL parameters a page reads, in WebGL 1 where they exist and in WebGL 2. */
@@ -561,7 +661,41 @@ const fragmentShaderSource =
 const sampledFormats = { RGBA8: 0x8058, RGBA16F: 0x881a, DEPTH24_STENCIL8: 0x88f0, R8UI: 0x8232 } as const
 
 /** The CSS generic families. */
-const genericFamilies = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math"] as const
+const genericFamilies = [
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "math",
+  "emoji",
+  "fangsong",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded"
+] as const
+
+/**
+ * Short texts a page sets in the default font to find its fallback fonts:
+ * nine scripts, mathematical symbols, other symbols, and a private-use
+ * character no font has.
+ */
+const scriptSamples = {
+  han: "中文字体",
+  kana: "ひらがな",
+  hangul: "한국어",
+  arabic: "العربية",
+  hebrew: "עברית",
+  devanagari: "हिन्दी",
+  thai: "ไทย",
+  bengali: "বাংলা",
+  tamil: "தமிழ்",
+  math: "∑∫√∞",
+  symbols: "☀☁☂☃",
+  privateUse: "\u{10FFFD}\u{10FFFD}"
+} as const
 
 export class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeSiteError", {
   message: Schema.String
@@ -572,6 +706,8 @@ export class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeS
  * windows. The accent color is read from CSS AccentColor, as #rrggbb. A
  * family is found by measurement when text set in it, before a generic
  * family, is wider or narrower than in the generic alone, for any of three.
+ * Widths that depend on how text is rounded are kept to the hundredth of a
+ * pixel.
  * Declares `readScope` and the functions it calls, `readFonts`,
  * `readElementFonts`, `readWebGl`, `readWebGpu` and `accentColor`, which the
  * parity harness's probe calls too.
@@ -579,7 +715,9 @@ export class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeS
 export const readScope = `const measuredFamilies = ${JSON.stringify(measuredFamilies)}
 const loadedFamilies = ${JSON.stringify(loadedFamilies)}
 const genericFamilies = ${JSON.stringify(genericFamilies)}
+const scriptSamples = ${JSON.stringify(scriptSamples)}
 const fontSample = "mmmmmmmmmmlli WwQ@#0123456789"
+const hundredths = (value) => Math.round(value * 100) / 100
 const quoted = (family) => "\\"" + family + "\\""
 // What text set in each probed family finds, given a function that measures
 // text in a CSS font-family list.
@@ -593,6 +731,22 @@ function measureFamilies(width) {
     ])
   }
 }
+// An emoji drawn in sans-serif, its width and its colored pixels: those
+// whose channels differ by more than a gray antialiased edge gives.
+function readEmoji() {
+  const context = new OffscreenCanvas(64, 64).getContext("2d", { willReadFrequently: true })
+  context.font = "40px sans-serif"
+  context.textBaseline = "top"
+  context.fillStyle = "#000"
+  context.fillText("\u{1F600}", 4, 8)
+  const pixels = context.getImageData(0, 0, 64, 64).data
+  let colored = 0
+  for (let index = 0; index < pixels.length; index += 4) {
+    const [red, green, blue] = [pixels[index], pixels[index + 1], pixels[index + 2]]
+    if (pixels[index + 3] > 0 && Math.max(red, green, blue) - Math.min(red, green, blue) > 24) colored++
+  }
+  return { width: hundredths(context.measureText("\u{1F600}").width), colored }
+}
 async function readFonts() {
   const context = new OffscreenCanvas(1, 1).getContext("2d")
   const loads = await Promise.all(loadedFamilies.map((family) =>
@@ -603,7 +757,8 @@ async function readFonts() {
       context.font = "48px " + family
       return context.measureText(fontSample).width
     }),
-    loaded: loadedFamilies.filter((_, index) => loads[index])
+    loaded: loadedFamilies.filter((_, index) => loads[index]),
+    emoji: readEmoji()
   }
 }
 function readElementFonts() {
@@ -618,8 +773,26 @@ function readElementFonts() {
   }
   const fonts = measureFamilies(width)
   fonts.widths["ja sans-serif"] = width("sans-serif", "ja")
+  element.lang = ""
+  element.style.fontFamily = ""
+  element.style.fontSize = "32px"
+  fonts.scripts = Object.fromEntries(Object.entries(scriptSamples).map(([script, text]) => {
+    element.textContent = text
+    return [script, hundredths(element.getBoundingClientRect().width)]
+  }))
   element.remove()
   return fonts
+}
+// The keyboard layout map, or null where its permissions policy refuses the
+// window, as in a cross-site frame. Any other failure fails the reading.
+async function readKeyboardLayout() {
+  try {
+    const map = await navigator.keyboard.getLayoutMap()
+    return [...map.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SecurityError") return null
+    throw error
+  }
 }
 const webGlParameters = ${JSON.stringify(webGlParameters)}
 const sampledFormats = ${JSON.stringify(sampledFormats)}
@@ -769,6 +942,8 @@ async function readScope() {
     resolutionMatches: matchMedia("(resolution: " + devicePixelRatio + "dppx)").matches,
     colorBits: [8, 10, 12, 6, 5].find((bits) => matchMedia("(color: " + bits + ")").matches) ?? null,
     unload: document.featurePolicy.allowsFeature("unload"),
+    keyboardLayout: await readKeyboardLayout(),
+    jsHeapSizeLimit: performance.memory?.jsHeapSizeLimit ?? null,
     fonts: readElementFonts()
   }
   return {

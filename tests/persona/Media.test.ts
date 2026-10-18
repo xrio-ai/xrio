@@ -7,8 +7,9 @@ import type { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
 import { windowsMedia } from "./Measured.ts"
-import { launch, mediaSessionsFor, readMedia, runningVersion } from "./Sessions.ts"
-import { decodeCodecs, decodeSizes, decodingInfoSizes, encodeCodecs, encodeModes, serve } from "./Site.ts"
+import { linuxMedia } from "./MeasuredLinux.ts"
+import { linuxSessionsFor, mediaSessionsFor, readEachSession, readMedia } from "./Sessions.ts"
+import { decodeCodecs, decodeSizes, decodingInfoSizes, encodeCodecs, encodeModes } from "./Site.ts"
 
 type Media = BrowserContext.SessionSettings["persona"]["media"]
 type Decoder = Media["videoDecoders"][number]
@@ -103,17 +104,21 @@ const windowsAnswers = <A>(
   }
 }
 
+/**
+ * The devices a window lists without permission: one blank entry for each
+ * kind of device the Session has, in Chrome's order.
+ */
+const expectedDevices = (session: BrowserContext.SessionSettings) => {
+  const { audioInput, videoInput, audioOutput } = session.persona.mediaDevices
+  return [
+    ...(audioInput ? ["audioinput"] : []),
+    ...(videoInput ? ["videoinput"] : []),
+    ...(audioOutput ? ["audiooutput"] : [])
+  ].map((kind) => ({ kind, deviceId: "", groupId: "", label: "" }))
+}
+
 /** Reads every media Session at once, so a value that leaks from one Session into another shows. */
-const readMediaSessions = Effect.gen(function*() {
-  const browser = yield* launch()
-  const site = yield* serve()
-  const sessions = mediaSessionsFor(runningVersion(browser))
-  return yield* Effect.forEach(
-    sessions,
-    (session) => Effect.map(readMedia(browser, site, session), (report) => ({ session, report })),
-    { concurrency: "unbounded" }
-  )
-})
+const readMediaSessions = readEachSession(mediaSessionsFor, readMedia)
 
 const mediaScopes = ["page", "frame", "worker"] as const
 
@@ -122,15 +127,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
     "every window lists one blank entry for each kind of device its Session has",
     () =>
       Effect.gen(function*() {
-        for (const { session, report } of yield* readMediaSessions) {
-          const { audioInput, videoInput, audioOutput } = session.persona.mediaDevices
-          const expected = [
-            ...(audioInput ? ["audioinput"] : []),
-            ...(videoInput ? ["videoinput"] : []),
-            ...(audioOutput ? ["audiooutput"] : [])
-          ].map((kind) => ({ kind, deviceId: "", groupId: "", label: "" }))
+        const { results } = yield* readMediaSessions
+        for (const { session, report } of results) {
+          const { audioInput, videoInput } = session.persona.mediaDevices
           for (const scope of ["page", "frame"] as const) {
-            assert.deepStrictEqual(report[scope].devices, expected, `${session.persona.id} ${scope}`)
+            assert.deepStrictEqual(report[scope].devices, expectedDevices(session), `${session.persona.id} ${scope}`)
           }
           // Without permission, a page that asks for a device it has is refused; for one it lacks, none is found.
           assert.deepStrictEqual(report.page.userMediaErrors, {
@@ -147,7 +148,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
     "a Windows Session answers every media type as Chrome on Windows, with its own HEVC and Windows release",
     () =>
       Effect.gen(function*() {
-        for (const { session, report } of yield* readMediaSessions) {
+        const { results } = yield* readMediaSessions
+        for (const { session, report } of results) {
           for (const scope of mediaScopes) {
             const where = `${session.persona.id} ${scope}`
             if (scope !== "worker") {
@@ -169,7 +171,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
 
   run("every scope finds exactly its Session's hardware decoders and encoders", () =>
     Effect.gen(function*() {
-      for (const { session, report } of yield* readMediaSessions) {
+      const { results } = yield* readMediaSessions
+      for (const { session, report } of results) {
         const { media } = session.persona
         const decoding = Object.fromEntries(
           Object.keys(decodeCodecs).flatMap((name) =>
@@ -198,7 +201,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
     "decodingInfo answers from the GPU in a window and from decode history in a worker",
     () =>
       Effect.gen(function*() {
-        for (const { session, report } of yield* readMediaSessions) {
+        const { results } = yield* readMediaSessions
+        for (const { session, report } of results) {
           const { media } = session.persona
           const answers = (fromHistory: boolean) =>
             Object.fromEntries(
@@ -229,6 +233,33 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
               answers(scope === "worker"),
               `${session.persona.id} ${scope}`
             )
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(!implemented.has("linuxMedia"))(
+    "a Linux Session lists its devices and answers every media type as Chrome on Linux, with no hardware codec",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readEachSession(linuxSessionsFor, readMedia)
+        for (const { session, report } of results) {
+          const devices = expectedDevices(session)
+          for (const scope of ["page", "frame"] as const) {
+            const where = `${session.persona.id} ${scope}`
+            assert.deepStrictEqual(report[scope].devices, devices, where)
+            assert.deepStrictEqual(report[scope].canPlayType, linuxMedia.window.canPlayType, where)
+          }
+          for (const scope of mediaScopes) {
+            const where = `${session.persona.id} ${scope}`
+            assert.deepStrictEqual(report[scope].isTypeSupported, linuxMedia.window.isTypeSupported, where)
+            assert.deepStrictEqual(
+              report[scope].decodingInfo,
+              scope === "worker" ? linuxMedia.workerDecodingInfo : linuxMedia.window.decodingInfo,
+              where
+            )
+            assert.isFalse(Object.values(report[scope].hardwareDecoding).some(Boolean), `${where} decoding`)
+            assert.isFalse(Object.values(report[scope].hardwareEncoding).some(Boolean), `${where} encoding`)
           }
         }
       }).pipe(Effect.scoped)

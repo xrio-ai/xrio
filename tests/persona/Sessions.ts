@@ -4,6 +4,7 @@ import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
+import { laptopPhysicalMemory } from "./MeasuredLinux.ts"
 import {
   GeometryReport,
   MediaReport,
@@ -321,37 +322,45 @@ const variant = (
 /** The four-part version of the running browser, which every Persona must claim. */
 export const runningVersion = (browser: Browser.Browser) => browser.version.product.replace(/^[^/]*\//, "")
 
-/** What several Sessions' probe pages read, with the site that served them. */
-interface SessionsRead {
+/** What a Session's page read, beside the Session; a probe page's report unless another is named. */
+export interface SessionRead<A = Report> {
+  readonly session: BrowserContext.SessionSettings
+  readonly report: A
+}
+
+/** What several Sessions read, each beside its Session, with the site that served them. */
+interface SessionsRead<A> {
   readonly site: Site
   /** The running browser's four-part version. */
   readonly version: string
-  readonly results: ReadonlyArray<{ readonly session: BrowserContext.SessionSettings; readonly report: Report }>
+  readonly results: ReadonlyArray<SessionRead<A>>
 }
 
 /**
- * Starts the browser and the probe site, and reads the Sessions that
- * `sessionsFor` returns for the running browser's version, all at once, as
- * the Engine runs them, so that a value that leaks from one Session into
- * another shows.
+ * Starts the browser and the probe site, and reads each Session that
+ * `sessionsFor` returns for the running browser's version with `reader`,
+ * all at once, as the Engine runs them, so that a value that leaks from one
+ * Session into another shows.
  */
-export const readSessions = Effect.fn("Sessions.readSessions")(function*(
-  sessionsFor: (browserVersion: string) => ReadonlyArray<BrowserContext.SessionSettings>
+export const readEachSession = Effect.fn("Sessions.readEachSession")(function*<A, E, R>(
+  sessionsFor: (browserVersion: string) => ReadonlyArray<BrowserContext.SessionSettings>,
+  reader: (browser: Browser.Browser, site: Site, session: BrowserContext.SessionSettings) => Effect.Effect<A, E, R>
 ) {
   const browser = yield* launch()
   const site = yield* serve()
   const version = runningVersion(browser)
-  const sessions = sessionsFor(version)
-  const reports = yield* Effect.forEach(sessions, (session) => read(browser, site, session), {
-    concurrency: "unbounded"
-  })
-  const sessionsRead: SessionsRead = {
-    site,
-    version,
-    results: sessions.map((session, index) => ({ session, report: reports[index]! }))
-  }
+  const results = yield* Effect.forEach(
+    sessionsFor(version),
+    (session) => Effect.map(reader(browser, site, session), (report) => ({ session, report })),
+    { concurrency: "unbounded" }
+  )
+  const sessionsRead: SessionsRead<A> = { site, version, results }
   return sessionsRead
 })
+
+/** Reads the probe page of each Session that `sessionsFor` returns, as `readEachSession` does. */
+export const readSessions = (sessionsFor: (browserVersion: string) => ReadonlyArray<BrowserContext.SessionSettings>) =>
+  readEachSession(sessionsFor, read)
 
 /** Reads two Windows Sessions with distinct locale, hardware and input at once. */
 export const readBothSessions = readSessions((version) => [windowsSession(version), otherWindowsSession(version)])
@@ -992,3 +1001,137 @@ export const readOperatingSystemSessions = readSessions((version) => [
   windowsVariant(version, "acceptance-windows-32", "32", false),
   windowsVariant(version, "acceptance-windows-wow64", "64", true)
 ])
+
+/**
+ * The Ubuntu 26.04 laptop the Linux values were measured on, as a Persona in
+ * New York: GNOME on Wayland with the Yaru theme, Intel Ice Lake graphics,
+ * its 1080p panel at 125% and its first window as Chrome opens it. It reports
+ * no memory of its own, as the browser refuses that until the hardware
+ * surface applies it; `linuxMemorySession` reports the laptop's.
+ */
+const linuxSession = (browserVersion: string): BrowserContext.SessionSettings => ({
+  persona: {
+    schemaVersion: 1,
+    id: "acceptance-linux",
+    browserVersion,
+    operatingSystem: { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false },
+    hardware: { concurrency: 8, deviceMemory: 8, cpuPerformance: 3 },
+    display: {
+      width: 1536,
+      height: 864,
+      availableWidth: 1536,
+      availableHeight: 864,
+      colorDepth: 24,
+      pixelDepth: 24,
+      devicePixelRatio: 1.25,
+      availableLeft: 0,
+      availableTop: 0,
+      colorGamut: "srgb",
+      highDynamicRange: false
+    },
+    input: { maxTouchPoints: 0, pointer: "fine", hover: true },
+    window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 844 },
+    preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
+    fonts: { packs: [], extraFamilies: [] },
+    graphics: {
+      gpu: { vendorId: 0x8086, deviceId: 0x8a56, description: "Mesa Intel(R) UHD Graphics (ICL GT1)" },
+      webgl: { maxSamples: 16 },
+      webgpu: null
+    },
+    audio: {
+      sampleRate: 48000,
+      maxChannelCount: 2,
+      periodFrames: 512,
+      outputLatencyMs: { interactive: 40, balanced: 48, playback: 80 }
+    },
+    speech: { voices: [] },
+    fieldTrials: { unloadBucket: 2, unloadRolloutPercent: 80 },
+    mediaDevices: { audioInput: true, videoInput: true, audioOutput: true },
+    media: { videoDecoders: [], videoEncoders: [] },
+    linuxDesktop: {
+      displayServer: "wayland",
+      fontSet: "ubuntu-26.04",
+      systemUiFamily: "Ubuntu Sans",
+      frame: { width: 24, height: 112 },
+      selection: { background: "#f9ccbc", foreground: "#000000" },
+      keyboardLayout: "us"
+    }
+  },
+  timezone: "America/New_York",
+  languages: ["en-US", "en"]
+})
+
+/**
+ * An X11 desktop in Berlin: KDE Plasma's panel, window, frame and Breeze
+ * colors, and the NVIDIA GPU, as measured on the Plasma machine, where
+ * Chrome draws `system-ui` in Plasma's interface font, Noto Sans. It shares
+ * the laptop's fonts, Ubuntu 26.04's, and its keyboard layout, and has a
+ * desktop's speakers alone. It reports no memory of its own, so it keeps the
+ * representative amount.
+ */
+const linuxX11Session = (browserVersion: string): BrowserContext.SessionSettings => {
+  const { persona } = linuxSession(browserVersion)
+  return {
+    persona: {
+      ...persona,
+      id: "acceptance-linux-x11",
+      hardware: { concurrency: 10, deviceMemory: 16, cpuPerformance: 4 },
+      display: {
+        ...persona.display,
+        width: 1920,
+        height: 1080,
+        availableWidth: 1920,
+        availableHeight: 1036,
+        devicePixelRatio: 1
+      },
+      window: { state: "normal", bookmarksBar: false, x: 10, y: 10, width: 945, height: 1016 },
+      graphics: {
+        gpu: { vendorId: 0x10de, deviceId: 0x2803, description: "NVIDIA GeForce RTX 4060 Ti/PCIe/SSE2" },
+        webgl: { maxSamples: 8 },
+        webgpu: null
+      },
+      fieldTrials: { unloadBucket: 0, unloadRolloutPercent: 80 },
+      mediaDevices: { audioInput: false, videoInput: false, audioOutput: true },
+      linuxDesktop: {
+        displayServer: "x11",
+        fontSet: "ubuntu-26.04",
+        systemUiFamily: "Noto Sans",
+        frame: { width: 32, height: 129 },
+        selection: { background: "#3daee9", foreground: "#ffffff" },
+        keyboardLayout: "us"
+      }
+    },
+    timezone: "Europe/Berlin",
+    languages: ["de-DE", "de", "en"]
+  }
+}
+
+/** The X11 desktop with the laptop's Intel GPU, which X11 draws through desktop OpenGL. */
+const linuxIntelX11Session = (browserVersion: string): BrowserContext.SessionSettings =>
+  variant(linuxX11Session(browserVersion), "acceptance-linux-intel-x11", (persona) => ({
+    ...persona,
+    graphics: linuxSession(browserVersion).persona.graphics
+  }))
+
+/** The Linux Sessions: the laptop on Wayland, and X11 desktops with NVIDIA's and Intel's GPUs. */
+export const linuxSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  linuxSession(version),
+  linuxX11Session(version),
+  linuxIntelX11Session(version)
+]
+
+/** The laptop reporting its own memory, 8 GB, which the operating system gives as 7,278,104,576 bytes. */
+const linuxMemorySession = (browserVersion: string): BrowserContext.SessionSettings =>
+  variant(linuxSession(browserVersion), "acceptance-linux-memory", (persona) => ({
+    ...persona,
+    hardware: { ...persona.hardware, physicalMemory: laptopPhysicalMemory }
+  }))
+
+/** The Linux Sessions, and the laptop reporting its memory, which only the hardware surface applies. */
+export const linuxHardwareSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  ...linuxSessionsFor(version),
+  linuxMemorySession(version)
+]
+
+/** Reads the Linux Sessions at once. */
+export const readLinuxSessions = readSessions(linuxSessionsFor)

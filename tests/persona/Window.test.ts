@@ -5,13 +5,17 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
+import { gamutsThrough } from "./Expected.ts"
 import { implemented } from "./implemented.ts"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
+import { linuxMeasuredFor } from "./MeasuredLinux.ts"
 import {
   hintedRequests,
   launch,
+  linuxSessionsFor,
   measuredWindowSession,
   readFullscreen,
+  readLinuxSessions,
   readSessions,
   readTextScaled,
   readViewports,
@@ -37,6 +41,12 @@ const outerOf = (session: BrowserContext.SessionSettings) => {
   const { screenX, screenY, outerWidth, outerHeight } = measuredFor(session).geometry
   return { screenX, screenY, outerWidth, outerHeight }
 }
+
+/**
+ * The window of the desktop a Linux Session was modeled on: the laptop's
+ * under Wayland, the Plasma desktop's under X11.
+ */
+const linuxWindowFor = (session: BrowserContext.SessionSettings) => linuxMeasuredFor(session.persona.id).window
 
 layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
   const run = it.effect.skipIf(!implemented.has("window"))
@@ -173,4 +183,98 @@ layer(NodeServices.layer, { excludeTestServices: true })("Window", (it) => {
         }).pipe(Effect.scoped)
     )
   }
+
+  const runLinux = it.effect.skipIf(!implemented.has("linuxWindow"))
+
+  runLinux(
+    "every window of a Linux Session reports its screen, and its window as Chrome on Linux places it",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readLinuxSessions
+        for (const { session, report } of results) {
+          const { display } = session.persona
+          const { screenX, screenY, outerWidth, outerHeight } = linuxWindowFor(session).geometry
+          for (const scope of windowScopes) {
+            // The screen and work area are the display's; Wayland reports no work area, so its screen is all
+            // available. The window is where the desktop placed it: 0,0 under Wayland, which reports no position.
+            assert.deepInclude(report[scope].view, {
+              width: display.width,
+              height: display.height,
+              availWidth: display.availableWidth,
+              availHeight: display.availableHeight,
+              availLeft: display.availableLeft,
+              availTop: display.availableTop,
+              colorDepth: display.colorDepth,
+              pixelDepth: display.pixelDepth,
+              devicePixelRatio: display.devicePixelRatio,
+              colorGamuts: gamutsThrough(display.colorGamut),
+              highDynamicRange: display.highDynamicRange,
+              deviceSizeMatches: true,
+              resolutionMatches: true,
+              screenX,
+              screenY,
+              outerWidth,
+              outerHeight
+            }, `${session.persona.id} ${scope}`)
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  runLinux(
+    "a Linux Session's page is as large as Chrome's frame on its desktop leaves it",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readLinuxSessions
+        for (const { session, report } of results) {
+          const { innerWidth, innerHeight } = linuxWindowFor(session).geometry
+          assert.deepInclude(report.page.view, { innerWidth, innerHeight }, session.persona.id)
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  runLinux("each Linux Session's requests carry its own pixel ratio and page size", () =>
+    Effect.gen(function*() {
+      const { site, results } = yield* readLinuxSessions
+      for (const { session } of results) {
+        const reference = linuxWindowFor(session)
+        const viewportHints = {
+          "/hints": { width: reference.geometry.innerWidth, height: reference.geometry.innerHeight },
+          "/next": { width: Math.floor(reference.viewport.width), height: Math.floor(reference.viewport.height) }
+        }
+        for (const path of hintedRequests) {
+          const hints = requestHeaders(site, session, path)
+          const where = `${session.persona.id} ${path}`
+          assert.strictEqual(headerValue(hints, "sec-ch-dpr"), String(session.persona.display.devicePixelRatio), where)
+          assert.strictEqual(headerValue(hints, "sec-ch-viewport-width"), String(viewportHints[path].width), where)
+          assert.strictEqual(headerValue(hints, "sec-ch-viewport-height"), String(viewportHints[path].height), where)
+        }
+      }
+    }).pipe(Effect.scoped))
+
+  runLinux(
+    "a Linux Session's visual viewport is its page in device pixels, less the scrollbar on a page that scrolls",
+    () =>
+      Effect.gen(function*() {
+        const browser = yield* launch()
+        const site = yield* serve()
+        for (const session of linuxSessionsFor(runningVersion(browser))) {
+          const reference = linuxWindowFor(session)
+          const { short, tall } = yield* readViewports(browser, site, session)
+          const { innerWidth, innerHeight } = reference.geometry
+          assert.deepStrictEqual(short, {
+            innerWidth,
+            innerHeight,
+            viewportWidth: reference.viewport.width,
+            viewportHeight: reference.viewport.height
+          }, `${session.persona.id} short`)
+          assert.deepStrictEqual(tall, {
+            innerWidth,
+            innerHeight,
+            viewportWidth: reference.scrolledViewport.width,
+            viewportHeight: reference.scrolledViewport.height
+          }, `${session.persona.id} tall`)
+        }
+      }).pipe(Effect.scoped)
+  )
 })

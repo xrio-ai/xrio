@@ -6,9 +6,9 @@ import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
-import { windowsSound } from "./Measured.ts"
-import { launch, readSound, runningVersion, speechSessionsFor } from "./Sessions.ts"
-import { serve, windowScopes } from "./Site.ts"
+import { googleNetworkVoices } from "./Measured.ts"
+import { linuxSessionsFor, readEachSession, readSound, speechSessionsFor } from "./Sessions.ts"
+import { windowScopes } from "./Site.ts"
 
 /**
  * The voices a page lists: the device's own, local, in the order the
@@ -18,7 +18,7 @@ import { serve, windowScopes } from "./Site.ts"
 const expectedVoices = (session: BrowserContext.SessionSettings) =>
   [
     ...session.persona.speech.voices.map((voice) => ({ ...voice, localService: true })),
-    ...windowsSound.googleVoices.map((voice) => ({ ...voice, localService: false }))
+    ...googleNetworkVoices.map((voice) => ({ ...voice, localService: false }))
   ].map((voice, index) => ({
     name: voice.name,
     lang: voice.lang,
@@ -32,15 +32,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech", (it) => {
 
   run("every window lists its own Session's voices, then Google Chrome's network voices", () =>
     Effect.gen(function*() {
-      const browser = yield* launch()
-      const site = yield* serve()
       // Every Session at once, so voices that leak from one Session into another show.
-      const sessions = speechSessionsFor(runningVersion(browser))
-      const reports = yield* Effect.forEach(sessions, (session) => readSound(browser, site, session), {
-        concurrency: "unbounded"
-      })
-      sessions.forEach((session, index) => {
-        const report = reports[index]!
+      const { results } = yield* readEachSession(speechSessionsFor, readSound)
+      for (const { session, report } of results) {
         const expected = expectedVoices(session)
         // A document's first getVoices() returns nothing; the voices arrive with voiceschanged.
         assert.strictEqual(report.page.voices.initialCount, 0, session.persona.id)
@@ -51,6 +45,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech", (it) => {
           assert.strictEqual(voices.countAtLastChange, expected.length, where)
           assert.deepStrictEqual(voices.list, expected, where)
         }
-      })
+      }
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(!implemented.has("linuxSpeech"))(
+    "every window of a Linux Session lists Google Chrome's network voices alone",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readEachSession(linuxSessionsFor, readSound)
+        for (const { session, report } of results) {
+          // Chrome on Linux reaches no voice of the device's own.
+          const expected = expectedVoices(session)
+          assert.lengthOf(expected, googleNetworkVoices.length, session.persona.id)
+          assert.strictEqual(report.page.voices.initialCount, 0, session.persona.id)
+          for (const scope of windowScopes) {
+            const where = `${session.persona.id} ${scope}`
+            assert.strictEqual(report[scope].voices.countAtLastChange, expected.length, where)
+            assert.deepStrictEqual(report[scope].voices.list, expected, where)
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
 })

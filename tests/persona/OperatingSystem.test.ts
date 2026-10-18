@@ -6,14 +6,18 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
 import { expectedPlatform, expectedUserAgent, operatingSystemRefusal } from "./Expected.ts"
+import { assertUnload } from "./FieldTrials.ts"
 import { implemented } from "./implemented.ts"
 import {
   hintedRequests,
   launch,
+  linuxSessionsFor,
   readOperatingSystemSessions,
+  readSessions,
   refusedMacSession,
   requestHeaders,
-  runningVersion
+  runningVersion,
+  windowsSession
 } from "./Sessions.ts"
 import { headerValue, scopes } from "./Site.ts"
 
@@ -84,4 +88,59 @@ layer(NodeServices.layer, { excludeTestServices: true })("Operating system", (it
         }
       }
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(!implemented.has("linuxIdentity"))(
+    "a Linux Session is Google Chrome on Linux, as a Windows Session is Google Chrome on Windows",
+    () =>
+      Effect.gen(function*() {
+        const { site, version, results } = yield* readSessions((browserVersion) => [
+          windowsSession(browserVersion),
+          ...linuxSessionsFor(browserVersion)
+        ])
+        const [windows, ...linux] = results
+        const windowsBrands = headerValue(requestHeaders(site, windows!.session), "sec-ch-ua")
+        assert.isDefined(windowsBrands)
+        for (const { session, report } of linux) {
+          const { operatingSystem } = session.persona
+          const expected = expectedPlatform(operatingSystem)
+          const userAgent = expectedUserAgent(operatingSystem, version)
+          assert.strictEqual(expected.platform, "Linux x86_64", session.persona.id)
+          assert.strictEqual(expected.clientHintsPlatform, "Linux", session.persona.id)
+          for (const scope of scopes) {
+            const where = `${session.persona.id} ${scope}`
+            assert.strictEqual(report[scope].platform, expected.platform, where)
+            assert.strictEqual(report[scope].userAgent, userAgent, where)
+            assert.strictEqual(report[scope].appVersion, userAgent.slice("Mozilla/".length), where)
+            // Chrome on Linux reports no platform version.
+            assert.deepStrictEqual(report[scope].userAgentData, {
+              platform: expected.clientHintsPlatform,
+              mobile: false,
+              platformVersion: "",
+              architecture: operatingSystem.architecture,
+              bitness: "64",
+              wow64: false
+            }, where)
+          }
+          const page = requestHeaders(site, session)
+          assert.strictEqual(headerValue(page, "user-agent"), userAgent, session.persona.id)
+          assert.strictEqual(
+            headerValue(page, "sec-ch-ua-platform"),
+            `"${expected.clientHintsPlatform}"`,
+            session.persona.id
+          )
+          // Google Chrome's brand and the running version, as every Session has them.
+          assert.strictEqual(headerValue(page, "sec-ch-ua"), windowsBrands, session.persona.id)
+          // The page asked for these, so its later requests carry them.
+          for (const path of hintedRequests) {
+            const hints = requestHeaders(site, session, path)
+            const where = `${session.persona.id} ${path}`
+            assert.strictEqual(headerValue(hints, "sec-ch-ua-platform-version"), `""`, where)
+            assert.strictEqual(headerValue(hints, "sec-ch-ua-arch"), `"${operatingSystem.architecture}"`, where)
+            assert.strictEqual(headerValue(hints, "sec-ch-ua-bitness"), `"64"`, where)
+            assert.strictEqual(headerValue(hints, "sec-ch-ua-wow64"), "?0", where)
+          }
+        }
+        assertUnload(linux)
+      }).pipe(Effect.scoped)
+  )
 })

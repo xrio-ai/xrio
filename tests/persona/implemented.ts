@@ -24,6 +24,16 @@ export type Surface =
   | "timezone"
   | "languages"
   | "fieldTrials"
+  | "linuxIdentity"
+  | "linuxHardware"
+  | "linuxWindow"
+  | "linuxKeyboard"
+  | "linuxFonts"
+  | "linuxSystemColors"
+  | "linuxGraphics"
+  | "linuxAudio"
+  | "linuxSpeech"
+  | "linuxMedia"
 
 /**
  * The surfaces Xrio Browser applies. A surface's acceptance tests run only
@@ -35,6 +45,9 @@ export type Surface =
  * acceptance does not wait for it. Adapter acceptance assumes graphics
  * delivery. `operatingSystemAdmission` gates refusal cases, including parity
  * fixtures, and is listed only once unsupported systems refuse before allocation.
+ * A Linux Persona's surfaces have cases of their own, `linux*`, with values
+ * measured in Chrome on Linux desktops: each is listed by the pull request
+ * that delivers it for Linux.
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",

@@ -5,8 +5,40 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
-import { launch, read, readBothSessions, runningVersion, windowsSession } from "./Sessions.ts"
+import { linuxMeasuredFor } from "./MeasuredLinux.ts"
+import {
+  launch,
+  linuxHardwareSessionsFor,
+  read,
+  readBothSessions,
+  readSessions,
+  runningVersion,
+  type SessionRead,
+  windowsSession
+} from "./Sessions.ts"
 import { scopes, serve, windowScopes } from "./Site.ts"
+
+/**
+ * Checks that every scope of each Session reports its cores and memory, its
+ * windows its CPU tier, which Chrome exposes to windows only, and its
+ * workers none.
+ */
+const assertHardware = (results: ReadonlyArray<SessionRead>) => {
+  for (const { session, report } of results) {
+    const { hardware } = session.persona
+    for (const scope of scopes) {
+      const where = `${session.persona.id} ${scope}`
+      assert.strictEqual(report[scope].hardwareConcurrency, hardware.concurrency, where)
+      assert.strictEqual(report[scope].deviceMemory, hardware.deviceMemory, where)
+    }
+    for (const scope of windowScopes) {
+      assert.strictEqual(report[scope].cpuPerformance, hardware.cpuPerformance, `${session.persona.id} ${scope}`)
+    }
+    for (const scope of ["worker", "sharedWorker", "serviceWorker"] as const) {
+      assert.isNull(report[scope].cpuPerformance, `${session.persona.id} ${scope}`)
+    }
+  }
+}
 
 layer(NodeServices.layer, { excludeTestServices: true })("Hardware", (it) => {
   const run = it.effect.skipIf(!implemented.has("hardware"))
@@ -14,20 +46,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Hardware", (it) => {
   run("every scope reports its own Session's cores, memory and CPU tier", () =>
     Effect.gen(function*() {
       const { results } = yield* readBothSessions
-      for (const { session, report } of results) {
-        const { hardware } = session.persona
-        for (const scope of scopes) {
-          assert.strictEqual(report[scope].hardwareConcurrency, hardware.concurrency, scope)
-          assert.strictEqual(report[scope].deviceMemory, hardware.deviceMemory, scope)
-        }
-        // Chrome exposes the CPU tier to windows only.
-        for (const scope of windowScopes) {
-          assert.strictEqual(report[scope].cpuPerformance, hardware.cpuPerformance, scope)
-        }
-        for (const scope of ["worker", "sharedWorker", "serviceWorker"] as const) {
-          assert.isNull(report[scope].cpuPerformance, scope)
-        }
-      }
+      assertHardware(results)
     }).pipe(Effect.scoped))
 
   run("a Persona without a CPU tier keeps the browser's", () =>
@@ -44,4 +63,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Hardware", (it) => {
         assert.strictEqual(session[scope].cpuPerformance, plain[scope].cpuPerformance, scope)
       }
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(!implemented.has("linuxHardware"))(
+    "every scope of a Linux Session reports its cores, memory and CPU tier, and its windows the heap limit its memory gives",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readSessions(linuxHardwareSessionsFor)
+        assertHardware(results)
+        for (const { session, report } of results) {
+          // V8 sizes the heap from the memory the device reports, or from the
+          // representative amount when the Persona reports none.
+          const { heapLimit } = linuxMeasuredFor(session.persona.id)
+          for (const scope of windowScopes) {
+            assert.strictEqual(report[scope].view?.jsHeapSizeLimit, heapLimit, `${session.persona.id} ${scope}`)
+          }
+        }
+      }).pipe(Effect.scoped)
+  )
 })

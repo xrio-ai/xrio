@@ -6,7 +6,15 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
 import { linuxSystemColors, windowsSystemColors } from "./Measured.ts"
-import { launch, readSystemColors, runningVersion, systemColorSessionsFor } from "./Sessions.ts"
+import { linuxMeasuredFor } from "./MeasuredLinux.ts"
+import {
+  launch,
+  linuxSessionsFor,
+  readEachSession,
+  readSystemColors,
+  runningVersion,
+  systemColorSessionsFor
+} from "./Sessions.ts"
 import { serve, windowScopes } from "./Site.ts"
 
 /**
@@ -29,8 +37,6 @@ const readSystemColorSessions = Effect.gen(function*() {
   return { host, sessions }
 })
 
-// The library holds only Windows Personas, so only Windows Sessions have
-// expected system colors.
 layer(NodeServices.layer, { excludeTestServices: true })("SystemColors", (it) => {
   const run = it.effect.skipIf(!implemented.has("systemColors"))
 
@@ -104,4 +110,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("SystemColors", (it) =>
         }
       }
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(!implemented.has("linuxSystemColors"))(
+    "every window of a Linux Session resolves each system color as Chrome on its desktop's theme does",
+    () =>
+      Effect.gen(function*() {
+        const { results } = yield* readEachSession(linuxSessionsFor, readSystemColors)
+        for (const { session, report } of results) {
+          // The laptop's Yaru theme, or the Plasma desktop's Breeze.
+          const { theme } = linuxMeasuredFor(session.persona.id)
+          for (const scope of windowScopes) {
+            const where = `${session.persona.id} ${scope}`
+            assert.deepStrictEqual(report[scope].schemes, theme.schemes, where)
+            assert.deepStrictEqual(report[scope].offscreenCanvas, theme.offscreenCanvas, `${where} OffscreenCanvas`)
+          }
+          assert.deepStrictEqual(
+            report.worker.offscreenCanvas,
+            theme.workerOffscreenCanvas,
+            `${session.persona.id} worker OffscreenCanvas`
+          )
+        }
+      }).pipe(Effect.scoped)
+  )
 })
