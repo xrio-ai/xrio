@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 18 Oct 2026 19:37:56 +0000
+Subject: End a Windows Session's native lines with CRLF
+
+Chrome on Windows ends the lines of a Blob or File made with native
+line endings with CRLF, and Chromium on Linux with LF: Chromium makes
+the choice when it is compiled. A Session that presents Windows now
+ends them with CRLF, as Chrome on Windows does, in each of its
+renderers, and so in its pages, frames and workers alike. Other
+Sessions and BrowserContexts without a Persona keep the host's LF.
+
+License: AGPL-3.0-only
+Verified-By: tests/persona/LineEndings.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ third_party/blink/renderer/platform/wtf/BUILD.gn          | 1 +
+ .../blink/renderer/platform/wtf/text/line_ending.cc       | 8 ++++++--
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/third_party/blink/renderer/platform/wtf/BUILD.gn b/third_party/blink/renderer/platform/wtf/BUILD.gn
+index 052a821c35493d812cb404fb50d837d42c1f914e..7926b5e123d63744589421bab01777b787c5a918 100644
+--- a/third_party/blink/renderer/platform/wtf/BUILD.gn
++++ b/third_party/blink/renderer/platform/wtf/BUILD.gn
+@@ -259,6 +259,7 @@ component("wtf") {
+     "//third_party/modp_b64",
+     "//third_party/rapidhash",
+     "//third_party/simdutf",
++    "//xrio/common:session_platform",
+ 
+     # TODO(tkent): WTF should not depend on it.
+     "//third_party/blink/public/common:headers",
+diff --git a/third_party/blink/renderer/platform/wtf/text/line_ending.cc b/third_party/blink/renderer/platform/wtf/text/line_ending.cc
+index 15fd36f00c32a8507182bce0f631e9528433154e..34a2019dabaf8fe5cd2db6d3e5098ebb048f11b1 100644
+--- a/third_party/blink/renderer/platform/wtf/text/line_ending.cc
++++ b/third_party/blink/renderer/platform/wtf/text/line_ending.cc
+@@ -38,6 +38,7 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_buffer.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
++#include "xrio/common/session_platform.h"
+ 
+ namespace blink {
+ namespace {
+@@ -130,7 +131,6 @@ void NormalizeToLf(base::span<const CharType> src, base::span<CharType> dst) {
+   }
+ }
+ 
+-#if BUILDFLAG(IS_WIN)
+ void InternalNormalizeLineEndingsToCrLf(const std::string& from,
+                                         Vector<uint8_t>& buffer) {
+   size_t new_len = RequiredSizeForCrLf(base::as_byte_span(from));
+@@ -147,7 +147,6 @@ void InternalNormalizeLineEndingsToCrLf(const std::string& from,
+   NormalizeToCrLf(base::as_byte_span(from),
+                   base::span(buffer).subspan(old_buffer_size));
+ }
+-#endif  // BUILDFLAG(IS_WIN)
+ 
+ }  // namespace
+ 
+@@ -212,6 +211,11 @@ void NormalizeLineEndingsToNative(const std::string& from,
+ #if BUILDFLAG(IS_WIN)
+   InternalNormalizeLineEndingsToCrLf(from, result);
+ #else
++  // A Session that presents Windows ends lines as Chrome on Windows does.
++  if (xrio::IsWindowsSessionRenderer()) {
++    InternalNormalizeLineEndingsToCrLf(from, result);
++    return;
++  }
+   NormalizeLineEndingsToLf(from, result);
+ #endif
+ }

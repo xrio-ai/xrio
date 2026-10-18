@@ -56,3 +56,4 @@ Bind-no-mDNS-responder-WebRTC-cannot-use.patch
 Start-no-cast-device-discovery-for-pages.patch
 Keep-Session-downloads-in-their-own-storage.patch
 Give-each-Session-its-own-speech-controller.patch
+End-a-Windows-Session-s-native-lines-with-CRLF.patch
