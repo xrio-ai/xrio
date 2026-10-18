@@ -998,12 +998,15 @@ export const mediaSessionsFor = (version: string): ReadonlyArray<BrowserContext.
 }
 
 /** Supported Windows identities with distinct release, architecture and bitness settings. */
-export const readOperatingSystemSessions = readSessions((version) => [
+export const operatingSystemSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
   windowsSession(version),
   windowsArmSession(version),
   windowsVariant(version, "acceptance-windows-32", "32", false),
   windowsVariant(version, "acceptance-windows-wow64", "64", true)
-])
+]
+
+/** Reads the supported Windows identities at once. */
+export const readOperatingSystemSessions = readSessions(operatingSystemSessionsFor)
 
 /**
  * The Ubuntu 26.04 laptop the Linux values were measured on, as a Persona in

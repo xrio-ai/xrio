@@ -24,6 +24,7 @@ export type Surface =
   | "timezone"
   | "languages"
   | "fieldTrials"
+  | "lineEndings"
   | "linuxIdentity"
   | "linuxHardware"
   | "linuxWindow"

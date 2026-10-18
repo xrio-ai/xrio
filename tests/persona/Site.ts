@@ -83,6 +83,17 @@ const ScopeReport = Schema.Struct({
   languages: Schema.Array(Schema.String),
   timeZone: Schema.String,
   locale: Schema.String,
+  /**
+   * The text a `Blob` and a `File` of `"a\nb\r\nc\rd"` hold with native line
+   * endings, and a `Blob` of it with the default, transparent ones: Chrome on
+   * Windows turns each line break into CRLF, Chrome on other systems into LF,
+   * and transparent endings keep the text as it was given.
+   */
+  lineEndings: Schema.Struct({
+    nativeBlob: Schema.String,
+    nativeFile: Schema.String,
+    transparentBlob: Schema.String
+  }),
   fonts: Schema.Struct({
     /** The families of `measuredFamilies` that change the width of text set in them. */
     measured: Schema.Array(Schema.String),
@@ -719,6 +730,8 @@ const loadedFamilies = ${JSON.stringify(loadedFamilies)}
 const genericFamilies = ${JSON.stringify(genericFamilies)}
 const scriptSamples = ${JSON.stringify(scriptSamples)}
 const fontSample = "mmmmmmmmmmlli WwQ@#0123456789"
+// Each kind of line break: LF, CRLF and a lone CR.
+const lineBreaks = "a\\nb\\r\\nc\\rd"
 const hundredths = (value) => Math.round(value * 100) / 100
 const quoted = (family) => "\\"" + family + "\\""
 // What text set in each probed family finds, given a function that measures
@@ -968,6 +981,11 @@ async function readScope() {
     languages: [...navigator.languages],
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     locale: Intl.NumberFormat().resolvedOptions().locale,
+    lineEndings: {
+      nativeBlob: await new Blob([lineBreaks], { endings: "native" }).text(),
+      nativeFile: await new File([lineBreaks], "lines.txt", { endings: "native" }).text(),
+      transparentBlob: await new Blob([lineBreaks]).text()
+    },
     fonts: await readFonts(),
     graphics: { webgl: readWebGl("webgl"), webgl2: readWebGl("webgl2"), webgpu: await readWebGpu() },
     view
