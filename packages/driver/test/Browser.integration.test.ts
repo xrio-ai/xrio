@@ -157,15 +157,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "removes, as it starts at once, the directory of a browser whose launcher alone was killed",
+    "removes, as it starts at once, the directory of a browser whose launcher alone was killed, once it has closed",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const killed = yield* Launcher.start(executablePath ?? "", process.env)
+        // A temporary directory of this test's own, so that no other file's
+        // launch removes what this one leaves for its own launch to remove.
+        const environment = { ...process.env, TMPDIR: yield* fileSystem.makeTempDirectoryScoped() }
+        const killed = yield* Launcher.start(executablePath ?? "", environment)
+        if (process.platform === "linux") {
+          const stored = yield* fileSystem.readDirectory(
+            `${killed.userDataDir}/Xrio Sessions/${killed.browserContextId}`
+          )
+          assert.isNotEmpty(stored, "the Session stored data on disk")
+        }
         // As a SIGKILL of the Engine alone does, and a supervisor that starts
-        // it again at once: the browser is still closing.
+        // it again at once: the browser is still closing, which takes seconds
+        // when the disk is busy. The launch does not wait for it.
         yield* Launcher.killLauncher(killed)
-        yield* Browser.launch(options(executablePath ?? ""))
+        yield* Launcher.start(executablePath ?? "", environment)
+        yield* Launcher.untilGone(killed.userDataDir)
+        // A writer finishing late in any of the old browser's processes would
+        // put part of the directory back, with the Session's data, or keep the
+        // removal of where it was moved from ending.
+        yield* Launcher.untilGroupEnded(killed.browser)
+        yield* Launcher.untilGone(Launcher.removalOf(killed.userDataDir)).pipe(Effect.timeout("10 seconds"))
         assert.isFalse(yield* fileSystem.exists(killed.userDataDir))
       })
   )

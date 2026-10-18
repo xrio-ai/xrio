@@ -774,8 +774,10 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * removes the temporary profile. If the launch fails, all of that happens
  * before the error is returned. First, on Linux and macOS, it removes the
  * temporary profiles left by launchers killed before they could remove them,
- * once their browsers have ended too, as far as it can see them: see
- * `UserDataDir.removeAbandoned`.
+ * without waiting for their browsers to close: a profile whose browser is
+ * still closing in this PID namespace goes once it has, while this browser
+ * runs, and one whose browser runs in another goes at once, behind an empty
+ * file. See `UserDataDir.removeAbandoned`.
  */
 export const launch = Effect.fn("Browser.launch")(function*(options: LaunchOptions) {
   return yield* releaseOnFailure(start(options))

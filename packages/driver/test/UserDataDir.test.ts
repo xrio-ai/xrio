@@ -21,13 +21,10 @@ const temporaryDirectory = Effect.gen(function*() {
 const DirectoryRecord = Schema.fromJsonString(Schema.Struct({
   host: Schema.String,
   boot: Schema.optional(Schema.String),
+  processNamespace: Schema.optional(Schema.String),
   processId: Schema.optional(Schema.Int),
   started: Schema.optional(Schema.String)
 }))
-
-/** Where a user data directory in `directory` is moved before it is removed. */
-const removalOf = (directory: string, userDataDir: string) =>
-  `${directory}/${basename(userDataDir).replace("xrio-browser-", "xrio-removed-")}`
 
 /** Whether the Unix socket at `path` accepts a connection. */
 const answers = Effect.fn("answers")((path: string) =>
@@ -93,35 +90,93 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     }), { timeout: 30_000 })
 
   it.effect(
-    "waits for a browser that outlives its killed launcher, then removes its directory",
-    () =>
-      Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const { directory, environment } = yield* temporaryDirectory
-        const launched = yield* Launcher.start(yield* standInBrowser(1_000), environment)
-        yield* Launcher.killLauncher(launched)
-        assert.isTrue(yield* UserDataDir.isRunning(launched.browser), "the browser outlives its launcher")
-
-        yield* UserDataDir.removeAbandoned(directory)
-        assert.isFalse(yield* fileSystem.exists(launched.userDataDir))
-      }),
-    { timeout: 30_000 }
-  )
-
-  it.effect(
-    "leaves the directory of a browser that keeps running after its launcher was killed, until it ends",
+    "removes the directory of a browser that outlives its killed launcher once it ends, without waiting for it",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory, environment } = yield* temporaryDirectory
         const launched = yield* Launcher.start(yield* standInBrowser("forever"), environment)
+        yield* Effect.addFinalizer(() => Effect.ignore(Launcher.killBrowser(launched)))
         yield* Launcher.killLauncher(launched)
         yield* UserDataDir.removeAbandoned(directory)
-        assert.isTrue(yield* fileSystem.exists(launched.userDataDir))
+        assert.isTrue(yield* fileSystem.exists(launched.userDataDir), "kept while its browser runs")
 
         yield* Launcher.killBrowser(launched)
+        yield* Launcher.untilGone(launched.userDataDir)
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect(
+    "removes at once the directory of a browser in another PID namespace, behind a file its late writers cannot write under",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, environment } = yield* temporaryDirectory
+        const launched = yield* Launcher.start(yield* standInBrowser("writes late"), environment)
+        yield* Effect.addFinalizer(() => Effect.ignore(Launcher.killBrowser(launched)))
+        yield* Launcher.killLauncher(launched)
+        // As a launch in another container on this kernel reads a record:
+        // its browser runs where this process cannot see it.
+        yield* rewriteRecord(launched.userDataDir, (record) => ({ ...record, processNamespace: "pid:[1]" }))
+
         yield* UserDataDir.removeAbandoned(directory)
-        assert.isFalse(yield* fileSystem.exists(launched.userDataDir))
+        // The browser writes once its directory has gone, then ends.
+        yield* Launcher.untilEnded(launched.browser)
+        const left = yield* fileSystem.stat(launched.userDataDir)
+        assert.deepStrictEqual([left.type, Number(left.size)], ["File", 0])
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(launched.userDataDir)])
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect(
+    "moves a directory a late writer makes again aside too, until the file is in place",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, environment } = yield* temporaryDirectory
+        const killed = yield* Launcher.start(yield* standInBrowser(), environment)
+        yield* Launcher.kill(killed)
+        yield* rewriteRecord(killed.userDataDir, (record) => ({ ...record, processNamespace: "pid:[1]" }))
+        // The real file system, but a writer makes the directory again, with a
+        // file in it, right after it is first moved, before the file is there.
+        let moves = 0
+        const racing: FileSystem.FileSystem = {
+          ...fileSystem,
+          rename: (from, to) =>
+            fileSystem.rename(from, to).pipe(
+              Effect.tap(() =>
+                from === killed.userDataDir && moves++ === 0
+                  ? fileSystem.makeDirectory(`${from}/Xrio Sessions`, { recursive: true }).pipe(
+                    Effect.andThen(fileSystem.writeFileString(`${from}/Xrio Sessions/late`, "stored late")),
+                    Effect.orDie
+                  )
+                  : Effect.void
+              )
+            )
+        }
+
+        yield* UserDataDir.removeAbandoned(directory).pipe(Effect.provideService(FileSystem.FileSystem, racing))
+        assert.strictEqual(moves, 2)
+        const left = yield* fileSystem.stat(killed.userDataDir)
+        assert.deepStrictEqual([left.type, Number(left.size)], ["File", 0])
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(killed.userDataDir)])
+      }),
+    { timeout: 30_000 }
+  )
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "names in its record the PID namespace its launcher runs in",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { environment } = yield* temporaryDirectory
+        const launched = yield* Launcher.start(yield* standInBrowser(), environment)
+        const record = yield* Schema.decodeUnknownEffect(DirectoryRecord)(
+          yield* fileSystem.readFileString(`${launched.userDataDir}/xrio-browser.json`)
+        )
+        assert.strictEqual(record.processNamespace, yield* fileSystem.readLink("/proc/self/ns/pid"))
       }),
     { timeout: 30_000 }
   )
@@ -134,8 +189,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
         const { directory, environment } = yield* temporaryDirectory
         const killed = yield* Launcher.start(yield* standInBrowser(), environment)
         yield* Launcher.kill(killed)
-        // As in a container started again, where the ids start over: the id
-        // names a running process, this one, which started at another time.
+        // As when ids wrap around in this PID namespace: the id names a
+        // running process, this one, which started at another time.
         yield* rewriteRecord(killed.userDataDir, (record) => ({ ...record, processId: process.pid }))
 
         yield* UserDataDir.removeAbandoned(directory)
@@ -162,7 +217,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
     }), { timeout: 30_000 })
 
   it.effect.skipIf(process.platform !== "linux")(
-    "removes a killed launcher's directory recorded under another name on this kernel, as by another container",
+    "removes a killed launcher's directory recorded under another name on this kernel, as by another container in this PID namespace",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -274,7 +329,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
         const scope = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
         const userDataDir = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
-        const removing = removalOf(directory, userDataDir)
+        const removing = Launcher.removalOf(userDataDir)
         // Writable again under either name, so that the test's directory can go even if a check fails.
         yield* Effect.addFinalizer(() =>
           Effect.forEach([userDataDir, removing], (path) => fileSystem.chmod(`${path}/kept`, 0o700).pipe(Effect.ignore))
@@ -396,7 +451,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       const userDataDir = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
       // As another user could make one in a shared temporary directory, seeing the directory's name.
       const target = yield* fileSystem.makeTempDirectory({ directory })
-      const removing = removalOf(directory, userDataDir)
+      const removing = Launcher.removalOf(userDataDir)
       yield* fileSystem.symlink(target, removing)
       yield* Scope.close(scope, Exit.void)
 
@@ -411,28 +466,37 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
 
 /**
  * A line of `/proc/<id>/stat`, as Linux writes it, with the thread's command
- * name in parentheses, its state third and its start time twenty-second.
+ * name in parentheses, its state third, its process group fifth and its
+ * start time twenty-second.
  */
-const statLine = (name: string, state: string, started: string) =>
-  `4242 (${name}) ${state} 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 ${started} 1000 100 0`
+const statLine = (name: string, state: string, started: string, group = "4242") =>
+  `4242 (${name}) ${state} 1 ${group} 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 ${started} 1000 100 0`
 
 // Linux keeps a command's name to 15 bytes, of any characters but the end of a string.
 const CommandName = Schema.String.check(Schema.isMaxLength(15), Schema.isPattern(/^[^\0]*$/))
 const State = Schema.Literals(["R", "S", "D", "Z", "T", "t", "X", "I"])
 const Started = Schema.String.check(Schema.isPattern(/^[0-9]{1,12}$/))
+const ProcessGroup = Schema.String.check(Schema.isPattern(/^[0-9]{1,7}$/))
 
 describe("parseStat", () => {
-  it.prop("reads the state and start time whatever the command's name holds", [CommandName, State, Started], (
-    [name, state, started]
-  ) => {
-    assert.deepStrictEqual(UserDataDir.parseStat(statLine(name, state, started)), {
-      ended: state === "Z" || state === "X",
-      started
-    })
-  })
+  it.prop(
+    "reads the state, start time and process group whatever the command's name holds",
+    [CommandName, State, Started, ProcessGroup],
+    ([name, state, started, processGroup]) => {
+      assert.deepStrictEqual(UserDataDir.parseStat(statLine(name, state, started, processGroup)), {
+        ended: state === "Z" || state === "X",
+        started,
+        processGroup
+      })
+    }
+  )
 
   it("reads a name that holds parentheses and spaces", () => {
-    assert.deepStrictEqual(UserDataDir.parseStat(statLine(") Z (x) S", "R", "77")), { ended: false, started: "77" })
+    assert.deepStrictEqual(UserDataDir.parseStat(statLine(") Z (x) S", "R", "77", "9")), {
+      ended: false,
+      started: "77",
+      processGroup: "9"
+    })
   })
 })
 

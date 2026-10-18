@@ -99,6 +99,33 @@ window.readSibling = async (change) => {
 }
 `
 
+/**
+ * The page of `/stores`, which stores what a site would in its Session: a
+ * cookie, local storage, an IndexedDB blob, Cache Storage and, in the HTTP
+ * cache, `/cached`. Its title says when it has.
+ */
+const stores = `<script>
+(async () => {
+  document.cookie = "stored=1; max-age=3600"
+  localStorage.setItem("stored", "x".repeat(100000))
+  const database = await new Promise((resolve, reject) => {
+    const request = indexedDB.open("stored", 1)
+    request.onupgradeneeded = () => request.result.createObjectStore("stored")
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction("stored", "readwrite")
+    transaction.objectStore("stored").put(new Blob([new Uint8Array(256 * 1024)]), "blob")
+    transaction.oncomplete = resolve
+    transaction.onerror = () => reject(transaction.error)
+  })
+  await (await caches.open("stored")).put("/stored", new Response("x".repeat(100000)))
+  await (await fetch("/cached")).arrayBuffer()
+  document.title = "Stored"
+})()
+</script>`
+
 /** The pages every integration test can use. */
 const route = (proxied: Array<string>) => (request: IncomingMessage, response: ServerResponse) => {
   const target = request.url ?? "/"
@@ -110,6 +137,11 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
   switch (target) {
     case "/":
       return send(response, 200, "<p id=\"marker\">Home</p>")
+    case "/stores":
+      return send(response, 200, stores)
+    case "/cached":
+      response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "max-age=3600" })
+      return response.end(Buffer.alloc(2 * 1024 * 1024))
     case "/missing":
       return send(response, 404, "<p id=\"marker\">Not found</p>")
     case "/redirect":

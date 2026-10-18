@@ -17,9 +17,12 @@ export const browserScript = Effect.fn("StandInBrowser.browserScript")(function*
  * close and, `shutsDownIn` milliseconds later, prints another line and exits,
  * as a process asserting while the browser shuts down does. Once its pipes
  * close without being asked to close, as when the process that launched it
- * has ended, it exits after `lingers` milliseconds, or never.
+ * has ended, it exits after `lingers` milliseconds, or never, or, if it
+ * `writes late`, once its user data directory is no longer a directory,
+ * after writing a file into it as a writer that finishes late does, making
+ * the directories of its file first.
  */
-export const standInBrowser = (lingers: number | "forever" = 0, shutsDownIn = 300) =>
+export const standInBrowser = (lingers: number | "forever" | "writes late" = 0, shutsDownIn = 300) =>
   browserScript([
     "exec node -e '",
     // Sockets, which never block a thread on the pipes, so that the process can exit.
@@ -31,6 +34,7 @@ export const standInBrowser = (lingers: number | "forever" = 0, shutsDownIn = 30
     "  \"Browser.getVersion\": { protocolVersion: \"1.3\", product: \"Chrome/154.0.0.0\", revision: \"\", userAgent: \"\", jsVersion: \"\" },",
     "  \"Target.createBrowserContext\": { browserContextId: \"context\" },",
     "  \"Target.createTarget\": { targetId: \"target\" },",
+    "  \"Target.getTargetInfo\": { targetInfo: { targetId: \"target\", type: \"page\", title: \"Stored\", url: \"\", attached: false, canAccessOpener: false } },",
     "  \"SystemInfo.getProcessInfo\": { processInfo: [{ type: \"browser\", id: process.pid, cpuTime: 0 }] }",
     "}",
     "let closing = false",
@@ -50,6 +54,20 @@ export const standInBrowser = (lingers: number | "forever" = 0, shutsDownIn = 30
     "})",
     lingers === "forever"
       ? "setInterval(() => {}, 60000)"
+      : lingers === "writes late"
+      ? [
+        "const fs = require(\"node:fs\")",
+        "const userDataDir = process.argv.find((argument) => argument.startsWith(\"--user-data-dir=\")).slice(\"--user-data-dir=\".length)",
+        "commands.on(\"end\", () => closing || setInterval(() => {",
+        "  if (fs.statSync(userDataDir, { throwIfNoEntry: false })?.isDirectory()) return",
+        "  try {",
+        "    fs.mkdirSync(`${userDataDir}/Xrio Sessions/late`, { recursive: true })",
+        "    fs.writeFileSync(`${userDataDir}/Xrio Sessions/late/data`, \"stored late\")",
+        "  } catch {}",
+        "  process.exit(0)",
+        "}, 5))"
+      ].join("\n")
       : `commands.on("end", () => closing || setTimeout(() => process.exit(0), ${lingers}))`,
-    "'"
+    // The browser's arguments, as `process.argv`.
+    "' -- \"$@\""
   ].join("\n"))

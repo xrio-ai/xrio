@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Duration, Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { connect, createServer, type Server } from "node:net"
 import { hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -35,43 +35,50 @@ const recordFile = "xrio-browser.json"
 const holdsDirectories = process.platform !== "win32"
 
 /**
- * How long a browser whose launcher has ended gets to end before its
- * directory is left for a later launch. Chrome ended 68 to 79 ms after its
- * launcher was killed, when measured with one BrowserContext open.
- */
-const browserExitTimeout = Duration.seconds(5)
-
-/**
  * Who uses a user data directory: the host, by its name and, on Linux, its
- * kernel's boot id, the same in every container on it; and, once started,
+ * kernel's boot id, the same in every container on it; on Linux, the PID
+ * namespace its launcher, and so its browser, runs in; and, once started,
  * the browser, by its process id and, on Linux, when it started, in clock
  * ticks since the kernel booted.
  */
 const DirectoryRecord = Schema.fromJsonString(Schema.Struct({
   host: Schema.String,
   boot: Schema.optional(Schema.String),
+  processNamespace: Schema.optional(Schema.String),
   processId: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   started: Schema.optional(Schema.String)
 }))
 
-/** This host, as a record names it. */
-const thisHost = Effect.fn("UserDataDir.thisHost")(function*() {
-  const boot = yield* (yield* FileSystem.FileSystem).readFileString("/proc/sys/kernel/random/boot_id").pipe(
+/**
+ * Where this process runs, as a record names it: its host, and on Linux its
+ * PID namespace, as `/proc/self/ns/pid` names it. Process ids mean the same
+ * only within one.
+ */
+const here = Effect.fn("UserDataDir.here")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const boot = yield* fileSystem.readFileString("/proc/sys/kernel/random/boot_id").pipe(
     Effect.map((text) => text.trim()),
     Effect.option
   )
-  return { host: hostname(), ...Option.match(boot, { onNone: () => ({}), onSome: (id) => ({ boot: id }) }) }
+  const processNamespace = yield* fileSystem.readLink("/proc/self/ns/pid").pipe(Effect.option)
+  return {
+    host: hostname(),
+    ...Option.match(boot, { onNone: () => ({}), onSome: (id) => ({ boot: id }) }),
+    ...Option.match(processNamespace, { onNone: () => ({}), onSome: (namespace) => ({ processNamespace: namespace }) })
+  }
 })
 
 /**
  * Reads a line of `/proc/<id>/stat` or `/proc/<id>/task/<id>/stat`: whether
- * the thread has ended, as a zombie or dead, and when it started. The
- * fields follow the command's name, in parentheses, which may itself hold
- * spaces and parentheses.
+ * the thread has ended, as a zombie or dead, when it started, and its
+ * process group. The fields follow the command's name, in parentheses,
+ * which may itself hold spaces and parentheses.
  */
-export const parseStat = (text: string): { readonly ended: boolean; readonly started: string } => {
+export const parseStat = (
+  text: string
+): { readonly ended: boolean; readonly started: string; readonly processGroup: string } => {
   const fields = text.slice(text.lastIndexOf(")") + 2).split(" ")
-  return { ended: ["Z", "X"].includes(fields[0] ?? ""), started: fields[19] ?? "" }
+  return { ended: ["Z", "X"].includes(fields[0] ?? ""), started: fields[19] ?? "", processGroup: fields[2] ?? "" }
 }
 
 /** A thread's `parseStat`, from `/proc/<path>/stat` on Linux; none elsewhere. */
@@ -193,7 +200,7 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
     (made) => removeOwn(made.userDataDir, made.movedAside)
   )
   if (!holdsDirectories) return userDataDir
-  yield* writeRecord(userDataDir, yield* thisHost())
+  yield* writeRecord(userDataDir, yield* here())
   yield* Effect.acquireRelease(
     Effect.callback<Server, Error>((resume) => {
       // Nothing is read from a connection: that it connects is the answer.
@@ -215,9 +222,11 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
 
 /**
  * Records the browser using a user data directory, which can outlive the
- * process that launched it: a later launch in the same PID namespace waits
- * for it if that process has ended. Since process ids are reused, on Linux
- * the record also says when the browser started. Written right after the
+ * process that launched it: should that process end first, a later launch
+ * in the same PID namespace, which the record names on Linux, removes the
+ * directory once the browser has ended too, and one in another removes it
+ * at once, behind an empty file. Since process ids are reused, on Linux the
+ * record also says when the browser started. Written right after the
  * browser starts, so before it answers and any Session can store anything
  * there. Not on Windows, where `make` holds no directory.
  */
@@ -227,7 +236,7 @@ export const recordBrowser = Effect.fn("UserDataDir.recordBrowser")(function*(
 ) {
   if (!holdsDirectories) return
   const started = Option.getOrUndefined(Option.map(yield* threadStatus(`${processId}`), (status) => status.started))
-  yield* writeRecord(userDataDir, { ...yield* thisHost(), processId, ...(started === undefined ? {} : { started }) })
+  yield* writeRecord(userDataDir, { ...yield* here(), processId, ...(started === undefined ? {} : { started }) })
 })
 
 /**
@@ -261,53 +270,109 @@ const isOwnDirectory = Effect.fn("UserDataDir.isOwnDirectory")(function*(path: s
   return info.type === "Directory" && (user === undefined || Option.getOrUndefined(info.uid) === user)
 })
 
-/**
- * Whether `path` is a user data directory that outlived its launcher: this
- * user's directory, on this host, whose launcher has ended and whose browser
- * has ended too, or does within `browserExitTimeout`, or runs in another PID
- * namespace, where it cannot be seen. A record without a browser means its
- * launcher ended before the browser started, or as it did, so before any
- * Session could store anything there. Anything that cannot be checked keeps
- * the directory.
- */
-const isAbandoned = Effect.fn("UserDataDir.isAbandoned")(function*(path: string) {
-  if (!(yield* isOwnDirectory(path)) || (yield* isHeld(path)) !== false) return false
-  const fileSystem = yield* FileSystem.FileSystem
-  const { boot, host, processId, started } = yield* Schema.decodeUnknownEffect(DirectoryRecord)(
-    yield* fileSystem.readFileString(`${path}/${recordFile}`)
-  )
-  // Process ids on another host mean nothing here, and its socket refuses
-  // connections from here. Containers on one kernel share its boot id under
-  // other names, and a host booted again keeps its name.
-  const here = yield* thisHost()
-  if (!(boot !== undefined && boot === here.boot) && host !== here.host) return false
-  // Its launcher ended before its browser started, or is starting: between
-  // creating the socket's file and listening on it, a connection is
-  // refused too, so it is asked again.
-  if (processId === undefined) {
-    yield* Effect.sleep("100 millis")
-    return (yield* isHeld(path)) === false
-  }
-  return yield* isRunning(processId, started).pipe(
-    Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (running) => !running }),
-    Effect.map((running) => !running),
-    Effect.timeoutOrElse({ duration: browserExitTimeout, orElse: () => Effect.succeed(false) })
-  )
-}, Effect.orElseSucceed(() => false))
-
 /** Removes a directory, logging how it went. */
 const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
   // Forced, since another Engine starting, or its own launcher, may be removing it too.
   yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
-    Effect.andThen(Effect.logInfo("Removed the user data directory of a browser that has ended")),
+    Effect.andThen(Effect.logInfo("Removed a user data directory its launcher no longer holds")),
     Effect.catch((error) =>
-      Effect.logWarning("Could not remove the user data directory of a browser that has ended").pipe(
+      Effect.logWarning("Could not remove a user data directory its launcher no longer holds").pipe(
         Effect.annotateLogs("reason", error.message)
       )
     ),
     Effect.annotateLogs("directory", path)
   )
 })
+
+/** Whether a file operation succeeded. */
+const succeeded = <E, R>(operation: Effect.Effect<void, E, R>) =>
+  operation.pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+
+/** Moves a directory aside (`asideOf`) and removes it, unless another Engine starting has taken it first. */
+const removeAside = Effect.fn("UserDataDir.removeAside")(function*(path: string) {
+  if (yield* succeeded((yield* FileSystem.FileSystem).rename(path, asideOf(path)))) yield* remove(asideOf(path))
+})
+
+/**
+ * Removes a directory whose browser may still be writing in it, and leaves
+ * an empty file at its path, as Xrio Browser does with an ended Session's
+ * directory. A writer that finishes late creates the directories of the file
+ * it writes, so it would put the directory back, with some of the
+ * browser's data, and no socket, where no launch removes it; under a file,
+ * nothing can be created. The directory is moved aside first, so that the
+ * file is in place however long the removal takes. A writer can create the
+ * directory again before the file is there, so moving repeats until it is.
+ * The file holds nothing, and stays.
+ */
+const removeBehindFile = Effect.fn("UserDataDir.removeBehindFile")(function*(path: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const moved: Array<string> = []
+  while (!(yield* succeeded(fileSystem.writeFileString(path, "", { flag: "wx" })))) {
+    const aside = moved.length === 0 ? asideOf(path) : `${asideOf(path)}-${moved.length}`
+    // Another Engine starting may have taken it first.
+    if (!(yield* succeeded(fileSystem.rename(path, aside)))) break
+    moved.push(aside)
+  }
+  for (const aside of moved) yield* remove(aside)
+})
+
+/** Removes a directory once its browser has ended (`isRunning`), however long that takes. */
+const removeOnceEnded = Effect.fn("UserDataDir.removeOnceEnded")(function*(
+  path: string,
+  processId: number,
+  started?: string
+) {
+  yield* isRunning(processId, started).pipe(
+    Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (running) => !running })
+  )
+  yield* removeAside(path)
+})
+
+/**
+ * Removes `path` if it is a user data directory that outlived its launcher:
+ * this user's directory, on this host, whose launcher's socket refuses
+ * connections. How depends on what this process can see of its browser:
+ *
+ * - None recorded: its launcher ended before the browser started, or as it
+ *   did, so before any Session could store anything there. Removed at once.
+ * - Ended, in this PID namespace: removed at once.
+ * - Running in this PID namespace, as it does while it closes after its
+ *   launcher has gone: removed once it has ended, however long its shutdown
+ *   takes, by a fiber of the current scope, so that nothing waits for it.
+ *   Should the scope close first, a later launch removes it.
+ * - In another PID namespace, as in another container on this kernel, where
+ *   it cannot be seen and may still be closing: removed at once, behind an
+ *   empty file (`removeBehindFile`). So is one whose record names no PID
+ *   namespace while this process has one, as written before records named
+ *   it, and one of a container started again, which keeps its temporary
+ *   directory but runs in a new PID namespace.
+ *
+ * Anything that cannot be checked keeps the directory.
+ */
+const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(path: string) {
+  if (!(yield* isOwnDirectory(path)) || (yield* isHeld(path)) !== false) return
+  const fileSystem = yield* FileSystem.FileSystem
+  const { boot, host, processId, processNamespace, started } = yield* Schema.decodeUnknownEffect(DirectoryRecord)(
+    yield* fileSystem.readFileString(`${path}/${recordFile}`)
+  )
+  // Process ids on another host mean nothing here, and its socket refuses
+  // connections from here. Containers on one kernel share its boot id under
+  // other names, and a host booted again keeps its name.
+  const where = yield* here()
+  if (!(boot !== undefined && boot === where.boot) && host !== where.host) return
+  if (processId === undefined) {
+    // Or its launcher is starting: between creating the socket's file and
+    // listening on it, a connection is refused too, so it is asked again.
+    yield* Effect.sleep("100 millis")
+    if ((yield* isHeld(path)) === false) yield* removeAside(path)
+  } else if (processNamespace !== where.processNamespace) {
+    yield* removeBehindFile(path)
+  } else if (yield* isRunning(processId, started)) {
+    yield* Effect.forkScoped(removeOnceEnded(path, processId, started))
+  } else {
+    yield* removeAside(path)
+  }
+}, (effect) => Effect.ignore(effect))
 
 /**
  * Removes the user data directories in `directory` that `make` created and
@@ -322,30 +387,33 @@ const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
  *
  * It removes this user's directories, never a link:
  *
- * - one whose launcher's socket refuses connections, whose record names
- *   this host, and whose browser has ended, waiting up to five seconds for
- *   one still closing, or has none;
+ * - one whose launcher's socket refuses connections and whose record names
+ *   this host. Its browser closes once its launcher has gone, which can take
+ *   seconds when the disk is busy. The directory is removed however long
+ *   that takes, and nothing waits for it: at once if the browser has ended,
+ *   or never started; once it ends, by a fiber of the current scope, if it
+ *   still runs in this PID namespace; and at once if it runs in another PID
+ *   namespace, where it cannot be seen, leaving an empty file in its place,
+ *   which stays, so that the browser's late writers can create nothing there.
+ *   A container started again runs in a new PID namespace, so each directory
+ *   its killed Engine left with a browser recorded leaves such a file.
  * - one renamed `xrio-removed-*` to be removed, by its launcher or by a
  *   launch, whose removal was cut short or failed.
  *
  * It leaves one whose launcher holds it, another Engine's included; one
- * whose browser still runs after that wait; one without a socket, as made
- * before launchers held their directories or when the socket could not
- * open; another host's; and one that cannot be checked. A removal that fails
- * is logged and finished by a later launch.
+ * without a socket, as made before launchers held their directories or when
+ * the socket could not open; another host's; and one that cannot be
+ * checked. A removal that fails is logged and finished by a later launch, as
+ * is one whose browser was still running when the scope closed.
  *
- * Two limits. A browser in another PID namespace, as in another container
- * on this kernel, cannot be seen from here and counts as ended: its
- * directory is removed once its launcher has ended, and should the browser
- * still be closing, a writer that creates the directories of the file it
- * writes can put part of the directory back under the old path, some of a
- * Session's data included, without a socket, where no launch removes it. In
- * this launch's own PID namespace, a scan waits for the main process of the
- * browser a record names, and measured on Linux, with the launcher killed
- * alone and a Session that had stored data, the browser's other processes
- * wrote nothing after it ended. And hosts that share the directory must
- * have different names: a record is this host's when its kernel's boot id
- * or its host name is this one's.
+ * Two limits. In this launch's own PID namespace, a directory is removed
+ * once the main process of its browser has ended, while its other
+ * processes may still be ending. Measured on Linux, with a Session that had
+ * stored data, they wrote nothing after it, and a test checks that nothing
+ * is back at the directory's path, or left where it was moved, once every
+ * process in the browser's process group has ended. And hosts
+ * that share the directory must have different names: a record is this
+ * host's when its kernel's boot id or its host name is this one's.
  */
 export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function*(directory: string) {
   if (!holdsDirectories) return
@@ -355,12 +423,8 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
     const path = `${directory}/${name}`
     if (name.startsWith(removalPrefix)) {
       if (yield* isOwnDirectory(path).pipe(Effect.orElseSucceed(() => false))) yield* remove(path)
-    } else if (name.startsWith(prefix) && (yield* isAbandoned(path))) {
-      const removing = asideOf(path)
-      // Another Engine starting may have taken it first.
-      if (yield* fileSystem.rename(path, removing).pipe(Effect.as(true), Effect.orElseSucceed(() => false))) {
-        yield* remove(removing)
-      }
+    } else if (name.startsWith(prefix)) {
+      yield* removeIfAbandoned(path)
     }
   }
 })
