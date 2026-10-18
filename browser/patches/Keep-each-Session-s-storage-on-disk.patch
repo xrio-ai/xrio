@@ -144,7 +144,7 @@ index 0988da2f5000e61c08e33020d42851542f2d3823..2d3d91398baa40f24ee0faf6e4fa674a
    ]
    sources = [ "common/content_export.h" ]
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 8a084cef432170989d2c3246a98db6eb40fd5dc6..6c3b8377337de968f240d497a2a7f013fada1d12 100644
+index ba194156f9db2b236daea7d9413616274dd14c96..d296533397dacbd2805bcf9e7d8181720f2132b0 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -397,6 +397,7 @@ source_set("browser") {
@@ -155,7 +155,7 @@ index 8a084cef432170989d2c3246a98db6eb40fd5dc6..6c3b8377337de968f240d497a2a7f013
      "//xrio/browser:session_media",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
-@@ -2394,6 +2395,7 @@ source_set("browser") {
+@@ -2395,6 +2396,7 @@ source_set("browser") {
  
    # A public browser dependency would cycle back to this implementation.
    sources += [
@@ -317,7 +317,7 @@ index 794f4ba30701e304ca289d0e8148929b6261db4b..df3e0615cc5f62f37615a7dc7b01a8c7
  
  StoragePartitionConfig::StoragePartitionConfig(
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 61b52e029330310a65aa9156fd1d3c1d7fc1ff5b..db4d9c79c5eae2c1792f7914f9d6cf4cf5ef9b75 100644
+index c495d4529ff3abaea24b53d072533d43bcfe1062..17a7d3fca5d7a93a8725a15c2e68a87ee5e726b1 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3035,6 +3035,7 @@ test("content_unittests") {
@@ -328,7 +328,7 @@ index 61b52e029330310a65aa9156fd1d3c1d7fc1ff5b..db4d9c79c5eae2c1792f7914f9d6cf4c
      "//xrio/browser/session_voices_tests.inc",
      "//xrio/browser/session_window_tests.inc",
      "//xrio/common/session_graphics_unittest.cc",
-@@ -3365,6 +3366,7 @@ test("content_unittests") {
+@@ -3367,6 +3368,7 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:field_trial_state",

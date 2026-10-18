@@ -20,10 +20,10 @@ Verified-By: tests/parity/SessionWindow.test.ts; tests/persona/Window.test.ts; c
  7 files changed, 20 insertions(+), 6 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index a31eae5e500c7ec20c83a858e2d9f8663b7379fe..5de749d154f6926b183334d46ab25f2ff25408f7 100644
+index 697c8d7f97f78c1cc5a0b1fd65bad986f62dba0f..2755e3542f78894ce2ef83f22f58a46eec6e3fd1 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2396,7 +2396,10 @@ source_set("browser") {
+@@ -2397,7 +2397,10 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
@@ -161,7 +161,7 @@ index 89f9667696ee80c6488dd074446f9ba259ba1662..1f9fcefa6f709aea4c6ce18c9532cd2d
 +
 +#include "xrio/browser/session_window_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 8172fb5ede6baa59084ec245ff8b0c7cc2dc6ca3..ba2900fe57eed922e050586bb5dc6b106452c1a1 100644
+index 31b9f5314c47b172ef282353d3541f5accd830bb..4856417d50aafa4364f0fe311e0462ea0ba38393 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3031,6 +3031,7 @@ test("content_unittests") {
@@ -169,6 +169,6 @@ index 8172fb5ede6baa59084ec245ff8b0c7cc2dc6ca3..ba2900fe57eed922e050586bb5dc6b10
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",
 +    "//xrio/browser/session_window_tests.inc",
+     "//xrio/common/session_hardware_unittest.cc",
+     "//xrio/common/session_hardware_validation_unittest.cc",
      "navigation_simulator_unittest.cc",
-     "test_page_unittest.cc",
-     "test_render_frame_host_unittest.cc",

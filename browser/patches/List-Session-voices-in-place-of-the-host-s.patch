@@ -17,10 +17,10 @@ Verified-By: tests/persona/Speech.test.ts; content_unittests --gtest_filter=TtsC
  4 files changed, 11 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6360be7254e9de6efaed5e35f57c9d14b3b4c6df..74a3ecbb3444088454655ece93010f6025ae1b08 100644
+index 70118d2515058161c97dc7c5bc7372d31bab94d0..9496ed9fc621d74f76176f392276287b289628f5 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2397,6 +2397,8 @@ source_set("browser") {
+@@ -2398,6 +2398,8 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
@@ -64,7 +64,7 @@ index 8217c717d269ba423d2151f7a30eabdd967a8a4f..99a953a3386e3af6ee2a6e435b2c0954
  #include "xrio/browser/session_speech_tests.inc"
 +#include "xrio/browser/session_voices_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 8451d754369e83e5085fbe5b9c8d169d6945ad7a..d95d692db03d953c553155cd92c162ccda714588 100644
+index 162033d10ece3eb8625828a521c41738a14f5dae..298914964fe95bfd733f44c96c6c10ed359ed1f4 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3032,6 +3032,7 @@ test("content_unittests") {
@@ -73,5 +73,5 @@ index 8451d754369e83e5085fbe5b9c8d169d6945ad7a..d95d692db03d953c553155cd92c162cc
      "//xrio/browser/session_speech_tests.inc",
 +    "//xrio/browser/session_voices_tests.inc",
      "//xrio/browser/session_window_tests.inc",
-     "navigation_simulator_unittest.cc",
-     "test_page_unittest.cc",
+     "//xrio/common/session_hardware_unittest.cc",
+     "//xrio/common/session_hardware_validation_unittest.cc",

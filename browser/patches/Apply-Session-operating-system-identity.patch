@@ -76,12 +76,12 @@ index a907b778507f9dc1031b49bda33c638d4c484498..2641173cf443137f88aaeba4df6d1b2d
  
  // Used for StateTransitions matching.
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index c3ec231a9cfe2d1968ce06aa71c69724126f8c88..57298fb8103a02172b12ec5a4f6e110a6fcc3926 100644
+index 87a891eaa0fab1e00281a3d08eea5f14a668d109..0e46745ed51399d561b0542153f0b801e05bb569 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -400,6 +400,7 @@ source_set("browser") {
-     "//xrio/common:persona",
+@@ -401,6 +401,7 @@ source_set("browser") {
      "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
 +    "//xrio/common:session_platform",
      "//xrio/common:session_timezone",

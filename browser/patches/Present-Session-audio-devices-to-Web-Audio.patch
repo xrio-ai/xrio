@@ -22,7 +22,7 @@ Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=Sessi
  7 files changed, 27 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6c3b8377337de968f240d497a2a7f013fada1d12..4bbc44f7635c52ae91e2a410b2d62eb512356207 100644
+index d296533397dacbd2805bcf9e7d8181720f2132b0..5cf82782fbfa4fa10f0d1a7160fd5967d7c048a1 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -401,6 +401,7 @@ source_set("browser") {
@@ -150,10 +150,10 @@ index 94b2d7f4d1173526078851cab45163bf927168e4..505afa62052418a6a7b40c2d7d823b4d
 +
 +#include "xrio/renderer/session_audio_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index db4d9c79c5eae2c1792f7914f9d6cf4cf5ef9b75..b4a2ce2317034944eb48e58a942448c1e3844d59 100644
+index 17a7d3fca5d7a93a8725a15c2e68a87ee5e726b1..ad5ea37122d343227df8676a2cf7e9bf2c07572d 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3042,6 +3042,7 @@ test("content_unittests") {
+@@ -3044,6 +3044,7 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_hlsl_unittest.cc",
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
@@ -161,13 +161,15 @@ index db4d9c79c5eae2c1792f7914f9d6cf4cf5ef9b75..b4a2ce2317034944eb48e58a942448c1
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
      "test_render_frame_host_unittest.cc",
-@@ -3370,9 +3371,11 @@ test("content_unittests") {
+@@ -3372,11 +3373,13 @@ test("content_unittests") {
      "//xrio/browser:session_media",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
 +    "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",
      "//xrio/common:session_graphics",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",
      "//xrio/common:session_media_devices",
 +    "//xrio/common:session_platform",
      "//xrio/gpu:session_webgl",

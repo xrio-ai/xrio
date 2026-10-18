@@ -40,7 +40,7 @@ index f3416a6a51bcd38248d314774b8698b4a5479e2c..50626f563b0b66f8a5c81e6cc59a5b4c
    web_prefs->touch_drag_drop_enabled =
        base::FeatureList::IsEnabled(features::kTouchDragAndDrop);
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index d95d692db03d953c553155cd92c162ccda714588..fad4f7b02bd7fd036df314363c7e86806d5bbdc6 100644
+index 298914964fe95bfd733f44c96c6c10ed359ed1f4..973d1d2d76fd94ee3faa778152210fe95040ebb1 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3031,6 +3031,7 @@ test("content_unittests") {

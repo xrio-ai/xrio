@@ -20,7 +20,7 @@ Verified-By: tests/parity/FieldTrialState.test.ts; tests/persona/FieldTrials.tes
  5 files changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index c869a07907afc07203568970b178e3e105bb4e9c..bd9ae8d96469b078be45b46171e68714e84c01c9 100644
+index aba4548d37877be7688c8142930c1669de4bf2b2..7f5115d773ba2faefbd8e7323b157f08f59ce869 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -398,6 +398,7 @@ source_set("browser") {
@@ -29,8 +29,8 @@ index c869a07907afc07203568970b178e3e105bb4e9c..bd9ae8d96469b078be45b46171e68714
      "//xrio/common:persona",
 +    "//xrio/common:session_field_trials",
      "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
-     "//xrio/common:session_platform",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
 index 25f043c9919e6dd991f00b24ed355c0afe2b3ae8..4ab8f2d4ab91ad290d2e3ee1e2e89b9a4fa0a452 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
@@ -45,17 +45,17 @@ index 25f043c9919e6dd991f00b24ed355c0afe2b3ae8..4ab8f2d4ab91ad290d2e3ee1e2e89b9a
                                                *command_line);
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index ffbd02762a2553bca54bc2391433066888d14c94..1fb557ae52741b2de9e8f6c9419ec30da548ff0a 100644
+index 0b8ee366509121cbf5e70a13228ac392fc79aa5c..503637879cf50c04d0f152a88ae9949b841e9680 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3355,6 +3355,7 @@ test("content_unittests") {
+@@ -3357,6 +3357,7 @@ test("content_unittests") {
      "//url",
      "//xrio/browser:field_trial_state",
      "//xrio/common:persona",
 +    "//xrio/common:session_field_trials",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",
    ]
- 
-   if (is_chromeos) {
 diff --git a/services/network/public/cpp/BUILD.gn b/services/network/public/cpp/BUILD.gn
 index 362705504b39a67031e6baa45a5165d79a1cfcab..7157e179043ade7a890191b9657e10eb753bbdbc 100644
 --- a/services/network/public/cpp/BUILD.gn

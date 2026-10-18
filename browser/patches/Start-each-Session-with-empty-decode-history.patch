@@ -43,7 +43,7 @@ index 2954f9764d1ed85cae07a0866d2a8696e80c6f8e..bc6f97719172be916da1e79fecb5c844
  
    return video_decode_perf_history_.get();
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 5edc76ecbf574b4568880cf61f2491a5b46dfefd..b925fc308247999426404a42d3869a3356c86d37 100644
+index 1586d0b8b6de06e7dc0d4bed550f8da83fa8042b..c4f9631586d30e192cd94dd957ed1a8c1b443ddc 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3030,6 +3030,7 @@ test("content_unittests") {

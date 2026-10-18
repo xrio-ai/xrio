@@ -263,6 +263,11 @@ void SessionSettings::AppendHardwareSwitches(
         kSessionMemorySwitch,
         base::NumberToString(static_cast<unsigned>(
             std::get<double>(settings->persona.hardware.device_memory))));
+    if (const auto& reported = settings->persona.hardware.physical_memory) {
+      command_line.AppendSwitchASCII(
+          kSessionPhysicalMemorySwitch,
+          base::NumberToString(static_cast<uint64_t>(*reported)));
+    }
   }
 }
 

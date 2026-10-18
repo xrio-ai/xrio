@@ -50,7 +50,7 @@ index 63e5aff1330e40d38706f7f00d61b2109183e0c6..9c4d33bc87324c3c3f56671dbb0cb832
  
  void ChromeBrowserFieldTrials::RegisterSyntheticTrials() {
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index bd22593c28acec9aab218e200583e99828a92f28..ffbd02762a2553bca54bc2391433066888d14c94 100644
+index 71898d39f0b5c6842772820d2c9a1f5147caf843..0b8ee366509121cbf5e70a13228ac392fc79aa5c 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3027,6 +3027,7 @@ test("content_unittests") {
@@ -60,8 +60,8 @@ index bd22593c28acec9aab218e200583e99828a92f28..ffbd02762a2553bca54bc23914330668
 +    "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",
-     "navigation_simulator_unittest.cc",
-@@ -3207,6 +3208,7 @@ test("content_unittests") {
+     "//xrio/common/session_hardware_unittest.cc",
+@@ -3209,6 +3210,7 @@ test("content_unittests") {
      "//components/network_session_configurator/browser",
      "//components/network_session_configurator/common",
      "//components/offline_pages/buildflags",
@@ -69,11 +69,11 @@ index bd22593c28acec9aab218e200583e99828a92f28..ffbd02762a2553bca54bc23914330668
      "//components/payments/mojom",
      "//components/performance_manager/public/mojom",
      "//components/performance_manager/scenario_api",
-@@ -3351,6 +3353,7 @@ test("content_unittests") {
+@@ -3353,6 +3355,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
 +    "//xrio/browser:field_trial_state",
      "//xrio/common:persona",
-   ]
- 
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",

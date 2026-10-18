@@ -200,7 +200,7 @@ index 4777ce538b2de7979aaaea378e770309e004df09..f7ed3ea92c38b4e9f9a3759100ce057f
                             EstablishGpuChannelCallback callback) override;
    void SetChannelClientPid(int32_t client_id,
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 4e66f10c6cd28a9baa9bbea1611346f84ab187b0..8a084cef432170989d2c3246a98db6eb40fd5dc6 100644
+index f8f8c66f2885c4b5f22adb8217c0765fb790efb7..ba194156f9db2b236daea7d9413616274dd14c96 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -401,6 +401,7 @@ source_set("browser") {
@@ -209,8 +209,8 @@ index 4e66f10c6cd28a9baa9bbea1611346f84ab187b0..8a084cef432170989d2c3246a98db6eb
      "//xrio/common:session_field_trials",
 +    "//xrio/common:session_graphics",
      "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
-     "//xrio/common:session_media_devices",
 diff --git a/content/browser/gpu/browser_gpu_channel_host_factory.cc b/content/browser/gpu/browser_gpu_channel_host_factory.cc
 index ebb446de46a9989320a889cfd7b503470b45af41..bc9e4ceeaf1124978f95a481d3dc967a0a007c0c 100644
 --- a/content/browser/gpu/browser_gpu_channel_host_factory.cc

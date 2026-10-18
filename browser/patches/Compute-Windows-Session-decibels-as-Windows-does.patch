@@ -17,19 +17,19 @@ Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=Windo
  3 files changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index b4a2ce2317034944eb48e58a942448c1e3844d59..4b6f23c06ee0489da6040d8097610ea45e78d54d 100644
+index ad5ea37122d343227df8676a2cf7e9bf2c07572d..9f880a5b2d69dbddff4866cb3f744c7779d533c2 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3039,6 +3039,7 @@ test("content_unittests") {
-     "//xrio/browser/session_voices_tests.inc",
-     "//xrio/browser/session_window_tests.inc",
+@@ -3041,6 +3041,7 @@ test("content_unittests") {
      "//xrio/common/session_graphics_unittest.cc",
+     "//xrio/common/session_hardware_unittest.cc",
+     "//xrio/common/session_hardware_validation_unittest.cc",
 +    "//xrio/common/windows_log10f_unittest.cc",
      "//xrio/gpu/direct3d11_hlsl_unittest.cc",
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
-@@ -3376,6 +3377,7 @@ test("content_unittests") {
-     "//xrio/common:session_graphics",
+@@ -3380,6 +3381,7 @@ test("content_unittests") {
+     "//xrio/common:session_hardware_validation",
      "//xrio/common:session_media_devices",
      "//xrio/common:session_platform",
 +    "//xrio/common:windows_log10f",

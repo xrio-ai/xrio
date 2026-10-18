@@ -39,6 +39,13 @@ source_set("session_hardware") {
   public_deps = [ "//base" ]
 }
 
+source_set("session_hardware_validation") {
+  sources = [
+    "session_hardware_validation.cc",
+    "session_hardware_validation.h",
+  ]
+}
+
 source_set("session_timezone_validation") {
   sources = [
     "session_timezone_validation.cc",

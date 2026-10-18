@@ -41,6 +41,7 @@
 #include "xrio/browser/session_settings.h"
 #include "xrio/browser/window_geometry.h"
 #include "xrio/common/persona.h"
+#include "xrio/common/session_hardware_validation.h"
 #include "xrio/common/session_locale_validation.h"
 #include "xrio/common/session_timezone_validation.h"
 
@@ -156,10 +157,13 @@ std::optional<std::string_view> ValidateHardware(
   if (std::holds_alternative<std::monostate>(hardware.device_memory)) {
     return "hardware/deviceMemory: an unavailable API cannot be presented";
   }
-  // V8 still sizes a Session's heap from `deviceMemory` alone, so a reported
-  // amount would be dropped rather than presented.
-  if (hardware.physical_memory) {
-    return "hardware/physicalMemory: the reported memory cannot be applied";
+  // A Persona's reported memory sizes its renderers' heaps, and Chrome rounds
+  // the same amount to `deviceMemory`, so an amount that rounds to another
+  // bucket describes no real device.
+  if (hardware.physical_memory &&
+      DesktopDeviceMemory(static_cast<uint64_t>(*hardware.physical_memory)) !=
+          std::get<double>(hardware.device_memory)) {
+    return "hardware/physicalMemory: Chrome rounds it to another deviceMemory";
   }
   if (hardware.cpu_performance &&
       std::holds_alternative<std::monostate>(*hardware.cpu_performance)) {

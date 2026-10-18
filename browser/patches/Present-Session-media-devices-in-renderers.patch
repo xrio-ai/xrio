@@ -23,12 +23,12 @@ Verified-By: tests/persona/Media.test.ts; content_unittests --gtest_filter=Sessi
  6 files changed, 29 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 5de749d154f6926b183334d46ab25f2ff25408f7..6360be7254e9de6efaed5e35f57c9d14b3b4c6df 100644
+index 2755e3542f78894ce2ef83f22f58a46eec6e3fd1..70118d2515058161c97dc7c5bc7372d31bab94d0 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -402,6 +402,7 @@ source_set("browser") {
-     "//xrio/common:session_field_trials",
+@@ -403,6 +403,7 @@ source_set("browser") {
      "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
 +    "//xrio/common:session_media_devices",
      "//xrio/common:session_platform",
@@ -48,7 +48,7 @@ index 4ab8f2d4ab91ad290d2e3ee1e2e89b9a4fa0a452..54ea3bc8a1a1a91fe1c1ec217630e82a
                                                *command_line);
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index ba2900fe57eed922e050586bb5dc6b106452c1a1..8451d754369e83e5085fbe5b9c8d169d6945ad7a 100644
+index 4856417d50aafa4364f0fe311e0462ea0ba38393..162033d10ece3eb8625828a521c41738a14f5dae 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3030,6 +3030,7 @@ test("content_unittests") {
@@ -58,11 +58,11 @@ index ba2900fe57eed922e050586bb5dc6b106452c1a1..8451d754369e83e5085fbe5b9c8d169d
 +    "//xrio/browser/session_media_devices_unittest.cc",
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/browser/session_window_tests.inc",
-     "navigation_simulator_unittest.cc",
-@@ -3359,6 +3360,7 @@ test("content_unittests") {
-     "//xrio/browser:session_settings",
-     "//xrio/common:persona",
+     "//xrio/common/session_hardware_unittest.cc",
+@@ -3363,6 +3364,7 @@ test("content_unittests") {
      "//xrio/common:session_field_trials",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",
 +    "//xrio/common:session_media_devices",
    ]
  

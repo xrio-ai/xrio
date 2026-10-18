@@ -4,6 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Duration, Effect, Schema } from "effect"
 import { createServer, type IncomingHttpHeaders } from "node:http"
+import { laptopPhysicalMemory, linuxHeapLimit } from "../persona/MeasuredLinux.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
@@ -213,9 +214,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
         reason: "hardware/cpuPerformance: an unavailable API cannot be presented"
       },
       {
-        name: "a reported memory amount",
-        hardware: { concurrency: 1, deviceMemory: 2, physicalMemory: 2_147_483_648 },
-        reason: "hardware/physicalMemory: the reported memory cannot be applied"
+        // 6 GiB is as near 4 GiB as 8 GiB, and Chrome then takes the lower.
+        name: "reported memory that Chrome rounds to another bucket",
+        hardware: { concurrency: 1, deviceMemory: 8, physicalMemory: 6_442_450_944 },
+        reason: "hardware/physicalMemory: Chrome rounds it to another deviceMemory"
       }
     ]
   ) {
@@ -320,6 +322,37 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       const page = yield* Page.open(context)
       yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
       assert.strictEqual((yield* readPageHardware(page)).memory, memory)
+    }).pipe(Effect.scoped))
+
+  it.effect("a Session's reported memory sizes its heap as on its device, and another Session's stays representative", (test) =>
+    Effect.gen(function*() {
+      const connection = yield* launch(["--enable-precise-memory-info"])
+      const site = yield* serve()
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      const { persona } = windowsSession(product.slice(product.indexOf("/") + 1))
+      const regular = yield* openRegularPage(connection, site.url)
+      const before = yield* readPageHardware(regular)
+      if ((before.memory ?? 0) < 8) test.skip("the host's memory bucket is below 8 GiB")
+      const readSession = (memory: { readonly physicalMemory?: number }) =>
+        BrowserContext.make(connection, {
+          session: { persona: { ...persona, hardware: { concurrency: 1, deviceMemory: 8, ...memory } } }
+        }).pipe(Effect.flatMap((context) => readContext(context, site)))
+      const reported = yield* readSession({ physicalMemory: laptopPhysicalMemory })
+      // A second Session in the same browser, without a reported amount, keeps
+      // the heap of a representative 8 GiB while the first is open.
+      const representative = yield* readSession({})
+      for (
+        const [name, report, heapLimit] of [
+          ["reported", reported, linuxHeapLimit],
+          ["representative", representative, heapLimits[8]]
+        ] as const
+      ) {
+        for (const scope of scopes) assert.strictEqual(report[scope].memory, 8, `${name} ${scope}`)
+        for (const scope of windowScopes) {
+          assert.strictEqual(report[scope].heapLimit, heapLimit, `${name} ${scope}`)
+        }
+      }
+      assert.deepStrictEqual(yield* readPageHardware(regular), before, "regular profile keeps its native hardware")
     }).pipe(Effect.scoped))
 
   it.effect("refuses memory above the host bucket before creating a context", (test) =>

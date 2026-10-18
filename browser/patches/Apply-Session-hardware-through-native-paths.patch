@@ -6,20 +6,22 @@ Subject: Apply Session hardware through native paths
 Deliver validated hardware before renderer and isolate initialization. Keep native browser defaults and temporary DevTools overrides.
 
 Co-Authored-By: Codex <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: tests/parity/SessionHardware.test.ts
+Verified-By: tests/parity/SessionHardware.test.ts; content_unittests --gtest_filter=SessionHardwareTest.*:SessionHardwareValidationTest.*
 ---
  chrome/browser/chrome_content_browser_client.cc        |  5 +++++
- content/browser/BUILD.gn                               |  1 +
+ content/browser/BUILD.gn                               |  2 ++
  content/browser/client_hints/client_hints.cc           | 10 ++++++----
  .../browser/renderer_host/render_process_host_impl.cc  |  2 ++
+ content/test/BUILD.gn                                  |  4 ++++
  gin/BUILD.gn                                           |  1 +
  gin/isolate_holder.cc                                  |  4 +++-
  third_party/blink/common/BUILD.gn                      |  1 +
  .../common/device_memory/approximated_device_memory.cc |  3 ++-
  third_party/blink/renderer/core/BUILD.gn               |  1 +
  .../core/frame/navigator_concurrent_hardware.cc        |  4 +++-
- 10 files changed, 25 insertions(+), 7 deletions(-)
+ 11 files changed, 30 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 index 7ab5a2154411cc8d9a9ab34af7ea640227f52239..f3416a6a51bcd38248d314774b8698b4a5479e2c 100644
@@ -45,14 +47,15 @@ index 7ab5a2154411cc8d9a9ab34af7ea640227f52239..f3416a6a51bcd38248d314774b8698b4
          Profile::FromBrowserContext(browser_context)->GetPrefs();
      if (int value = prefs->GetInteger(prefs::kCpuPerformanceTierOverride);
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 2aca773e40d68bba2fa54b9b1742250353785ccf..c3ec231a9cfe2d1968ce06aa71c69724126f8c88 100644
+index 2aca773e40d68bba2fa54b9b1742250353785ccf..87a891eaa0fab1e00281a3d08eea5f14a668d109 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -398,6 +398,7 @@ source_set("browser") {
+@@ -398,6 +398,8 @@ source_set("browser") {
      "//xrio/browser:proxy_lookup",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
 +    "//xrio/common:session_hardware",
++    "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
      "//xrio/common:session_timezone",
      "//xrio/common:session_timezone_validation",
@@ -109,6 +112,28 @@ index 08523be6e0a6ff7184638feee34ae44bcf3ff076..c3035997a36c0bdc5a36c9059ff8e0f5
    xrio::SessionSettings::AppendTimezoneSwitch(*GetBrowserContext(),
                                                *command_line);
  
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index bd22593c28acec9aab218e200583e99828a92f28..71898d39f0b5c6842772820d2c9a1f5147caf843 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3029,6 +3029,8 @@ test("content_unittests") {
+     "../renderer/worker/worker_thread_registry_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_speech_tests.inc",
++    "//xrio/common/session_hardware_unittest.cc",
++    "//xrio/common/session_hardware_validation_unittest.cc",
+     "navigation_simulator_unittest.cc",
+     "test_page_unittest.cc",
+     "test_render_frame_host_unittest.cc",
+@@ -3352,6 +3354,8 @@ test("content_unittests") {
+     "//ui/webui:test_support",
+     "//url",
+     "//xrio/common:persona",
++    "//xrio/common:session_hardware",
++    "//xrio/common:session_hardware_validation",
+   ]
+ 
+   if (is_chromeos) {
 diff --git a/gin/BUILD.gn b/gin/BUILD.gn
 index ac87f68f7ed7cb3eb20d505a59b5edb9f74b4280..4a54d14ec862f9d219fcacad5f1c23fe415b28ca 100644
 --- a/gin/BUILD.gn

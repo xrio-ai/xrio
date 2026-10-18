@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 34 insertions(+), 4 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 4bbc44f7635c52ae91e2a410b2d62eb512356207..b70fc6b9f3a20f0f37581b3694e7ebdaea4e98d1 100644
+index 5cf82782fbfa4fa10f0d1a7160fd5967d7c048a1..889cdfca5cda62cccb84aca3d14b7769e12c4daa 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -403,6 +403,7 @@ source_set("browser") {
@@ -30,8 +30,8 @@ index 4bbc44f7635c52ae91e2a410b2d62eb512356207..b70fc6b9f3a20f0f37581b3694e7ebda
 +    "//xrio/common:session_fonts",
      "//xrio/common:session_graphics",
      "//xrio/common:session_hardware",
-     "//xrio/common:session_locale",
-@@ -2399,6 +2400,8 @@ source_set("browser") {
+     "//xrio/common:session_hardware_validation",
+@@ -2400,6 +2401,8 @@ source_set("browser") {
      "//xrio/browser/session_context.cc",
      "//xrio/browser/session_context_handler.cc",
      "//xrio/browser/session_context_handler.h",
@@ -40,7 +40,7 @@ index 4bbc44f7635c52ae91e2a410b2d62eb512356207..b70fc6b9f3a20f0f37581b3694e7ebda
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
-@@ -2408,6 +2411,8 @@ source_set("browser") {
+@@ -2409,6 +2412,8 @@ source_set("browser") {
      "//xrio/browser/session_window.h",
      "//xrio/browser/speech_connection.h",
      "//xrio/browser/window_geometry.cc",
@@ -49,7 +49,7 @@ index 4bbc44f7635c52ae91e2a410b2d62eb512356207..b70fc6b9f3a20f0f37581b3694e7ebda
    ]
  
    if (is_android) {
-@@ -2522,9 +2527,18 @@ source_set("browser") {
+@@ -2523,9 +2528,18 @@ source_set("browser") {
      }
      public_deps += [ "//components/services/font/public/mojom" ]
  
@@ -141,7 +141,7 @@ index 28b9095357c2dcf7bb33b46f2b5381e4faf037e2..ccb60d6b181fa18aba9fa65bda97c806
  }
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 27d744653a7fc994f77c6a588e7cfc2473331fa6..37e53b3cbf6c676d5d6dcf06c97eb8fa2da9c410 100644
+index 727a33c15030f8730659ad2963a20a64d3de91f0..2fda2c7154e8ded68875225d69fa1a7e4c5ad945 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3032,6 +3032,7 @@ test("content_unittests") {
@@ -152,11 +152,11 @@ index 27d744653a7fc994f77c6a588e7cfc2473331fa6..37e53b3cbf6c676d5d6dcf06c97eb8fa
      "//xrio/browser/session_media_devices_unittest.cc",
      "//xrio/browser/session_media_unittest.cc",
      "//xrio/browser/session_preferences_unittest.cc",
-@@ -3383,6 +3384,7 @@ test("content_unittests") {
+@@ -3385,6 +3386,7 @@ test("content_unittests") {
      "//xrio/common:persona",
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",
 +    "//xrio/common:session_fonts",
      "//xrio/common:session_graphics",
-     "//xrio/common:session_media_devices",
-     "//xrio/common:session_platform",
+     "//xrio/common:session_hardware",
+     "//xrio/common:session_hardware_validation",

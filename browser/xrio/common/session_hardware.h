@@ -12,16 +12,18 @@ namespace xrio {
 
 inline constexpr char kSessionConcurrencySwitch[] = "session-concurrency";
 inline constexpr char kSessionMemorySwitch[] = "session-memory";
+inline constexpr char kSessionPhysicalMemorySwitch[] =
+    "session-physical-memory";
 
 namespace internal {
 // The browser and utilities also use these native getters and isolate defaults.
-inline std::optional<unsigned> RendererHardwareSwitch(const char* name) {
+inline std::optional<uint64_t> RendererHardwareSwitch(const char* name) {
   const auto& command_line = *base::CommandLine::ForCurrentProcess();
   if (command_line.GetSwitchValueASCII("type") != "renderer") {
     return std::nullopt;
   }
-  unsigned value = 0;
-  if (base::StringToUint(command_line.GetSwitchValueASCII(name), &value)) {
+  uint64_t value = 0;
+  if (base::StringToUint64(command_line.GetSwitchValueASCII(name), &value)) {
     return value;
   }
   return std::nullopt;
@@ -30,16 +32,22 @@ inline std::optional<unsigned> RendererHardwareSwitch(const char* name) {
 
 // Renderer arguments come from validated settings owned by its BrowserContext.
 inline unsigned SessionHardwareConcurrency(unsigned native_value) {
-  return internal::RendererHardwareSwitch(kSessionConcurrencySwitch)
-      .value_or(native_value);
+  const auto assigned =
+      internal::RendererHardwareSwitch(kSessionConcurrencySwitch);
+  return assigned ? static_cast<unsigned>(*assigned) : native_value;
 }
 
 // Match reported memory with real V8 constraints instead of replacing a getter.
-// Use nominal capacity because a bucket cannot identify a smaller device's
-// exact physical memory. Those device-specific heaps remain unmeasured.
+// A Persona that holds the memory its device reports sizes the heap from that
+// amount, as V8 on the device does. Without it, use nominal capacity, because
+// a bucket cannot identify a smaller device's exact physical memory.
 inline uint64_t SessionPhysicalMemory(uint64_t native_value) {
+  if (const auto reported =
+          internal::RendererHardwareSwitch(kSessionPhysicalMemorySwitch)) {
+    return *reported;
+  }
   const auto assigned = internal::RendererHardwareSwitch(kSessionMemorySwitch);
-  return assigned ? uint64_t{*assigned} * 1024 * 1024 * 1024 : native_value;
+  return assigned ? *assigned * 1024 * 1024 * 1024 : native_value;
 }
 
 // Browser defaults stay native; each renderer receives only its own bucket.

@@ -16,7 +16,7 @@ Verified-By: tests/persona/Battery.test.ts; content_unittests --gtest_filter=Ses
  3 files changed, 9 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index bd9ae8d96469b078be45b46171e68714e84c01c9..a31eae5e500c7ec20c83a858e2d9f8663b7379fe 100644
+index 7f5115d773ba2faefbd8e7323b157f08f59ce869..697c8d7f97f78c1cc5a0b1fd65bad986f62dba0f 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -396,6 +396,7 @@ source_set("browser") {
@@ -52,7 +52,7 @@ index 0ac2be2bf3bbf15d206433aad5b205493d1b3aac..32b66fdc782fdad4b8ec7c2afed20c11
  }
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 1fb557ae52741b2de9e8f6c9419ec30da548ff0a..8172fb5ede6baa59084ec245ff8b0c7cc2dc6ca3 100644
+index 503637879cf50c04d0f152a88ae9949b841e9680..31b9f5314c47b172ef282353d3541f5accd830bb 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3028,6 +3028,7 @@ test("content_unittests") {
@@ -62,12 +62,12 @@ index 1fb557ae52741b2de9e8f6c9419ec30da548ff0a..8172fb5ede6baa59084ec245ff8b0c7c
 +    "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",
-     "navigation_simulator_unittest.cc",
-@@ -3354,6 +3355,7 @@ test("content_unittests") {
+     "//xrio/common/session_hardware_unittest.cc",
+@@ -3356,6 +3357,7 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:field_trial_state",
 +    "//xrio/browser:session_settings",
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
-   ]
+     "//xrio/common:session_hardware",

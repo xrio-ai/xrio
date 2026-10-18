@@ -28,7 +28,7 @@ Verified-By: tests/persona/Media.test.ts; content_unittests --gtest_filter=Sessi
  10 files changed, 69 insertions(+), 12 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 74a3ecbb3444088454655ece93010f6025ae1b08..4e66f10c6cd28a9baa9bbea1611346f84ab187b0 100644
+index 9496ed9fc621d74f76176f392276287b289628f5..f8f8c66f2885c4b5f22adb8217c0765fb790efb7 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -397,6 +397,7 @@ source_set("browser") {
@@ -132,7 +132,7 @@ index f53f8ef9401ad0c9367c33a00a3518cadea4a57f..eb2c3a80625d265d6004c8f08179d9eb
      media::UpdateDefaultEncoderSupportedVideoProfiles({});
    }
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index fad4f7b02bd7fd036df314363c7e86806d5bbdc6..5edc76ecbf574b4568880cf61f2491a5b46dfefd 100644
+index 973d1d2d76fd94ee3faa778152210fe95040ebb1..1586d0b8b6de06e7dc0d4bed550f8da83fa8042b 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3031,6 +3031,7 @@ test("content_unittests") {
@@ -143,7 +143,7 @@ index fad4f7b02bd7fd036df314363c7e86806d5bbdc6..5edc76ecbf574b4568880cf61f2491a5
      "//xrio/browser/session_preferences_unittest.cc",
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/browser/session_voices_tests.inc",
-@@ -3359,6 +3360,7 @@ test("content_unittests") {
+@@ -3361,6 +3362,7 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:field_trial_state",

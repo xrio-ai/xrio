@@ -215,18 +215,18 @@ index 4dafd53f6117c7193f868895451adb76324978cd..19c0ae59e69886859ec0fb0bb92a2de3
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
    // Video decoding of many video streams can use thousands of FDs as well as
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index dff374fefef45306ac1def1f1fdcd3416f834d80..3da2d4a90771cb057864f18c88cac727efe4e77d 100644
+index 62d2f6dee3f50cfd466ab731f9bbdf1ea16e0618..8ca5e10d57c3d460035847d03957e6636a0c8e53 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3042,6 +3042,7 @@ test("content_unittests") {
-     "//xrio/browser/session_window_tests.inc",
-     "//xrio/common/session_graphics_unittest.cc",
+@@ -3044,6 +3044,7 @@ test("content_unittests") {
+     "//xrio/common/session_hardware_unittest.cc",
+     "//xrio/common/session_hardware_validation_unittest.cc",
      "//xrio/common/windows_log10f_unittest.cc",
 +    "//xrio/gpu/angle_on_swiftshader_unittest.cc",
      "//xrio/gpu/direct3d11_hlsl_unittest.cc",
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
-@@ -3389,6 +3390,7 @@ test("content_unittests") {
+@@ -3393,6 +3394,7 @@ test("content_unittests") {
      "//xrio/common:session_media_devices",
      "//xrio/common:session_platform",
      "//xrio/common:windows_log10f",

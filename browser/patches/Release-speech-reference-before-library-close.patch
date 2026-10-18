@@ -14,10 +14,10 @@ Verified-By: tests/parity/SpeechConnection.test.ts
  2 files changed, 3 insertions(+), 4 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 57298fb8103a02172b12ec5a4f6e110a6fcc3926..c869a07907afc07203568970b178e3e105bb4e9c 100644
+index 0e46745ed51399d561b0542153f0b801e05bb569..aba4548d37877be7688c8142930c1669de4bf2b2 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2394,6 +2394,7 @@ source_set("browser") {
+@@ -2395,6 +2395,7 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
