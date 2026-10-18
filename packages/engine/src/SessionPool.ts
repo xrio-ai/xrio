@@ -40,9 +40,10 @@ export interface SessionPoolOptions {
   /**
    * The browser Sessions run in. Its WebRTC policy is Chrome's against
    * non-proxied UDP: every Session goes through the Relay, Direct ones
-   * included, so WebRTC never goes around it.
+   * included, so WebRTC never goes around it. Nor may it admit Linux
+   * Personas, which Xrio Browser refuses until their surfaces are delivered.
    */
-  readonly browser: Omit<Browser.LaunchOptions, "webRtcPolicy">
+  readonly browser: Omit<Browser.LaunchOptions, "webRtcPolicy" | "admitLinuxPersonasForTesting">
   /** Where Sessions leave from; Direct, from this machine's own address, without one. */
   readonly proxySource?: ProxySource
   /** The IP echo endpoint; the default one if not given. */
@@ -384,9 +385,13 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   }
 
   const startBrowser = Effect.fn("SessionPool.startBrowser")(function*() {
+    // Set after the caller's options, which a value of a wider type than this
+    // one's can carry, so that every launch of the Engine's has this WebRTC
+    // policy and never admits Linux Personas.
     const { connection, version } = yield* Browser.launch({
       ...options.browser,
-      webRtcPolicy: "disable_non_proxied_udp"
+      webRtcPolicy: "disable_non_proxied_udp",
+      admitLinuxPersonasForTesting: false
     })
     const library = yield* personaLibrary(connection, version.product.replace(/^[^/]*\//, ""))
     // Xrio Browser sets a Persona's timezone itself; other Sessions need

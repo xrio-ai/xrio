@@ -47,7 +47,9 @@ export type Surface =
  * fixtures, and is listed only once unsupported systems refuse before allocation.
  * A Linux Persona's surfaces have cases of their own, `linux*`, with values
  * measured in Chrome on Linux desktops: each is listed by the pull request
- * that delivers it for Linux.
+ * that delivers it for Linux. The harness's launches ask the browser to
+ * admit Linux Personas, which it otherwise refuses until they are all
+ * delivered (`Sessions.ts`'s `launch`).
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",

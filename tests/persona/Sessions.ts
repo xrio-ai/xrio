@@ -100,6 +100,8 @@ const hostOf = Effect.fn("Sessions.hostOf")(function*(browser: Browser.Browser) 
  * that checked nothing must not pass. With `XRIO_BROWSER_LOG_DIR`, each
  * browser's stderr goes to a `persona-*.log` file of its own there, which CI
  * checks for native assertions (`infra/ci-runner/check-browser-logs.sh`).
+ * Unlike the Engine, it lets the browser admit Linux Personas, so that each
+ * Linux surface's cases run as it lands.
  */
 export const launch = Effect.fn("Sessions.launch")(function*() {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -115,6 +117,7 @@ export const launch = Effect.fn("Sessions.launch")(function*() {
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
     environment: Browser.environmentFrom(process.env),
+    admitLinuxPersonasForTesting: true,
     ...(logDirectory === undefined ? {} : { stderrFile: `${logDirectory}/persona-${randomUUID()}.log` })
   })
   const host = yield* hostOf(browser)

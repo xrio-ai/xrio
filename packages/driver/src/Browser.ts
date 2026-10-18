@@ -58,6 +58,13 @@ export interface LaunchOptions {
    * it.
    */
   readonly stderrFile?: string
+  /**
+   * Let the browser admit Linux Personas, which it refuses until all of their
+   * surfaces are delivered. Only the acceptance tests set it to true, so that
+   * each surface lands with its tests; the Engine's launches set it to false,
+   * whatever their options hold.
+   */
+  readonly admitLinuxPersonasForTesting?: boolean
 }
 
 /** A running browser and the connection that controls it. */
@@ -190,6 +197,10 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *   - `--ui-toolkit=fallback`: neither GTK nor Qt, which headless Chrome
  *     does not load. Where the host has one, it would give pages the X
  *     server's keyboard layout, and its desktop settings to the browser.
+ * - `--admit-linux-personas-for-testing`, only for a launch that sets
+ *   `admitLinuxPersonasForTesting`: Xrio Browser's `Xrio.createSessionContext`
+ *   accepts a Linux Persona, which it otherwise refuses until all of its
+ *   surfaces are delivered. Pages cannot observe it.
  */
 export const switches = (
   options: LaunchOptions,
@@ -212,6 +223,7 @@ export const switches = (
     `--window-size=${width},${height}`,
     ...(options.headless ? ["--headless", `--screen-info={${width}x${height}}`] : []),
     ...(onVirtualDisplay(options, platform) ? ["--use-angle=swiftshader-webgl", "--ui-toolkit=fallback"] : []),
+    ...(options.admitLinuxPersonasForTesting === true ? ["--admit-linux-personas-for-testing"] : []),
     "about:blank"
   ]
 }

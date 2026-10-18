@@ -5,7 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode, type PersonaOs } from "@xrio/contract"
-import { Effect, Layer, Logger, References, Schema } from "effect"
+import type { Browser } from "@xrio/driver"
+import { Effect, FileSystem, Layer, Logger, Path, References, Schema } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as Relay from "../src/Relay.ts"
@@ -227,4 +228,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       // A usable one gets as far as starting the browser.
       assert.strictEqual((yield* Effect.flip(makePool({ url: proxy })))._tag, "BrowserLaunchError")
     }))
+
+  it.effect("never lets its browser admit Linux Personas, whatever options it is given", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      // A browser that prints the switches it was given and exits.
+      const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+      yield* fileSystem.writeFileString(executablePath, "#!/bin/sh\nprintf '%s\\n' \"$@\" >&2\nexit 1\n")
+      yield* fileSystem.chmod(executablePath, 0o755)
+      // A value of the driver's wider type carries the field past the Engine's own.
+      const browser: Browser.LaunchOptions = {
+        executablePath,
+        headless: true,
+        screen: { width: 1, height: 1 },
+        webRtcPolicy: "default",
+        environment: {},
+        admitLinuxPersonasForTesting: true
+      }
+      const error = yield* Effect.flip(
+        Effect.flatMap(services, (provided) => SessionPool.make({ browser }).pipe(Effect.provide(provided)))
+      )
+      assert.strictEqual(error._tag, "BrowserLaunchError")
+      const stderr = error._tag === "BrowserLaunchError" ? error.stderr : ""
+      assert.include(stderr, "--webrtc-ip-handling-policy=disable_non_proxied_udp")
+      assert.notInclude(stderr, "--admit-linux-personas-for-testing")
+    }).pipe(Effect.scoped))
 })
