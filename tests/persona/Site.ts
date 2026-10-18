@@ -134,6 +134,8 @@ const ScopeReport = Schema.Struct({
     colorBits: Schema.NullOr(Schema.Number),
     /** Whether the window's origin may run unload handlers, by its permissions policy. */
     unload: Schema.Boolean,
+    /** The encoding the window decoded its page's bytes in. */
+    characterSet: Schema.String,
     /**
      * The keyboard layout map, as key code and character pairs in code
      * order; null where its permissions policy refuses the window, as in a
@@ -942,6 +944,7 @@ async function readScope() {
     resolutionMatches: matchMedia("(resolution: " + devicePixelRatio + "dppx)").matches,
     colorBits: [8, 10, 12, 6, 5].find((bits) => matchMedia("(color: " + bits + ")").matches) ?? null,
     unload: document.featurePolicy.allowsFeature("unload"),
+    characterSet: document.characterSet,
     keyboardLayout: await readKeyboardLayout(),
     jsHeapSizeLimit: performance.memory?.jsHeapSizeLimit ?? null,
     fonts: readElementFonts()
@@ -1384,7 +1387,11 @@ export const serve = Effect.fn("Site.serve")(function*() {
       return
     }
     response.writeHead(200, {
-      "content-type": file.type,
+      // The pages hold text beyond ASCII: the script samples and the emoji.
+      // Chrome reads a page that names no charset in its default legacy
+      // encoding, Windows-1252 in English, but the expected values were
+      // measured on pages served as UTF-8.
+      "content-type": `${file.type}; charset=utf-8`,
       "cache-control": "no-store",
       ...(pathname === "/" ? { "accept-ch": acceptClientHints } : {})
     }).end(file.body)

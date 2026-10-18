@@ -21,7 +21,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("The acceptance probe",
           assert.isNotEmpty(report[scope].userAgent, scope)
           assert.isNotEmpty(report[scope].languages, scope)
         }
-        for (const scope of windowScopes) assert.isNotNull(report[scope].view, scope)
+        for (const scope of windowScopes) {
+          assert.isNotNull(report[scope].view, scope)
+          // The samples and the emoji beyond ASCII read as they were measured.
+          assert.strictEqual(report[scope].view?.characterSet, "UTF-8", scope)
+        }
         for (const scope of ["worker", "sharedWorker", "serviceWorker"] as const) {
           assert.isNull(report[scope].view, scope)
         }
