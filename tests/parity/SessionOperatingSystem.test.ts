@@ -9,7 +9,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { expectedPlatform, operatingSystemRefusal } from "../persona/Expected.ts"
 import { implemented } from "../persona/implemented.ts"
-import { windowsSession } from "../persona/Sessions.ts"
+import { linuxHardwareSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
@@ -532,6 +532,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         }
       }).pipe(Effect.scoped)
   )
+
+  it.effect("admits Linux Personas only in a browser launched with the test switch", () =>
+    Effect.gen(function*() {
+      const admitting = yield* launch(["--admit-linux-personas-for-testing"])
+      const { product } = yield* admitting.send("Browser.getVersion", {})
+      const sessions = linuxHardwareSessionsFor(product.slice(product.indexOf("/") + 1))
+      for (const session of sessions) {
+        const context = yield* BrowserContext.make(admitting, { session })
+        const { browserContextIds } = yield* admitting.send("Target.getBrowserContexts", {})
+        assert.include(browserContextIds, context.id, session.persona.id)
+      }
+      const refusing = yield* launch()
+      for (const session of sessions) {
+        const before = yield* refusing.send("Target.getBrowserContexts", {})
+        const error = yield* BrowserContext.make(refusing, { session }).pipe(Effect.scoped, Effect.flip)
+        assert.strictEqual(error.message, operatingSystemRefusal("linux"), session.persona.id)
+        assert.deepStrictEqual(yield* refusing.send("Target.getBrowserContexts", {}), before, session.persona.id)
+      }
+    }).pipe(Effect.scoped))
 
   it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
     "refuses a Linux desktop on a Persona of another operating system before allocating a context",

@@ -49,6 +49,12 @@ namespace xrio {
 namespace {
 using content::protocol::Response;
 
+// Linux Personas are refused until every surface they present is delivered.
+// Until then, the acceptance tests launch the browser with this switch, so
+// that each surface lands with its tests; it goes with the refusal.
+constexpr char kAdmitLinuxPersonasForTestingSwitch[] =
+    "admit-linux-personas-for-testing";
+
 // Identity alone is insufficient: each accepted operating system must have
 // its native surface derivations before any context can use the Persona. A
 // Linux desktop on another operating system's Persona can never be presented,
@@ -67,6 +73,10 @@ std::optional<std::string_view> ValidateOperatingSystem(
            "fonts, graphics, audio, media and system colors";
   }
   if (operating_system.name == "linux") {
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            kAdmitLinuxPersonasForTestingSwitch)) {
+      return std::nullopt;
+    }
     return "operatingSystem: linux Personas cannot apply window geometry, "
            "fonts, graphics and media";
   }
