@@ -4,8 +4,19 @@ import { connect, createServer, type Server } from "node:net"
 import { hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
 
-/** How the temporary user data directories that `make` creates are named. */
+/**
+ * How the temporary directories that `make` creates, one per launch, are
+ * named. Each holds the browser's user data directory, `user-data`, and
+ * beside it what the launch alone uses: the socket that holds the
+ * directory, its record and, for a browser with windows on Linux, the X
+ * server's cookie. Beside it, they are out of reach of the browser's
+ * network service, which on Linux may open any file under the user data
+ * directory: its sandbox's broker allows it everything there.
+ */
 const prefix = "xrio-browser-"
+
+/** The browser's user data directory, in a launch's directory. */
+const userDataName = "user-data"
 
 /**
  * How a directory is renamed before it is removed, by the launcher that made
@@ -18,9 +29,9 @@ const prefix = "xrio-browser-"
  */
 const removalPrefix = "xrio-removed-"
 
-/** Where a user data directory goes before it is removed (`removalPrefix`). */
-const asideOf = (userDataDir: string) =>
-  join(dirname(userDataDir), `${removalPrefix}${basename(userDataDir).slice(prefix.length)}`)
+/** Where a launch's directory goes before it is removed (`removalPrefix`). */
+const asideOf = (launchDirectory: string) =>
+  join(dirname(launchDirectory), `${removalPrefix}${basename(launchDirectory).slice(prefix.length)}`)
 
 /** The socket the launcher listens on while it holds the directory. */
 const launcherSocket = "xrio-launcher"
@@ -35,7 +46,7 @@ const recordFile = "xrio-browser.json"
 const holdsDirectories = process.platform !== "win32"
 
 /**
- * Who uses a user data directory: the host, by its name and, on Linux, its
+ * Who uses a launch's directory: the host, by its name and, on Linux, its
  * kernel's boot id, the same in every container on it; on Linux, the PID
  * namespace its launcher, and so its browser, runs in; and, once started,
  * the browser, by its process id and, on Linux, when it started, in clock
@@ -120,29 +131,28 @@ export const isRunning = Effect.fn("UserDataDir.isRunning")(function*(processId:
 
 /** Writes a directory's record in one step, so that no reader finds it half written. */
 const writeRecord = Effect.fn("UserDataDir.writeRecord")(function*(
-  userDataDir: string,
+  launchDirectory: string,
   record: typeof DirectoryRecord.Type
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   yield* fileSystem.writeFileString(
-    `${userDataDir}/${recordFile}.new`,
+    `${launchDirectory}/${recordFile}.new`,
     yield* Schema.encodeEffect(DirectoryRecord)(record)
   )
-  yield* fileSystem.rename(`${userDataDir}/${recordFile}.new`, `${userDataDir}/${recordFile}`)
+  yield* fileSystem.rename(`${launchDirectory}/${recordFile}.new`, `${launchDirectory}/${recordFile}`)
 })
 
 /**
- * Moves the user data directory `make` created aside (`asideOf`), and says
- * whether it did. It cannot when something already holds that name, such
- * as another user's entry in a shared temporary directory, which is left
- * as it is.
+ * Moves the directory `make` created aside (`asideOf`), and says whether it
+ * did. It cannot when something already holds that name, such as another
+ * user's entry in a shared temporary directory, which is left as it is.
  */
-const moveAside = Effect.fn("UserDataDir.moveAside")(function*(userDataDir: string) {
-  return yield* (yield* FileSystem.FileSystem).rename(userDataDir, asideOf(userDataDir)).pipe(
+const moveAside = Effect.fn("UserDataDir.moveAside")(function*(launchDirectory: string) {
+  return yield* (yield* FileSystem.FileSystem).rename(launchDirectory, asideOf(launchDirectory)).pipe(
     Effect.as(true),
     Effect.catch((error) =>
-      Effect.logWarning("Could not move the browser's user data directory aside, so it is removed in place").pipe(
-        Effect.annotateLogs({ directory: userDataDir, reason: error.message }),
+      Effect.logWarning("Could not move the launch's directory aside, so it is removed in place").pipe(
+        Effect.annotateLogs({ directory: launchDirectory, reason: error.message }),
         Effect.as(false)
       )
     )
@@ -150,36 +160,48 @@ const moveAside = Effect.fn("UserDataDir.moveAside")(function*(userDataDir: stri
 })
 
 /**
- * Removes the user data directory `make` created, from where `movedAside`
- * put it, or in place if it could not be moved. A removal that fails is
- * logged; on Linux and macOS, a later launch removes a directory moved aside.
+ * Removes the directory `make` created, from where `movedAside` put it, or
+ * in place if it could not be moved. A removal that fails is logged; on
+ * Linux and macOS, a later launch removes a directory moved aside.
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
-  userDataDir: string,
+  launchDirectory: string,
   movedAside: Effect.Effect<boolean, never, FileSystem.FileSystem>
 ) {
-  const path = (yield* movedAside) ? asideOf(userDataDir) : userDataDir
+  const path = (yield* movedAside) ? asideOf(launchDirectory) : launchDirectory
   yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
     Effect.catch((error) =>
-      Effect.logWarning("Could not remove the browser's user data directory").pipe(
+      Effect.logWarning("Could not remove the launch's directory").pipe(
         Effect.annotateLogs({ directory: path, reason: error.message })
       )
     )
   )
 })
 
+/** What `make` creates: a launch's directory, and the browser's user data directory in it. */
+interface Directories {
+  /**
+   * The launch's directory, `xrio-browser-*`, which the launch holds and
+   * removes as a whole. Beside the user data directory, it keeps what the
+   * browser's network service must not reach, such as the X server's cookie.
+   */
+  readonly launchDirectory: string
+  /** The browser's user data directory, in `launchDirectory`. */
+  readonly userDataDir: string
+}
+
 /**
- * Creates a temporary user data directory in `directory` and holds it until
- * the scope closes, which removes it. It records this host, then holds the
- * directory with a Unix socket in it, which this process listens on. Once
- * it listens, a refused connection means every thread of this process has
- * ended, in whatever PID namespace it ran, which a process id cannot tell.
- * On Linux and macOS only: on Windows, Node's local sockets are named pipes,
- * outside the directory, so it is neither recorded nor held there, and a
- * later launch leaves it. Should the socket not open, for example because
- * the directory's path is too long for one, the directory is still made,
- * with a warning: a later launch will not remove it if this process is
- * killed.
+ * Creates a launch's temporary directory in `directory`, with the browser's
+ * user data directory in it, and holds it until the scope closes, which
+ * removes it. It records this host, then holds the directory with a Unix
+ * socket in it, which this process listens on. Once it listens, a refused
+ * connection means every thread of this process has ended, in whatever PID
+ * namespace it ran, which a process id cannot tell. On Linux and macOS only:
+ * on Windows, Node's local sockets are named pipes, outside the directory,
+ * so it is neither recorded nor held there, and a later launch leaves it.
+ * Should the socket not open, for example because the directory's path is
+ * too long for one, the directory is still made, with a warning: a later
+ * launch will not remove it if this process is killed.
  *
  * Closing the scope moves the directory aside, as `xrio-removed-*`, while
  * the socket still listens, then closes the socket and removes the
@@ -191,37 +213,40 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
  */
 export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const { movedAside, userDataDir } = yield* Effect.acquireRelease(
+  const { launchDirectory, movedAside } = yield* Effect.acquireRelease(
     Effect.gen(function*() {
       const created = yield* fileSystem.makeTempDirectory({ directory, prefix })
       // Moved once, by whichever release comes first: the socket's, or the directory's own.
-      return { userDataDir: created, movedAside: yield* Effect.cached(moveAside(created)) }
+      return { launchDirectory: created, movedAside: yield* Effect.cached(moveAside(created)) }
     }),
-    (made) => removeOwn(made.userDataDir, made.movedAside)
+    (made) => removeOwn(made.launchDirectory, made.movedAside)
   )
-  if (!holdsDirectories) return userDataDir
-  yield* writeRecord(userDataDir, yield* here())
-  yield* Effect.acquireRelease(
-    Effect.callback<Server, Error>((resume) => {
-      // Nothing is read from a connection: that it connects is the answer.
-      const server = createServer((socket) => socket.destroy())
-      server.once("error", (error) => resume(Effect.fail(error)))
-      server.listen(`${userDataDir}/${launcherSocket}`, () => resume(Effect.succeed(server.unref())))
-    }),
-    (server) =>
-      Effect.andThen(movedAside, Effect.callback<void>((resume) => void server.close(() => resume(Effect.void))))
-  ).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("A later launch cannot remove this user data directory if this process is killed").pipe(
-        Effect.annotateLogs({ directory: userDataDir, reason: error.message })
+  if (holdsDirectories) {
+    yield* writeRecord(launchDirectory, yield* here())
+    yield* Effect.acquireRelease(
+      Effect.callback<Server, Error>((resume) => {
+        // Nothing is read from a connection: that it connects is the answer.
+        const server = createServer((socket) => socket.destroy())
+        server.once("error", (error) => resume(Effect.fail(error)))
+        server.listen(`${launchDirectory}/${launcherSocket}`, () => resume(Effect.succeed(server.unref())))
+      }),
+      (server) =>
+        Effect.andThen(movedAside, Effect.callback<void>((resume) => void server.close(() => resume(Effect.void))))
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("A later launch cannot remove this launch's directory if this process is killed").pipe(
+          Effect.annotateLogs({ directory: launchDirectory, reason: error.message })
+        )
       )
     )
-  )
-  return userDataDir
+  }
+  const directories: Directories = { launchDirectory, userDataDir: join(launchDirectory, userDataName) }
+  yield* fileSystem.makeDirectory(directories.userDataDir)
+  return directories
 })
 
 /**
- * Records the browser using a user data directory, which can outlive the
+ * Records the browser using a launch's directory, which can outlive the
  * process that launched it: should that process end first, a later launch
  * in the same PID namespace, which the record names on Linux, removes the
  * directory once the browser has ended too, and one in another removes it
@@ -231,12 +256,12 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
  * there. Not on Windows, where `make` holds no directory.
  */
 export const recordBrowser = Effect.fn("UserDataDir.recordBrowser")(function*(
-  userDataDir: string,
+  launchDirectory: string,
   processId: number
 ) {
   if (!holdsDirectories) return
   const started = Option.getOrUndefined(Option.map(yield* threadStatus(`${processId}`), (status) => status.started))
-  yield* writeRecord(userDataDir, { ...yield* here(), processId, ...(started === undefined ? {} : { started }) })
+  yield* writeRecord(launchDirectory, { ...yield* here(), processId, ...(started === undefined ? {} : { started }) })
 })
 
 /**
@@ -245,9 +270,9 @@ export const recordBrowser = Effect.fn("UserDataDir.recordBrowser")(function*(
  * and undefined when it cannot be told: no socket, as in a directory made
  * before launchers held theirs, or another failure.
  */
-const isHeld = Effect.fn("UserDataDir.isHeld")((userDataDir: string) =>
+const isHeld = Effect.fn("UserDataDir.isHeld")((launchDirectory: string) =>
   Effect.callback<boolean | undefined>((resume) => {
-    const socket = connect({ path: `${userDataDir}/${launcherSocket}` })
+    const socket = connect({ path: `${launchDirectory}/${launcherSocket}` })
     socket.once("connect", () => {
       socket.destroy()
       resume(Effect.succeed(true))
@@ -274,9 +299,9 @@ const isOwnDirectory = Effect.fn("UserDataDir.isOwnDirectory")(function*(path: s
 const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
   // Forced, since another Engine starting, or its own launcher, may be removing it too.
   yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
-    Effect.andThen(Effect.logInfo("Removed a user data directory its launcher no longer holds")),
+    Effect.andThen(Effect.logInfo("Removed a launch's directory that its launcher no longer holds")),
     Effect.catch((error) =>
-      Effect.logWarning("Could not remove a user data directory its launcher no longer holds").pipe(
+      Effect.logWarning("Could not remove a launch's directory that its launcher no longer holds").pipe(
         Effect.annotateLogs("reason", error.message)
       )
     ),
@@ -329,7 +354,7 @@ const removeOnceEnded = Effect.fn("UserDataDir.removeOnceEnded")(function*(
 })
 
 /**
- * Removes `path` if it is a user data directory that outlived its launcher:
+ * Removes `path` if it is a launch's directory that outlived its launcher:
  * this user's directory, on this host, whose launcher's socket refuses
  * connections. How depends on what this process can see of its browser:
  *
@@ -375,11 +400,11 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
 }, (effect) => Effect.ignore(effect))
 
 /**
- * Removes the user data directories in `directory` that `make` created and
- * that outlived the process that launched their browser, killed without
- * removing them, by SIGKILL, an out-of-memory kill or a power loss: their
- * profiles, the storage of the Sessions they had open and their crash
- * dumps. `Browser.launch` runs it first, so an Engine that starts removes
+ * Removes the directories in `directory` that `make` created and that
+ * outlived the process that launched their browser, killed without removing
+ * them, by SIGKILL, an out-of-memory kill or a power loss: their profiles,
+ * the storage of the Sessions they had open, their crash dumps and their X
+ * servers' cookies. `Browser.launch` runs it first, so an Engine that starts removes
  * what a killed one left. It also removes the directories moved aside to be
  * removed, `xrio-removed-*`, which another launcher may still be removing,
  * since a launcher removes its own a moment after moving it aside. On Linux

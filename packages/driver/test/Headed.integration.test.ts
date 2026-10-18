@@ -4,7 +4,7 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Effect, FileSystem, Schema } from "effect"
 import { existsSync } from "node:fs"
 import { connect } from "node:net"
-import { delimiter, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -150,27 +150,32 @@ const answer = (socket: string, cookie?: Uint8Array) =>
     client.once("error", (error) => resume(Effect.fail(error)))
   })
 
-/** The X server a launcher started, found by its cookie's directory, in the launcher's temporary directory. */
-const xvfbOf = Effect.fn("xvfbOf")(function*(temporaryDirectory: string) {
+/**
+ * The X server given a cookie whose path starts with `path`, found by its
+ * command line, whose arguments each end with a null character: end `path`
+ * with one to match that path alone.
+ */
+const xvfbGiven = Effect.fn("xvfbGiven")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const authority = `\0-auth\0${temporaryDirectory}/xrio-display-`
   for (const entry of yield* fileSystem.readDirectory("/proc")) {
     const commandLine = yield* fileSystem.readFileString(`/proc/${entry}/cmdline`).pipe(Effect.orElseSucceed(() => ""))
-    if (commandLine.includes(authority)) return Number(entry)
+    if (commandLine.includes(`\0-auth\0${path}`)) return Number(entry)
   }
-  return yield* Effect.die(`no X server has its cookie in ${temporaryDirectory}`)
+  return yield* Effect.die(`no X server was given a cookie at or under ${path.replace("\0", "")}`)
 })
 
 /**
- * Kills a launcher of a browser with windows, alone, and waits for its X
- * server to end once the browser has gone, giving the browser up to fifty
- * seconds to close.
+ * Kills a launcher of a browser with windows, alone, waits for its X server
+ * to end once the browser has gone, giving the browser up to fifty seconds
+ * to close, and checks that a later launch leaves nothing named `xrio-*` of
+ * either, the server's cookie included, in the temporary directory.
  */
 const xvfbEndsOnceKilled = Effect.fn("xvfbEndsOnceKilled")(function*(browser: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const directory = yield* fileSystem.makeTempDirectoryScoped()
-  const launched = yield* Launcher.start(browser, { ...process.env, TMPDIR: directory }, { headless: false })
-  const xvfb = yield* xvfbOf(directory)
+  const { directory, environment } = yield* Launcher.temporaryDirectory
+  const launched = yield* Launcher.start(browser, environment, { headless: false })
+  // Wherever in the temporary directory its cookie is, so that the check below sees one left.
+  const xvfb = yield* xvfbGiven(`${directory}/`)
   // Should the check fail, the server would outlive the test, and nothing else would stop it.
   const { started } = UserDataDir.parseStat(yield* fileSystem.readFileString(`/proc/${xvfb}/stat`))
   yield* Effect.addFinalizer(() =>
@@ -183,6 +188,10 @@ const xvfbEndsOnceKilled = Effect.fn("xvfbEndsOnceKilled")(function*(browser: st
   // Its shutdown syncs its profile to disk, which takes seconds when the disk is busy.
   yield* Launcher.untilEnded(launched.browser, "50 seconds")
   yield* Launcher.untilEnded(xvfb)
+  yield* UserDataDir.removeAbandoned(directory)
+  // Checked once every process in the browser's group has ended, so that a late write is caught rather than raced.
+  yield* Launcher.untilGroupEnded(launched.browser)
+  assert.deepStrictEqual((yield* fileSystem.readDirectory(directory)).filter((name) => name.startsWith("xrio-")), [])
 })
 
 describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with windows on Linux", () => {
@@ -190,7 +199,10 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
     it.effect("which accepts only clients with its cookie", () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const { environment: { DISPLAY, XAUTHORITY }, switches } = yield* Browser.virtualDisplay(screen)
+        const { environment: { DISPLAY, XAUTHORITY }, switches } = yield* Browser.virtualDisplay(
+          screen,
+          yield* fileSystem.makeTempDirectoryScoped()
+        )
         assert.deepStrictEqual(switches, ["--ozone-platform=x11"])
         const socket = `/tmp/.X11-unix/X${DISPLAY.slice(1)}`
         const cookie = (yield* fileSystem.readFile(XAUTHORITY)).slice(-16)
@@ -204,12 +216,33 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
 
     // A stand-in browser never connects to the X server, as a browser would
     // not whose launcher is killed before it opens its first window.
-    it.effect("which ends once its launcher is killed before a browser connects", () =>
+    it.effect("which ends, with its cookie, once its launcher is killed before a browser connects", () =>
       Effect.flatMap(standInBrowser(), xvfbEndsOnceKilled))
 
     it.effect.skipIf(executablePath === undefined)(
-      "which ends once a killed launcher's browser has closed",
+      "which ends, with its cookie, once a killed launcher's browser has closed",
       () => xvfbEndsOnceKilled(executablePath ?? "")
+    )
+
+    // On Linux, the network service may open any file under the user data
+    // directory, and a client with the cookie could watch and type into the
+    // browser's windows.
+    it.effect.skipIf(executablePath === undefined)(
+      "whose cookie is beside the browser's user data directory, out of it",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { userDataDir } = yield* Browser.launch({
+            executablePath: executablePath ?? "",
+            headless: false,
+            screen,
+            webRtcPolicy: "default",
+            environment: Browser.environmentFrom(process.env)
+          })
+          const authority = `${dirname(userDataDir)}/Xauthority`
+          yield* xvfbGiven(`${authority}\0`)
+          assert.strictEqual((yield* fileSystem.stat(authority)).mode & 0o077, 0)
+        })
     )
 
     it.effect.skipIf(executablePath === undefined)("even in a Wayland session", () =>

@@ -356,9 +356,12 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
 ) {
   const executablePath = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
   const fileSystem = yield* FileSystem.FileSystem
+  // Its user data directory and, beside it, the X server's cookie, as the driver keeps them for Xrio Browser.
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-" })
+  const userDataDir = `${directory}/user-data`
+  yield* fileSystem.makeDirectory(userDataDir)
   // Headful on an X server of its own, as the driver starts one for Xrio Browser, with no switch for its graphics.
-  const display = mode.headless ? undefined : yield* Browser.virtualDisplay(screen)
-  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-" })
+  const display = mode.headless ? undefined : yield* Browser.virtualDisplay(screen, directory)
   if (mode.languages !== undefined) {
     yield* fileSystem.makeDirectory(`${userDataDir}/Default`)
     yield* fileSystem.writeFileString(

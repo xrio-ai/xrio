@@ -305,7 +305,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     Effect.gen(function*() {
       const preferences = JSON.parse(yield* userDataFile("Default/Preferences"))
       assert.strictEqual(preferences.profile.password_manager_leak_detection, false)
-      assert.match(preferences.download.default_directory, /\/xrio-browser-[^/]+\/Downloads$/)
+      assert.match(preferences.download.default_directory, /\/xrio-browser-[^/]+\/user-data\/Downloads$/)
       assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
     }))
 

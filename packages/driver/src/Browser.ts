@@ -66,7 +66,8 @@ export interface Browser {
   readonly version: BrowserDomain.GetVersionResult
   /**
    * The browser's temporary user data directory: its profile, its Sessions'
-   * storage, downloads and crash dumps. Closing the browser's scope removes it, and
+   * storage, downloads and crash dumps. It is in a directory of the launch's
+   * own (`UserDataDir.make`). Closing the browser's scope removes both, and
    * should the process that launched the browser be killed first, on Linux
    * and macOS a later launch does: see `launch`.
    */
@@ -445,22 +446,24 @@ const holdDisplay = Effect.fn("Browser.holdDisplay")(function*(display: string, 
 
 /**
  * Starts an X server for a browser with windows on Linux: Xvfb, with a screen
- * of the given size (`xvfbArguments`). The server stops when the scope
- * closes. Until then this process stays connected to it, from the moment it
- * reports its display, so that, should this process be killed, the server
- * ends by itself once the browser has gone too, or at once if no browser
- * had connected. Killed while the server starts, this process leaves none
- * either: a server that cannot report its display stops. Only a kill in the
- * moment between the report and this process's connection leaves it
- * running.
+ * of the given size (`xvfbArguments`), and its cookie in `directory`, which
+ * only this process's user may read and the browser's network service
+ * cannot reach, removed with the browser's files: such as a launch's
+ * directory, beside the browser's user data directory. The server stops
+ * when the scope closes. Until then this process stays connected to it,
+ * from the moment it reports its display, so that, should this process be
+ * killed, the server ends by itself once the browser has gone too, or at
+ * once if no browser had connected. Killed while the server starts, this
+ * process leaves none either: a server that cannot report its display
+ * stops. Only a kill in the moment between the report and this process's
+ * connection leaves it running.
  */
-export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(screen: LaunchOptions["screen"]) {
+export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(
+  screen: LaunchOptions["screen"],
+  directory: string
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  // Only this process's user can read the directory, and so the cookie.
-  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-display-" }).pipe(
-    Effect.mapError(failed("Could not create the X server's directory"))
-  )
   const cookie = randomBytes(16)
   const authority = `${directory}/Xauthority`
   yield* fileSystem.writeFile(authority, xauthority(cookie), { mode: 0o600 }).pipe(
@@ -692,17 +695,18 @@ const connect = Effect.fn("Browser.connect")(function*(
 const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
-  // Where `make` puts the browser's directory, and so where earlier ones are.
+  // Where `make` puts the launch's directory, and so where earlier ones are.
   const temporaryDirectory = tmpdir()
   yield* UserDataDir.removeAbandoned(temporaryDirectory)
 
-  const display = onVirtualDisplay(options, process.platform) ? yield* virtualDisplay(options.screen) : undefined
-
-  const userDataDir = yield* UserDataDir.make(temporaryDirectory).pipe(
+  const { launchDirectory, userDataDir } = yield* UserDataDir.make(temporaryDirectory).pipe(
     Effect.mapError((cause) =>
-      new BrowserLaunchError({ message: "Could not create the browser's profile directory", stderr: "", cause })
+      new BrowserLaunchError({ message: "Could not create the launch's directory", stderr: "", cause })
     )
   )
+  const display = onVirtualDisplay(options, process.platform)
+    ? yield* virtualDisplay(options.screen, launchDirectory)
+    : undefined
   yield* prepareUserDataDir(userDataDir).pipe(
     Effect.mapError(failed("Could not write the browser's Local State and Preferences"))
   )
@@ -730,8 +734,8 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     )
   )
 
-  yield* UserDataDir.recordBrowser(userDataDir, handle.pid).pipe(
-    Effect.mapError(failed("Could not record the browser in its user data directory"))
+  yield* UserDataDir.recordBrowser(launchDirectory, handle.pid).pipe(
+    Effect.mapError(failed("Could not record the browser in its launch's directory"))
   )
 
   // stderr must be read: a browser whose stderr pipe fills up stops working.

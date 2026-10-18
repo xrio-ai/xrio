@@ -12,11 +12,12 @@ import * as UserDataDir from "../src/UserDataDir.ts"
 import { makeTestServer } from "./TestServer.ts"
 
 /**
- * What a launcher prints once its browser answers: the browser's user data
- * directory, the BrowserContext it opened there, and its own process and
- * the browser's.
+ * What a launcher prints once its browser answers: the launch's directory,
+ * the browser's user data directory in it, the BrowserContext it opened
+ * there, and its own process and the browser's.
  */
 const Launched = Schema.Struct({
+  launchDirectory: Schema.String,
   userDataDir: Schema.String,
   browserContextId: Schema.String,
   launcher: Schema.Int,
@@ -54,7 +55,9 @@ const main = Effect.gen(function*() {
   )
   const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {})
   const browser = processInfo.find((info) => info.type === "browser")?.id
-  yield* Console.log(JSON.stringify({ userDataDir, browserContextId, launcher: process.pid, browser }))
+  // The user data directory is in the launch's directory (`UserDataDir.make`).
+  const launchDirectory = dirname(userDataDir)
+  yield* Console.log(JSON.stringify({ launchDirectory, userDataDir, browserContextId, launcher: process.pid, browser }))
   return yield* Effect.never
 })
 
@@ -112,9 +115,19 @@ export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched:
   yield* untilEnded(launched.browser)
 })
 
-/** Where a launch moves a user data directory before it removes it. */
-export const removalOf = (userDataDir: string) =>
-  join(dirname(userDataDir), basename(userDataDir).replace("xrio-browser-", "xrio-removed-"))
+/**
+ * A temporary directory of the test's own, removed with its scope, and an
+ * environment whose `TMPDIR` names it, for launchers whose launches only
+ * this test's should see.
+ */
+export const temporaryDirectory = Effect.gen(function*() {
+  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+  return { directory, environment: { ...process.env, TMPDIR: directory } }
+})
+
+/** Where a launch's directory is moved before it is removed. */
+export const removalOf = (launchDirectory: string) =>
+  join(dirname(launchDirectory), basename(launchDirectory).replace("xrio-browser-", "xrio-removed-"))
 
 /** Waits until nothing is at `path`, however long that takes. */
 export const untilGone = Effect.fn("Launcher.untilGone")(function*(path: string) {

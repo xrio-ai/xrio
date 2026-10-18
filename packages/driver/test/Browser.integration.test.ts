@@ -150,8 +150,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         yield* Launcher.killLauncher(killed)
 
         const browser = yield* Browser.launch(options(executablePath ?? ""))
-        assert.isFalse(yield* fileSystem.exists(killed.userDataDir))
-        assert.isTrue(yield* fileSystem.exists(running.userDataDir))
+        assert.isFalse(yield* fileSystem.exists(killed.launchDirectory))
+        assert.isTrue(yield* fileSystem.exists(running.launchDirectory))
         assert.isTrue(yield* fileSystem.exists(browser.userDataDir))
       })
   )
@@ -163,7 +163,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const fileSystem = yield* FileSystem.FileSystem
         // A temporary directory of this test's own, so that no other file's
         // launch removes what this one leaves for its own launch to remove.
-        const environment = { ...process.env, TMPDIR: yield* fileSystem.makeTempDirectoryScoped() }
+        const { environment } = yield* Launcher.temporaryDirectory
         const killed = yield* Launcher.start(executablePath ?? "", environment)
         if (process.platform === "linux") {
           const stored = yield* fileSystem.readDirectory(
@@ -176,13 +176,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // when the disk is busy. The launch does not wait for it.
         yield* Launcher.killLauncher(killed)
         yield* Launcher.start(executablePath ?? "", environment)
-        yield* Launcher.untilGone(killed.userDataDir)
+        yield* Launcher.untilGone(killed.launchDirectory)
         // A writer finishing late in any of the old browser's processes would
         // put part of the directory back, with the Session's data, or keep the
         // removal of where it was moved from ending.
         yield* Launcher.untilGroupEnded(killed.browser)
-        yield* Launcher.untilGone(Launcher.removalOf(killed.userDataDir)).pipe(Effect.timeout("10 seconds"))
-        assert.isFalse(yield* fileSystem.exists(killed.userDataDir))
+        yield* Launcher.untilGone(Launcher.removalOf(killed.launchDirectory)).pipe(Effect.timeout("10 seconds"))
+        assert.isFalse(yield* fileSystem.exists(killed.launchDirectory))
       })
   )
 })
