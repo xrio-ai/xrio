@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Effect, Option, Schedule, Schema, Stream } from "effect"
+import { Console, Duration, Effect, Option, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { fileURLToPath } from "node:url"
 import * as Browser from "../src/Browser.ts"
@@ -25,16 +25,16 @@ const decodeLaunched = Schema.decodeUnknownEffect(Schema.fromJsonString(Launched
 
 /**
  * A launcher: a process of its own that launches a browser as the Engine
- * does, opens a page in a BrowserContext of its own, which Xrio Browser
- * keeps on disk as a Session's, and keeps both until it is stopped. On
- * SIGTERM, it closes them.
+ * does, headless or, given `headed`, with windows, opens a page in a
+ * BrowserContext of its own, which Xrio Browser keeps on disk as a
+ * Session's, and keeps both until it is stopped. On SIGTERM, it closes them.
  */
 const main = Effect.gen(function*() {
-  const executablePath = process.argv[2]
-  if (executablePath === undefined) return yield* Effect.die("usage: node Launcher.ts <browser>")
+  const [executablePath, mode] = process.argv.slice(2)
+  if (executablePath === undefined) return yield* Effect.die("usage: node Launcher.ts <browser> [headed]")
   const { connection, userDataDir } = yield* Browser.launch({
     executablePath,
-    headless: true,
+    headless: mode !== "headed",
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
     environment: Browser.environmentFrom(process.env)
@@ -50,18 +50,18 @@ const main = Effect.gen(function*() {
 /**
  * Starts a launcher with `environment`, whose `TMPDIR` decides where its
  * browser's user data directory goes, and returns what it printed. Closing
- * the scope stops it, and so closes its browser. A launcher that
- * `neverCollected` has a parent that never collects it once it ends, so that
- * it stays a zombie: a shell that starts it, then becomes a program that
- * never waits.
+ * the scope stops it, and so closes its browser. Its browser is headless
+ * unless `headless` is false. A launcher that `neverCollected` has a parent
+ * that never collects it once it ends, so that it stays a zombie: a shell
+ * that starts it, then becomes a program that never waits.
  */
 export const start = Effect.fn("Launcher.start")(function*(
   executablePath: string,
   environment: Readonly<Record<string, string | undefined>>,
-  neverCollected = false
+  { headless = true, neverCollected = false }: { readonly headless?: boolean; readonly neverCollected?: boolean } = {}
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const launcherArguments = [fileURLToPath(import.meta.url), executablePath]
+  const launcherArguments = [fileURLToPath(import.meta.url), executablePath, ...(headless ? [] : ["headed"])]
   const handle = yield* spawner.spawn(
     neverCollected
       ? ChildProcess.make("/bin/sh", ["-c", "\"$0\" \"$@\" & exec sleep 300", process.execPath, ...launcherArguments], {
@@ -85,11 +85,11 @@ export const start = Effect.fn("Launcher.start")(function*(
   return yield* decodeLaunched(line.value)
 }, Effect.timeout("60 seconds"))
 
-/** Waits until a process has ended, as a launch judges it, which fails after ten seconds. */
-const untilEnded = (processId: number) =>
+/** Waits until a process has ended, as a launch judges it, which fails after `within`. */
+export const untilEnded = (processId: number, within: Duration.Input = "10 seconds") =>
   UserDataDir.isRunning(processId).pipe(
     Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (running) => !running }),
-    Effect.timeout("10 seconds")
+    Effect.timeout(within)
   )
 
 /**

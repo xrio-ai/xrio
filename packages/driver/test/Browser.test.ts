@@ -92,7 +92,7 @@ describe("switches", () => {
 })
 
 describe("xvfbArguments", () => {
-  it("makes the screen 24 bits deep, with a cookie, and no network listener", () => {
+  it("makes the screen 24 bits deep, with a cookie, no network listener, and that ends with its last client", () => {
     assert.deepStrictEqual(Browser.xvfbArguments({ width: 1366, height: 768 }, "/tmp/d/Xauthority"), [
       "-displayfd",
       "3",
@@ -103,7 +103,7 @@ describe("xvfbArguments", () => {
       "/tmp/d/Xauthority",
       "-nolisten",
       "tcp",
-      "-noreset"
+      "-terminate"
     ])
   })
 })

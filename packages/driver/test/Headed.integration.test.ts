@@ -8,6 +8,9 @@ import { delimiter, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
+import * as UserDataDir from "../src/UserDataDir.ts"
+import * as Launcher from "./Launcher.ts"
+import { standInBrowser } from "./StandInBrowser.ts"
 import { makeTestServer } from "./TestServer.ts"
 
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -136,38 +139,51 @@ const read = (headless: boolean) =>
     return { size, surfaces: Object.fromEntries(Object.entries(surfaces).filter(([surface]) => surface !== "size")) }
   }))
 
-/** Bytes padded with zeros to a multiple of four, as X messages are. */
-const padded = (bytes: Uint8Array) => [...bytes, ...Array.from({ length: (4 - bytes.length % 4) % 4 }, () => 0)]
-
 /** What an X server answers a client's connection setup: 0 refuses, 1 accepts (the X protocol's setup reply). */
 const answer = (socket: string, cookie?: Uint8Array) =>
   Effect.callback<number, Error>((resume) => {
-    const name = cookie === undefined ? new Uint8Array() : new TextEncoder().encode("MIT-MAGIC-COOKIE-1")
-    const data = cookie ?? new Uint8Array()
-    // Little-endian, protocol 11.0, then the authorization's name and data.
-    const setup = Uint8Array.from([
-      0x6c,
-      0,
-      11,
-      0,
-      0,
-      0,
-      name.length,
-      0,
-      data.length,
-      0,
-      0,
-      0,
-      ...padded(name),
-      ...padded(data)
-    ])
-    const client = connect(socket, () => client.write(setup))
+    const client = connect(socket, () => client.write(Browser.connectionSetup(cookie)))
     client.once("data", (reply) => {
       client.destroy()
       resume(Effect.succeed(reply[0] ?? -1))
     })
     client.once("error", (error) => resume(Effect.fail(error)))
   })
+
+/** The X server a launcher started, found by its cookie's directory, in the launcher's temporary directory. */
+const xvfbOf = Effect.fn("xvfbOf")(function*(temporaryDirectory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const authority = `\0-auth\0${temporaryDirectory}/xrio-display-`
+  for (const entry of yield* fileSystem.readDirectory("/proc")) {
+    const commandLine = yield* fileSystem.readFileString(`/proc/${entry}/cmdline`).pipe(Effect.orElseSucceed(() => ""))
+    if (commandLine.includes(authority)) return Number(entry)
+  }
+  return yield* Effect.die(`no X server has its cookie in ${temporaryDirectory}`)
+})
+
+/**
+ * Kills a launcher of a browser with windows, alone, and waits for its X
+ * server to end once the browser has gone, giving the browser up to fifty
+ * seconds to close.
+ */
+const xvfbEndsOnceKilled = Effect.fn("xvfbEndsOnceKilled")(function*(browser: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped()
+  const launched = yield* Launcher.start(browser, { ...process.env, TMPDIR: directory }, { headless: false })
+  const xvfb = yield* xvfbOf(directory)
+  // Should the check fail, the server would outlive the test, and nothing else would stop it.
+  const { started } = UserDataDir.parseStat(yield* fileSystem.readFileString(`/proc/${xvfb}/stat`))
+  yield* Effect.addFinalizer(() =>
+    Effect.flatMap(
+      UserDataDir.isRunning(xvfb, started),
+      (running) => running ? Effect.ignore(Effect.try(() => process.kill(xvfb, "SIGKILL"))) : Effect.void
+    )
+  )
+  yield* Launcher.killLauncher(launched)
+  // Its shutdown syncs its profile to disk, which takes seconds when the disk is busy.
+  yield* Launcher.untilEnded(launched.browser, "50 seconds")
+  yield* Launcher.untilEnded(xvfb)
+})
 
 describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with windows on Linux", () => {
   layer(NodeServices.layer, { excludeTestServices: true })("on an X server of its own", (it) => {
@@ -181,8 +197,20 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
         assert.strictEqual(yield* answer(socket), 0)
         assert.strictEqual(yield* answer(socket, new Uint8Array(16)), 0)
         assert.strictEqual(yield* answer(socket, cookie), 1)
+        // Its abstract socket too, which clients try first.
+        assert.strictEqual(yield* answer(`\0${socket}`, cookie), 1)
         assert.strictEqual((yield* fileSystem.stat(XAUTHORITY)).mode & 0o077, 0)
       }))
+
+    // A stand-in browser never connects to the X server, as a browser would
+    // not whose launcher is killed before it opens its first window.
+    it.effect("which ends once its launcher is killed before a browser connects", () =>
+      Effect.flatMap(standInBrowser(), xvfbEndsOnceKilled))
+
+    it.effect.skipIf(executablePath === undefined)(
+      "which ends once a killed launcher's browser has closed",
+      () => xvfbEndsOnceKilled(executablePath ?? "")
+    )
 
     it.effect.skipIf(executablePath === undefined)("even in a Wayland session", () =>
       Effect.gen(function*() {

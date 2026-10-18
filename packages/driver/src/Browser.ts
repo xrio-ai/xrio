@@ -2,6 +2,7 @@
 import { Cause, Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
+import { connect as connectSocket, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
@@ -233,6 +234,35 @@ export const xauthority = (cookie: Uint8Array): Uint8Array =>
 /** A field of an X authority file: its two-byte big-endian length, then its bytes. */
 const field = (bytes: Uint8Array) => [bytes.length >> 8, bytes.length & 0xff, ...bytes]
 
+/** Bytes padded with zeros to a multiple of four, as X messages are. */
+const padded = (bytes: Uint8Array) => [...bytes, ...Array.from({ length: (4 - bytes.length % 4) % 4 }, () => 0)]
+
+/**
+ * What an X client sends first, its connection setup: little-endian,
+ * protocol 11.0, with an MIT-MAGIC-COOKIE-1 cookie, or no authorization.
+ * The server's answer starts with 1 when it accepts the client.
+ */
+export const connectionSetup = (cookie?: Uint8Array): Uint8Array => {
+  const name = cookie === undefined ? new Uint8Array() : new TextEncoder().encode("MIT-MAGIC-COOKIE-1")
+  const data = cookie ?? new Uint8Array()
+  return Uint8Array.from([
+    0x6c,
+    0,
+    11,
+    0,
+    0,
+    0,
+    name.length,
+    0,
+    data.length,
+    0,
+    0,
+    0,
+    ...padded(name),
+    ...padded(data)
+  ])
+}
+
 /**
  * How `virtualDisplay` starts Xvfb, each argument for a reason:
  *
@@ -243,7 +273,12 @@ const field = (bytes: Uint8Array) => [bytes.length >> 8, bytes.length & 0xff, ..
  * - `-auth`: only clients with the cookie connect. Xvfb otherwise accepts
  *   every local user, who could then watch and type into the browser's windows.
  * - `-nolisten tcp`: no listener on the network.
- * - `-noreset`: the server stays as it is when its last client disconnects.
+ * - `-terminate`: the server ends once its last client disconnects, rather
+ *   than resetting. `virtualDisplay` connects as soon as the server reports
+ *   its display and stays connected, so the last client is the launching
+ *   process or its browser, whichever ends later: a launching process killed
+ *   with SIGKILL, which stops nothing it started, leaves no X server behind
+ *   once its browser has gone, except in the moment `virtualDisplay` names.
  */
 export const xvfbArguments = (screen: LaunchOptions["screen"], authority: string): ReadonlyArray<string> => [
   "-displayfd",
@@ -255,13 +290,13 @@ export const xvfbArguments = (screen: LaunchOptions["screen"], authority: string
   authority,
   "-nolisten",
   "tcp",
-  "-noreset"
+  "-terminate"
 ]
 
 /** A launch error caused by `cause`. */
 const failed = (message: string, stderr = "") => (cause: unknown) => new BrowserLaunchError({ message, stderr, cause })
 
-/** How long Xvfb gets to tell its display. */
+/** How long Xvfb gets to tell its display, and then to accept `virtualDisplay`'s connection. */
 const displayTimeout = Duration.seconds(10)
 
 /**
@@ -364,9 +399,60 @@ export interface VirtualDisplay {
   readonly switches: ReadonlyArray<string>
 }
 
+/** A client of the X server listening on `socket`, accepted with `cookie`. */
+const connectDisplay = Effect.fn("Browser.connectDisplay")((socket: string, cookie: Uint8Array) =>
+  Effect.callback<Socket, Error | string>((resume) => {
+    const client = connectSocket(socket, () => client.write(connectionSetup(cookie)))
+    client.once("data", (reply) => {
+      if (reply[0] === 1) return resume(Effect.succeed(client.unref()))
+      client.destroy()
+      resume(Effect.fail(`answered ${reply[0]} to the cookie`))
+    })
+    // Kept for the connection's life, not once: Node throws an `error` no
+    // listener handles, which would end this process when the server ends.
+    client.on("error", (error) => resume(Effect.fail(error)))
+    client.once("close", () => resume(Effect.fail("closed the connection without answering")))
+    return Effect.sync(() => void client.destroy())
+  })
+)
+
+/** Whether nothing listens on a socket, so that its server may listen on another. */
+const unreachable = (error: Error | string) =>
+  typeof error !== "string" && "code" in error && (error.code === "ENOENT" || error.code === "ECONNREFUSED")
+
+/**
+ * Connects to the X server of `display` with `cookie`, and stays connected
+ * until the scope closes. Nothing is asked of the server: the connection is
+ * there to be counted among its clients. It connects as libxcb does on
+ * Linux, to the server's abstract socket, or, if nothing listens there, to
+ * its socket in `/tmp/.X11-unix`, which a server cannot make where that
+ * directory is not its to write. It fails if the server has not accepted it
+ * within `displayTimeout`.
+ */
+const holdDisplay = Effect.fn("Browser.holdDisplay")(function*(display: string, cookie: Uint8Array) {
+  const socket = `/tmp/.X11-unix/X${display}`
+  return yield* Effect.acquireRelease(
+    connectDisplay(`\0${socket}`, cookie).pipe(
+      Effect.catchIf(unreachable, () => connectDisplay(socket, cookie)),
+      Effect.timeoutOrElse({
+        duration: displayTimeout,
+        orElse: () => Effect.fail(`no answer within ${Duration.format(displayTimeout)}`)
+      })
+    ),
+    (client) => Effect.sync(() => void client.destroy())
+  )
+})
+
 /**
  * Starts an X server for a browser with windows on Linux: Xvfb, with a screen
- * of the given size (`xvfbArguments`). The server stops when the scope closes.
+ * of the given size (`xvfbArguments`). The server stops when the scope
+ * closes. Until then this process stays connected to it, from the moment it
+ * reports its display, so that, should this process be killed, the server
+ * ends by itself once the browser has gone too, or at once if no browser
+ * had connected. Killed while the server starts, this process leaves none
+ * either: a server that cannot report its display stops. Only a kill in the
+ * moment between the report and this process's connection leaves it
+ * running.
  */
 export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(screen: LaunchOptions["screen"]) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -375,8 +461,9 @@ export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(scre
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-display-" }).pipe(
     Effect.mapError(failed("Could not create the X server's directory"))
   )
+  const cookie = randomBytes(16)
   const authority = `${directory}/Xauthority`
-  yield* fileSystem.writeFile(authority, xauthority(randomBytes(16)), { mode: 0o600 }).pipe(
+  yield* fileSystem.writeFile(authority, xauthority(cookie), { mode: 0o600 }).pipe(
     Effect.mapError(failed("Could not write the X server's cookie"))
   )
   const handle = yield* spawner.spawn(
@@ -399,6 +486,11 @@ export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(scre
     ),
     Effect.catch((cause) =>
       Effect.flatMap(lastWords, (stderr) => Effect.fail(failed("Xvfb did not start", stderr)(cause)))
+    )
+  )
+  yield* holdDisplay(display, cookie).pipe(
+    Effect.catch((cause) =>
+      Effect.flatMap(lastWords, (stderr) => Effect.fail(failed("Could not connect to Xvfb", stderr)(cause)))
     )
   )
   const virtual: VirtualDisplay = {

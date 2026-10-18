@@ -340,7 +340,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const { directory, environment } = yield* temporaryDirectory
-        const killed = yield* Launcher.start(yield* standInBrowser(), environment, true)
+        const killed = yield* Launcher.start(yield* standInBrowser(), environment, { neverCollected: true })
         yield* Launcher.kill(killed)
         yield* UserDataDir.removeAbandoned(directory)
         assert.isFalse(yield* fileSystem.exists(killed.userDataDir))
