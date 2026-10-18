@@ -3,8 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, FileSystem, Option, Schedule, Schema, Stream } from "effect"
+import { Effect, Exit, FileSystem, Option, Schedule, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { connect } from "node:net"
+import { basename } from "node:path"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
@@ -22,6 +24,23 @@ const DirectoryRecord = Schema.fromJsonString(Schema.Struct({
   processId: Schema.optional(Schema.Int),
   started: Schema.optional(Schema.String)
 }))
+
+/** Where a user data directory in `directory` is moved before it is removed. */
+const removalOf = (directory: string, userDataDir: string) =>
+  `${directory}/${basename(userDataDir).replace("xrio-browser-", "xrio-removed-")}`
+
+/** Whether the Unix socket at `path` accepts a connection. */
+const answers = Effect.fn("answers")((path: string) =>
+  Effect.callback<boolean>((resume) => {
+    const socket = connect({ path })
+    socket.once("connect", () => {
+      socket.destroy()
+      resume(Effect.succeed(true))
+    })
+    socket.once("error", () => resume(Effect.succeed(false)))
+    return Effect.sync(() => void socket.destroy())
+  })
+)
 
 /** Changes the record of who uses a user data directory. */
 const rewriteRecord = Effect.fn("rewriteRecord")(function*(
@@ -245,6 +264,63 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       assert.isFalse(yield* fileSystem.exists(removing))
     }))
 
+  // As its owner, the removal cannot empty a folder it may not write; as root it could.
+  it.effect.skipIf(process.getuid?.() === 0)(
+    "leaves a directory whose launcher could not remove it to a later launch",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory } = yield* temporaryDirectory
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const userDataDir = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
+        const removing = removalOf(directory, userDataDir)
+        // Writable again under either name, so that the test's directory can go even if a check fails.
+        yield* Effect.addFinalizer(() =>
+          Effect.forEach([userDataDir, removing], (path) => fileSystem.chmod(`${path}/kept`, 0o700).pipe(Effect.ignore))
+        )
+        yield* fileSystem.makeDirectory(`${userDataDir}/kept`)
+        yield* fileSystem.writeFileString(`${userDataDir}/kept/file`, "")
+        yield* fileSystem.chmod(`${userDataDir}/kept`, 0o500)
+        yield* Scope.close(scope, Exit.void)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [basename(removing)])
+
+        yield* fileSystem.chmod(`${removing}/kept`, 0o700)
+        yield* UserDataDir.removeAbandoned(directory)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+      })
+  )
+
+  it.effect(
+    "leaves a directory a later launch removes when its launcher is killed while removing it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, environment } = yield* temporaryDirectory
+        const launched = yield* Launcher.start(yield* standInBrowser(), environment)
+        // Enough files that the removal is still going on when the kill lands.
+        yield* Effect.forEach(
+          Array.from({ length: 5_000 }, (_, index) => `${launched.userDataDir}/${index}`),
+          (file) => fileSystem.writeFileString(file, ""),
+          { concurrency: 16, discard: true }
+        )
+        yield* Launcher.stop(launched)
+        // The moment the launcher lets go of the directory: moved aside, or its socket closed.
+        yield* Effect.all([
+          fileSystem.exists(launched.userDataDir),
+          fileSystem.exists(`${launched.userDataDir}/xrio-launcher`)
+        ]).pipe(
+          Effect.repeat({ schedule: Schedule.spaced("1 millis"), until: ([held, listening]) => !held || !listening }),
+          Effect.timeout("10 seconds")
+        )
+        yield* Launcher.killLauncher(launched)
+
+        yield* UserDataDir.removeAbandoned(directory)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+      }),
+    { timeout: 30_000 }
+  )
+
   it.effect("leaves a link named as a removal, and what it points to", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -271,6 +347,66 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       }),
     { timeout: 30_000 }
   )
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
+  it.effect("removes its directory when its scope closes", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory } = yield* temporaryDirectory
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const userDataDir = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
+      yield* fileSystem.writeFileString(`${userDataDir}/Local State`, "{}")
+      yield* Scope.close(scope, Exit.void)
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), [])
+    }))
+
+  it.effect("moves its directory aside while its launcher's socket still answers", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory } = yield* temporaryDirectory
+      // The real file system, which notes, for every directory it moves,
+      // whether a launcher's socket in it still answers.
+      const answered = new Map<string, boolean>()
+      const noting: FileSystem.FileSystem = {
+        ...fileSystem,
+        rename: (from, to) =>
+          answers(`${from}/xrio-launcher`).pipe(
+            Effect.tap((answer) => Effect.sync(() => answered.set(from, answer))),
+            Effect.andThen(fileSystem.rename(from, to))
+          )
+      }
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const userDataDir = yield* UserDataDir.make(directory).pipe(
+        Scope.provide(scope),
+        Effect.provideService(FileSystem.FileSystem, noting)
+      )
+      yield* Scope.close(scope, Exit.void)
+      assert.isTrue(answered.get(userDataDir))
+    }))
+
+  it.effect("removes in place a directory whose removal name another entry holds, and leaves that entry", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory } = yield* temporaryDirectory
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const userDataDir = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
+      // As another user could make one in a shared temporary directory, seeing the directory's name.
+      const target = yield* fileSystem.makeTempDirectory({ directory })
+      const removing = removalOf(directory, userDataDir)
+      yield* fileSystem.symlink(target, removing)
+      yield* Scope.close(scope, Exit.void)
+
+      assert.deepStrictEqual(
+        (yield* fileSystem.readDirectory(directory)).toSorted(),
+        [basename(removing), basename(target)].toSorted()
+      )
+      assert.strictEqual(yield* fileSystem.readLink(removing), target)
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(target), [])
+    }))
 })
 
 /**

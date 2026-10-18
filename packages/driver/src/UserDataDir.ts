@@ -2,20 +2,25 @@
 import { Duration, Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { connect, createServer, type Server } from "node:net"
 import { hostname } from "node:os"
+import { basename, dirname, join } from "node:path"
 
 /** How the temporary user data directories that `make` creates are named. */
 const prefix = "xrio-browser-"
 
 /**
- * How a directory is renamed once judged abandoned, before it is removed:
- * should the removal be cut short, the next scan removes what is left
- * without judging it again. A writer that holds a file open writes into the
- * renamed tree, and one that opens a file by path fails while nothing is
- * under the old path. Only a writer that creates the directories of the
- * file it writes can put them back, and once it has, others' files can
- * follow it there.
+ * How a directory is renamed before it is removed, by the launcher that made
+ * it or by a launch that judged it abandoned: should the removal be cut
+ * short, the next scan removes what is left without judging it again. A
+ * writer that holds a file open writes into the renamed tree, and one that
+ * opens a file by path fails while nothing is under the old path. Only a
+ * writer that creates the directories of the file it writes can put them
+ * back, and once it has, others' files can follow it there.
  */
 const removalPrefix = "xrio-removed-"
+
+/** Where a user data directory goes before it is removed (`removalPrefix`). */
+const asideOf = (userDataDir: string) =>
+  join(dirname(userDataDir), `${removalPrefix}${basename(userDataDir).slice(prefix.length)}`)
 
 /** The socket the launcher listens on while it holds the directory. */
 const launcherSocket = "xrio-launcher"
@@ -120,6 +125,43 @@ const writeRecord = Effect.fn("UserDataDir.writeRecord")(function*(
 })
 
 /**
+ * Moves the user data directory `make` created aside (`asideOf`), and says
+ * whether it did. It cannot when something already holds that name, such
+ * as another user's entry in a shared temporary directory, which is left
+ * as it is.
+ */
+const moveAside = Effect.fn("UserDataDir.moveAside")(function*(userDataDir: string) {
+  return yield* (yield* FileSystem.FileSystem).rename(userDataDir, asideOf(userDataDir)).pipe(
+    Effect.as(true),
+    Effect.catch((error) =>
+      Effect.logWarning("Could not move the browser's user data directory aside, so it is removed in place").pipe(
+        Effect.annotateLogs({ directory: userDataDir, reason: error.message }),
+        Effect.as(false)
+      )
+    )
+  )
+})
+
+/**
+ * Removes the user data directory `make` created, from where `movedAside`
+ * put it, or in place if it could not be moved. A removal that fails is
+ * logged; on Linux and macOS, a later launch removes a directory moved aside.
+ */
+const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
+  userDataDir: string,
+  movedAside: Effect.Effect<boolean, never, FileSystem.FileSystem>
+) {
+  const path = (yield* movedAside) ? asideOf(userDataDir) : userDataDir
+  yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not remove the browser's user data directory").pipe(
+        Effect.annotateLogs({ directory: path, reason: error.message })
+      )
+    )
+  )
+})
+
+/**
  * Creates a temporary user data directory in `directory` and holds it until
  * the scope closes, which removes it. It records this host, then holds the
  * directory with a Unix socket in it, which this process listens on. Once
@@ -131,10 +173,25 @@ const writeRecord = Effect.fn("UserDataDir.writeRecord")(function*(
  * the directory's path is too long for one, the directory is still made,
  * with a warning: a later launch will not remove it if this process is
  * killed.
+ *
+ * Closing the scope moves the directory aside, as `xrio-removed-*`, while
+ * the socket still listens, then closes the socket and removes the
+ * directory. Closing the socket removes its file, so a directory still in
+ * place would have no socket, and a later launch would leave it; moved
+ * aside, a later launch removes it, should this process be killed before
+ * the removal ends or the removal fail. A directory that cannot be moved is
+ * removed in place, with a warning.
  */
 export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ directory, prefix })
+  const { movedAside, userDataDir } = yield* Effect.acquireRelease(
+    Effect.gen(function*() {
+      const created = yield* fileSystem.makeTempDirectory({ directory, prefix })
+      // Moved once, by whichever release comes first: the socket's, or the directory's own.
+      return { userDataDir: created, movedAside: yield* Effect.cached(moveAside(created)) }
+    }),
+    (made) => removeOwn(made.userDataDir, made.movedAside)
+  )
   if (!holdsDirectories) return userDataDir
   yield* writeRecord(userDataDir, yield* thisHost())
   yield* Effect.acquireRelease(
@@ -144,7 +201,8 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
       server.once("error", (error) => resume(Effect.fail(error)))
       server.listen(`${userDataDir}/${launcherSocket}`, () => resume(Effect.succeed(server.unref())))
     }),
-    (server) => Effect.callback<void>((resume) => void server.close(() => resume(Effect.void)))
+    (server) =>
+      Effect.andThen(movedAside, Effect.callback<void>((resume) => void server.close(() => resume(Effect.void))))
   ).pipe(
     Effect.catch((error) =>
       Effect.logWarning("A later launch cannot remove this user data directory if this process is killed").pipe(
@@ -239,15 +297,11 @@ const isAbandoned = Effect.fn("UserDataDir.isAbandoned")(function*(path: string)
 
 /** Removes a directory, logging how it went. */
 const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
-  // Forced, since another Engine starting may be removing it too.
+  // Forced, since another Engine starting, or its own launcher, may be removing it too.
   yield* (yield* FileSystem.FileSystem).remove(path, { recursive: true, force: true }).pipe(
-    Effect.andThen(
-      Effect.logInfo("Removed the user data directory of a browser whose launcher ended without removing it")
-    ),
+    Effect.andThen(Effect.logInfo("Removed the user data directory of a browser that has ended")),
     Effect.catch((error) =>
-      Effect.logWarning(
-        "Could not remove the user data directory of a browser whose launcher ended without removing it"
-      ).pipe(
+      Effect.logWarning("Could not remove the user data directory of a browser that has ended").pipe(
         Effect.annotateLogs("reason", error.message)
       )
     ),
@@ -261,15 +315,18 @@ const remove = Effect.fn("UserDataDir.remove")(function*(path: string) {
  * removing them, by SIGKILL, an out-of-memory kill or a power loss: their
  * profiles, the storage of the Sessions they had open and their crash
  * dumps. `Browser.launch` runs it first, so an Engine that starts removes
- * what a killed one left. On Linux and macOS only, where `make` holds its
- * directories.
+ * what a killed one left. It also removes the directories moved aside to be
+ * removed, `xrio-removed-*`, which another launcher may still be removing,
+ * since a launcher removes its own a moment after moving it aside. On Linux
+ * and macOS only, where `make` holds its directories.
  *
  * It removes this user's directories, never a link:
  *
  * - one whose launcher's socket refuses connections, whose record names
  *   this host, and whose browser has ended, waiting up to five seconds for
  *   one still closing, or has none;
- * - one a removal was cut short in, renamed `xrio-removed-*`.
+ * - one renamed `xrio-removed-*` to be removed, by its launcher or by a
+ *   launch, whose removal was cut short or failed.
  *
  * It leaves one whose launcher holds it, another Engine's included; one
  * whose browser still runs after that wait; one without a socket, as made
@@ -299,7 +356,7 @@ export const removeAbandoned = Effect.fn("UserDataDir.removeAbandoned")(function
     if (name.startsWith(removalPrefix)) {
       if (yield* isOwnDirectory(path).pipe(Effect.orElseSucceed(() => false))) yield* remove(path)
     } else if (name.startsWith(prefix) && (yield* isAbandoned(path))) {
-      const removing = `${directory}/${removalPrefix}${name.slice(prefix.length)}`
+      const removing = asideOf(path)
       // Another Engine starting may have taken it first.
       if (yield* fileSystem.rename(path, removing).pipe(Effect.as(true), Effect.orElseSucceed(() => false))) {
         yield* remove(removing)

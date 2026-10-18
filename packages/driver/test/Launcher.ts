@@ -101,6 +101,11 @@ export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched:
   yield* untilEnded(launched.browser)
 })
 
+/** Asks a launcher to stop, with SIGTERM: it closes its browser and removes its directory. */
+export const stop = Effect.fn("Launcher.stop")(function*(launched: typeof Launched.Type) {
+  yield* Effect.try(() => process.kill(launched.launcher, "SIGTERM")).pipe(Effect.ignore)
+})
+
 /** Kills a launcher alone with SIGKILL and waits until it has ended. Its browser outlives it if it can. */
 export const killLauncher = Effect.fn("Launcher.killLauncher")(function*(launched: typeof Launched.Type) {
   yield* Effect.try(() => process.kill(launched.launcher, "SIGKILL")).pipe(Effect.ignore)
