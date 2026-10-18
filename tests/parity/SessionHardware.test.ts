@@ -196,21 +196,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
   }
 
   for (
-    const { name, hardware, field } of [
+    const { name, hardware, reason } of [
       {
         name: "more cores than the host",
         hardware: { concurrency: 4096, deviceMemory: 2 },
-        field: "hardware/concurrency"
+        reason: "hardware/concurrency: exceeds the host's available processors"
       },
       {
         name: "an unavailable memory API",
         hardware: { concurrency: 1, deviceMemory: null },
-        field: "hardware/deviceMemory"
+        reason: "hardware/deviceMemory: an unavailable API cannot be presented"
       },
       {
         name: "an unavailable CPU API",
         hardware: { concurrency: 1, deviceMemory: 2, cpuPerformance: null },
-        field: "hardware/cpuPerformance"
+        reason: "hardware/cpuPerformance: an unavailable API cannot be presented"
+      },
+      {
+        name: "a reported memory amount",
+        hardware: { concurrency: 1, deviceMemory: 2, physicalMemory: 2_147_483_648 },
+        reason: "hardware/physicalMemory: the reported memory cannot be applied"
       }
     ]
   ) {
@@ -223,10 +228,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
         const error = yield* connection.send("Xrio.createSessionContext", {
           persona: { ...persona, hardware }
         }).pipe(Effect.flip)
-        assert.include(error.message, field)
-        if (name !== "more cores than the host") {
-          assert.include(error.message, "an unavailable API cannot be presented")
-        }
+        assert.strictEqual(error.message, reason)
         assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before)
       }).pipe(Effect.scoped))
   }

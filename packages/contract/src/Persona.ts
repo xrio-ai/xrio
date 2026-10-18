@@ -68,7 +68,17 @@ export const PersonaHardware = Schema.Struct({
   // measurement.
   deviceMemory: Schema.NullOr(Schema.Literals([2, 4, 8, 16, 32])),
   /** Absent means not measured; null means measured and unavailable. */
-  cpuPerformance: Schema.optionalKey(Schema.NullOr(Schema.Literals([0, 1, 2, 3, 4])))
+  cpuPerformance: Schema.optionalKey(Schema.NullOr(Schema.Literals([0, 1, 2, 3, 4]))),
+  /**
+   * The memory the operating system reports, in bytes, which Chrome rounds
+   * to `deviceMemory` and from which V8 sizes the heap limit pages read. A
+   * device reports less than it has installed: what its firmware and
+   * integrated GPU keep. Absent means `deviceMemory` GiB, a representative
+   * amount.
+   */
+  physicalMemory: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_073_741_824, maximum: 4_398_046_511_104 }))
+  )
 })
 export type PersonaHardware = typeof PersonaHardware.Type
 
@@ -139,6 +149,14 @@ export type PersonaInput = typeof PersonaInput.Type
  * window's own device pixels: two windows one device pixel apart can read
  * alike to a page yet lay it out differently. Only device pixels therefore
  * make a restored window exact.
+ *
+ * A Linux Persona's window is restored: Chrome's frame on a Linux desktop is
+ * measured only for a restored window, and a maximized one's size is the
+ * compositor's work area, which Wayland does not tell Chrome. It is placed
+ * in DIPs, the units Wayland places windows in and X11 does at a scale of 1,
+ * with the decorations Chrome draws included, and a page reads these as they
+ * are. Wayland tells Chrome no position, so a page reads a Wayland window at
+ * 0,0.
  */
 export const PersonaWindow = Schema.Union([
   Schema.Struct({ state: Schema.Literal("maximized"), bookmarksBar: Schema.Boolean }).annotate({
@@ -167,10 +185,14 @@ export const PersonaPreferences = Schema.Struct({
 })
 export type PersonaPreferences = typeof PersonaPreferences.Type
 
+/** A font family, by the name CSS matches. */
+const family = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9 ._&'+-]{0,62}[A-Za-z0-9.])?$/))
+
 /**
  * The fonts a device has besides its operating system's own. Windows installs
  * a language's font pack with the language, except Pan-European, which only a
- * user adds.
+ * user adds. A Linux device's fonts are its desktop's font set
+ * (`linuxDesktop.fontSet`), so it holds no pack.
  */
 export const PersonaFonts = Schema.Struct({
   packs: Schema.Array(Schema.Literals([
@@ -200,9 +222,7 @@ export const PersonaFonts = Schema.Struct({
     "thai"
   ])).check(Schema.isUnique(), Schema.isMaxLength(24)),
   /** Families other software installs, such as Office's, by the names CSS matches. */
-  extraFamilies: Schema.Array(
-    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9 ._&'+-]{0,62}[A-Za-z0-9.])?$/))
-  ).check(Schema.isUnique(), Schema.isMaxLength(256))
+  extraFamilies: Schema.Array(family).check(Schema.isUnique(), Schema.isMaxLength(256))
 })
 export type PersonaFonts = typeof PersonaFonts.Type
 
@@ -212,7 +232,10 @@ const subgroupSize = Schema.Literals([0, 4, 8, 16, 32, 64, 128])
  * The GPU Chrome renders with, and what differs between devices that share
  * it. Chrome derives every other WebGL and WebGPU value from these, the
  * operating system and its own version: on Windows, from Direct3D and its
- * tables of GPUs.
+ * tables of GPUs; on Linux, from the vendor's driver (Mesa for Intel and AMD,
+ * NVIDIA's own for NVIDIA), WebGL's through ANGLE's backend for the display
+ * server (`linuxDesktop.displayServer`) and WebGPU's through Dawn's Vulkan
+ * backend.
  */
 export const PersonaGraphics = Schema.Struct({
   gpu: Schema.Struct({
@@ -223,7 +246,8 @@ export const PersonaGraphics = Schema.Struct({
     /**
      * The adapter's description as the driver gives it, which WebGL's
      * renderer string shows. Chrome removes commas and keeps 127 bytes, so a
-     * Persona holds neither.
+     * Persona holds neither. On Linux, the OpenGL renderer string, less the
+     * DRM and kernel versions ANGLE cuts from an AMD driver's.
      */
     description: Schema.String.check(Schema.isPattern(/^[!-+.-~-](?:[ -+.-~-]{0,125}[!-+.-~-])?$/))
   }),
@@ -257,15 +281,19 @@ export type PersonaGraphics = typeof PersonaGraphics.Type
 const latencyMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 }))
 
 /**
- * The default audio output device, as Windows opens it in shared mode. Chrome
+ * The default audio output device, as Chrome opens it: on Windows in shared
+ * mode, on Linux through PulseAudio, which PipeWire also serves. Chrome
  * derives `baseLatency` for each latency hint from the sample rate and the
- * engine period.
+ * period, by its rules for the operating system.
  */
 export const PersonaAudio = Schema.Struct({
   sampleRate: Schema.Literals([44100, 48000, 88200, 96000, 176400, 192000]),
   /** 1 for mono, 2 for stereo, up to 8 for 7.1. */
   maxChannelCount: Schema.Literals([1, 2, 4, 6, 8]),
-  /** The shared-mode engine period in frames: 10 ms on most devices. */
+  /**
+   * On Windows, the shared-mode engine period in frames: 10 ms on most
+   * devices. On Linux, the buffer Chrome asks PulseAudio for: 512 frames.
+   */
   periodFrames: Schema.Int.check(Schema.isBetween({ minimum: 32, maximum: 16384 })),
   /**
    * The output latency Chrome measures for a context with each latency hint,
@@ -275,7 +303,11 @@ export const PersonaAudio = Schema.Struct({
 })
 export type PersonaAudio = typeof PersonaAudio.Type
 
-/** The voices the device itself speaks with; Google Chrome adds its own network voices after them. */
+/**
+ * The voices the device itself speaks with; Google Chrome adds its own
+ * network voices after them. Chrome on Linux reaches no voice of the device's
+ * unless started with a switch, so a Linux device holds none.
+ */
 export const PersonaSpeech = Schema.Struct({
   /** In the order the operating system lists them; the first is the default. */
   voices: Schema.Array(
@@ -305,7 +337,9 @@ export type PersonaMediaDevices = typeof PersonaMediaDevices.Type
 
 /**
  * The GPU's hardware video decoders and encoders, as Chrome finds them on
- * Windows. Every other codec answer is Chrome's own for the platform.
+ * Windows. Every other codec answer is Chrome's own for the platform. Chrome
+ * on Linux decodes and encodes video in software unless started with
+ * switches, so a Linux device holds none.
  */
 export const PersonaMedia = Schema.Struct({
   /**
@@ -368,6 +402,71 @@ export const PersonaFieldTrials = Schema.Struct({
 })
 export type PersonaFieldTrials = typeof PersonaFieldTrials.Type
 
+/** A color as `#rrggbb`. */
+const color = Schema.String.check(Schema.isPattern(/^#[0-9a-f]{6}$/))
+
+/**
+ * The Linux desktop Chrome runs on, which only a Linux Persona holds: what
+ * Chrome on one Linux desktop shows pages and Chrome on another shows
+ * otherwise. Chrome reports every Linux alike in its User-Agent and Client
+ * Hints, so these, with the GPU, the screen and the window, are what tell
+ * desktops apart.
+ */
+export const PersonaLinuxDesktop = Schema.Struct({
+  /**
+   * The display server Chrome draws through: Wayland, which Chrome uses by
+   * default since version 140, or X11. Under Wayland, ANGLE draws WebGL
+   * through OpenGL ES, and the compositor tells Chrome neither its work area
+   * nor where its window is; under X11, ANGLE uses desktop OpenGL.
+   */
+  displayServer: Schema.Literals(["wayland", "x11"]),
+  /**
+   * The fonts the distribution installs with its desktop, with Liberation,
+   * which Google Chrome's package brings, and the distribution's fontconfig
+   * rules, which choose `monospace` and each script's fallback. Each is one
+   * install as it comes: Ubuntu Desktop's, Linux Mint's Cinnamon edition,
+   * Debian's GNOME task from its netinst image, Fedora Workstation, Fedora's
+   * KDE Plasma edition, and Arch Linux with KDE Plasma's packages.
+   */
+  fontSet: Schema.Literals([
+    "ubuntu-24.04",
+    "ubuntu-26.04",
+    "mint-22.3",
+    "debian-13-gnome",
+    "fedora-44-workstation",
+    "fedora-44-kde",
+    "arch-plasma"
+  ]),
+  /**
+   * The family Chrome draws `system-ui` in: the desktop's interface font or,
+   * where that font is not installed, the family fontconfig gives in its
+   * place.
+   */
+  systemUiFamily: family,
+  /**
+   * A restored window's outer size less its inner size, in DIPs, without the
+   * bookmarks bar: the window decorations Chrome draws, which the desktop's
+   * theme sizes, with Chrome's tab strip and toolbar.
+   */
+  frame: Schema.Struct({
+    width: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 256 })),
+    height: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 512 }))
+  }),
+  /**
+   * The desktop theme's colors for a selected item, for the Persona's color
+   * scheme, as `#rrggbb`. Chrome gives them to pages as `SelectedItem` and
+   * `SelectedItemText`, and draws a canvas's `Highlight` in the background
+   * color made translucent over white.
+   */
+  selection: Schema.Struct({ background: color, foreground: color }),
+  /**
+   * The keyboard layout, by its XKB name, whose map `navigator.keyboard`
+   * gives pages; Chrome reads the same map under Wayland and X11.
+   */
+  keyboardLayout: Schema.Literal("us")
+})
+export type PersonaLinuxDesktop = typeof PersonaLinuxDesktop.Type
+
 /**
  * Version 1 of the authoritative Persona core. The battery and resource
  * eligibility are not implemented in this initial definition.
@@ -390,7 +489,9 @@ export const Persona = Schema.Struct({
   speech: PersonaSpeech,
   mediaDevices: PersonaMediaDevices,
   media: PersonaMedia,
-  fieldTrials: PersonaFieldTrials
+  fieldTrials: PersonaFieldTrials,
+  /** The Linux desktop: present for a Linux Persona, and for no other. */
+  linuxDesktop: Schema.optionalKey(PersonaLinuxDesktop)
 })
 export type Persona = typeof Persona.Type
 

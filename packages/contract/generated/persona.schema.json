@@ -266,6 +266,18 @@
               "type": "null"
             }
           ]
+        },
+        "physicalMemory": {
+          "type": "number",
+          "allOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minimum": 1073741824,
+              "maximum": 4398046511104
+            }
+          ]
         }
       },
       "required": [
@@ -972,6 +984,126 @@
       "required": [
         "unloadBucket",
         "unloadRolloutPercent"
+      ],
+      "additionalProperties": false
+    },
+    "linuxDesktop": {
+      "type": "object",
+      "properties": {
+        "displayServer": {
+          "anyOf": [
+            {
+              "const": "wayland"
+            },
+            {
+              "const": "x11"
+            }
+          ]
+        },
+        "fontSet": {
+          "anyOf": [
+            {
+              "const": "ubuntu-24.04"
+            },
+            {
+              "const": "ubuntu-26.04"
+            },
+            {
+              "const": "mint-22.3"
+            },
+            {
+              "const": "debian-13-gnome"
+            },
+            {
+              "const": "fedora-44-workstation"
+            },
+            {
+              "const": "fedora-44-kde"
+            },
+            {
+              "const": "arch-plasma"
+            }
+          ]
+        },
+        "systemUiFamily": {
+          "type": "string",
+          "allOf": [
+            {
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ._&'+-]{0,62}[A-Za-z0-9.])?$"
+            }
+          ]
+        },
+        "frame": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 0,
+                  "maximum": 256
+                }
+              ]
+            },
+            "height": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 0,
+                  "maximum": 512
+                }
+              ]
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
+        },
+        "selection": {
+          "type": "object",
+          "properties": {
+            "background": {
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^#[0-9a-f]{6}$"
+                }
+              ]
+            },
+            "foreground": {
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^#[0-9a-f]{6}$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "background",
+            "foreground"
+          ],
+          "additionalProperties": false
+        },
+        "keyboardLayout": {
+          "const": "us"
+        }
+      },
+      "required": [
+        "displayServer",
+        "fontSet",
+        "systemUiFamily",
+        "frame",
+        "selection",
+        "keyboardLayout"
       ],
       "additionalProperties": false
     }

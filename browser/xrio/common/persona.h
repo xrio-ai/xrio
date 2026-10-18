@@ -24,6 +24,7 @@ struct PersonaHardware {
   double concurrency{};
   std::variant<double, std::monostate> device_memory{};
   std::optional<std::variant<double, std::monostate>> cpu_performance{};
+  std::optional<double> physical_memory{};
 };
 
 struct PersonaDisplay {
@@ -148,6 +149,25 @@ struct PersonaFieldTrials {
   double unload_rollout_percent{};
 };
 
+struct PersonaLinuxDesktopFrame {
+  double width{};
+  double height{};
+};
+
+struct PersonaLinuxDesktopSelection {
+  std::string background{};
+  std::string foreground{};
+};
+
+struct PersonaLinuxDesktop {
+  std::string display_server{};
+  std::string font_set{};
+  std::string system_ui_family{};
+  PersonaLinuxDesktopFrame frame{};
+  PersonaLinuxDesktopSelection selection{};
+  std::string keyboard_layout{};
+};
+
 struct Persona {
   double schema_version{};
   std::string id{};
@@ -165,6 +185,7 @@ struct Persona {
   PersonaMediaDevices media_devices{};
   PersonaMedia media{};
   PersonaFieldTrials field_trials{};
+  std::optional<PersonaLinuxDesktop> linux_desktop{};
 };
 // Decode structural data before any resource or Session admission.
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input);

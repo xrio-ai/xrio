@@ -9,6 +9,7 @@ import {
   Persona,
   PersonaHardware,
   PersonaId,
+  PersonaLinuxDesktop,
   PersonaOperatingSystem
 } from "../src/Persona.ts"
 import { generatePersonaJsonSchema, UnsupportedPersonaSchema } from "../src/PersonaGeneration.ts"
@@ -104,6 +105,15 @@ const personaValidator = Effect.runSync(Effect.cached(Effect.gen(function*() {
   return validator.compile(document.schema)
 })))
 
+const linuxDesktop: PersonaLinuxDesktop = {
+  displayServer: "x11",
+  fontSet: "mint-22.3",
+  systemUiFamily: "Ubuntu",
+  frame: { width: 32, height: 129 },
+  selection: { background: "#3daee9", foreground: "#ffffff" },
+  keyboardLayout: "us"
+}
+
 describe("Persona JSON Schema generation", () => {
   it.effect("validates the core and rejects an oversized work area through the generated document", () =>
     Effect.gen(function*() {
@@ -126,7 +136,16 @@ describe("Persona JSON Schema generation", () => {
     { ...fixture, operatingSystem: { ...fixture.operatingSystem, undeclared: true } },
     { ...fixture, hardware: { ...fixture.hardware, undeclared: true } },
     { ...fixture, display: { ...fixture.display, undeclared: true } },
-    { ...fixture, input: { ...fixture.input, undeclared: true } }
+    { ...fixture, input: { ...fixture.input, undeclared: true } },
+    { ...fixture, hardware: { ...fixture.hardware, physicalMemory: 1_073_741_823 } },
+    { ...fixture, hardware: { ...fixture.hardware, physicalMemory: 7_278_104_576.5 } },
+    { ...fixture, linuxDesktop: { ...linuxDesktop, displayServer: "mir" } },
+    { ...fixture, linuxDesktop: { ...linuxDesktop, fontSet: "gentoo" } },
+    { ...fixture, linuxDesktop: { ...linuxDesktop, systemUiFamily: " Ubuntu" } },
+    { ...fixture, linuxDesktop: { ...linuxDesktop, frame: { width: 32, height: 513 } } },
+    { ...fixture, linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, background: "#3DAEE9" } } },
+    { ...fixture, linuxDesktop: { ...linuxDesktop, keyboardLayout: "de" } },
+    { ...fixture, linuxDesktop: { ...linuxDesktop, undeclared: true } }
   ])("rejects a contradictory or undeclared JSON core %s", (value) =>
     Effect.gen(function*() {
       const validate = yield* personaValidator
@@ -277,8 +296,10 @@ describe("Persona JSON Schema generation", () => {
     PersonaOperatingSystem,
     PersonaHardware,
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 }))
-  ], ([id, browserVersion, operatingSystem, hardware, width, height]) =>
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32768 })),
+    PersonaLinuxDesktop,
+    Schema.Boolean
+  ], ([id, browserVersion, operatingSystem, hardware, width, height, desktop, hasDesktop]) =>
     Effect.gen(function*() {
       const validate = yield* personaValidator
       const value = {
@@ -287,7 +308,8 @@ describe("Persona JSON Schema generation", () => {
         browserVersion,
         operatingSystem,
         hardware,
-        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height }
+        display: { ...fixture.display, width, height, availableWidth: width, availableHeight: height },
+        ...(hasDesktop ? { linuxDesktop: desktop } : {})
       }
       assert.isTrue(validate(value))
       assert.deepStrictEqual(yield* decodePersona(value, browserVersion), value)

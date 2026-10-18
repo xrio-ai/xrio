@@ -533,6 +533,40 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }).pipe(Effect.scoped)
   )
 
+  it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
+    "refuses a Linux desktop on a Persona of another operating system before allocating a context",
+    () =>
+      Effect.gen(function*() {
+        const connection = yield* launch()
+        const { product } = yield* connection.send("Browser.getVersion", {})
+        const base = windowsSession(product.slice(product.indexOf("/") + 1))
+        const linuxDesktop = {
+          displayServer: "wayland",
+          fontSet: "ubuntu-26.04",
+          systemUiFamily: "Ubuntu Sans",
+          frame: { width: 24, height: 112 },
+          selection: { background: "#f9ccbc", foreground: "#000000" },
+          keyboardLayout: "us"
+        } as const
+        const systems = [
+          base.persona.operatingSystem,
+          { name: "macos", platformVersion: "26.7.0", architecture: "arm", bitness: "64", wow64: false }
+        ] as const
+        for (const operatingSystem of systems) {
+          const before = yield* connection.send("Target.getBrowserContexts", {})
+          const error = yield* connection.send("Xrio.createSessionContext", {
+            persona: { ...base.persona, operatingSystem, linuxDesktop }
+          }).pipe(Effect.flip)
+          assert.strictEqual(
+            error.message,
+            "linuxDesktop: only a Linux Persona holds a Linux desktop",
+            operatingSystem.name
+          )
+          assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before, operatingSystem.name)
+        }
+      }).pipe(Effect.scoped)
+  )
+
   it.effect("each Session supplies native identity in every scope and both header producers", () =>
     Effect.gen(function*() {
       const connection = yield* launch()

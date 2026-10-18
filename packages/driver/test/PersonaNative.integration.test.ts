@@ -9,6 +9,7 @@ import {
   PersonaGraphics,
   PersonaHardware,
   PersonaId,
+  PersonaLinuxDesktop,
   PersonaMedia,
   PersonaMediaDevices,
   PersonaOperatingSystem,
@@ -181,6 +182,52 @@ it.live.skipIf(validatorPath === "")(
     })
 )
 
+/** The desktop of a Linux laptop: Ubuntu 26.04's GNOME on Wayland, Yaru with its orange accent. */
+const linuxDesktop: PersonaLinuxDesktop = {
+  displayServer: "wayland",
+  fontSet: "ubuntu-26.04",
+  systemUiFamily: "Ubuntu Sans",
+  frame: { width: 24, height: 112 },
+  selection: { background: "#f9ccbc", foreground: "#000000" },
+  keyboardLayout: "us"
+}
+
+it.live.skipIf(validatorPath === "")(
+  "round trips a Linux desktop and reported memory, and refuses their malformed values",
+  () =>
+    Effect.gen(function*() {
+      const linux = {
+        ...fixture,
+        operatingSystem: { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false },
+        hardware: { ...fixture.hardware, physicalMemory: 7_278_104_576 },
+        linuxDesktop
+      } as const
+      yield* verify([
+        linux,
+        { ...linux, linuxDesktop: { ...linuxDesktop, displayServer: "x11", frame: { width: 0, height: 0 } } },
+        { ...linux, hardware: { ...linux.hardware, physicalMemory: 1_073_741_824 } },
+        { ...linux, hardware: { ...linux.hardware, physicalMemory: 4_398_046_511_104 } },
+        { ...linux, hardware: { ...linux.hardware, physicalMemory: 1_073_741_823 } },
+        { ...linux, hardware: { ...linux.hardware, physicalMemory: 4_398_046_511_105 } },
+        { ...linux, hardware: { ...linux.hardware, physicalMemory: 7_278_104_576.5 } },
+        { ...linux, hardware: { ...linux.hardware, physicalMemory: "7278104576" } },
+        { ...linux, linuxDesktop: null },
+        { ...linux, linuxDesktop: { ...linuxDesktop, displayServer: "mir" } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, fontSet: "gentoo" } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, systemUiFamily: "Ubuntu Sans " } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, frame: { width: 257, height: 112 } } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, frame: { width: 24 } } },
+        {
+          ...linux,
+          linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, background: "#F9CCBC" } }
+        },
+        { ...linux, linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, foreground: "#000" } } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, keyboardLayout: "de" } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, undeclared: true } }
+      ])
+    })
+)
+
 /** The fixture with one voice named `name`. */
 const withVoice = (name: string) => ({ ...fixture, speech: { voices: [{ name, lang: "nb-NO" }] } })
 
@@ -312,7 +359,9 @@ it.live.prop(
     PersonaAudio,
     PersonaSpeech,
     PersonaMediaDevices,
-    PersonaMedia
+    PersonaMedia,
+    PersonaLinuxDesktop,
+    Schema.Boolean
   ],
   (
     [
@@ -329,7 +378,9 @@ it.live.prop(
       audio,
       speech,
       mediaDevices,
-      media
+      media,
+      desktop,
+      hasDesktop
     ]
   ) =>
     Effect.gen(function*() {
@@ -347,7 +398,8 @@ it.live.prop(
         audio,
         speech,
         mediaDevices,
-        media
+        media,
+        ...(hasDesktop ? { linuxDesktop: desktop } : {})
       }
       const key = `unknown-${id}`
       yield* verify([
@@ -381,7 +433,9 @@ it.live.prop(
           ...value,
           graphics: { ...graphics, webgpu: { subgroupMinSize: 128, subgroupMaxSize: 64, optionalFeatures: [] } }
         },
-        { ...value, fonts: { ...fonts, extraFamilies: [...fonts.extraFamilies.slice(0, 254), "Arial", "Arial"] } }
+        { ...value, fonts: { ...fonts, extraFamilies: [...fonts.extraFamilies.slice(0, 254), "Arial", "Arial"] } },
+        { ...value, linuxDesktop: { ...desktop, frame: { ...desktop.frame, [key]: true } } },
+        { ...value, linuxDesktop: { ...desktop, selection: { ...desktop.selection, [key]: true } } }
       ])
     }),
   { skip: validatorPath === "", arbitrary: { runs: 100, seed: 2601006 } }

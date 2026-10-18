@@ -11,6 +11,7 @@ import {
   PersonaGraphics,
   PersonaHardware,
   PersonaId,
+  PersonaLinuxDesktop,
   PersonaMedia,
   PersonaMediaDevices,
   PersonaOperatingSystem,
@@ -88,6 +89,16 @@ const fixture: Persona = {
 
 const decode = (input: unknown) => decodePersona(input, "154.0.8037.97")
 
+// The desktop of a Linux laptop: Ubuntu 26.04's GNOME on Wayland, Yaru with its orange accent.
+const linuxDesktop: PersonaLinuxDesktop = {
+  displayServer: "wayland",
+  fontSet: "ubuntu-26.04",
+  systemUiFamily: "Ubuntu Sans",
+  frame: { width: 24, height: 112 },
+  selection: { background: "#f9ccbc", foreground: "#000000" },
+  keyboardLayout: "us"
+}
+
 describe("Persona core", () => {
   it.effect("retains a complete explicit core without deriving eligibility", () =>
     Effect.gen(function*() {
@@ -103,6 +114,35 @@ describe("Persona core", () => {
   ])("accepts the structural OS branch %s", (operatingSystem) =>
     Effect.gen(function*() {
       assert.deepStrictEqual((yield* decode({ ...fixture, operatingSystem })).operatingSystem, operatingSystem)
+    }))
+
+  it.effect("accepts a Linux desktop and the memory a device reports", () =>
+    Effect.gen(function*() {
+      const linux = {
+        ...fixture,
+        operatingSystem: { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false },
+        hardware: { ...fixture.hardware, physicalMemory: 7_278_104_576 },
+        graphics: {
+          ...fixture.graphics,
+          gpu: { vendorId: 0x8086, deviceId: 0x8a56, description: "Mesa Intel(R) UHD Graphics (ICL GT1)" }
+        },
+        linuxDesktop
+      } as const
+      assert.deepStrictEqual(yield* decode(linux), linux)
+      const x11 = {
+        ...linux,
+        linuxDesktop: {
+          ...linuxDesktop,
+          displayServer: "x11",
+          fontSet: "fedora-44-kde",
+          systemUiFamily: "Noto Sans",
+          frame: { width: 32, height: 129 },
+          selection: { background: "#3daee9", foreground: "#ffffff" }
+        }
+      } as const
+      assert.deepStrictEqual(yield* decode(x11), x11)
+      assert.isFalse(Object.hasOwn(yield* decode(fixture), "linuxDesktop"))
+      assert.isFalse(Object.hasOwn((yield* decode(fixture)).hardware, "physicalMemory"))
     }))
 
   it.effect("accepts GPUs as drivers report them, and no WebGPU adapter", () =>
@@ -191,6 +231,11 @@ describe("Persona core", () => {
     ["non-finite concurrency", { ...fixture, hardware: { ...fixture.hardware, concurrency: Infinity } }],
     ["an unreported desktop memory value", { ...fixture, hardware: { ...fixture.hardware, deviceMemory: 3 } }],
     ["a negative CPU tier", { ...fixture, hardware: { ...fixture.hardware, cpuPerformance: -1 } }],
+    ["reported memory below a gigabyte", {
+      ...fixture,
+      hardware: { ...fixture.hardware, physicalMemory: 1_000_000_000 }
+    }],
+    ["fractional reported memory", { ...fixture, hardware: { ...fixture.hardware, physicalMemory: 7_278_104_576.5 } }],
     ["an unknown CPU tier", { ...fixture, hardware: { ...fixture.hardware, cpuPerformance: 5 } }],
     ["an explicitly undefined CPU measurement", {
       ...fixture,
@@ -337,6 +382,39 @@ describe("Persona core", () => {
       ...fixture,
       fonts: { ...fixture.fonts, extraFamilies: Array.from({ length: 257 }, (_, index) => `Font ${index}`) }
     }],
+    ["a display server Chrome does not draw through", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, displayServer: "mir" }
+    }],
+    ["a font set the schema does not list", { ...fixture, linuxDesktop: { ...linuxDesktop, fontSet: "gentoo" } }],
+    ["a system-ui family with a trailing space", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, systemUiFamily: "Ubuntu Sans " }
+    }],
+    ["a frame wider than any desktop draws", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, frame: { width: 257, height: 112 } }
+    }],
+    ["a fractional frame", { ...fixture, linuxDesktop: { ...linuxDesktop, frame: { width: 24, height: 112.5 } } }],
+    ["a selection color in capitals", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, background: "#F9CCBC" } }
+    }],
+    ["a selection color without its hash", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, foreground: "000000" } }
+    }],
+    ["a keyboard layout without a map", { ...fixture, linuxDesktop: { ...linuxDesktop, keyboardLayout: "de" } }],
+    ["a Linux desktop without its frame", {
+      ...fixture,
+      linuxDesktop: {
+        displayServer: "wayland",
+        fontSet: "ubuntu-26.04",
+        systemUiFamily: "Ubuntu Sans",
+        selection: linuxDesktop.selection,
+        keyboardLayout: "us"
+      }
+    }],
     ["a Session timezone", { ...fixture, timezone: "UTC" }],
     ["Session languages", { ...fixture, languages: ["en-US"] }],
     ["Route credentials", { ...fixture, proxyPassword: "fixture" }],
@@ -370,7 +448,9 @@ describe("Persona core", () => {
       PersonaAudio,
       PersonaSpeech,
       PersonaMediaDevices,
-      PersonaMedia
+      PersonaMedia,
+      PersonaLinuxDesktop,
+      Schema.Boolean
     ],
     (
       [
@@ -385,7 +465,9 @@ describe("Persona core", () => {
         audio,
         speech,
         mediaDevices,
-        media
+        media,
+        desktop,
+        hasDesktop
       ]
     ) =>
       Effect.gen(function*() {
@@ -403,7 +485,8 @@ describe("Persona core", () => {
           audio,
           speech,
           mediaDevices,
-          media
+          media,
+          ...(hasDesktop ? { linuxDesktop: desktop } : {})
         }
         const encoded = yield* Schema.encodeEffect(Persona)(value)
         assert.deepStrictEqual(yield* decodePersona(encoded, value.browserVersion), value)
@@ -432,7 +515,13 @@ describe("Persona core", () => {
           },
           { ...fixture, speech: { voices: [{ ...fixture.speech.voices[0], [unknownKey]: true }] } },
           { ...fixture, graphics: { ...fixture.graphics, gpu: { ...fixture.graphics.gpu, [unknownKey]: true } } },
-          { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, [unknownKey]: true } } }
+          { ...fixture, graphics: { ...fixture.graphics, webgpu: { ...fixture.graphics.webgpu, [unknownKey]: true } } },
+          { ...fixture, linuxDesktop: { ...linuxDesktop, [unknownKey]: true } },
+          { ...fixture, linuxDesktop: { ...linuxDesktop, frame: { ...linuxDesktop.frame, [unknownKey]: true } } },
+          {
+            ...fixture,
+            linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, [unknownKey]: true } }
+          }
         ]
         for (const value of variants) assert.isTrue(Exit.isFailure(yield* Effect.exit(decode(value))))
       })

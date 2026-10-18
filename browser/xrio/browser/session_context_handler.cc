@@ -49,9 +49,15 @@ namespace {
 using content::protocol::Response;
 
 // Identity alone is insufficient: each accepted operating system must have
-// its native surface derivations before any context can use the Persona.
+// its native surface derivations before any context can use the Persona. A
+// Linux desktop on another operating system's Persona can never be presented,
+// and ignoring it would present a different Persona from the one asked for.
 std::optional<std::string_view> ValidateOperatingSystem(
-    const PersonaOperatingSystem& operating_system) {
+    const Persona& persona) {
+  const PersonaOperatingSystem& operating_system = persona.operating_system;
+  if (persona.linux_desktop && operating_system.name != "linux") {
+    return "linuxDesktop: only a Linux Persona holds a Linux desktop";
+  }
   if (operating_system.name == "windows") {
     return std::nullopt;
   }
@@ -149,6 +155,11 @@ std::optional<std::string_view> ValidateHardware(
   }
   if (std::holds_alternative<std::monostate>(hardware.device_memory)) {
     return "hardware/deviceMemory: an unavailable API cannot be presented";
+  }
+  // V8 still sizes a Session's heap from `deviceMemory` alone, so a reported
+  // amount would be dropped rather than presented.
+  if (hardware.physical_memory) {
+    return "hardware/physicalMemory: the reported memory cannot be applied";
   }
   if (hardware.cpu_performance &&
       std::holds_alternative<std::monostate>(*hardware.cpu_performance)) {
@@ -336,7 +347,7 @@ void SessionContextHandler::CreateSessionContext(
     return;
   }
 
-  if (const auto error = ValidateOperatingSystem(decoded->operating_system)) {
+  if (const auto error = ValidateOperatingSystem(*decoded)) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }
