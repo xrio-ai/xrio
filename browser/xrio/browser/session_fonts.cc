@@ -5,12 +5,14 @@
 #include <array>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "base/base_paths.h"
 #include "base/check.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/containers/flat_set.h"
+#include "base/functional/function_ref.h"
 #include "base/i18n/case_conversion.h"
 #include "base/path_service.h"
 #include "base/strings/strcat.h"
@@ -24,6 +26,8 @@
 #include "third_party/icu/source/common/unicode/uchar.h"
 #include "third_party/icu/source/common/unicode/uscript.h"
 #include "ui/gfx/font_render_params.h"
+#include "xrio/browser/font_preferences.h"
+#include "xrio/browser/linux_fonts.h"
 #include "xrio/common/session_fonts.h"
 
 namespace xrio {
@@ -358,6 +362,46 @@ std::string_view WindowsSystemFont(std::string_view locale) {
   return "Segoe UI";
 }
 
+// A default font setting's family: its value, or for a list, which starts
+// with a comma, as gfx::FontList::FirstAvailableOrFirst, the first family
+// installed, else the first.
+std::string DefaultFamily(std::string_view value,
+                          base::FunctionRef<bool(std::string_view)> installed) {
+  if (!value.starts_with(",")) {
+    return std::string(value);
+  }
+  const auto families = base::SplitStringPiece(
+      value, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  for (const auto family : families) {
+    if (installed(family)) {
+      return std::string(family);
+    }
+  }
+  return families.empty() ? std::string() : std::string(families.front());
+}
+
+// A generic family's fonts by script, in a page's preferences.
+blink::web_pref::ScriptFontFamilyMap& FontFamilyMap(
+    blink::web_pref::WebPreferences& preferences,
+    GenericFamily generic) {
+  switch (generic) {
+    case GenericFamily::kStandard:
+      return preferences.standard_font_family_map;
+    case GenericFamily::kFixed:
+      return preferences.fixed_font_family_map;
+    case GenericFamily::kSerif:
+      return preferences.serif_font_family_map;
+    case GenericFamily::kSansSerif:
+      return preferences.sans_serif_font_family_map;
+    case GenericFamily::kCursive:
+      return preferences.cursive_font_family_map;
+    case GenericFamily::kFantasy:
+      return preferences.fantasy_font_family_map;
+    case GenericFamily::kMath:
+      return preferences.math_font_family_map;
+  }
+}
+
 }  // namespace
 
 SessionFonts::Face::Face() = default;
@@ -377,6 +421,15 @@ scoped_refptr<const SessionFonts> SessionFonts::Create(
   scoped_refptr<SessionFonts> fonts(new SessionFonts());
   fonts->browser_locale_ = browser_locale;
   fonts->windows_ = persona.operating_system.name == "windows";
+  // A Linux Persona's fonts are its desktop's font set, which the Session's
+  // font services answer from (linux_font_service.h).
+  if (persona.operating_system.name == "linux" && persona.linux_desktop) {
+    fonts->linux_font_set_ = persona.linux_desktop->font_set;
+    fonts->system_ui_family_ = persona.linux_desktop->system_ui_family;
+    fonts->device_scale_factor_ =
+        static_cast<float>(persona.display.device_pixel_ratio);
+    return fonts;
+  }
   // Adds each family of a table of Windows' or a pack's faces, with the
   // faces `keep` accepts, unless a family of its name is already present. A
   // family's entries are consecutive.
@@ -668,83 +721,75 @@ base::ReadOnlySharedMemoryRegion SessionFonts::BuildFaceTable() const {
 
 void SessionFonts::ApplyWebPreferences(
     blink::web_pref::WebPreferences& preferences) const {
-  if (!windows_) {
+  if (!windows_ && linux_font_set_.empty()) {
     return;
   }
-  using Map = blink::web_pref::ScriptFontFamilyMap;
-  const auto map_for = [&](GenericFamily generic) -> Map& {
-    switch (generic) {
-      case GenericFamily::kStandard:
-        return preferences.standard_font_family_map;
-      case GenericFamily::kFixed:
-        return preferences.fixed_font_family_map;
-      case GenericFamily::kSerif:
-        return preferences.serif_font_family_map;
-      case GenericFamily::kSansSerif:
-        return preferences.sans_serif_font_family_map;
-      case GenericFamily::kCursive:
-        return preferences.cursive_font_family_map;
-      case GenericFamily::kFantasy:
-        return preferences.fantasy_font_family_map;
-      case GenericFamily::kMath:
-        return preferences.math_font_family_map;
-    }
-  };
   for (const auto generic :
        {GenericFamily::kStandard, GenericFamily::kFixed, GenericFamily::kSerif,
         GenericFamily::kSansSerif, GenericFamily::kCursive,
         GenericFamily::kFantasy, GenericFamily::kMath}) {
-    map_for(generic).clear();
+    FontFamilyMap(preferences, generic).clear();
   }
-  // As gfx::FontList::FirstAvailableOrFirst: the first family of the list
-  // installed, else its first.
-  const auto first_available = [&](std::string_view value) {
-    const auto families = base::SplitStringPiece(
-        value, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-    for (const auto family : families) {
-      if (FindFamily(family)) {
-        return std::string(family);
-      }
-    }
-    return families.empty() ? std::string() : std::string(families.front());
-  };
+  // Chrome sets no default for the browser locale's own script, whose text
+  // then takes the defaults of every script.
   const std::string browser_script = BrowserScript(browser_locale_);
-  const auto defaults = WindowsFontDefaults();
-  for (const auto& entry : defaults) {
-    if (!entry.locale.empty() && entry.locale != browser_locale_) {
-      continue;
+  if (!linux_font_set_.empty()) {
+    const auto installed = [&](std::string_view family) {
+      return LinuxFontSetHasDefault(linux_font_set_, family);
+    };
+    for (const auto& entry : LinuxFontDefaults()) {
+      if (entry.script == browser_script) {
+        continue;
+      }
+      FontFamilyMap(preferences, entry.generic)[std::string(entry.script)] =
+          base::UTF8ToUTF16(DefaultFamily(entry.value, installed));
     }
-    // A translation for the browser locale replaces the default.
-    if (entry.locale.empty() &&
-        std::ranges::any_of(defaults, [&](const WindowsFontDefault& other) {
-          return other.locale == browser_locale_ &&
-                 other.generic == entry.generic && other.script == entry.script;
-        })) {
-      continue;
+  } else {
+    const auto installed = [&](std::string_view family) {
+      return FindFamily(family) != nullptr;
+    };
+    const auto defaults = WindowsFontDefaults();
+    for (const auto& entry : defaults) {
+      if (!entry.locale.empty() && entry.locale != browser_locale_) {
+        continue;
+      }
+      // A translation for the browser locale replaces the default.
+      if (entry.locale.empty() &&
+          std::ranges::any_of(defaults, [&](const WindowsFontDefault& other) {
+            return other.locale == browser_locale_ &&
+                   other.generic == entry.generic &&
+                   other.script == entry.script;
+          })) {
+        continue;
+      }
+      if (entry.script == browser_script) {
+        continue;
+      }
+      FontFamilyMap(preferences, entry.generic)[std::string(entry.script)] =
+          base::UTF8ToUTF16(DefaultFamily(entry.value, installed));
     }
-    // Chrome sets no default for the browser locale's own script, whose text
-    // then takes the defaults of every script.
-    if (entry.script == browser_script) {
-      continue;
-    }
-    const std::string value = entry.value.starts_with(",")
-                                  ? first_available(entry.value)
-                                  : std::string(entry.value);
-    map_for(entry.generic)[std::string(entry.script)] =
-        base::UTF8ToUTF16(value);
   }
-  preferences.minimum_font_size = 0;
-  preferences.minimum_logical_font_size = 6;
-  for (const auto& sizes : WindowsMinimumFontSizes()) {
-    if (sizes.locale == browser_locale_) {
-      preferences.minimum_font_size = sizes.minimum_font_size;
-      preferences.minimum_logical_font_size = sizes.minimum_logical_font_size;
-    }
-  }
+  const MinimumFontSizes sizes = MinimumFontSizesFor(browser_locale_);
+  preferences.minimum_font_size = sizes.minimum_font_size;
+  preferences.minimum_logical_font_size = sizes.minimum_logical_font_size;
 }
 
 void SessionFonts::ApplyRendererPreferences(
     blink::RendererPreferences& preferences) const {
+  if (!linux_font_set_.empty()) {
+    // Chrome on Linux draws text as its desktop does, and sets system-ui in
+    // the desktop's interface font.
+    const gfx::FontRenderParams settings =
+        LinuxRendererTextSettings(linux_font_set_, device_scale_factor_);
+    preferences.system_font_family_name = system_ui_family_;
+    preferences.should_antialias_text = settings.antialiasing;
+    preferences.hinting = settings.hinting;
+    preferences.subpixel_rendering = settings.subpixel_rendering;
+    preferences.use_subpixel_positioning = settings.subpixel_positioning;
+    preferences.use_autohinter = settings.autohinter;
+    preferences.use_bitmaps = settings.use_bitmaps;
+    return;
+  }
   preferences.system_font_family_name =
       windows_ ? std::string(WindowsSystemFont(browser_locale_))
                : std::string();

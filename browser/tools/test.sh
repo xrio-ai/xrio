@@ -105,6 +105,7 @@ check "ASan report capture and copied resources" env \
   CXX="${CXX:-$src/third_party/llvm-build/Release+Asserts/bin/clang++}" "$tools/test-asan-executable.sh"
 check "ASan result validation" python3 -B "$tools/test-asan-results.py"
 check "ASan resource record" python3 -B "$tools/test-asan-resources.py"
+check "Linux font set lines" python3 -B "$tools/test-linux-font-set.py"
 
 echo "== Bad input"
 check "sync.sh without arguments fails" refuses "$tools/sync.sh"

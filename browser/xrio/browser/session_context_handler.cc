@@ -37,6 +37,7 @@
 #include "ui/display/display.h"
 #include "ui/display/util/display_util.h"
 #include "ui/gfx/switches.h"
+#include "xrio/browser/linux_fonts.h"
 #include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/browser/window_geometry.h"
@@ -45,6 +46,10 @@
 #include "xrio/common/session_hardware_validation.h"
 #include "xrio/common/session_locale_validation.h"
 #include "xrio/common/session_timezone_validation.h"
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#include "xrio/browser/linux_font_service.h"
+#endif
 
 namespace xrio {
 namespace {
@@ -111,6 +116,24 @@ std::optional<std::string_view> ValidateLinuxGraphics(const Persona& persona) {
   }
   if (std::holds_alternative<PersonaGraphicsWebgpu>(persona.graphics.webgpu)) {
     return "graphics/webgpu: a WebGPU adapter on Linux cannot be presented";
+  }
+  return std::nullopt;
+}
+
+// A Linux Persona's fonts are its desktop's font set alone, which must be
+// one the browser presents: bundled, with values measured on its
+// distribution. ValidateOperatingSystem has made sure a Linux Persona holds
+// its desktop.
+std::optional<std::string_view> ValidateLinuxFonts(const Persona& persona) {
+  if (persona.operating_system.name != "linux") {
+    return std::nullopt;
+  }
+  if (!IsPresentedLinuxFontSet(persona.linux_desktop->font_set)) {
+    return "linuxDesktop/fontSet: only Ubuntu 26.04's font set can be "
+           "presented";
+  }
+  if (!persona.fonts.packs.empty() || !persona.fonts.extra_families.empty()) {
+    return "fonts: a Linux Persona's fonts are its desktop's font set alone";
   }
   return std::nullopt;
 }
@@ -318,6 +341,7 @@ base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
         std::make_unique<SessionSettings>(std::move(persona), std::move(window),
                                           std::move(timezone), std::nullopt);
   }
+  // A Linux Session's font set is checked as it loads, in CreateContext.
   const base::FilePath directory = SessionFonts::Directory();
   for (const auto& file : settings->fonts()->files()) {
     if (!base::PathExists(directory.AppendASCII(file))) {
@@ -398,6 +422,10 @@ void SessionContextHandler::CreateSessionContext(
     return;
   }
   if (const auto error = ValidateLinuxGraphics(*decoded)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+  if (const auto error = ValidateLinuxFonts(*decoded)) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }
@@ -505,6 +533,56 @@ void SessionContextHandler::CreateContext(
     callback->sendFailure(Response::InvalidParams(settings.error()));
     return;
   }
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  if (const std::string font_set = (*settings)->fonts()->linux_font_set();
+      !font_set.empty()) {
+    const std::string family = (*settings)->fonts()->system_ui_family();
+    MatchLinuxSystemUiFamily(
+        font_set, family,
+        base::BindOnce(&SessionContextHandler::CreateLinuxContext,
+                       weak_factory_.GetWeakPtr(), std::move(proxy_server),
+                       std::move(proxy_bypass_list), std::move(callback),
+                       std::move(*settings)));
+    return;
+  }
+#endif
+  CreateBrowserContext(std::move(proxy_server), std::move(proxy_bypass_list),
+                       std::move(callback), std::move(*settings));
+}
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+void SessionContextHandler::CreateLinuxContext(
+    std::optional<std::string> proxy_server,
+    std::optional<std::string> proxy_bypass_list,
+    std::unique_ptr<CreateSessionContextCallback> callback,
+    std::unique_ptr<SessionSettings> settings,
+    LinuxFamilyMatch system_ui_family) {
+  switch (system_ui_family) {
+    case LinuxFamilyMatch::kSetNotLoaded:
+      callback->sendFailure(Response::InvalidParams(base::StrCat(
+          {"fonts: the browser cannot load its bundled font set from ",
+           SessionFonts::Directory()
+               .AppendASCII(settings->fonts()->linux_font_set())
+               .value()})));
+      return;
+    case LinuxFamilyMatch::kNotMatched:
+      callback->sendFailure(Response::InvalidParams(
+          "linuxDesktop/systemUiFamily: Chrome on Linux names system-ui only "
+          "by a family its desktop's font set matches"));
+      return;
+    case LinuxFamilyMatch::kMatched:
+      break;
+  }
+  CreateBrowserContext(std::move(proxy_server), std::move(proxy_bypass_list),
+                       std::move(callback), std::move(settings));
+}
+#endif
+
+void SessionContextHandler::CreateBrowserContext(
+    std::optional<std::string> proxy_server,
+    std::optional<std::string> proxy_bypass_list,
+    std::unique_ptr<CreateSessionContextCallback> callback,
+    std::unique_ptr<SessionSettings> settings) {
   // An absent Session proxy means direct even when the browser has a default.
   // An explicitly empty native config has no PAC or proxy rules.
   if (!proxy_server) {
@@ -519,7 +597,7 @@ void SessionContextHandler::CreateContext(
       ->CreateBrowserContext(std::nullopt, std::move(proxy_server),
                              std::move(proxy_bypass_list), nullptr,
                              std::make_unique<ContextCreated>(
-                                 std::move(*settings), std::move(callback)));
+                                 std::move(settings), std::move(callback)));
 }
 
 }  // namespace xrio

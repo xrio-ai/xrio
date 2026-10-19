@@ -2076,11 +2076,6 @@ constexpr WindowsFontDefault kWindowsFontDefaults[] = {
     {GenericFamily::kCursive, "Zyyy", "DFKai-SB", "zh-TW"},
 };
 
-constexpr WindowsMinimumFontSize kWindowsMinimumFontSizes[] = {
-    {"ar", 10, 10}, {"fa", 10, 10},    {"ja", 10, 10},    {"ko", 10, 10},
-    {"th", 10, 10}, {"zh-CN", 12, 12}, {"zh-TW", 12, 12},
-};
-
 // The order Chrome 154 on Windows tries families for a character of each
 // script before it asks DirectWrite (third_party/blink/renderer/platform/
 // fonts/win/font_fallback_win.cc), less families no Windows release
@@ -2191,10 +2186,6 @@ std::optional<StandIn> KnownFamilyStandIn(std::string_view family) {
 
 base::span<const WindowsFontDefault> WindowsFontDefaults() {
   return kWindowsFontDefaults;
-}
-
-base::span<const WindowsMinimumFontSize> WindowsMinimumFontSizes() {
-  return kWindowsMinimumFontSizes;
 }
 
 base::span<const std::string_view> WindowsFallbackFamilies(

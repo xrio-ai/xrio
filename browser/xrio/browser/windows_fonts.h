@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "base/containers/span.h"
+#include "xrio/browser/font_preferences.h"
 
 namespace xrio {
 
@@ -162,17 +163,6 @@ base::span<const WindowsLocalizedFace> WindowsLocalizedFaces();
 // by its kind; null for a family this table does not know.
 std::optional<StandIn> KnownFamilyStandIn(std::string_view family);
 
-// The generic families Chrome sets a font for, for each script.
-enum class GenericFamily {
-  kStandard,
-  kFixed,
-  kSerif,
-  kSansSerif,
-  kCursive,
-  kFantasy,
-  kMath,
-};
-
 // One of Chrome's default font settings on Windows: a generic family and the
 // script it applies to, Zyyy for any, set to a family, or to a list starting
 // with a comma, from which Chrome takes the first family installed. A
@@ -185,15 +175,6 @@ struct WindowsFontDefault {
   std::string_view locale;
 };
 base::span<const WindowsFontDefault> WindowsFontDefaults();
-
-// The smallest font size Chrome on Windows sets, and the smallest size it
-// lets a page's text scale to, for a browser locale.
-struct WindowsMinimumFontSize {
-  std::string_view locale;
-  int minimum_font_size;
-  int minimum_logical_font_size;
-};
-base::span<const WindowsMinimumFontSize> WindowsMinimumFontSizes();
 
 // The families Chrome on Windows tries first for a character of a script, by
 // its four-letter ISO 15924 code, in order. Han characters use the list of

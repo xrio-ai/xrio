@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
-import { windowsSession } from "../persona/Sessions.ts"
+import { linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
@@ -264,6 +264,47 @@ const read = Effect.fn("SessionFonts.read")(function*(page: Page.Page) {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) => {
+  it.effect("refuses a Linux Persona whose font set is not presented, whose system-ui family its set does not match, or with fonts of its own, before allocating a context", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
+      const { persona } = wayland!
+      const cases = [
+        {
+          name: "another distribution's set",
+          persona: { ...persona, linuxDesktop: { ...persona.linuxDesktop!, fontSet: "ubuntu-24.04" } },
+          reason: "linuxDesktop/fontSet: only Ubuntu 26.04's font set can be presented"
+        },
+        {
+          // Chrome on Linux would name system-ui "sans" for a family fontconfig does not match.
+          name: "a system-ui family the set does not have",
+          persona: { ...persona, linuxDesktop: { ...persona.linuxDesktop!, systemUiFamily: "Cantarell" } },
+          reason:
+            "linuxDesktop/systemUiFamily: Chrome on Linux names system-ui only by a family its desktop's font set matches"
+        },
+        {
+          name: "a font pack",
+          persona: { ...persona, fonts: { packs: ["japanese"], extraFamilies: [] } },
+          reason: "fonts: a Linux Persona's fonts are its desktop's font set alone"
+        },
+        {
+          name: "an extra family",
+          persona: { ...persona, fonts: { packs: [], extraFamilies: ["Bookman Old Style"] } },
+          reason: "fonts: a Linux Persona's fonts are its desktop's font set alone"
+        }
+      ] satisfies ReadonlyArray<{ name: string; persona: BrowserContext.SessionSettings["persona"]; reason: string }>
+      for (const { name, persona: refused, reason } of cases) {
+        const before = yield* connection.send("Target.getBrowserContexts", {})
+        const error = yield* BrowserContext.make(connection, { session: { ...wayland!, persona: refused } }).pipe(
+          Effect.scoped,
+          Effect.flip
+        )
+        assert.strictEqual(error.message, reason, name)
+        assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before, name)
+      }
+    }).pipe(Effect.scoped))
+
   it.effect("a Windows Session measures the generic families as Chrome on Windows", () =>
     Effect.gen(function*() {
       const url = yield* serve()

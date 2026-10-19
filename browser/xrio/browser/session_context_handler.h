@@ -13,6 +13,7 @@
 
 namespace xrio {
 
+enum class LinuxFamilyMatch;
 class SessionSettings;
 
 // Validates the Persona before Chromium creates any context or target.
@@ -38,12 +39,27 @@ class SessionContextHandler final
 
  private:
   // Creates the context with settings loaded off the UI thread, or refuses
-  // the command with the reason they could not be.
+  // the command with the reason they could not be. A Linux Session's
+  // context waits for its font set to load.
   void CreateContext(
       std::optional<std::string> proxy_server,
       std::optional<std::string> proxy_bypass_list,
       std::unique_ptr<CreateSessionContextCallback> callback,
       base::expected<std::unique_ptr<SessionSettings>, std::string> settings);
+  // Creates a Linux Session's context once its font set has loaded, or
+  // refuses it when the set could not be loaded or does not match its
+  // system-ui family.
+  void CreateLinuxContext(
+      std::optional<std::string> proxy_server,
+      std::optional<std::string> proxy_bypass_list,
+      std::unique_ptr<CreateSessionContextCallback> callback,
+      std::unique_ptr<SessionSettings> settings,
+      LinuxFamilyMatch system_ui_family);
+  void CreateBrowserContext(
+      std::optional<std::string> proxy_server,
+      std::optional<std::string> proxy_bypass_list,
+      std::unique_ptr<CreateSessionContextCallback> callback,
+      std::unique_ptr<SessionSettings> settings);
 
   base::WeakPtrFactory<SessionContextHandler> weak_factory_{this};
 };

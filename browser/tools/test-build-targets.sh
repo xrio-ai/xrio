@@ -165,7 +165,59 @@ fi
 grep -qF "https://example.invalid/Packed.zip has no Packed.ttf, or is not a valid archive" "$work/build.log" ||
   { cat "$work/build.log" >&2; die "the invalid archive was not reported"; }
 [[ ! -e $packed ]] || die "a download that is not an archive stayed in the cache"
+# A Linux font set's files install below its directory, laid out as listed:
+# a file of a Debian package's data archive, and a file beside sources.txt.
+mkdir -p "$work/deb/usr/share/fonts/truetype/fixture"
+printf 'Packaged font\n' >"$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf"
+tar -C "$work/deb" -cJf "$work/data.tar.xz" ./usr
+printf '2.0\n' >"$work/debian-binary"
+(cd "$work" && ar rc fixture.deb debian-binary data.tar.xz)
+cp "$work/fixture.deb" "$work/font-cache/downloads/$(printf %s https://example.invalid/fixture.deb | sha256sum | cut -c1-32)"
+printf 'Set configuration\n' >"$work/browser/fonts/fixture.fonts.conf"
 cp "$work/sources.txt" "$work/browser/fonts/sources.txt"
+printf 'fixture-1/usr/share/fonts/truetype/fixture/Packaged.ttf %s https://example.invalid/fixture.deb %s\n' \
+  "$(sha256sum <"$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf" | cut -d' ' -f1)" \
+  ./usr/share/fonts/truetype/fixture/Packaged.ttf >>"$work/browser/fonts/sources.txt"
+printf 'fixture-1/etc/fonts/fonts.conf %s file:fixture.fonts.conf\n' \
+  "$(sha256sum <"$work/browser/fonts/fixture.fonts.conf" | cut -d' ' -f1)" >>"$work/browser/fonts/sources.txt"
+# Ubuntu's packages compress their data with zstd. The build host has it and
+# the CI runner does not, so a file from such a package is checked where
+# zstd is installed.
+if command -v zstd >/dev/null; then
+  mkdir -p "$work/deb-zst/usr/share/fonts/truetype/fixture"
+  printf 'Font from a zstd package\n' >"$work/deb-zst/usr/share/fonts/truetype/fixture/Zstd.ttf"
+  tar -C "$work/deb-zst" -cf - ./usr | zstd -q -o "$work/data.tar.zst"
+  (cd "$work" && ar rc fixture-zst.deb debian-binary data.tar.zst)
+  cp "$work/fixture-zst.deb" \
+    "$work/font-cache/downloads/$(printf %s https://example.invalid/fixture-zst.deb | sha256sum | cut -c1-32)"
+  printf 'fixture-1/usr/share/fonts/truetype/fixture/Zstd.ttf %s https://example.invalid/fixture-zst.deb %s\n' \
+    "$(sha256sum <"$work/deb-zst/usr/share/fonts/truetype/fixture/Zstd.ttf" | cut -d' ' -f1)" \
+    ./usr/share/fonts/truetype/fixture/Zstd.ttf >>"$work/browser/fonts/sources.txt"
+fi
+"$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+cmp -s "$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf" \
+  "$src/out/xrio-release/xrio_fonts/fixture-1/usr/share/fonts/truetype/fixture/Packaged.ttf" ||
+  die "the build did not install a font set's packaged file"
+if command -v zstd >/dev/null; then
+  cmp -s "$work/deb-zst/usr/share/fonts/truetype/fixture/Zstd.ttf" \
+    "$src/out/xrio-release/xrio_fonts/fixture-1/usr/share/fonts/truetype/fixture/Zstd.ttf" ||
+    die "the build did not install a font set's file from a zstd package"
+fi
+cmp -s "$work/browser/fonts/fixture.fonts.conf" "$src/out/xrio-release/xrio_fonts/fixture-1/etc/fonts/fonts.conf" ||
+  die "the build did not install a font set's file from beside the list"
+# A path that leaves its set's directory is refused before anything compiles.
+printf 'fixture-1/../Escaped.ttf %064d https://example.invalid/Escaped.ttf\n' 0 >>"$work/browser/fonts/sources.txt"
+rm -f "$XRIO_TEST_TARGETS"
+if "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; then
+  die "a path that leaves its font set was installed"
+fi
+grep -qF "which is not a file name or a font set's path" "$work/build.log" ||
+  { cat "$work/build.log" >&2; die "the path that leaves its font set was not reported"; }
+[[ ! -e $XRIO_TEST_TARGETS ]] || die "a build with a path that leaves its font set compiled"
+# A set the list no longer names goes, with the directories it leaves empty.
+cp "$work/sources.txt" "$work/browser/fonts/sources.txt"
+"$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+[[ ! -e $src/out/xrio-release/xrio_fonts/fixture-1 ]] || die "a font set the list no longer names was kept"
 "$work/browser/tools/build.sh" "$src" release >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
 
 rm "$src/out/xrio-release/xrio_persona_validator_fixture" "$src/out/xrio-release/XRIO_PERSONA_VALIDATOR_BUILD.txt" \

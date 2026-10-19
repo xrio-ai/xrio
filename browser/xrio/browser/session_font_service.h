@@ -3,6 +3,7 @@
 #define XRIO_BROWSER_SESSION_FONT_SERVICE_H_
 
 #include "base/memory/scoped_refptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "content/common/content_export.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "services/service_manager/public/cpp/binder_registry.h"
@@ -22,6 +23,10 @@ class FontService;
 namespace xrio {
 
 class SessionFonts;
+
+// The one sequence that serves every Session's fonts and opens their files.
+CONTENT_EXPORT const scoped_refptr<base::SequencedTaskRunner>&
+SessionFontTaskRunner();
 
 // Gives a Session's renderers font services of their own, which find only
 // the Session's fonts, in place of the browser's, which find the host's. A

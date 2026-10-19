@@ -48,6 +48,7 @@
 #include <unistd.h>
 
 #include "base/posix/eintr_wrapper.h"
+#include "xrio/browser/linux_font_service.h"
 #endif
 
 namespace xrio {
@@ -419,6 +420,25 @@ SessionSettings::LocalFontsReply SessionSettings::ListSessionFonts(
   if (!settings) {
     return reply;
   }
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  // A Linux Session lists its font set's faces, which only the sequence
+  // that serves Session fonts reads.
+  if (const std::string& font_set = settings->fonts_->linux_font_set();
+      !font_set.empty()) {
+    return base::BindOnce(
+        [](std::string font_set, LocalFontsReply reply,
+           blink::mojom::FontEnumerationStatus status,
+           base::ReadOnlySharedMemoryRegion) {
+          if (status != blink::mojom::FontEnumerationStatus::kOk) {
+            std::move(reply).Run(status, base::ReadOnlySharedMemoryRegion());
+            return;
+          }
+          ListLinuxFontSetFaces(font_set,
+                                base::BindOnce(std::move(reply), status));
+        },
+        font_set, std::move(reply));
+  }
+#endif
   return base::BindOnce(
       [](base::ReadOnlySharedMemoryRegion session_fonts, LocalFontsReply reply,
          blink::mojom::FontEnumerationStatus status,
@@ -434,7 +454,9 @@ SessionSettings::LocalFontsReply SessionSettings::ListSessionFonts(
 void SessionSettings::AppendFontSwitches(const content::BrowserContext& context,
                                          base::CommandLine& command_line) {
   const auto* settings = Get(context);
-  if (!settings) {
+  // A Linux Session's renderers draw text as Chrome's on Linux do, with none
+  // of the switch's Windows behavior.
+  if (!settings || !settings->fonts_->linux_font_set().empty()) {
     return;
   }
   command_line.AppendSwitchASCII(kSessionFontsSwitch,

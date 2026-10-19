@@ -32,9 +32,11 @@ namespace xrio {
 // changed. Built once for a Session, then read by the services that answer
 // its renderers, on any thread.
 //
-// Only Windows' own fonts are presented: a Persona of another operating
-// system finds only the packs and families it holds, and its text is drawn
-// in a bundled font no name finds.
+// A Linux Persona's fonts are its desktop's font set instead, which the
+// Session's font services answer from (linux_font_service.h): it holds the
+// set's name, and the settings Chrome on that desktop gives its pages.
+// Another operating system's Persona finds only the packs and families it
+// holds, and its text is drawn in a bundled font no name finds.
 class CONTENT_EXPORT SessionFonts final
     : public base::RefCountedThreadSafe<SessionFonts> {
  public:
@@ -124,6 +126,11 @@ class CONTENT_EXPORT SessionFonts final
   // The bundled files the faces are drawn by, by name in Directory().
   const std::vector<std::string>& files() const { return files_; }
 
+  // The font set of a Linux Persona's desktop, or empty for any other.
+  const std::string& linux_font_set() const { return linux_font_set_; }
+  // The family a Linux Persona's desktop names system-ui by.
+  const std::string& system_ui_family() const { return system_ui_family_; }
+
   // Chrome's default fonts for the Persona's device and browser locale, in
   // place of the host's: the generic families for each script, the first
   // installed of a list where Chrome takes it, and the smallest font sizes.
@@ -160,6 +167,11 @@ class CONTENT_EXPORT SessionFonts final
 
   bool windows_ = false;
   std::string browser_locale_;
+  // A Linux Persona's font set, the family its desktop sets system-ui in,
+  // and its display's scale.
+  std::string linux_font_set_;
+  std::string system_ui_family_;
+  float device_scale_factor_ = 1;
   std::vector<std::string> files_;
   // Families and local() names, by their case-folded names, and the English
   // name of each family that has a name in another language.

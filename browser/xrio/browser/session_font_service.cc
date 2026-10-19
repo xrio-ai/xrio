@@ -27,6 +27,8 @@
 #include "third_party/skia/include/core/SkFontMgr.h"
 #include "third_party/skia/include/core/SkFontStyle.h"
 #include "third_party/skia/include/core/SkTypeface.h"
+#include "xrio/browser/linux_font_service.h"
+#include "xrio/browser/linux_fonts.h"
 #include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/common/session_fonts.h"
@@ -35,15 +37,6 @@ namespace xrio {
 namespace {
 
 using Face = SessionFonts::Face;
-
-// One sequence serves every Session's fonts and opens their files.
-const scoped_refptr<base::SequencedTaskRunner>& FontTaskRunner() {
-  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
-           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
-  return *runner;
-}
 
 base::FilePath PathOf(const SessionFonts& fonts, size_t file) {
   return SessionFonts::Directory().AppendASCII(fonts.files()[file]);
@@ -328,18 +321,37 @@ class SessionFontService final : public font_service::mojom::FontService {
 
 }  // namespace
 
+const scoped_refptr<base::SequencedTaskRunner>& SessionFontTaskRunner() {
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
+  return *runner;
+}
+
 void AddSessionFontServices(const content::BrowserContext& context,
                             service_manager::BinderRegistry& registry) {
   const SessionSettings* settings = SessionSettings::Get(context);
   if (!settings) {
     return;
   }
+  if (const std::string& font_set = settings->fonts()->linux_font_set();
+      !font_set.empty()) {
+    registry.AddInterface(
+        base::BindRepeating(&BindLinuxFontDataService, font_set),
+        SessionFontTaskRunner());
+    registry.AddInterface(
+        base::BindRepeating(&BindLinuxFontService, font_set,
+                            LinuxDesktopTextSettings(font_set)),
+        SessionFontTaskRunner());
+    return;
+  }
   registry.AddInterface(
       base::BindRepeating(&BindSessionFontDataService, settings->fonts()),
-      FontTaskRunner());
+      SessionFontTaskRunner());
   registry.AddInterface(
       base::BindRepeating(&BindSessionFontService, settings->fonts()),
-      FontTaskRunner());
+      SessionFontTaskRunner());
 }
 
 void BindSessionFontDataService(

@@ -14,7 +14,10 @@ printf '# Fixture list: no entries\n' >"$work/repo/browser/unit_tests.txt"
 # One font, in place of the real list's, which the fixture build installs,
 # on a last line without its newline, which still counts.
 printf 'External font fixture\n' >"$work/Fixture.ttf"
-printf 'Fixture.ttf %s https://example.invalid/Fixture.ttf' "$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1)" \
+# A Linux font set's file, at its path below the set's directory.
+printf 'Font set fixture\n' >"$work/Nested.ttf"
+printf 'set-1/usr/share/fonts/Nested.ttf %s https://example.invalid/Nested.ttf\nFixture.ttf %s https://example.invalid/Fixture.ttf' \
+  "$(sha256sum <"$work/Nested.ttf" | cut -d' ' -f1)" "$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1)" \
   >"$work/repo/browser/fonts/sources.txt"
 fixture_src=$work/chromium/src
 fixture_out=$fixture_src/out/xrio-release
@@ -43,8 +46,12 @@ done
 for file in resources.pak icudtl.dat chrome_100_percent.pak chrome_200_percent.pak snapshot_blob.bin locales/en-US.pak; do
   printf 'External asset fixture\n' >"$fixture_out/$file"
 done
-mkdir "$fixture_out/xrio_fonts"
-cp "$work/Fixture.ttf" "$fixture_out/xrio_fonts/Fixture.ttf"
+install_fixture_fonts() {
+  mkdir -p "$fixture_out/xrio_fonts/set-1/usr/share/fonts"
+  cp "$work/Fixture.ttf" "$fixture_out/xrio_fonts/Fixture.ttf"
+  cp "$work/Nested.ttf" "$fixture_out/xrio_fonts/set-1/usr/share/fonts/Nested.ttf"
+}
+install_fixture_fonts
 stage() { bash "$here/stage-browser.sh" "$work/repo" "$fixture_out" "$work/ci"; }
 # Another staging's unfinished copy of the font, under the name every staging
 # once wrote, a directory so that nothing can write over it: each staging
@@ -69,10 +76,12 @@ reject "a changed font" "xrio_fonts/Fixture.ttf is missing or differs"
 cp "$work/Fixture.ttf" "$fixture_out/xrio_fonts/Fixture.ttf"
 touch "$fixture_out/xrio_fonts/Unlisted.ttf"
 reject "an unlisted font" "holds files browser/fonts/sources.txt does not list"
+rm "$fixture_out/xrio_fonts/Unlisted.ttf"
+mkdir "$fixture_out/xrio_fonts/set-2"
+reject "an empty font directory" "holds files browser/fonts/sources.txt does not list"
 rm -r "$fixture_out/xrio_fonts"
 reject "missing fonts" "has no xrio_fonts"
-mkdir "$fixture_out/xrio_fonts"
-cp "$work/Fixture.ttf" "$fixture_out/xrio_fonts/Fixture.ttf"
+install_fixture_fonts
 reject "missing native Persona provenance" "native Persona build record is missing or stale"
 # A completed external build supplies this boundary record. Actual GN builds
 # separately verify build.sh writes it only after the target completes.
@@ -397,6 +406,10 @@ grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
   { echo "The staged font is not linked to the shared copy" >&2; exit 1; }
 [[ $(stat -c %a "$work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf") == 444 ]] ||
   { echo "The shared font copy is writable" >&2; exit 1; }
+# A font set's file keeps its path, linked to its shared copy too.
+[[ $work/ci/builds/$dcheck_inputs/xrio_fonts/set-1/usr/share/fonts/Nested.ttf -ef \
+  $work/ci/fonts/$(sha256sum <"$work/Nested.ttf" | cut -d' ' -f1) ]] ||
+  { echo "The staged font set's file is not linked to its shared copy at its path" >&2; exit 1; }
 [[ -z $(compgen -G "$work/ci/fonts/*.??????") ]] ||
   { echo "Staging left a copy of its own beside the shared ones" >&2; exit 1; }
 grep -qx "native tests content_unittests Fixture.\*: 2 passed in [0-9]* seconds" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
@@ -428,5 +441,5 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ -e $work/ci/builds/$main_release ]] || { echo "Retention removed main's release stage" >&2; exit 1; }
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
   { echo "Two stages hold their own copies of one font" >&2; exit 1; }
-echo "Provenance controls passed: cached staging, three font rejections, six stale/missing rejections and one concurrent source rejection"
+echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection"
 echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, empty, malformed and missing tests refused, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"

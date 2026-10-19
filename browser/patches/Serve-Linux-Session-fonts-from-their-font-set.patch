@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 18 Oct 2026 14:17:33 +0000
+Subject: Serve Linux Session fonts from their font set
+
+A Linux Session's renderers find their Persona's desktop's fonts as Chrome
+on that distribution finds them: Chrome's own font data service, over a
+font manager for the Session's font set, and font services that answer
+from the set's fontconfig configuration. The tests of the set run with the
+other tests of Session fonts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/Fonts.test.ts; content_unittests --gtest_filter=LinuxFontSetTest.*:LinuxFontSetLoadTest.*:LinuxFontServiceTest.*
+---
+ .../services/font_data/font_data_service_impl.cc       |  5 ++++-
+ components/services/font_data/font_data_service_impl.h |  2 ++
+ content/browser/BUILD.gn                               | 10 +++++++++-
+ content/test/BUILD.gn                                  |  1 +
+ 4 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/components/services/font_data/font_data_service_impl.cc b/components/services/font_data/font_data_service_impl.cc
+index b8500a433425dcd4e2b04069529f48cad64966e9..f2668f11582a32ae160e078ea74c8beef8ccf53f 100644
+--- a/components/services/font_data/font_data_service_impl.cc
++++ b/components/services/font_data/font_data_service_impl.cc
+@@ -96,7 +96,10 @@ FontDataServiceImpl::MappedAsset::MappedAsset(
+ FontDataServiceImpl::MappedAsset::~MappedAsset() = default;
+ 
+ FontDataServiceImpl::FontDataServiceImpl()
+-    : font_manager_(skia::DefaultFontMgr()),
++    : FontDataServiceImpl(skia::DefaultFontMgr()) {}
++
++FontDataServiceImpl::FontDataServiceImpl(sk_sp<SkFontMgr> font_manager)
++    : font_manager_(std::move(font_manager)),
+       local_font_matcher_(LocalFontMatcher::Create()) {
+   CHECK(font_manager_);
+ }
+diff --git a/components/services/font_data/font_data_service_impl.h b/components/services/font_data/font_data_service_impl.h
+index db907adff0ccbaf979f96fa7917a2d7369559ccc..22807ffebafec28b0cea7ed3d5564b47e682f8a9 100644
+--- a/components/services/font_data/font_data_service_impl.h
++++ b/components/services/font_data/font_data_service_impl.h
+@@ -42,6 +42,8 @@ namespace font_data_service {
+ class FontDataServiceImpl : public mojom::FontDataService {
+  public:
+   FontDataServiceImpl();
++  // Serves the fonts `font_manager` finds in place of the default manager's.
++  explicit FontDataServiceImpl(sk_sp<SkFontMgr> font_manager);
+ 
+   FontDataServiceImpl(const FontDataServiceImpl&) = delete;
+   FontDataServiceImpl& operator=(const FontDataServiceImpl&) = delete;
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 69ad762e3b3d2740a2fa01a415f4e4b2c3840ac7..87c28c46bcd03241a604acb421c511c18d0419ed 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2399,6 +2399,10 @@ source_set("browser") {
+ 
+   # A public browser dependency would cycle back to this implementation.
+   sources += [
++    "//xrio/browser/font_preferences.cc",
++    "//xrio/browser/font_preferences.h",
++    "//xrio/browser/linux_fonts.cc",
++    "//xrio/browser/linux_fonts.h",
+     "//xrio/browser/session_context.cc",
+     "//xrio/browser/session_context_handler.cc",
+     "//xrio/browser/session_context_handler.h",
+@@ -2530,8 +2534,12 @@ source_set("browser") {
+     public_deps += [ "//components/services/font/public/mojom" ]
+ 
+     # A Session's renderers bind these in place of the browser's font
+-    # services.
++    # services; a Linux Session's answer from its desktop's font set.
+     sources += [
++      "//xrio/browser/linux_font_service.cc",
++      "//xrio/browser/linux_font_service.h",
++      "//xrio/browser/linux_font_set.cc",
++      "//xrio/browser/linux_font_set.h",
+       "//xrio/browser/session_font_service.cc",
+       "//xrio/browser/session_font_service.h",
+     ]
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 01730aae6495b0afdc00765f4f9e4790501f605c..9599ec67920fed572a8cd663992617de0f41311b 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3029,6 +3029,7 @@ test("content_unittests") {
+     "../renderer/worker/worker_thread_registry_unittest.cc",
+     "//xrio/browser/account_list_unittest.cc",
+     "//xrio/browser/field_trial_state_unittest.cc",
++    "//xrio/browser/linux_font_set_unittest.cc",
+     "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",
+     "//xrio/browser/session_decode_history_unittest.cc",

@@ -85,7 +85,10 @@ check_fonts() {
       die "$out/xrio_fonts/$name is missing or differs from browser/fonts/sources.txt: build again"
     count=$((count + 1))
   done <"$browser_dir/fonts/sources.txt"
-  [[ $(find "$out/xrio_fonts" -mindepth 1 | wc -l) == "$count" ]] ||
+  # A Linux font set's files sit in directories of their own, which hold
+  # nothing but those files.
+  [[ $(find "$out/xrio_fonts" -mindepth 1 ! -type d | wc -l) == "$count" &&
+    -z $(find "$out/xrio_fonts" -mindepth 1 -type d -empty) ]] ||
     die "$out/xrio_fonts holds files browser/fonts/sources.txt does not list: build again"
 }
 
@@ -269,17 +272,19 @@ PY
   echo "native tests $binary $filter: $passed passed in $(($(date +%s) - started)) seconds" >>"$tests"
 done <<<"$entries"
 
-# The fonts take about 100 MB and change rarely, so each staged build links
-# one copy of each, kept in <ci-dir>/fonts under its checksum, instead of
-# holding its own. The copies are read-only, as a write through one build's
-# link would change every build's font.
+# The fonts take a few hundred MB and change rarely, so each staged build
+# links one copy of each, kept in <ci-dir>/fonts under its checksum, instead
+# of holding its own. The copies are read-only, as a write through one
+# build's link would change every build's font. A Linux font set's files keep
+# their paths below xrio_fonts.
 link_fonts() (
-  local font sha256 part
+  local font sha256 part name
   # A copy this staging writes or reuses has one link until this staging
   # links it; pruning must not remove it in that interval.
   flock -x 9
   mkdir -p "$ci/fonts" "$next/xrio_fonts"
-  for font in "$out"/xrio_fonts/*; do
+  while IFS= read -r -d '' font; do
+    name=${font#"$out/xrio_fonts/"}
     sha256=$(sha256sum <"$font" | cut -d' ' -f1)
     if [[ ! -f $ci/fonts/$sha256 ]]; then
       # An interrupted copy must not leave partial bytes under the checksum.
@@ -297,8 +302,9 @@ link_fonts() (
     # the build: link it only if it is the font it is named after.
     [[ $(sha256sum <"$ci/fonts/$sha256" | cut -d' ' -f1) == "$sha256" ]] ||
       die "$ci/fonts/$sha256 is not the font it is named after; remove it and stage again"
-    ln "$ci/fonts/$sha256" "$next/xrio_fonts/${font##*/}"
-  done
+    mkdir -p "$(dirname "$next/xrio_fonts/$name")"
+    ln "$ci/fonts/$sha256" "$next/xrio_fonts/$name"
+  done < <(find "$out/xrio_fonts" -mindepth 1 -type f -print0)
 ) 9>"$fonts_lock"
 
 # Copies one file or directory of the build, stripping binaries; a missing

@@ -11,7 +11,10 @@
 # Downloads and checked files are kept in XRIO_FONT_CACHE, by default
 # ~/.cache/xrio/fonts, so later builds download nothing. The fonts go to
 # OUT_DIR/xrio_fonts, where the browser looks for them beside its executable;
-# files that sources.txt no longer lists are removed.
+# files that sources.txt no longer lists are removed. A Linux font set's
+# files go to xrio_fonts/<set>/, laid out as its distribution lays them out
+# (tools/linux-font-set.py), from its packages or from a file: beside
+# sources.txt.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -20,7 +23,10 @@ source "$(dirname "$0")/common.sh"
 [[ -d $1 ]] || die "$1 is not a directory"
 fonts=$1/xrio_fonts
 cache=${XRIO_FONT_CACHE:-$HOME/.cache/xrio/fonts}
-for tool in curl sha256sum tar unzip; do
+tools=(curl sha256sum tar unzip)
+# A Linux font set's files come out of its distribution's packages.
+if grep -q '\.deb ' "$browser_dir/fonts/sources.txt"; then tools+=(ar); fi
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
 mkdir -p "$cache/downloads" "$cache/files" "$fonts"
@@ -34,12 +40,30 @@ put_in_place() {
   rm -f "$1"
 }
 
+# Prints a file of a Debian package's data archive, which needs zstd when
+# the package compresses its data with it, as Ubuntu's do.
+deb_member() {
+  local deb=$1 member=$2 data
+  data=$(ar t "$deb" | grep -m1 '^data\.tar') || return 1
+  case $data in
+    data.tar.zst)
+      command -v zstd >/dev/null || die "zstd not found, which $deb's data needs"
+      ar p "$deb" "$data" | zstd -dcq | tar -xO "$member"
+      ;;
+    data.tar.xz) ar p "$deb" "$data" | tar -xJO "$member" ;;
+    *) return 1 ;;
+  esac
+}
+
 # Prints the cached copy of a file with this checksum, fetching it first.
 cached() {
   local name=$1 sha256=$2 url=$3 member=$4 download part
   if [[ ! -f $cache/files/$sha256 ]]; then
     download=$cache/downloads/$(printf '%s' "$url" | sha256sum | cut -c1-32)
-    if [[ ! -f $download ]]; then
+    if [[ $url == file:* ]]; then
+      download=$browser_dir/fonts/${url#file:}
+      [[ -f $download ]] || die "sources.txt names $url, which browser/fonts does not have"
+    elif [[ ! -f $download ]]; then
       part=$(mktemp "$download.XXXXXX") || die "could not write to $cache/downloads"
       curl -fsSL --retry 3 -o "$part" "$url" || { rm -f "$part"; die "could not download $url"; }
       put_in_place "$part" "$download"
@@ -50,13 +74,15 @@ cached() {
       *) case $url in
         *.zip) unzip -p "$download" "$member" >"$part" ;;
         *.tar.gz) tar -xzOf "$download" "$member" >"$part" ;;
-        *) rm -f "$part"; die "sources.txt names a member of $url, which is not a .zip or .tar.gz" ;;
+        *.deb) deb_member "$download" "$member" >"$part" ;;
+        *) rm -f "$part"; die "sources.txt names a member of $url, which is not a .zip, .tar.gz or .deb" ;;
       esac || { rm -f "$part" "$download"; die "$url has no $member, or is not a valid archive; its download is removed"; } ;;
     esac
     # A download that does not hold the listed bytes is removed, so that the
     # next run fetches it again rather than failing on it for good.
     [[ $(sha256sum <"$part" | cut -d' ' -f1) == "$sha256" ]] || {
-      rm -f "$part" "$download"
+      rm -f "$part"
+      [[ $url == file:* ]] || rm -f "$download"
       die "$name from $url${member:+ ($member)} does not have the checksum sources.txt gives; its download is removed"
     }
     chmod 644 "$part"
@@ -65,21 +91,29 @@ cached() {
   echo "$cache/files/$sha256"
 }
 
-# A file name, such as NotoSans[wdth,wght].ttf, never a path.
-file_name='^[A-Za-z0-9][][A-Za-z0-9._,-]*$'
+# A file name, such as NotoSans[wdth,wght].ttf; or, in a Linux font set, a
+# path of such names below the set's directory, such as
+# ubuntu-26.04/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf.
+file_name='[A-Za-z0-9][][A-Za-z0-9._,+-]*'
+name_pattern="^($file_name|[a-z0-9][a-z0-9.-]*(/$file_name)+)\$"
 declare -A listed=()
 while read -r name sha256 url member || [[ -n ${name:-} ]]; do
   [[ -z $name || $name == \#* ]] && continue
-  [[ $name =~ $file_name ]] || die "sources.txt lists '$name', which is not a plain file name"
-  [[ $sha256 =~ ^[0-9a-f]{64}$ && $url == https://* ]] || die "sources.txt has a malformed line for $name"
+  [[ $name =~ $name_pattern ]] || die "sources.txt lists '$name', which is not a file name or a font set's path"
+  [[ $sha256 =~ ^[0-9a-f]{64}$ && ( $url == https://* || $url =~ ^file:$file_name$ ) ]] ||
+    die "sources.txt has a malformed line for $name"
   listed[$name]=1
   file=$(cached "$name" "$sha256" "$url" "${member:-}")
   # Only a changed file is written, so its modification time says when the
   # font last changed.
-  cmp -s "$file" "$fonts/$name" || cp "$file" "$fonts/$name"
+  if ! cmp -s "$file" "$fonts/$name"; then
+    mkdir -p "$(dirname "$fonts/$name")"
+    cp "$file" "$fonts/$name"
+  fi
 done <"$browser_dir/fonts/sources.txt"
-for installed in "$fonts"/* "$fonts"/.[!.]*; do
-  [[ -e $installed ]] || continue
-  [[ -n ${listed[${installed##*/}]:-} ]] || rm -rf "$installed"
-done
+while IFS= read -r -d '' installed; do
+  [[ -n ${listed[${installed#"$fonts"/}]:-} ]] || rm -f "$installed"
+done < <(find "$fonts" -mindepth 1 \( -type f -o -type l \) -print0)
+# What removing unlisted files emptied goes too.
+find "$fonts" -mindepth 1 -type d -empty -delete
 echo "== installed ${#listed[@]} font and license files in $fonts"
