@@ -1012,8 +1012,8 @@ export const readOperatingSystemSessions = readSessions(operatingSystemSessionsF
  * The Ubuntu 26.04 laptop the Linux values were measured on, as a Persona in
  * New York: GNOME on Wayland with the Yaru theme, Intel Ice Lake graphics,
  * its 1080p panel at 125% and its first window as Chrome opens it. It reports
- * no memory of its own, as the browser refuses that until the hardware
- * surface applies it; `linuxMemorySession` reports the laptop's.
+ * no memory of its own, so it keeps the representative amount, as the
+ * Windows fixtures do; `linuxMemorySession` reports the laptop's.
  */
 const linuxSession = (browserVersion: string): BrowserContext.SessionSettings => ({
   persona: {

@@ -117,6 +117,20 @@ const expectedDevices = (session: BrowserContext.SessionSettings) => {
   ].map((kind) => ({ kind, deviceId: "", groupId: "", label: "" }))
 }
 
+/**
+ * What a page gets when it asks for audio alone and for video alone, without
+ * permission: a kind the Session has is refused, and for one it lacks none is
+ * found. The browser reports a missing device before it would ask, so a page
+ * tells "no device" from "not allowed" by the error's name.
+ */
+const expectedUserMediaErrors = (session: BrowserContext.SessionSettings) => {
+  const { audioInput, videoInput } = session.persona.mediaDevices
+  return {
+    audio: audioInput ? "NotAllowedError" : "NotFoundError",
+    video: videoInput ? "NotAllowedError" : "NotFoundError"
+  }
+}
+
 /** Reads every media Session at once, so a value that leaks from one Session into another shows. */
 const readMediaSessions = readEachSession(mediaSessionsFor, readMedia)
 
@@ -124,20 +138,15 @@ const mediaScopes = ["page", "frame", "worker"] as const
 
 layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
   it.effect.skipIf(!implemented.has("mediaDevices"))(
-    "every window lists one blank entry for each kind of device its Session has",
+    "every window lists one blank entry for each kind of device its Session has, and refuses capture without permission",
     () =>
       Effect.gen(function*() {
         const { results } = yield* readMediaSessions
         for (const { session, report } of results) {
-          const { audioInput, videoInput } = session.persona.mediaDevices
           for (const scope of ["page", "frame"] as const) {
             assert.deepStrictEqual(report[scope].devices, expectedDevices(session), `${session.persona.id} ${scope}`)
           }
-          // Without permission, a page that asks for a device it has is refused; for one it lacks, none is found.
-          assert.deepStrictEqual(report.page.userMediaErrors, {
-            audio: audioInput ? "NotAllowedError" : "NotFoundError",
-            video: videoInput ? "NotAllowedError" : "NotFoundError"
-          }, session.persona.id)
+          assert.deepStrictEqual(report.page.userMediaErrors, expectedUserMediaErrors(session), session.persona.id)
         }
       }).pipe(Effect.scoped)
   )
@@ -239,7 +248,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
   )
 
   it.effect.skipIf(!implemented.has("linuxMedia"))(
-    "a Linux Session lists its devices and answers every media type as Chrome on Linux, with no hardware codec",
+    "a Linux Session lists its devices, refuses capture without permission and answers every media type as Chrome on Linux, with no hardware codec",
     () =>
       Effect.gen(function*() {
         const { results } = yield* readEachSession(linuxSessionsFor, readMedia)
@@ -250,6 +259,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Media", (it) => {
             assert.deepStrictEqual(report[scope].devices, devices, where)
             assert.deepStrictEqual(report[scope].canPlayType, linuxMedia.window.canPlayType, where)
           }
+          // Without permission, as on Windows.
+          assert.deepStrictEqual(report.page.userMediaErrors, expectedUserMediaErrors(session), session.persona.id)
           for (const scope of mediaScopes) {
             const where = `${session.persona.id} ${scope}`
             assert.deepStrictEqual(report[scope].isTypeSupported, linuxMedia.window.isTypeSupported, where)
