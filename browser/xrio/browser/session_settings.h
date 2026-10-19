@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/files/file.h"
 #include "base/files/platform_file.h"
 #include "base/functional/callback.h"
@@ -143,6 +144,12 @@ class CONTENT_EXPORT SessionSettings final
   static LocalFontsReply ListSessionFonts(
       const content::BrowserContext& context,
       LocalFontsReply reply);
+
+  // The keyboard layout map a Session's pages read, in place of the host's:
+  // a Linux Persona's layout's, as Chrome on Linux gives it; nullopt for any
+  // other context, whose pages read the host's.
+  static std::optional<base::flat_map<std::string, std::string>>
+  GetKeyboardLayoutMap(const content::BrowserContext& context);
 
   // Gives a Windows Session's pages the CSS system colors of Chrome on
   // Windows, in place of those Chromium gives on the host.

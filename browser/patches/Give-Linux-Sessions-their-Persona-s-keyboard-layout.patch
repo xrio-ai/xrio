@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sun, 18 Oct 2026 14:59:28 +0000
+Subject: Give Linux Sessions their Persona's keyboard layout
+
+A Linux Session's pages read the keyboard layout map of their Persona's
+layout, as Chrome on Linux gives it, in place of the host's: the US
+layout's 48 writing-system keys, without the IntlYen that Chrome's own
+table lists and XKB's US layout types nothing on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/Input.test.ts
+---
+ content/browser/BUILD.gn                   | 2 ++
+ content/browser/renderer_host/page_impl.cc | 6 ++++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 87c28c46bcd03241a604acb421c511c18d0419ed..21f7901a079eda646b9d5ba3ef8838e9f42ecfd2 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2403,6 +2403,8 @@ source_set("browser") {
+     "//xrio/browser/font_preferences.h",
+     "//xrio/browser/linux_fonts.cc",
+     "//xrio/browser/linux_fonts.h",
++    "//xrio/browser/linux_keyboard.cc",
++    "//xrio/browser/linux_keyboard.h",
+     "//xrio/browser/session_context.cc",
+     "//xrio/browser/session_context_handler.cc",
+     "//xrio/browser/session_context_handler.h",
+diff --git a/content/browser/renderer_host/page_impl.cc b/content/browser/renderer_host/page_impl.cc
+index 0de7267549746d754c586eab29da5e9d2c040833..8a91e61b91763007d78b882d00560e5b7a72e1b8 100644
+--- a/content/browser/renderer_host/page_impl.cc
++++ b/content/browser/renderer_host/page_impl.cc
+@@ -30,6 +30,7 @@
+ #include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
+ #include "third_party/perfetto/include/perfetto/tracing/traced_value.h"
++#include "xrio/browser/session_settings.h"
+ 
+ namespace content {
+ 
+@@ -364,6 +365,11 @@ void PageImpl::SetVirtualKeyboardMode(ui::mojom::VirtualKeyboardMode mode) {
+ }
+ 
+ base::flat_map<std::string, std::string> PageImpl::GetKeyboardLayoutMap() {
++  // A Session's page reads its Persona's keyboard layout, where it has one.
++  if (auto map = xrio::SessionSettings::GetKeyboardLayoutMap(
++          *GetMainDocument().GetBrowserContext())) {
++    return *std::move(map);
++  }
+   return GetMainDocument().GetRenderWidgetHost()->GetKeyboardLayoutMap();
+ }
+ 
