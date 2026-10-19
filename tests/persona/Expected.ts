@@ -37,11 +37,9 @@ export const expectedUserAgent = (operatingSystem: Persona["operatingSystem"], b
   `Mozilla/5.0 (${expectedPlatform(operatingSystem).userAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) ` +
   `Chrome/${browserVersion.split(".")[0]}.0.0.0 Safari/537.36`
 
-/** Why the browser refuses an operating system whose complete surfaces are not delivered. */
-export const operatingSystemRefusal = (name: "macos" | "linux"): string =>
-  name === "macos"
-    ? "operatingSystem: macos Personas cannot apply window geometry, fonts, graphics, audio, media and system colors"
-    : "operatingSystem: linux Personas cannot apply window geometry, fonts, graphics and media"
+/** Why the browser refuses a macOS Persona, whose surfaces are not delivered. */
+export const operatingSystemRefusal = (name: "macos"): string =>
+  `operatingSystem: ${name} Personas cannot apply window geometry, fonts, graphics, audio, media and system colors`
 
 const gamuts = ["srgb", "p3", "rec2020"] as const
 

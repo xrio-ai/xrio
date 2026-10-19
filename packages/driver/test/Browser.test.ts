@@ -75,13 +75,6 @@ describe("switches", () => {
     assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
   })
 
-  it("passes the switch the browser no longer reads only when a launch asks", () => {
-    const admitting = "--admit-linux-personas-for-testing"
-    assert.notInclude(Browser.switches(options, "/tmp/p"), admitting)
-    assert.notInclude(Browser.switches({ ...options, admitLinuxPersonasForTesting: false }, "/tmp/p"), admitting)
-    assert.include(Browser.switches({ ...options, admitLinuxPersonasForTesting: true }, "/tmp/p"), admitting)
-  })
-
   it("never weakens the sandbox or announces automation", () => {
     const all = [...Browser.switches(options, "/tmp/p"), ...Browser.switches({ ...options, headless: false }, "/tmp/p")]
     for (

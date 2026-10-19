@@ -95,14 +95,13 @@ const hostOf = Effect.fn("Sessions.hostOf")(function*(browser: Browser.Browser) 
 }, Effect.scoped)
 
 /**
- * Starts the browser as the Engine does, through the driver. It is the build
+ * Starts the browser through the driver, as the Engine does, but with Chrome's
+ * default WebRTC policy, which the Engine replaces. It is the build
  * of Xrio Browser named by `XRIO_BROWSER_PATH`; without one, or on a host
  * smaller than the fixtures need, the tests fail rather than skip, since a run
  * that checked nothing must not pass. With `XRIO_BROWSER_LOG_DIR`, each
  * browser's stderr goes to a `persona-*.log` file of its own there, which CI
  * checks for native assertions (`infra/ci-runner/check-browser-logs.sh`).
- * Unlike the Engine, it lets the browser admit Linux Personas, so that each
- * Linux surface's cases run as it lands.
  */
 export const launch = Effect.fn("Sessions.launch")(function*() {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -118,7 +117,6 @@ export const launch = Effect.fn("Sessions.launch")(function*() {
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
     environment: Browser.environmentFrom(process.env),
-    admitLinuxPersonasForTesting: true,
     ...(logDirectory === undefined ? {} : { stderrFile: `${logDirectory}/persona-${randomUUID()}.log` })
   })
   const host = yield* hostOf(browser)
