@@ -117,7 +117,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SystemColors", (it) =>
       Effect.gen(function*() {
         const { results } = yield* readEachSession(linuxSessionsFor, readSystemColors)
         for (const { session, report } of results) {
-          // The laptop's Yaru theme, or the Plasma desktop's Breeze.
+          // The theme of the desktop the Session was modeled on: Yaru, Breeze, Mint-Y-Aqua or Adwaita.
           const { theme } = linuxMeasuredFor(session.persona.id)
           for (const scope of windowScopes) {
             const where = `${session.persona.id} ${scope}`

@@ -3,16 +3,17 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   laptopPhysicalMemory,
   largestHeapLimit,
-  linuxFonts,
+  linuxFontSetFor,
+  linuxFontSets,
   linuxGenericFamilies,
   linuxHeapLimit,
   linuxMeasuredFor,
   linuxMeasuredIds
 } from "./MeasuredLinux.ts"
-import { linuxHardwareSessionsFor } from "./Sessions.ts"
+import { measuredLinuxSessionsFor } from "./Sessions.ts"
 import { loadedFamilies, measuredFamilies } from "./Site.ts"
 
-const sessions = linuxHardwareSessionsFor("154.0.8037.97")
+const sessions = measuredLinuxSessionsFor("154.0.8037.97")
 
 /** A `#rrggbb` color as a page reads it. */
 const rgb = (hex: string) => `rgb(${[1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)).join(", ")})`
@@ -21,21 +22,29 @@ describe("the Linux measurements", () => {
   // The fonts cases expect these lists as they are, so a family the probe
   // does not read would drop out of no check, and fail the case instead.
   it("lists only families the probe reads, in the probe's order", () => {
-    assert.deepStrictEqual(
-      measuredFamilies.filter((family) => linuxFonts.found.some((found) => found === family)),
-      [...linuxFonts.found]
-    )
-    assert.deepStrictEqual(
-      loadedFamilies.filter((family) => linuxFonts.loaded.some((found) => found === family)),
-      [...linuxFonts.loaded]
-    )
-    assert.sameMembers(Object.keys(linuxFonts.widths), [...linuxFonts.found])
+    for (const [name, fontSet] of Object.entries(linuxFontSets)) {
+      assert.deepStrictEqual(
+        measuredFamilies.filter((family) => fontSet.found.some((found) => found === family)),
+        [...fontSet.found],
+        name
+      )
+      assert.deepStrictEqual(
+        loadedFamilies.filter((family) => fontSet.loaded.some((found) => found === family)),
+        [...fontSet.loaded],
+        name
+      )
+      assert.sameMembers(Object.keys(fontSet.widths), [...fontSet.found], name)
+    }
   })
 
   it("has the width of every family the generic families and each Session's system-ui are set in", () => {
-    for (const family of Object.values(linuxGenericFamilies)) assert.include(linuxFonts.found, family)
+    for (const [name, fontSet] of Object.entries(linuxFontSets)) {
+      for (const family of Object.values(linuxGenericFamilies)) assert.include(fontSet.found, family, name)
+    }
     for (const { persona } of sessions) {
-      assert.include(linuxFonts.found, persona.linuxDesktop?.systemUiFamily, persona.id)
+      const desktop = persona.linuxDesktop
+      assert.isDefined(desktop, persona.id)
+      assert.include(linuxFontSetFor(desktop.fontSet).found, desktop.systemUiFamily, persona.id)
     }
   })
 
@@ -47,7 +56,8 @@ describe("the Linux measurements", () => {
       const measured = linuxMeasuredFor(persona.id)
       const desktop = persona.linuxDesktop
       assert.isDefined(desktop, persona.id)
-      assert.strictEqual(desktop.fontSet, "ubuntu-26.04", persona.id)
+      assert.strictEqual(desktop.fontSet, measured.fontSet, persona.id)
+      assert.strictEqual(persona.display.devicePixelRatio, measured.scale, persona.id)
       const { unmaskedRenderer } = measured.graphics
       assert.include(unmaskedRenderer, `, ${persona.graphics.gpu.description}, `, persona.id)
       assert.strictEqual(unmaskedRenderer.endsWith(", OpenGL ES 3.2)"), desktop.displayServer === "wayland", persona.id)
@@ -68,8 +78,6 @@ describe("the Linux measurements", () => {
         physicalMemory === undefined ? largestHeapLimit : linuxHeapLimit,
         persona.id
       )
-      // The scripts' widths were measured at the laptop's 125% alone.
-      assert.strictEqual(measured.scripts !== undefined, persona.display.devicePixelRatio === 1.25, persona.id)
       const { keywords } = measured.theme.schemes.light
       assert.strictEqual(keywords.SelectedItem, rgb(desktop.selection.background), persona.id)
       assert.strictEqual(keywords.SelectedItemText, rgb(desktop.selection.foreground), persona.id)

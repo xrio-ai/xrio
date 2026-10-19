@@ -44,7 +44,8 @@ const outerOf = (session: BrowserContext.SessionSettings) => {
 
 /**
  * The window of the desktop a Linux Session was modeled on: the laptop's
- * under Wayland, the Plasma desktop's under X11.
+ * under Wayland, the Plasma desktop's under X11, or one of the four desktops
+ * with their own distributions' fonts.
  */
 const linuxWindowFor = (session: BrowserContext.SessionSettings) => linuxMeasuredFor(session.persona.id).window
 

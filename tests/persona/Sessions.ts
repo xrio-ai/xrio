@@ -3,6 +3,7 @@ import type { Persona } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
+import { implemented } from "./implemented.ts"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
 import { laptopPhysicalMemory } from "./MeasuredLinux.ts"
 import {
@@ -1119,11 +1120,167 @@ const linuxIntelX11Session = (browserVersion: string): BrowserContext.SessionSet
     graphics: linuxSession(browserVersion).persona.graphics
   }))
 
-/** The Linux Sessions: the laptop on Wayland, and X11 desktops with NVIDIA's and Intel's GPUs. */
-export const linuxSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+/**
+ * A laptop with Ubuntu 24.04's GNOME 46 on Wayland in Chicago, at 1080p and
+ * 100%: Ubuntu 24.04's fonts and the same Yaru theme as the 26.04 laptop,
+ * with a GPU whose values were measured under Wayland, the 26.04 laptop's.
+ */
+const linuxUbuntu2404Session = (browserVersion: string): BrowserContext.SessionSettings => {
+  const { persona } = linuxSession(browserVersion)
+  return {
+    persona: {
+      ...persona,
+      id: "acceptance-linux-ubuntu-24.04",
+      hardware: { concurrency: 8, deviceMemory: 16, cpuPerformance: 3 },
+      display: {
+        ...persona.display,
+        width: 1920,
+        height: 1080,
+        availableWidth: 1920,
+        availableHeight: 1080,
+        devicePixelRatio: 1
+      },
+      window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 945, height: 1060 },
+      fieldTrials: { unloadBucket: 5, unloadRolloutPercent: 80 },
+      linuxDesktop: {
+        displayServer: "wayland",
+        fontSet: "ubuntu-24.04",
+        systemUiFamily: "Ubuntu Sans",
+        frame: { width: 20, height: 110 },
+        selection: { background: "#f9ccbc", foreground: "#000000" },
+        keyboardLayout: "us"
+      }
+    },
+    timezone: "America/Chicago",
+    languages: ["en-US", "en"]
+  }
+}
+
+/**
+ * A desktop with Ubuntu 24.04's GNOME 46 on Xorg in London: GNOME's top bar
+ * and Ubuntu's dock, Chrome's window inside them, and Yaru's selection as
+ * Chrome takes it under X11, with the NVIDIA GPU measured under X11.
+ */
+const linuxUbuntu2404XorgSession = (browserVersion: string): BrowserContext.SessionSettings => {
+  const { persona } = linuxX11Session(browserVersion)
+  return {
+    persona: {
+      ...persona,
+      id: "acceptance-linux-ubuntu-24.04-xorg",
+      hardware: { concurrency: 8, deviceMemory: 16, cpuPerformance: 3 },
+      display: {
+        ...persona.display,
+        availableWidth: 1854,
+        availableHeight: 1048,
+        availableLeft: 66,
+        availableTop: 32
+      },
+      window: { state: "normal", bookmarksBar: false, x: 76, y: 42, width: 912, height: 1028 },
+      linuxDesktop: {
+        displayServer: "x11",
+        fontSet: "ubuntu-24.04",
+        systemUiFamily: "Ubuntu Sans",
+        frame: { width: 44, height: 131 },
+        selection: { background: "#e95420", foreground: "#ffffff" },
+        keyboardLayout: "us"
+      }
+    },
+    timezone: "Europe/London",
+    languages: ["en-GB", "en"]
+  }
+}
+
+/**
+ * A budget laptop with Linux Mint 22.3's Cinnamon in Madrid, at 1366x768:
+ * Cinnamon's bottom panel, Mint's fonts, Cinnamon's interface font, Ubuntu,
+ * and its Mint-Y-Aqua theme, with an Intel GPU measured under X11, the 26.04
+ * laptop's under XWayland, and a laptop's microphone and camera.
+ */
+const linuxMintSession = (browserVersion: string): BrowserContext.SessionSettings => {
+  const { persona } = linuxX11Session(browserVersion)
+  const laptop = linuxSession(browserVersion).persona
+  return {
+    persona: {
+      ...persona,
+      id: "acceptance-linux-mint",
+      hardware: { concurrency: 4, deviceMemory: 8, cpuPerformance: 2 },
+      display: {
+        ...persona.display,
+        width: 1366,
+        height: 768,
+        availableWidth: 1366,
+        availableHeight: 728
+      },
+      window: { state: "normal", bookmarksBar: false, x: 10, y: 10, width: 1050, height: 708 },
+      graphics: laptop.graphics,
+      fieldTrials: { unloadBucket: 7, unloadRolloutPercent: 80 },
+      mediaDevices: laptop.mediaDevices,
+      linuxDesktop: {
+        displayServer: "x11",
+        fontSet: "mint-22.3",
+        systemUiFamily: "Ubuntu",
+        frame: { width: 44, height: 131 },
+        selection: { background: "#1f9ede", foreground: "#ffffff" },
+        keyboardLayout: "us"
+      }
+    },
+    timezone: "Europe/Madrid",
+    languages: ["es-ES", "es", "en"]
+  }
+}
+
+/**
+ * A laptop with Debian 13's GNOME 48 on Wayland in Paris: Debian's fonts less
+ * Symbola, GNOME's interface font, Cantarell, and the Adwaita theme, with the
+ * 26.04 laptop's Ice Lake GPU, the only Intel GPU measured under Wayland, its
+ * 8 threads, and a laptop's microphone and camera.
+ */
+const linuxDebianSession = (browserVersion: string): BrowserContext.SessionSettings => {
+  const { persona } = linuxUbuntu2404Session(browserVersion)
+  return {
+    persona: {
+      ...persona,
+      id: "acceptance-linux-debian",
+      hardware: { concurrency: 8, deviceMemory: 8, cpuPerformance: 3 },
+      fieldTrials: { unloadBucket: 9, unloadRolloutPercent: 80 },
+      linuxDesktop: {
+        displayServer: "wayland",
+        fontSet: "debian-13-gnome",
+        systemUiFamily: "Cantarell",
+        frame: { width: 24, height: 112 },
+        selection: { background: "#c2daf7", foreground: "#000000" },
+        keyboardLayout: "us"
+      }
+    },
+    timezone: "Europe/Paris",
+    languages: ["fr-FR", "fr", "en"]
+  }
+}
+
+/** The laptop on Wayland, and X11 desktops with NVIDIA's and Intel's GPUs, all with Ubuntu 26.04's fonts. */
+const ubuntu2604SessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
   linuxSession(version),
   linuxX11Session(version),
   linuxIntelX11Session(version)
+]
+
+/**
+ * The four desktops above, each with its own distribution's font set:
+ * Ubuntu 24.04's, Linux Mint 22.3's and Debian 13's, which the browser
+ * presents once `linuxFontSets` is implemented; until then it refuses their
+ * Personas.
+ */
+const linuxFontSetSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  linuxUbuntu2404Session(version),
+  linuxUbuntu2404XorgSession(version),
+  linuxMintSession(version),
+  linuxDebianSession(version)
+]
+
+/** The Linux Sessions: those with Ubuntu 26.04's fonts, and once their font sets are presented, the four others. */
+export const linuxSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  ...ubuntu2604SessionsFor(version),
+  ...(implemented.has("linuxFontSets") ? linuxFontSetSessionsFor(version) : [])
 ]
 
 /** The laptop reporting its own memory, 8 GB, which the operating system gives as 7,278,104,576 bytes. */
@@ -1137,6 +1294,13 @@ const linuxMemorySession = (browserVersion: string): BrowserContext.SessionSetti
 export const linuxHardwareSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
   ...linuxSessionsFor(version),
   linuxMemorySession(version)
+]
+
+/** Every Linux Session modeled on a measured desktop, whether or not the browser presents its font set yet. */
+export const measuredLinuxSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  ...ubuntu2604SessionsFor(version),
+  linuxMemorySession(version),
+  ...linuxFontSetSessionsFor(version)
 ]
 
 /** Reads the Linux Sessions at once. */

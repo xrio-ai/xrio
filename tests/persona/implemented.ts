@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-/** A Session surface or admission capability with its own acceptance tests. */
+/**
+ * A Session surface or admission capability with its own acceptance tests,
+ * or Sessions that a surface's cases take once it is implemented.
+ */
 export type Surface =
   | "sessionContext"
   | "hardware"
@@ -30,6 +33,7 @@ export type Surface =
   | "linuxWindow"
   | "linuxKeyboard"
   | "linuxFonts"
+  | "linuxFontSets"
   | "linuxSystemColors"
   | "linuxGraphics"
   | "linuxAudio"
@@ -48,9 +52,11 @@ export type Surface =
  * fixtures, and is listed only once unsupported systems refuse before allocation.
  * A Linux Persona's surfaces have cases of their own, `linux*`, with values
  * measured in Chrome on Linux desktops: each is listed by the pull request
- * that delivers it for Linux. The harness's launches ask the browser to
- * admit Linux Personas, which it otherwise refuses until they are all
- * delivered (`Sessions.ts`'s `launch`).
+ * that delivers it for Linux. `linuxFontSets` adds four desktops with Ubuntu
+ * 24.04's, Linux Mint 22.3's and Debian 13's font sets to every Linux case;
+ * other distributions' sets come with gates of their own. The harness's
+ * launches ask the browser to admit Linux Personas, which it otherwise
+ * refuses until they are all delivered (`Sessions.ts`'s `launch`).
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",

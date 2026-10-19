@@ -6,7 +6,13 @@ import { assert, layer } from "@effect/vitest"
 import type { BrowserContext } from "@xrio/driver"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
-import { linuxFonts, linuxGenericFamilies, linuxMeasuredFor, linuxStandardGenerics } from "./MeasuredLinux.ts"
+import {
+  linuxFonts,
+  linuxFontSetFor,
+  linuxGenericFamilies,
+  linuxMeasuredFor,
+  linuxStandardGenerics
+} from "./MeasuredLinux.ts"
 import { fontSessionsFor, readLinuxSessions, readSessions } from "./Sessions.ts"
 import { loadedFamilies, measuredFamilies, type Report, windowScopes } from "./Site.ts"
 
@@ -116,6 +122,18 @@ const elementFonts = (report: Report, scope: (typeof windowScopes)[number], wher
   return view.fonts
 }
 
+/**
+ * What Chrome on Linux found in a Linux Session's font set: its families
+ * among those the probe looks for, in the probe's order, which
+ * MeasuredLinux.unit.test.ts holds each to a family the probe reads; those
+ * `local()` finds; their widths; and the emoji.
+ */
+const fontSetOf = (session: BrowserContext.SessionSettings) => {
+  const desktop = session.persona.linuxDesktop
+  assert.isDefined(desktop, session.persona.id)
+  return linuxFontSetFor(desktop.fontSet)
+}
+
 layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
   const run = it.effect.skipIf(!implemented.has("fonts"))
 
@@ -190,33 +208,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
 
   const runLinux = it.effect.skipIf(!implemented.has("linuxFonts"))
 
-  const ubuntuWidths: Readonly<Record<string, number>> = linuxFonts.widths
-  // Ubuntu 26.04's families, as Chrome on Linux found them among those the
-  // probe looks for, in the probe's order; MeasuredLinux.unit.test.ts holds
-  // each of them to a family the probe reads.
-  const ubuntuMeasured: ReadonlyArray<string> = linuxFonts.found
-  const ubuntuLoaded: ReadonlyArray<string> = linuxFonts.loaded
-
   runLinux(
     "every scope of a Linux Session finds its distribution's fonts, and no others",
     () =>
       Effect.gen(function*() {
         const { results } = yield* readLinuxSessions
         for (const { session, report } of results) {
+          const { found, loaded } = fontSetOf(session)
           for (const scope of settingsScopes) {
             const where = `${session.persona.id} ${scope}`
-            assert.deepStrictEqual(report[scope].fonts.measured, ubuntuMeasured, `${where} canvas`)
-            assert.deepStrictEqual(report[scope].fonts.loaded, ubuntuLoaded, `${where} local()`)
+            assert.deepStrictEqual(report[scope].fonts.measured, found, `${where} canvas`)
+            assert.deepStrictEqual(report[scope].fonts.loaded, loaded, `${where} local()`)
           }
           // Without a page's font settings, a family can measure as missing, never as present when absent.
           for (const scope of settinglessScopes) {
             const where = `${session.persona.id} ${scope}`
-            for (const family of report[scope].fonts.measured) assert.include(ubuntuMeasured, family, `${where} canvas`)
-            assert.deepStrictEqual(report[scope].fonts.loaded, ubuntuLoaded, `${where} local()`)
+            for (const family of report[scope].fonts.measured) assert.include(found, family, `${where} canvas`)
+            assert.deepStrictEqual(report[scope].fonts.loaded, loaded, `${where} local()`)
           }
           for (const scope of windowScopes) {
             const where = `${session.persona.id} ${scope} elements`
-            assert.deepStrictEqual(elementFonts(report, scope, where).measured, ubuntuMeasured, where)
+            assert.deepStrictEqual(elementFonts(report, scope, where).measured, found, where)
           }
         }
       }).pipe(Effect.scoped)
@@ -231,18 +243,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
           const desktop = session.persona.linuxDesktop
           assert.isDefined(desktop, session.persona.id)
           const systemUi = desktop.systemUiFamily
+          const fontSet = linuxFontSetFor(desktop.fontSet)
           for (const scope of settingsScopes) {
             const where = `${session.persona.id} ${scope}`
             const { widths, emoji } = report[scope].fonts
-            for (const family of ubuntuMeasured) {
-              assert.strictEqual(widths[family], ubuntuWidths[family], `${where} ${family}`)
+            for (const family of fontSet.found) {
+              assert.strictEqual(widths[family], fontSet.widths[family], `${where} ${family}`)
             }
+            // The generic families take the same widths in every measured set.
             for (const [generic, width] of Object.entries(linuxFonts.genericWidths)) {
               assert.strictEqual(widths[generic], width, `${where} ${generic}`)
             }
             // Chrome draws system-ui in the desktop's interface font.
-            assert.strictEqual(widths["system-ui"], ubuntuWidths[systemUi], `${where} system-ui`)
-            assert.deepStrictEqual(emoji, linuxFonts.emoji, `${where} emoji`)
+            assert.strictEqual(widths["system-ui"], fontSet.widths[systemUi], `${where} system-ui`)
+            assert.deepStrictEqual(emoji, fontSet.emoji, `${where} emoji`)
           }
           // Elements lay text out on another grid, so their widths are checked
           // against the families the generic families set text in.
@@ -265,7 +279,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Fonts", (it) => {
     Effect.gen(function*() {
       const { results } = yield* readLinuxSessions
       for (const { session, report } of results) {
-        // Measured on the laptop alone, at its 125%, where elements round text to its device pixels.
+        // Measured at each desktop's own scale, as elements round text to its device pixels; not on the Plasma machine.
         const { scripts } = linuxMeasuredFor(session.persona.id)
         if (scripts === undefined) continue
         for (const scope of windowScopes) {
