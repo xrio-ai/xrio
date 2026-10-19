@@ -27,6 +27,10 @@ import type { PersonaLinuxDesktop } from "@xrio/contract"
 // GNOME 46 on Wayland and on Xorg, Linux Mint 22.3's Cinnamon 6.6 and Debian
 // 13's GNOME 48 on Wayland. They gave their windows, system colors and fonts;
 // the Sessions modeled on them take every other value from the two machines.
+// Mint's container holds the font packages and fontconfig configuration of
+// Mint's image. An install from that image has them less
+// language-selector-common, which Mint's installer removes, so Mint's script
+// samples were measured again in a container without it.
 
 /**
  * WebGL as Chrome reports it on Linux, by display server and GPU driver:
@@ -1354,7 +1358,9 @@ type LinuxFontSets = { readonly [Name in LinuxFontSetName]?: LinuxFontSet }
  * removed: every other family, width and script sample the probe reads stays
  * as with it. Chrome on Debian also finds Symbola, and draws in it the
  * characters only Symbola has, which a Session draws in another font or not
- * at all.
+ * at all. Mint's is as an install from Mint 22.3's official image has it,
+ * without language-selector-common, which Mint's installer removes; its
+ * fontconfig rules change none of the families or widths here.
  */
 const otherLinuxFontSets = {
   "ubuntu-24.04": {
@@ -1652,16 +1658,32 @@ export const linuxFontSetFor = (fontSet: LinuxFontSetName): LinuxFontSet =>
 
 /**
  * The width of each script's sample at a scale of 1 on the desktops with
- * those sets, which the fallback font for it gives: Noto's on Ubuntu 24.04
- * and Mint 22.3, and on Debian 13, which has no Noto font for most scripts,
- * others' or none.
+ * those sets. Ubuntu 24.04 keeps language-selector-common, whose fontconfig
+ * rules put Noto first. Mint 22.3's installer removes it, so Mint draws Arabic
+ * in DejaVu Sans and Han and Kana in Droid Sans Fallback, as Debian 13 does,
+ * and gives every other sample Ubuntu 24.04's width. Debian 13 has no Noto
+ * font for most scripts.
  */
 const linuxScripts = {
-  noto: {
+  ubuntu2404: {
     "han": 128.02,
     "kana": 128.02,
     "hangul": 88.33,
     "arabic": 81.39,
+    "hebrew": 77.16,
+    "devanagari": 60.11,
+    "thai": 48.23,
+    "bengali": 73.52,
+    "tamil": 89.7,
+    "math": 71.95,
+    "symbols": 118.06,
+    "privateUse": 49.78
+  },
+  mint: {
+    "han": 128,
+    "kana": 128,
+    "hangul": 88.33,
+    "arabic": 87.45,
     "hebrew": 77.16,
     "devanagari": 60.11,
     "thai": 48.23,
@@ -4365,7 +4387,7 @@ const linuxMeasured: ReadonlyMap<string, LinuxMeasured> = new Map<string, LinuxM
     graphics: linuxGraphics.wayland,
     window: linuxWindows.ubuntu2404Wayland,
     theme: linuxThemeColors.yaru,
-    scripts: linuxScripts.noto,
+    scripts: linuxScripts.ubuntu2404,
     heapLimit: largestHeapLimit
   }],
   ["acceptance-linux-ubuntu-24.04-xorg", {
@@ -4374,7 +4396,7 @@ const linuxMeasured: ReadonlyMap<string, LinuxMeasured> = new Map<string, LinuxM
     graphics: linuxGraphics.nvidiaX11,
     window: linuxWindows.ubuntu2404Xorg,
     theme: linuxThemeColors.yaruX11,
-    scripts: linuxScripts.noto,
+    scripts: linuxScripts.ubuntu2404,
     heapLimit: largestHeapLimit
   }],
   ["acceptance-linux-mint", {
@@ -4383,7 +4405,7 @@ const linuxMeasured: ReadonlyMap<string, LinuxMeasured> = new Map<string, LinuxM
     graphics: linuxGraphics.x11,
     window: linuxWindows.mint768,
     theme: linuxThemeColors.mintYAqua,
-    scripts: linuxScripts.noto,
+    scripts: linuxScripts.mint,
     heapLimit: largestHeapLimit
   }],
   ["acceptance-linux-debian", {
