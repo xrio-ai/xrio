@@ -1,0 +1,228 @@
+{
+  "device": {
+    "schemaVersion": 1,
+    "id": "desktop-rtx3060-1080p-mint223",
+    "browserVersion": "154.0.8037.97",
+    "operatingSystem": {
+      "name": "linux",
+      "platformVersion": "",
+      "architecture": "x86",
+      "bitness": "64",
+      "wow64": false
+    },
+    "hardware": {
+      "concurrency": 12,
+      "deviceMemory": 16,
+      "cpuPerformance": 4
+    },
+    "display": {
+      "width": 1920,
+      "height": 1080,
+      "availableWidth": 1920,
+      "availableHeight": 1040,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "devicePixelRatio": 1,
+      "availableLeft": 0,
+      "availableTop": 0,
+      "colorGamut": "srgb",
+      "highDynamicRange": false
+    },
+    "input": {
+      "maxTouchPoints": 0,
+      "pointer": "fine",
+      "hover": true
+    },
+    "window": {
+      "state": "normal",
+      "bookmarksBar": false,
+      "x": 10,
+      "y": 10,
+      "width": 945,
+      "height": 1020
+    },
+    "preferences": {
+      "reducedMotion": false,
+      "reducedTransparency": false
+    },
+    "fonts": {
+      "extraFamilies": []
+    },
+    "graphics": {
+      "gpu": {
+        "vendorId": 4318,
+        "deviceId": 9476,
+        "description": "NVIDIA GeForce RTX 3060/PCIe/SSE2"
+      },
+      "webgl": {
+        "maxSamples": 8
+      },
+      "webgpu": null
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "maxChannelCount": 2,
+      "periodFrames": 512,
+      "outputLatencyMs": {
+        "interactive": 40,
+        "balanced": 48,
+        "playback": 80
+      }
+    },
+    "mediaDevices": {
+      "audioInput": false,
+      "videoInput": false,
+      "audioOutput": true
+    },
+    "media": {
+      "videoDecoders": [],
+      "videoEncoders": []
+    },
+    "linuxDesktop": {
+      "displayServer": "x11",
+      "fontSet": "mint-22.3",
+      "systemUiFamily": "Ubuntu",
+      "frame": {
+        "width": 44,
+        "height": 131
+      },
+      "selection": {
+        "background": "#1f9ede",
+        "foreground": "#ffffff"
+      },
+      "keyboardLayout": "us"
+    }
+  },
+  "weight": 10,
+  "model": "Desktop with a Ryzen 5 5600 (6 cores, 12 threads), a GeForce RTX 3060 12 GB (LHR), 16 GB and a 1920x1080 monitor at 100%, on Linux Mint 22.3 with Cinnamon 6.6 on X11 and NVIDIA's driver 580",
+  "commonness": "The RTX 3060 is the most common NVIDIA model among Linux GPUs in Steam's Hardware Survey (1.96%, September 2026); Linux Mint's hardware probes ran X11 on 97.5% and a proprietary driver on 18.7% in December 2025, the most of the large distributions. No public data joins GPU, threads, memory and screen for Linux Chrome users, so the combination is the named product's stock configuration, which is judgment",
+  "sources": [
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/content/browser/cpu_performance/cpu_performance.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    },
+    {
+      "kind": "measured",
+      "covers": [
+        "operatingSystem",
+        "audio",
+        "media"
+      ],
+      "capture": "Google Chrome 155 and Chrome for Testing 154.0.8037.97 on an Ubuntu 26.04.1 laptop with Intel Ice Lake graphics on Mesa 26.0.8, under GNOME 50 on Wayland and under XWayland, as the acceptance tests record it"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "operatingSystem"
+      ],
+      "reason": "Chrome reports every 64-bit x86 Linux alike, with an empty platform version, as the laptop and the NVIDIA machine both showed"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "audio"
+      ],
+      "reason": "PipeWire at 48 kHz stereo is the default on Ubuntu 24.04, Linux Mint 22.3 and Debian 13 as on the laptop, Chrome on Linux asks for 512 frames, and the output latencies are the laptop's"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "Chrome on Linux decodes and encodes video in software unless started with switches, so it reports no hardware decoder or encoder, as on both measured machines"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "input",
+        "window",
+        "preferences",
+        "fonts"
+      ],
+      "reason": "No touch screen, Chrome's first window as it opens it, restored, without the bookmarks bar, the desktop's default preferences, and no fonts beyond the distribution's set"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://www.amd.com/en/support/downloads/drivers.html/processors/ryzen/ryzen-5000-series/amd-ryzen-5-5600.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://download.nvidia.com/XFree86/Linux-x86_64/580.178.04/README/supportedchips.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://opengl.gpuinfo.org/displayreport.php?id=14683"
+    },
+    {
+      "kind": "measured",
+      "covers": [
+        "graphics.webgl",
+        "graphics.webgpu"
+      ],
+      "capture": "Google Chrome 155 and Chrome for Testing 154.0.8037.97 on an Ubuntu 22.04 machine with an NVIDIA GeForce RTX 4060 Ti on NVIDIA's driver 580, KDE Plasma 5 on X11, as the acceptance tests record it"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgl"
+      ],
+      "reason": "Chrome reported a WebGL MAX_SAMPLES of 8 on the RTX 4060 Ti with NVIDIA's driver 580, whose OpenGL limits Turing and Ampere share with Lovelace on that driver"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://developer.chrome.com/blog/new-in-webgpu-147-148"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reason": "Chrome on Linux gives NVIDIA a WebGPU adapter under Wayland only, so it gives none under X11, as it gave the RTX 4060 Ti none"
+    },
+    {
+      "kind": "measured",
+      "covers": [
+        "display",
+        "window",
+        "linuxDesktop"
+      ],
+      "capture": "Google Chrome 155.0.8059.84 on Linux Mint 22.3's Cinnamon 6.6 on X11 at 1920x1080, run headless in a container of Mint 22.3's image packages on 2026-10-19. The container also holds language-selector-common, which Mint's installer removes; its fontconfig rules change none of the values covered here"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display"
+      ],
+      "reason": "A 24-inch 1920x1080 monitor at 100%, the most common desktop screen"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "mediaDevices"
+      ],
+      "reason": "A desktop with speakers or a headset for output and no microphone or camera"
+    }
+  ]
+}

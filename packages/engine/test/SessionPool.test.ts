@@ -81,6 +81,14 @@ describe("presentation", () => {
       assert.deepStrictEqual(yield* SessionPool.presentation("macos", "macos", []), { os: "macos", persona: false })
     }))
 
+  it.effect("presents the machine's own operating system with a Persona when the library holds it", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* SessionPool.presentation("linux", "linux", ["windows", "linux"]), {
+        os: "linux",
+        persona: true
+      })
+    }))
+
   it.effect.each<readonly [string, Parameters<typeof SessionPool.presentation>, string]>([
     [
       "a Persona the library has none of",

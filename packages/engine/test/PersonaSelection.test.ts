@@ -3,8 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, Path, Random, Schema } from "effect"
-import { load } from "../src/PersonaLibrary.ts"
+import { Effect, Random, Schema } from "effect"
 import {
   atPoint,
   choose,
@@ -14,14 +13,12 @@ import {
   type Host,
   memoryBucket
 } from "../src/PersonaSelection.ts"
+import { pinnedLibrary } from "./Library.ts"
 
 const server: Host = { threads: 32, architecture: "x86", memory: 32 }
 
 layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona from the library", (it) => {
-  const library = Effect.gen(function*() {
-    const path = yield* Path.Path
-    return yield* load(path.join(import.meta.dirname, "..", "personas"), "154.0.8037.97")
-  })
+  const library = Effect.map(pinnedLibrary, ({ entries }) => entries)
 
   it.effect("leaves out devices with more threads or memory than the machine, or another CPU architecture", () =>
     Effect.gen(function*() {
@@ -36,13 +33,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona fro
       assert.deepStrictEqual(eligible(entries, { ...server, architecture: "arm" }), [])
     }))
 
-  it.effect("draws a device and completes it for the Session's Windows", () =>
+  it.effect("draws a Windows device and completes it for the Session's Windows", () =>
     Effect.gen(function*() {
-      const entries = yield* library
+      const entries = (yield* library).filter((entry) => entry.device.operatingSystem.name === "windows")
       const persona = yield* choose(entries, server, "ja-Jpan-JP").pipe(Random.withSeed("a Session"))
       assert.deepStrictEqual(persona.fonts.packs, ["japanese"])
       assert.strictEqual(persona.speech.voices[0]?.lang, "ja-JP")
       assert.include(entries.map((entry) => entry.device.id), persona.id)
+    }))
+
+  it.effect("draws a Linux device with no font pack, no voice and the light scheme", () =>
+    Effect.gen(function*() {
+      const entries = (yield* library).filter((entry) => entry.device.operatingSystem.name === "linux")
+      assert.isAbove(entries.length, 0)
+      for (const seed of ["a Session", "another Session", "a third Session"]) {
+        const persona = yield* choose(entries, server, "ja-Jpan-JP").pipe(Random.withSeed(seed))
+        assert.deepStrictEqual(persona.fonts, { packs: [], extraFamilies: [] })
+        assert.deepStrictEqual(persona.speech.voices, [])
+        assert.strictEqual(persona.preferences.colorScheme, "light")
+        assert.include(entries.map((entry) => entry.device.id), persona.id)
+      }
     }))
 
   it.effect("fails for a machine no device fits", () =>

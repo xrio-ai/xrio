@@ -78,10 +78,10 @@ export const fieldTrialsAt = (bucket: number, percent: number): Persona["fieldTr
 
 /**
  * A Session's Persona: a device the host can back, drawn by weight, with what
- * its Windows installs in `windowsLocale`, and a drawn color scheme and
- * field-trial groups. Fails
- * when no device fits the host, and when `windowsLocale` is not a language
- * tag.
+ * a Windows device's Windows installs in `windowsLocale`, a drawn color scheme,
+ * which a Linux device keeps light, and drawn field-trial groups
+ * (`PersonaLibrary.complete`). Fails when no device fits the host, and when
+ * `windowsLocale` is not a language tag.
  */
 export const choose = Effect.fn("PersonaSelection.choose")(
   function*(entries: ReadonlyArray<Entry>, host: Host, windowsLocale: string) {

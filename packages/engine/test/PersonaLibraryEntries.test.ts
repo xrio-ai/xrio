@@ -4,21 +4,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { decodePersona } from "@xrio/contract"
-import { Effect, FileSystem, Path } from "effect"
-import { complete, load } from "../src/PersonaLibrary.ts"
+import { Effect } from "effect"
+import { complete } from "../src/PersonaLibrary.ts"
+import { pinnedLibrary as library } from "./Library.ts"
 
 // The library's own entries, checked against the Chromium version the
 // browser is built from, so that an invalid or stale entry fails CI.
 layer(NodeServices.layer, { excludeTestServices: true })("the Persona library", (it) => {
-  const library = Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const repository = path.join(import.meta.dirname, "..", "..", "..")
-    const version = (yield* fs.readFileString(path.join(repository, "browser", "chromium_version.txt"))).trim()
-    const entries = yield* load(path.join(import.meta.dirname, "..", "personas"), version)
-    return { entries, version }
-  })
-
   it.effect("holds only entries that pass every check, for the pinned browser version", () =>
     Effect.gen(function*() {
       const { entries } = yield* library

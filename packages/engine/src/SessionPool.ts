@@ -281,12 +281,11 @@ export const host: Host = {
 const methodNotFound = -32601
 
 /**
- * The Persona library, when the browser applies Personas: on Linux, where a
- * Session presents Windows, and in Xrio Browser. Xrio Browser refuses a
- * Persona for another browser version and creates nothing, where any other
- * Chrome does not know the command, so a probe with such a Persona tells
- * them apart. In Xrio Browser, every entry must then pass the library's
- * checks for `runningVersion`.
+ * The Persona library, when the browser applies Personas: on Linux, in Xrio
+ * Browser. Xrio Browser refuses a Persona for another browser version and
+ * creates nothing, where any other Chrome does not know the command, so a
+ * probe with such a Persona tells them apart. In Xrio Browser, every entry
+ * must then pass the library's checks for `runningVersion`.
  */
 const personaLibrary = Effect.fn("SessionPool.personaLibrary")(
   function*(connection: Connection.Connection, runningVersion: string) {
@@ -346,9 +345,9 @@ export const makeSessionContext = Effect.fn("SessionPool.makeSessionContext")(fu
 })
 
 /**
- * What a Session presents: a Persona of `os` from the library, its Windows
- * that of its Exit IP's country, and that country's timezone and languages.
- * A Session whose country is unknown presents a US English Windows.
+ * What a Session presents: a Persona of `os` from the library, a Windows
+ * device's Windows that of its Exit IP's country, and that country's timezone
+ * and languages. A Session whose country is unknown presents US English.
  */
 const sessionSettings = Effect.fn("SessionPool.sessionSettings")(
   function*(

@@ -12,6 +12,7 @@ import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
+import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeFakeProxy, makeTextSite } from "./Servers.ts"
 
@@ -33,6 +34,14 @@ document.getElementById("timezone").textContent =
 // The processors and memory a page's scripts see.
 const hardwarePage = `<!DOCTYPE html><p id="hardware"></p><script>
 document.getElementById("hardware").textContent = navigator.hardwareConcurrency + " " + navigator.deviceMemory
+</script>`
+
+// The GPU WebGL names, which a Persona gives as its device's and the machine
+// as its own.
+const rendererPage = `<!DOCTYPE html><p id="renderer"></p><script>
+const gl = document.createElement("canvas").getContext("webgl")
+const info = gl && gl.getExtension("WEBGL_debug_renderer_info")
+document.getElementById("renderer").textContent = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : ""
 </script>`
 
 // What a script sees of its Session: its timezone and offset on 1 January,
@@ -93,6 +102,7 @@ const site = makeTextSite({
   "/trace-with-cookie": { status: 200, body: "ip=93.184.216.34\n", headers: { "set-cookie": "seen=1; Max-Age=3600" } },
   "/timezone": { status: 200, body: timezonePage, type: "text/html" },
   "/hardware": { status: 200, body: hardwarePage, type: "text/html" },
+  "/renderer": { status: 200, body: rendererPage, type: "text/html" },
   "/scopes": { status: 200, body: scopesPage, type: "text/html" },
   "/scopes-frame": {
     status: 200,
@@ -332,14 +342,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "presents the machine's own operating system as the machine, and refuses one it cannot present",
+    "presents the machine's own operating system with a library device in Xrio Browser on Linux, else as the machine, and refuses one it cannot present",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
         const session = yield* pool.fresh({ os: machine })
         assert.strictEqual(session.os, machine)
-        // As the machine, through DevTools: still for its whole BrowserContext, and no other.
+        // In Xrio Browser on Linux, a Linux request gets one of the library's
+        // Linux devices, whose GPU WebGL names; elsewhere, the machine's own.
+        const linuxGpus = (yield* pinnedLibrary).entries
+          .filter((entry) => entry.device.operatingSystem.name === "linux")
+          .map((entry) => entry.device.graphics.gpu.description)
+        const gpuPage = yield* session.openPage
+        yield* Page.navigate(gpuPage, `${origin}/renderer`, { maxWait })
+        const renderer = /<p id="renderer">([^<]*)<\/p>/.exec(yield* Page.content(gpuPage))?.[1] ?? ""
+        const named = linuxGpus.some((gpu) => renderer.includes(gpu))
+        assert.strictEqual(named, pool.presentsPersonas && machine === "linux", renderer)
+        // The Session's timezone, for its whole BrowserContext and no other.
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
         const page = yield* Page.open(session.browserContext)
         assert.strictEqual(yield* timezoneIn(page, origin), "Europe/Berlin -60")
@@ -364,8 +384,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
       Effect.gen(function*() {
         const { origin, received } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
-        // One that presents the machine, and then, where the browser presents
-        // Personas, a Persona Session while the driver follows the first's targets.
+        // One of the machine's own operating system, and then one that asks
+        // for no operating system. In Xrio Browser on Linux, a Linux and a
+        // Windows Persona, whose timezone the browser sets itself; elsewhere,
+        // two that present the machine, the second while the driver follows
+        // the first's targets.
         for (const os of [machine, undefined] as const) {
           received.length = 0
           const session = yield* pool.fresh(os === undefined ? {} : { os })
@@ -399,9 +422,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
-        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
-        // The machine's own operating system draws no Persona, so this runs on a machine no device fits.
-        const { connection } = (yield* pool.fresh({ os: machine })).browserContext
+        // The browser itself, as the Session Pool launches it, so that this
+        // runs on a machine no device fits: every Session draws a Persona in
+        // Xrio Browser on Linux.
+        const { connection } = yield* Browser.launch({
+          executablePath: executablePath ?? "",
+          headless: true,
+          screen: { width: 1920, height: 1080 },
+          webRtcPolicy: "disable_non_proxied_udp",
+          environment: Browser.environmentFrom(process.env)
+        })
         // A BrowserContext without a Persona shows the machine's own values.
         const page = yield* Page.open(yield* BrowserContext.make(connection))
         yield* Page.navigate(page, `${origin}/hardware`, { maxWait })
