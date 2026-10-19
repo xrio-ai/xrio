@@ -3,10 +3,13 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <string_view>
+#include <vector>
 
 #include "base/check.h"
 #include "base/command_line.h"
+#include "base/notreached.h"
 #include "ui/gfx/switches.h"
 
 namespace xrio {
@@ -47,10 +50,10 @@ constexpr LinuxFontDefault kLinuxFontDefaults[] = {
     {GenericFamily::kSansSerif, "Deva", "Noto Sans Devanagari"},
 };
 
-// Of the lists' families, those Ubuntu 26.04's fonts have: Noto CJK, but no
-// Noto Sans JP, KR, SC or TC of their own; Times New Roman and Arial are
-// Liberation's metric-compatible stand-ins.
-constexpr auto kUbuntu2604Defaults = std::to_array<std::string_view>({
+// Of the default lists' families, those a set with Noto CJK has, as
+// Ubuntu's and Mint's do, though no Noto Sans JP, KR, SC or TC of its own;
+// Times New Roman and Arial are Liberation's metric-compatible stand-ins.
+constexpr auto kNotoCjkDefaults = std::to_array<std::string_view>({
     "Arial",
     "Noto Sans CJK JP",
     "Noto Sans CJK KR",
@@ -63,20 +66,71 @@ constexpr auto kUbuntu2604Defaults = std::to_array<std::string_view>({
     "Times New Roman",
 });
 
+// Of the default lists' families, those a set without CJK fonts has, as
+// Debian's does: Liberation's stand-ins alone.
+constexpr auto kLiberationDefaults = std::to_array<std::string_view>({
+    "Arial",
+    "Times New Roman",
+});
+
+// Which of the default lists' families a set has.
+enum class SetDefaults { kLiberation, kNotoCjk };
+
+// A font set the browser bundles (browser/fonts/<set>.packages), whose
+// fonts Chrome measured on its distribution's desktop: Ubuntu 26.04's on a
+// laptop, the others on the desktop run headless in a container of its
+// default installation. Installs from Ubuntu 24.04's, Mint's and Debian's
+// images have the same fonts and fontconfig rules, but for Mint's
+// language-selector-common, which its installer removes, and Debian's Symbola,
+// which the set leaves out; Mint's script samples were measured again without
+// language-selector-common. With how that desktop draws text, by its default
+// settings,
+// which GTK gives Chrome: GNOME's as Ubuntu installs them,
+// font-antialiasing 'rgba' and font-rgba-order 'rgb'; Cinnamon's on Mint,
+// the same; and GNOME's own on Debian, 'grayscale'. All hint 'slight'.
+struct PresentedSet {
+  std::string_view name;
+  gfx::FontRenderParams::SubpixelRendering subpixel_rendering;
+  SetDefaults defaults;
+};
+
+constexpr PresentedSet kPresentedSets[] = {
+    {"debian-13-gnome", gfx::FontRenderParams::SUBPIXEL_RENDERING_NONE,
+     SetDefaults::kLiberation},
+    {"mint-22.3", gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB,
+     SetDefaults::kNotoCjk},
+    {"ubuntu-24.04", gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB,
+     SetDefaults::kNotoCjk},
+    {"ubuntu-26.04", gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB,
+     SetDefaults::kNotoCjk},
+};
+
+const PresentedSet* FindPresentedSet(std::string_view font_set) {
+  const auto* set =
+      std::ranges::find(kPresentedSets, font_set, &PresentedSet::name);
+  return set == std::end(kPresentedSets) ? nullptr : set;
+}
+
 }  // namespace
 
 bool IsPresentedLinuxFontSet(std::string_view font_set) {
-  return font_set == "ubuntu-26.04";
+  return FindPresentedSet(font_set) != nullptr;
+}
+
+std::vector<std::string_view> PresentedLinuxFontSets() {
+  std::vector<std::string_view> names;
+  for (const PresentedSet& set : kPresentedSets) {
+    names.push_back(set.name);
+  }
+  return names;
 }
 
 gfx::FontRenderParams LinuxDesktopTextSettings(std::string_view font_set) {
-  CHECK(IsPresentedLinuxFontSet(font_set));
-  // GNOME's interface settings as Ubuntu installs them: font-antialiasing
-  // 'rgba', font-rgba-order 'rgb' and font-hinting 'slight', which GTK gives
-  // Chrome.
+  const PresentedSet* set = FindPresentedSet(font_set);
+  CHECK(set);
   gfx::FontRenderParams settings;
   settings.antialiasing = true;
-  settings.subpixel_rendering = gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB;
+  settings.subpixel_rendering = set->subpixel_rendering;
   settings.hinting = gfx::FontRenderParams::HINTING_SLIGHT;
   return settings;
 }
@@ -111,8 +165,17 @@ base::span<const LinuxFontDefault> LinuxFontDefaults() {
 
 bool LinuxFontSetHasDefault(std::string_view font_set,
                             std::string_view family) {
-  return font_set == "ubuntu-26.04" &&
-         std::ranges::contains(kUbuntu2604Defaults, family);
+  const PresentedSet* set = FindPresentedSet(font_set);
+  if (!set) {
+    return false;
+  }
+  switch (set->defaults) {
+    case SetDefaults::kLiberation:
+      return std::ranges::contains(kLiberationDefaults, family);
+    case SetDefaults::kNotoCjk:
+      return std::ranges::contains(kNotoCjkDefaults, family);
+  }
+  NOTREACHED();
 }
 
 }  // namespace xrio

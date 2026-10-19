@@ -272,9 +272,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) =
       const { persona } = wayland!
       const cases = [
         {
-          name: "another distribution's set",
-          persona: { ...persona, linuxDesktop: { ...persona.linuxDesktop!, fontSet: "ubuntu-24.04" } },
-          reason: "linuxDesktop/fontSet: only Ubuntu 26.04's font set can be presented"
+          name: "a set the browser does not bundle",
+          persona: { ...persona, linuxDesktop: { ...persona.linuxDesktop!, fontSet: "fedora-44-workstation" } },
+          reason: "linuxDesktop/fontSet: names a font set the browser does not present"
         },
         {
           // Chrome on Linux would name system-ui "sans" for a family fontconfig does not match.

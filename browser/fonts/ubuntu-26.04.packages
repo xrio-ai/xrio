@@ -5,7 +5,9 @@
 # into the set's lines of browser/fonts/sources.txt.
 set ubuntu-26.04
 
-# The packages that install a font, a fontconfig configuration file or both.
+# The packages that install a font, a fontconfig configuration file or both,
+# but for xfonts-base, whose bitmap fonts 70-no-bitmaps-except-emoji.conf
+# rejects.
 package fontconfig-config 2.17.1-3ubuntu1 amd64
 package language-selector-common 0.228build1
 package fonts-dejavu-core 2.37-8build1

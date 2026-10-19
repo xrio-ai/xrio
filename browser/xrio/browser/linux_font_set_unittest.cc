@@ -2,7 +2,11 @@
 // Built into content_unittests, which build.sh gives the bundled fonts.
 #include "xrio/browser/linux_font_set.h"
 
+#include <algorithm>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "base/base_paths.h"
 #include "base/files/file.h"
@@ -31,10 +35,14 @@
 namespace xrio {
 namespace {
 
-// The set's real path, below which its faces are.
-base::FilePath Ubuntu2604() {
+// A bundled set's real path, below which its faces are.
+base::FilePath SetDirectory(std::string_view name) {
   return base::MakeAbsoluteFilePath(
-      SessionFonts::Directory().AppendASCII("ubuntu-26.04"));
+      SessionFonts::Directory().AppendASCII(name));
+}
+
+base::FilePath Ubuntu2604() {
+  return SetDirectory("ubuntu-26.04");
 }
 
 // A file of the set, by its path below the distribution's /usr/share/fonts.
@@ -53,6 +61,29 @@ int CountEntries(const base::FilePath& root) {
   return count;
 }
 
+// What Skia's interface over a set matches a family to, as Chrome on Linux
+// asks it: the file, the face's index and the family's name.
+struct Match {
+  base::FilePath file;
+  int ttc_index = 0;
+  std::string family;
+  bool operator==(const Match&) const = default;
+};
+std::optional<Match> MatchInSet(LinuxFontSet& set,
+                                std::string_view family,
+                                SkFontStyle style = SkFontStyle()) {
+  SkFontConfigInterface::FontIdentity identity;
+  SkString name;
+  SkFontStyle matched_style;
+  if (!set.CreateInterface()->matchFamilyName(std::string(family).c_str(),
+                                              style, &identity, &name,
+                                              &matched_style)) {
+    return std::nullopt;
+  }
+  return Match{base::FilePath(identity.fString.c_str()), identity.fTTCIndex,
+               name.c_str()};
+}
+
 class LinuxFontSetTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -60,25 +91,9 @@ class LinuxFontSetTest : public testing::Test {
     ASSERT_TRUE(set_);
   }
 
-  // What Skia's interface over the set matches a family to, as Chrome on
-  // Linux asks it: the file, the face's index and the family's name.
-  struct Match {
-    base::FilePath file;
-    int ttc_index = 0;
-    std::string family;
-    bool operator==(const Match&) const = default;
-  };
   std::optional<Match> MatchFamily(const char* family,
                                    SkFontStyle style = SkFontStyle()) {
-    SkFontConfigInterface::FontIdentity identity;
-    SkString name;
-    SkFontStyle matched_style;
-    if (!set_->CreateInterface()->matchFamilyName(family, style, &identity,
-                                                  &name, &matched_style)) {
-      return std::nullopt;
-    }
-    return Match{base::FilePath(identity.fString.c_str()), identity.fTTCIndex,
-                 name.c_str()};
+    return MatchInSet(*set_, family, style);
   }
 
   scoped_refptr<LinuxFontSet> set_;
@@ -152,31 +167,6 @@ TEST_F(LinuxFontSetTest, FindsLocalFacesByPostScriptAndFullName) {
   EXPECT_FALSE(set_->MatchLocal("Arial"));
 }
 
-// Chrome's renderers take their text settings from the set's fontconfig
-// answer for no family, over the desktop's: on Ubuntu, GNOME's subpixel
-// antialiasing in RGB order and slight hinting, which the set's rules agree
-// with. Above a scale of 1 glyphs sit at subpixel positions, unhinted.
-TEST_F(LinuxFontSetTest, GivesRenderersTheDesktopsTextSettings) {
-  for (const float scale : {1.0f, 1.25f}) {
-    gfx::FontRenderParamsQuery query;
-    query.device_scale_factor = scale;
-    EXPECT_EQ(
-        set_->RenderParams(query, LinuxDesktopTextSettings("ubuntu-26.04")),
-        LinuxRendererTextSettings("ubuntu-26.04", scale))
-        << scale;
-  }
-  const gfx::FontRenderParams settings =
-      LinuxRendererTextSettings("ubuntu-26.04", 1);
-  EXPECT_TRUE(settings.antialiasing);
-  EXPECT_EQ(settings.hinting, gfx::FontRenderParams::HINTING_SLIGHT);
-  EXPECT_EQ(settings.subpixel_rendering,
-            gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB);
-  EXPECT_TRUE(settings.use_bitmaps);
-  EXPECT_FALSE(settings.subpixel_positioning);
-  EXPECT_TRUE(
-      LinuxRendererTextSettings("ubuntu-26.04", 1.25).subpixel_positioning);
-}
-
 // Under --disable-font-subpixel-positioning, gfx::GetFontRenderParams leaves
 // subpixel positioning and hinting as the desktop's settings give them at
 // any scale: positioning on, FontRenderParams' default, which GTK's settings
@@ -209,23 +199,6 @@ TEST_F(LinuxFontSetTest, MatchesTheFamiliesChromeNamesSystemUiBy) {
   }
   for (const char* family : {"Cantarell", "Segoe UI"}) {
     EXPECT_FALSE(set_->MatchesFamily(family)) << family;
-  }
-}
-
-// Chrome takes the first family of a default list that its font manager
-// finds a face for, as Skia's interface over the set does.
-TEST_F(LinuxFontSetTest, KnowsWhichDefaultFamiliesTheSetHas) {
-  for (const auto& entry : LinuxFontDefaults()) {
-    if (!entry.value.starts_with(",")) {
-      continue;
-    }
-    for (const auto family :
-         base::SplitStringPiece(entry.value, ",", base::TRIM_WHITESPACE,
-                                base::SPLIT_WANT_NONEMPTY)) {
-      EXPECT_EQ(LinuxFontSetHasDefault("ubuntu-26.04", family),
-                MatchFamily(std::string(family).c_str()).has_value())
-          << family;
-    }
   }
 }
 
@@ -380,9 +353,167 @@ TEST(LinuxFontSetLoadTest, LoadsASetThroughASymlinkedDirectory) {
             FontFile("truetype/liberation/LiberationSans-Regular.ttf"));
 }
 
+// Mint's fonts-mathjax keeps its fonts outside /usr/share/fonts and links a
+// directory there to them, where fontconfig finds them; the set bundles them
+// at the link's path.
+TEST(LinuxFontSetLoadTest, BundlesTheFontsMintLinksIntoItsFontDirectory) {
+  scoped_refptr<LinuxFontSet> set =
+      LinuxFontSet::Load(SetDirectory("mint-22.3"));
+  ASSERT_TRUE(set);
+  EXPECT_TRUE(set->MatchesFamily("MathJax_Main"));
+}
+
+// DejaVu Math TeX Gyre's letters from Euler Fraktur are under the AMSFonts
+// 2.2 notice, which only upstream DejaVu's LICENSE gives, so Debian's set
+// bundles that LICENSE beside the font.
+TEST(LinuxFontSetLoadTest, BundlesDejaVusUpstreamLicenseBesideItsMathFont) {
+  const base::FilePath dejavu =
+      SetDirectory("debian-13-gnome")
+          .AppendASCII("usr/share/fonts/truetype/dejavu");
+  EXPECT_TRUE(base::PathExists(dejavu.AppendASCII("DejaVuMathTeXGyre.ttf")));
+  std::string license;
+  ASSERT_TRUE(base::ReadFileToString(dejavu.AppendASCII("DejaVu-2.37-LICENSE"),
+                                     &license));
+  EXPECT_NE(license.find("AMSFonts (v. 2.2) copyright"), std::string::npos);
+}
+
 TEST(LinuxFontSetLoadTest, LoadsNothingFromADirectoryWithoutASet) {
   EXPECT_FALSE(LinuxFontSet::Load(SessionFonts::Directory()));
 }
+
+// A set the browser presents, with what its distribution's desktop gives.
+struct PresentedSet {
+  const char* name;
+  // What fc-match gave for sans-serif and serif, which the set also gives
+  // for sans: on the Ubuntu 26.04 laptop (2026-10-18), and for the other
+  // three on the desktop run headless in a container of its default
+  // installation (2026-10-19). Installs from Ubuntu 24.04's, Mint's and
+  // Debian's images gave the same.
+  const char* sans;
+  const char* serif;
+  // The first face of fontconfig's sorted list for English text that has a
+  // Han character: Noto Sans CJK JP under Ubuntu's language-selector-common
+  // rules, as on the laptop, and Droid Sans Fallback on Mint, whose installer
+  // removes them, and on Debian, as the installs from their images give it.
+  const char* han_fallback;
+  // The family the desktop names system-ui by.
+  const char* system_ui;
+  // How the desktop's default settings have it draw text: subpixel
+  // antialiasing on Ubuntu's and Mint's, grayscale on Debian's.
+  gfx::FontRenderParams::SubpixelRendering subpixel_rendering;
+};
+
+class PresentedLinuxFontSetTest : public testing::TestWithParam<PresentedSet> {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(IsPresentedLinuxFontSet(GetParam().name));
+    set_ = LinuxFontSet::Load(SetDirectory(GetParam().name));
+    ASSERT_TRUE(set_);
+  }
+
+  std::optional<std::string> MatchedFamily(std::string_view family) {
+    const std::optional<Match> match = MatchInSet(*set_, family);
+    if (!match) {
+      return std::nullopt;
+    }
+    return match->family;
+  }
+
+  scoped_refptr<LinuxFontSet> set_;
+};
+
+// Skia's interface takes fontconfig's choice for sans, serif and monospace;
+// for another name, only the family the configuration puts first in its
+// place, which for sans-serif on Debian is DejaVu LGC Sans, a family its set
+// does not have.
+TEST_P(PresentedLinuxFontSetTest, MatchesFamiliesAsItsDistributionDoes) {
+  EXPECT_EQ(MatchedFamily("sans"), GetParam().sans);
+  EXPECT_EQ(MatchedFamily("serif"), GetParam().serif);
+  EXPECT_EQ(MatchedFamily("monospace"), "DejaVu Sans Mono");
+  // Liberation's metric-compatible stand-ins, which each of these
+  // distributions installs and Google Chrome's package also requires.
+  EXPECT_EQ(MatchedFamily("Arial"), "Liberation Sans");
+  EXPECT_EQ(MatchedFamily("Times New Roman"), "Liberation Serif");
+  EXPECT_TRUE(set_->MatchesFamily(GetParam().system_ui));
+}
+
+TEST_P(PresentedLinuxFontSetTest, FallsBackForHanAsItsDistributionDoes) {
+  const auto face = set_->FallbackFor(0x4e2d, "en-us");
+  ASSERT_TRUE(face);
+  EXPECT_EQ(face->family, GetParam().han_fallback);
+}
+
+// Chrome's renderers take their text settings from the set's fontconfig
+// answer for no family, over the desktop's, which the set's rules agree with.
+// Above a scale of 1 glyphs sit at subpixel positions, unhinted.
+TEST_P(PresentedLinuxFontSetTest, GivesRenderersItsDesktopsTextSettings) {
+  for (const float scale : {1.0f, 1.25f}) {
+    gfx::FontRenderParamsQuery query;
+    query.device_scale_factor = scale;
+    EXPECT_EQ(
+        set_->RenderParams(query, LinuxDesktopTextSettings(GetParam().name)),
+        LinuxRendererTextSettings(GetParam().name, scale))
+        << scale;
+  }
+  const gfx::FontRenderParams settings =
+      LinuxRendererTextSettings(GetParam().name, 1);
+  EXPECT_TRUE(settings.antialiasing);
+  EXPECT_EQ(settings.hinting, gfx::FontRenderParams::HINTING_SLIGHT);
+  EXPECT_EQ(settings.subpixel_rendering, GetParam().subpixel_rendering);
+  EXPECT_TRUE(settings.use_bitmaps);
+  EXPECT_FALSE(settings.subpixel_positioning);
+  EXPECT_TRUE(
+      LinuxRendererTextSettings(GetParam().name, 1.25).subpixel_positioning);
+}
+
+// Chrome takes the first family of a default list that its font manager
+// finds a face for, as Skia's interface over the set does.
+TEST_P(PresentedLinuxFontSetTest, KnowsWhichDefaultFamiliesTheSetHas) {
+  for (const auto& entry : LinuxFontDefaults()) {
+    if (!entry.value.starts_with(",")) {
+      continue;
+    }
+    for (const auto family :
+         base::SplitStringPiece(entry.value, ",", base::TRIM_WHITESPACE,
+                                base::SPLIT_WANT_NONEMPTY)) {
+      EXPECT_EQ(LinuxFontSetHasDefault(GetParam().name, family),
+                MatchedFamily(family).has_value())
+          << family;
+    }
+  }
+}
+
+constexpr PresentedSet kTestedSets[] = {
+    {"debian-13-gnome", "DejaVu Sans", "DejaVu Serif", "Droid Sans Fallback",
+     "Cantarell", gfx::FontRenderParams::SUBPIXEL_RENDERING_NONE},
+    {"mint-22.3", "Noto Sans", "Noto Serif", "Droid Sans Fallback", "Ubuntu",
+     gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB},
+    {"ubuntu-24.04", "Noto Sans", "Noto Serif", "Noto Sans CJK JP",
+     "Ubuntu Sans", gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB},
+    {"ubuntu-26.04", "Noto Sans", "Noto Serif", "Noto Sans CJK JP",
+     "Ubuntu Sans", gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB},
+};
+
+// A set the browser presents is one this test checks.
+TEST(LinuxFontSetLoadTest, ChecksEverySetTheBrowserPresents) {
+  std::vector<std::string_view> tested;
+  for (const PresentedSet& set : kTestedSets) {
+    tested.push_back(set.name);
+  }
+  EXPECT_EQ(tested, PresentedLinuxFontSets());
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PresentedLinuxFontSetTest,
+                         testing::ValuesIn(kTestedSets),
+                         [](const testing::TestParamInfo<PresentedSet>& info) {
+                           std::string name = info.param.name;
+                           std::ranges::replace_if(
+                               name,
+                               [](char c) { return c == '-' || c == '.'; },
+                               '_');
+                           return name;
+                         });
 
 }  // namespace
 }  // namespace xrio

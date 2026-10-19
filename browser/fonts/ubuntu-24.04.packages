@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Ubuntu 24.04's font set: the fonts and fontconfig configuration of its
+# desktop installer's default selection, ubuntu-desktop-minimal with its
+# recommends, as an up-to-date Ubuntu 24.04.5 install has them (read on
+# 2026-10-19). Liberation is among them, which Google Chrome's package also
+# requires. An install from ubuntu-24.04.5.1-desktop-amd64.iso, in a VM at
+# the installer's defaults for English, had these fonts and rules, and beyond
+# them xfonts-base and the two conf.d entries named below (2026-10-19).
+# browser/tools/linux-font-set.py turns this into the set's lines of
+# browser/fonts/sources.txt.
+set ubuntu-24.04
+
+# The packages that install a font, a fontconfig configuration file or both,
+# but for xfonts-base, whose bitmap fonts 70-no-bitmaps-except-emoji.conf
+# rejects.
+package fontconfig-config 2.15.0-1.1ubuntu2 amd64
+package language-selector-common 0.225
+package fonts-dejavu-core 2.37-8
+package fonts-dejavu-mono 2.37-8
+package fonts-droid-fallback 1:6.0.1r16-1.1build1
+package fonts-liberation 1:2.1.5-3
+package fonts-liberation-sans-narrow 1:1.07.6-4
+package fonts-noto-cjk 1:20230817+repack1-3
+package fonts-noto-color-emoji 2.047-0ubuntu0.24.04.1
+package fonts-noto-core 20201225-2
+package fonts-noto-mono 20201225-2
+package fonts-ubuntu 0.869+git20240321-0ubuntu1
+package fonts-urw-base35 20200910-8
+package xfonts-scalable 1:1.0.3-1.3
+
+# The license texts the packages' copyright files point to instead of quoting
+# them.
+package base-files 13ubuntu10.5 amd64
+license /usr/share/common-licenses/Apache-2.0
+license /usr/share/common-licenses/GPL
+license /usr/share/common-licenses/GPL-2
+license /usr/share/common-licenses/GPL-3
+
+# The entries of /etc/fonts/conf.d, each with the file it links to. The set
+# leaves out 50-user.conf and 51-local.conf, which include the user's and the
+# machine's own configuration, which a default installation does not have,
+# so that the host's cannot reach a Session.
+conf 10-hinting-slight.conf /usr/share/fontconfig/conf.avail/10-hinting-slight.conf
+conf 10-scale-bitmap-fonts.conf /usr/share/fontconfig/conf.avail/10-scale-bitmap-fonts.conf
+conf 10-sub-pixel-rgb.conf /usr/share/fontconfig/conf.avail/10-sub-pixel-rgb.conf
+conf 10-yes-antialias.conf /usr/share/fontconfig/conf.avail/10-yes-antialias.conf
+conf 11-lcdfilter-default.conf /usr/share/fontconfig/conf.avail/11-lcdfilter-default.conf
+conf 20-unhint-small-dejavu-lgc-sans-mono.conf /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-sans-mono.conf
+conf 20-unhint-small-dejavu-lgc-sans.conf /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-sans.conf
+conf 20-unhint-small-dejavu-lgc-serif.conf /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-serif.conf
+conf 20-unhint-small-dejavu-sans-mono.conf /etc/fonts/conf.avail/20-unhint-small-dejavu-sans-mono.conf
+conf 20-unhint-small-dejavu-sans.conf /etc/fonts/conf.avail/20-unhint-small-dejavu-sans.conf
+conf 20-unhint-small-dejavu-serif.conf /etc/fonts/conf.avail/20-unhint-small-dejavu-serif.conf
+conf 20-unhint-small-vera.conf /usr/share/fontconfig/conf.avail/20-unhint-small-vera.conf
+conf 30-cjk-aliases.conf /usr/share/fontconfig/conf.avail/30-cjk-aliases.conf
+conf 30-metric-aliases.conf /usr/share/fontconfig/conf.avail/30-metric-aliases.conf
+conf 40-nonlatin.conf /usr/share/fontconfig/conf.avail/40-nonlatin.conf
+conf 45-generic.conf /usr/share/fontconfig/conf.avail/45-generic.conf
+conf 45-latin.conf /usr/share/fontconfig/conf.avail/45-latin.conf
+conf 48-spacing.conf /usr/share/fontconfig/conf.avail/48-spacing.conf
+conf 49-sansserif.conf /usr/share/fontconfig/conf.avail/49-sansserif.conf
+conf 56-language-selector-prefer.conf /usr/share/fontconfig/conf.avail/56-language-selector-prefer.conf
+conf 57-dejavu-sans-mono.conf /etc/fonts/conf.avail/57-dejavu-sans-mono.conf
+conf 57-dejavu-sans.conf /etc/fonts/conf.avail/57-dejavu-sans.conf
+conf 57-dejavu-serif.conf /etc/fonts/conf.avail/57-dejavu-serif.conf
+conf 58-dejavu-lgc-sans-mono.conf /etc/fonts/conf.avail/58-dejavu-lgc-sans-mono.conf
+conf 58-dejavu-lgc-sans.conf /etc/fonts/conf.avail/58-dejavu-lgc-sans.conf
+conf 58-dejavu-lgc-serif.conf /etc/fonts/conf.avail/58-dejavu-lgc-serif.conf
+conf 60-generic.conf /usr/share/fontconfig/conf.avail/60-generic.conf
+conf 60-latin.conf /usr/share/fontconfig/conf.avail/60-latin.conf
+conf 61-urw-bookman.conf /usr/share/fontconfig/conf.avail/urw-bookman.conf
+conf 61-urw-c059.conf /usr/share/fontconfig/conf.avail/urw-c059.conf
+conf 61-urw-d050000l.conf /usr/share/fontconfig/conf.avail/urw-d050000l.conf
+conf 61-urw-fallback-backwards.conf /usr/share/fontconfig/conf.avail/urw-fallback-backwards.conf
+conf 61-urw-fallback-generics.conf /usr/share/fontconfig/conf.avail/urw-fallback-generics.conf
+conf 61-urw-gothic.conf /usr/share/fontconfig/conf.avail/urw-gothic.conf
+conf 61-urw-nimbus-mono-ps.conf /usr/share/fontconfig/conf.avail/urw-nimbus-mono-ps.conf
+conf 61-urw-nimbus-roman.conf /usr/share/fontconfig/conf.avail/urw-nimbus-roman.conf
+conf 61-urw-nimbus-sans.conf /usr/share/fontconfig/conf.avail/urw-nimbus-sans.conf
+conf 61-urw-p052.conf /usr/share/fontconfig/conf.avail/urw-p052.conf
+conf 61-urw-standard-symbols-ps.conf /usr/share/fontconfig/conf.avail/urw-standard-symbols-ps.conf
+conf 61-urw-z003.conf /usr/share/fontconfig/conf.avail/urw-z003.conf
+conf 64-language-selector-cjk-prefer.conf /usr/share/fontconfig/conf.avail/64-language-selector-cjk-prefer.conf
+conf 65-droid-sans-fallback.conf /etc/fonts/conf.avail/65-droid-sans-fallback.conf
+conf 65-fonts-persian.conf /usr/share/fontconfig/conf.avail/65-fonts-persian.conf
+conf 65-nonlatin.conf /usr/share/fontconfig/conf.avail/65-nonlatin.conf
+conf 69-language-selector-ja.conf /usr/share/fontconfig/conf.avail/69-language-selector-ja.conf
+conf 69-language-selector-zh-cn.conf /usr/share/fontconfig/conf.avail/69-language-selector-zh-cn.conf
+conf 69-language-selector-zh-hk.conf /usr/share/fontconfig/conf.avail/69-language-selector-zh-hk.conf
+conf 69-language-selector-zh-mo.conf /usr/share/fontconfig/conf.avail/69-language-selector-zh-mo.conf
+conf 69-language-selector-zh-sg.conf /usr/share/fontconfig/conf.avail/69-language-selector-zh-sg.conf
+conf 69-language-selector-zh-tw.conf /usr/share/fontconfig/conf.avail/69-language-selector-zh-tw.conf
+conf 69-unifont.conf /usr/share/fontconfig/conf.avail/69-unifont.conf
+conf 70-fonts-noto-cjk.conf /usr/share/fontconfig/conf.avail/70-fonts-noto-cjk.conf
+conf 70-no-bitmaps-except-emoji.conf /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf
+conf 71-ubuntulegacy.conf /usr/share/fontconfig/conf.avail/71-ubuntulegacy.conf
+conf 80-delicious.conf /usr/share/fontconfig/conf.avail/80-delicious.conf
+conf 90-synthetic.conf /usr/share/fontconfig/conf.avail/90-synthetic.conf
+conf 99-language-selector-zh.conf /usr/share/fontconfig/conf.avail/99-language-selector-zh.conf

@@ -89,5 +89,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "linuxFonts",
   "linuxWindow",
   "linuxKeyboard",
-  "linuxSystemColors"
+  "linuxSystemColors",
+  "linuxFontSets"
 ])

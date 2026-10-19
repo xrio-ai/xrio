@@ -129,8 +129,8 @@ std::optional<std::string_view> ValidateLinuxFonts(const Persona& persona) {
     return std::nullopt;
   }
   if (!IsPresentedLinuxFontSet(persona.linux_desktop->font_set)) {
-    return "linuxDesktop/fontSet: only Ubuntu 26.04's font set can be "
-           "presented";
+    return "linuxDesktop/fontSet: names a font set the browser does not "
+           "present";
   }
   if (!persona.fonts.packs.empty() || !persona.fonts.extra_families.empty()) {
     return "fonts: a Linux Persona's fonts are its desktop's font set alone";

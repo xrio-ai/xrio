@@ -13,8 +13,8 @@
 # OUT_DIR/xrio_fonts, where the browser looks for them beside its executable;
 # files that sources.txt no longer lists are removed. A Linux font set's
 # files go to xrio_fonts/<set>/, laid out as its distribution lays them out
-# (tools/linux-font-set.py), from its packages or from a file: beside
-# sources.txt.
+# (tools/linux-font-set.py), from its packages, from upstream, or from a
+# file: beside sources.txt.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"

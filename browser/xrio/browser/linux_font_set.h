@@ -27,7 +27,9 @@ namespace xrio {
 // under xrio_fonts/<set>/ as the distribution lays them out
 // (tools/linux-font-set.py). The browser's own fontconfig answers from it
 // with that directory as its sysroot, so the configuration's paths hold, and
-// a Session presenting the distribution finds its fonts as Chrome there does.
+// a Session presenting the distribution finds its fonts as Chrome there does,
+// less the fonts of any package the set's .packages file leaves out, whose
+// characters a Session draws in another font or none.
 //
 // The configuration is built once and never changed. Everything but loading
 // runs on the one sequence that serves every Session's fonts: fontconfig is
