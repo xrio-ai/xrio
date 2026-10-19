@@ -7,10 +7,11 @@ A Session's renderers bind font services that find only the Session's
 fonts: Windows' own families for the Persona's release, its packs and
 other families, each drawn by a bundled open font, matched as Chrome on
 Windows matches names. Its pages get Chrome's Windows default fonts and
-system font, and text laid out with natural advances.
+system font, and text laid out with natural advances. The renderer
+preferences hook also carries a Linux Session's selection colors.
 
 License: AGPL-3.0-only
-Verified-By: tests/persona/Fonts.test.ts; tests/parity/SessionFonts.test.ts; content_unittests --gtest_filter=SessionFontsTest.*:SessionFontServiceTest.*
+Verified-By: tests/persona/Fonts.test.ts; tests/parity/SessionFonts.test.ts; tests/persona/SystemColors.test.ts; content_unittests --gtest_filter=SessionFontsTest.*:SessionFontServiceTest.*
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  content/browser/BUILD.gn                      | 14 ++++++++++++++

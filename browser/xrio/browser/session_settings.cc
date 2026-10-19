@@ -411,6 +411,10 @@ void SessionSettings::ApplyRendererPreferences(
     blink::RendererPreferences& preferences) {
   if (const auto* settings = Get(context)) {
     settings->fonts_->ApplyRendererPreferences(preferences);
+    if (settings->persona.linux_desktop) {
+      ApplyLinuxSelectionColors(settings->persona.linux_desktop->selection,
+                                preferences);
+    }
   }
 }
 

@@ -7,7 +7,9 @@
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_browser_context.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/display/screen_infos.h"
 #include "xrio/browser/session_settings.h"
 
@@ -18,6 +20,16 @@ using blink::mojom::HoverType;
 using blink::mojom::PointerType;
 using blink::mojom::PreferredColorScheme;
 using blink::web_pref::WebPreferences;
+
+// A context holding a Session's settings for `persona`.
+std::unique_ptr<TestBrowserContext> AttachPersona(xrio::Persona persona) {
+  auto context = std::make_unique<TestBrowserContext>();
+  xrio::SessionSettings::Attach(
+      *context, std::make_unique<xrio::SessionSettings>(
+                    std::move(persona), xrio::SessionWindowGeometry(),
+                    std::nullopt, std::nullopt));
+  return context;
+}
 
 std::unique_ptr<TestBrowserContext> CreateSession(
     xrio::PersonaInput input,
@@ -34,12 +46,21 @@ std::unique_ptr<TestBrowserContext> CreateSession(
   persona.display.color_depth = 24;
   persona.display.pixel_depth = 24;
   persona.display.device_pixel_ratio = 1;
-  auto context = std::make_unique<TestBrowserContext>();
-  xrio::SessionSettings::Attach(
-      *context, std::make_unique<xrio::SessionSettings>(
-                    std::move(persona), xrio::SessionWindowGeometry(),
-                    std::nullopt, std::nullopt));
-  return context;
+  return AttachPersona(std::move(persona));
+}
+
+// A Linux Session on GNOME's Yaru theme, as a Linux laptop's Persona has it.
+std::unique_ptr<TestBrowserContext> CreateLinuxSession() {
+  xrio::Persona persona;
+  persona.operating_system.name = "linux";
+  persona.linux_desktop = xrio::PersonaLinuxDesktop{
+      .display_server = "wayland",
+      .font_set = "ubuntu-26.04",
+      .system_ui_family = "Ubuntu Sans",
+      .frame = {.width = 24, .height = 112},
+      .selection = {.background = "#f9ccbc", .foreground = "#000000"},
+      .keyboard_layout = "us"};
+  return AttachPersona(std::move(persona));
 }
 
 class SessionPreferencesTest : public testing::Test {
@@ -181,6 +202,32 @@ TEST_F(SessionPreferencesTest, ScreenSnapshotsUseThePlatformsCursorSize) {
   EXPECT_EQ(
       xrio::SessionSettings::GetScreenInfos(ordinary, host).system_cursor_size,
       host.system_cursor_size);
+}
+
+// Chrome on Linux takes a selected item's colors from the desktop's theme. A
+// Linux Session's renderers get its Persona's, and a Windows Session's keep
+// Chrome's own.
+TEST_F(SessionPreferencesTest, LinuxSessionsGiveTheirThemesSelectionColors) {
+  const auto linux_session = CreateLinuxSession();
+  blink::RendererPreferences linux_preferences;
+  xrio::SessionSettings::ApplyRendererPreferences(*linux_session,
+                                                  linux_preferences);
+  EXPECT_EQ(linux_preferences.active_selection_bg_color,
+            SkColorSetRGB(0xf9, 0xcc, 0xbc));
+  EXPECT_EQ(linux_preferences.active_selection_fg_color, SK_ColorBLACK);
+  const auto windows =
+      CreateSession({.max_touch_points = 0, .pointer = "fine", .hover = true},
+                    {.color_scheme = "light",
+                     .reduced_motion = false,
+                     .reduced_transparency = false});
+  const blink::RendererPreferences defaults;
+  blink::RendererPreferences windows_preferences;
+  xrio::SessionSettings::ApplyRendererPreferences(*windows,
+                                                  windows_preferences);
+  EXPECT_EQ(windows_preferences.active_selection_bg_color,
+            defaults.active_selection_bg_color);
+  EXPECT_EQ(windows_preferences.active_selection_fg_color,
+            defaults.active_selection_fg_color);
 }
 
 }  // namespace

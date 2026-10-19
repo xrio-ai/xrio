@@ -125,7 +125,8 @@ class CONTENT_EXPORT SessionSettings final
   static void ApplyWebPreferences(const content::BrowserContext& context,
                                   blink::web_pref::WebPreferences& preferences);
 
-  // Replaces the host's system font and text layout with the Persona's.
+  // Replaces the host's system font and text layout with the Persona's, and,
+  // for a Linux Persona, the selection colors with its desktop theme's.
   static void ApplyRendererPreferences(const content::BrowserContext& context,
                                        blink::RendererPreferences& preferences);
 

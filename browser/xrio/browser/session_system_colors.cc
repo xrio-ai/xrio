@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/browser/session_system_colors.h"
 
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+#include "base/check.h"
+#include "base/strings/string_number_conversions.h"
+#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/color/color_id.mojom.h"
+#include "xrio/common/persona.h"
 
 namespace xrio {
 namespace {
@@ -20,6 +28,13 @@ constexpr SkColor kMenuHilight = SkColorSetRGB(0, 120, 215);
 constexpr SkColor kScrollbar = SkColorSetRGB(200, 200, 200);
 constexpr SkColor kWindow = SK_ColorWHITE;
 constexpr SkColor kWindowText = SK_ColorBLACK;
+
+// A #rrggbb color, the form the Persona's schema admits.
+SkColor HexColor(std::string_view hex) {
+  std::array<uint8_t, 3> rgb;
+  CHECK(hex.starts_with('#') && base::HexStringToSpan(hex.substr(1), rgb));
+  return SkColorSetRGB(rgb[0], rgb[1], rgb[2]);
+}
 
 }  // namespace
 
@@ -43,6 +58,12 @@ void ApplyWindowsSystemColors(ui::RendererColorMap& light_colors) {
   light_colors[RendererColorId::kColorCssSystemActiveText] = kHotlight;
   light_colors[RendererColorId::kColorCssSystemLinkText] = kHotlight;
   light_colors[RendererColorId::kColorCssSystemVisitedText] = kHotlight;
+}
+
+void ApplyLinuxSelectionColors(const PersonaLinuxDesktopSelection& selection,
+                               blink::RendererPreferences& preferences) {
+  preferences.active_selection_bg_color = HexColor(selection.background);
+  preferences.active_selection_fg_color = HexColor(selection.foreground);
 }
 
 }  // namespace xrio
