@@ -4250,9 +4250,17 @@ export const linuxMedia = {
  * less wide but at most 1,050 wide; on a screen at least 16:10 whose work
  * area is wider than 1,600 DIPs, half the work area less 15 wide instead.
  * Under GNOME on Wayland a page that reads its window at once can get
- * Chrome's own requested place, 10,10, for about half a second, until GNOME
- * first tells Chrome its size; from then on, and in a Session, the window is
- * at 0,0.
+ * Chrome's own requested place, 10,10: Chromium keeps the place it asked for
+ * until GNOME first sends the window's size
+ * (`WaylandToplevelWindow::HandleToplevelConfigure`). Run headless in
+ * containers, Debian 13's GNOME 48 and Ubuntu 24.04's GNOME 46 both gave
+ * 10,10 to a page that read at once. On GNOME 48, with the shell asked to
+ * activate the window every second, a page read 10,10 at 250 and 500 ms and
+ * 0,0 from 750 ms on; without that, 10,10 for the 8 seconds sampled. On
+ * GNOME 46, without the shell being asked, a page that read 1.5 seconds in
+ * got 0,0, for a reason not established. The Ubuntu 26.04 laptop's GNOME 50
+ * gave 0,0 at once. So the Wayland values take 0,0, where the window is once
+ * GNOME has sent its size, and which a Session presents from the first read.
  */
 const linuxWindows = {
   wayland: {
