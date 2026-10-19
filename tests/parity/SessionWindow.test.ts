@@ -291,7 +291,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
 
   it.effect("refuses a Linux Persona whose window or screen Chrome on Linux was not measured in, or without room for the page, before allocation", () =>
     Effect.gen(function*() {
-      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const connection = yield* launch()
       const sessions = linuxSessionsFor(yield* versionOf(connection))
       const { persona } = sessions.find((session) => session.persona.linuxDesktop?.displayServer === "wayland")!
       const x11 = sessions.find((session) => session.persona.linuxDesktop?.displayServer === "x11")!.persona

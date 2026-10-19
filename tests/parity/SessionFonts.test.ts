@@ -266,7 +266,7 @@ const read = Effect.fn("SessionFonts.read")(function*(page: Page.Page) {
 layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) => {
   it.effect("refuses a Linux Persona whose font set is not presented, whose system-ui family its set does not match, or with fonts of its own, before allocating a context", () =>
     Effect.gen(function*() {
-      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
       const { persona } = wayland!

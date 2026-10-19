@@ -59,10 +59,8 @@ export interface LaunchOptions {
    */
   readonly stderrFile?: string
   /**
-   * Let the browser admit Linux Personas, which it refuses until all of their
-   * surfaces are delivered. Only the acceptance tests set it to true, so that
-   * each surface lands with its tests; the Engine's launches set it to false,
-   * whatever their options hold.
+   * Passes `--admit-linux-personas-for-testing`, which Xrio Browser no longer
+   * reads: it admits Linux Personas in every launch. It has no effect.
    */
   readonly admitLinuxPersonasForTesting?: boolean
 }
@@ -198,9 +196,8 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *     does not load. Where the host has one, it would give pages the X
  *     server's keyboard layout, and its desktop settings to the browser.
  * - `--admit-linux-personas-for-testing`, only for a launch that sets
- *   `admitLinuxPersonasForTesting`: Xrio Browser's `Xrio.createSessionContext`
- *   accepts a Linux Persona, which it otherwise refuses until all of its
- *   surfaces are delivered. Pages cannot observe it.
+ *   `admitLinuxPersonasForTesting`. Xrio Browser no longer reads it, and
+ *   pages cannot observe it.
  */
 export const switches = (
   options: LaunchOptions,

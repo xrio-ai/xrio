@@ -55,12 +55,6 @@ namespace xrio {
 namespace {
 using content::protocol::Response;
 
-// Linux Personas are refused until every surface they present is delivered.
-// Until then, the acceptance tests launch the browser with this switch, so
-// that each surface lands with its tests; it goes with the refusal.
-constexpr char kAdmitLinuxPersonasForTestingSwitch[] =
-    "admit-linux-personas-for-testing";
-
 // Identity alone is insufficient: each accepted operating system must have
 // its native surface derivations before any context can use the Persona. A
 // Linux desktop on another operating system's Persona can never be presented,
@@ -80,17 +74,39 @@ std::optional<std::string_view> ValidateOperatingSystem(
            "fonts, graphics, audio, media and system colors";
   }
   if (operating_system.name == "linux") {
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-            kAdmitLinuxPersonasForTestingSwitch)) {
-      if (!persona.linux_desktop) {
-        return "linuxDesktop: a Linux Persona must hold its desktop";
-      }
-      return std::nullopt;
+    if (!persona.linux_desktop) {
+      return "linuxDesktop: a Linux Persona must hold its desktop";
     }
-    return "operatingSystem: linux Personas cannot apply window geometry, "
-           "fonts, graphics and media";
+    return std::nullopt;
   }
   return "operatingSystem: surface delivery is not supported";
+}
+
+// What Chrome on Linux, started without switches, does not give pages, which
+// a Linux Persona cannot claim: a voice of the device's, which Chrome there
+// reaches only when started with a switch; a hardware video decoder or
+// encoder, as it decodes and encodes in software unless started with
+// switches; and an audio period other than the 512 frames it asks PulseAudio
+// for.
+std::optional<std::string_view> ValidateLinuxSpeechMediaAndAudio(
+    const Persona& persona) {
+  if (persona.operating_system.name != "linux") {
+    return std::nullopt;
+  }
+  if (!persona.speech.voices.empty()) {
+    return "speech/voices: Chrome on Linux reaches no voice of the device's "
+           "unless started with a switch";
+  }
+  if (!persona.media.video_decoders.empty() ||
+      !persona.media.video_encoders.empty()) {
+    return "media: Chrome on Linux decodes and encodes video in software "
+           "unless started with switches";
+  }
+  if (persona.audio.period_frames != 512) {
+    return "audio/periodFrames: Chrome on Linux asks PulseAudio for 512 "
+           "frames";
+  }
+  return std::nullopt;
 }
 
 // Chrome on Linux's WebGL is presented for the GPUs and display servers
@@ -436,6 +452,10 @@ void SessionContextHandler::CreateSessionContext(
   }
 
   if (const auto error = ValidateOperatingSystem(*decoded)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+  if (const auto error = ValidateLinuxSpeechMediaAndAudio(*decoded)) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }

@@ -9,7 +9,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { expectedPlatform, operatingSystemRefusal } from "../persona/Expected.ts"
 import { implemented } from "../persona/implemented.ts"
-import { linuxHardwareSessionsFor, windowsSession } from "../persona/Sessions.ts"
+import { linuxHardwareSessionsFor, linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
@@ -496,7 +496,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
     }).pipe(Effect.scoped))
 
   it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
-    "refuses macOS and Linux Personas before allocating a context",
+    "refuses macOS Personas before allocating a context",
     () =>
       Effect.gen(function*() {
         const connection = yield* launch()
@@ -512,15 +512,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         const fixtures = [
           { id: "os-macos", operatingSystem: macos },
           // The macOS prefetch input retains the id it used before refusal.
-          { id: "acceptance-windows", operatingSystem: macos },
-          {
-            id: "os-variant-3",
-            operatingSystem: { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false }
-          },
-          {
-            id: "os-variant-4",
-            operatingSystem: { name: "linux", platformVersion: "", architecture: "arm", bitness: "64", wow64: false }
-          }
+          { id: "acceptance-windows", operatingSystem: macos }
         ] satisfies ReadonlyArray<Pick<BrowserContext.SessionSettings["persona"], "id" | "operatingSystem">>
         for (const fixture of fixtures) {
           const before = yield* connection.send("Target.getBrowserContexts", {})
@@ -533,22 +525,64 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }).pipe(Effect.scoped)
   )
 
-  it.effect("admits Linux Personas only in a browser launched with the test switch", () =>
+  it.effect("admits every Linux Session in a browser launched as for any other", () =>
     Effect.gen(function*() {
-      const admitting = yield* launch(["--admit-linux-personas-for-testing"])
-      const { product } = yield* admitting.send("Browser.getVersion", {})
-      const sessions = linuxHardwareSessionsFor(product.slice(product.indexOf("/") + 1))
-      for (const session of sessions) {
-        const context = yield* BrowserContext.make(admitting, { session })
-        const { browserContextIds } = yield* admitting.send("Target.getBrowserContexts", {})
+      const connection = yield* launch()
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      for (const session of linuxHardwareSessionsFor(product.slice(product.indexOf("/") + 1))) {
+        const context = yield* BrowserContext.make(connection, { session })
+        const { browserContextIds } = yield* connection.send("Target.getBrowserContexts", {})
         assert.include(browserContextIds, context.id, session.persona.id)
       }
-      const refusing = yield* launch()
-      for (const session of sessions) {
-        const before = yield* refusing.send("Target.getBrowserContexts", {})
-        const error = yield* BrowserContext.make(refusing, { session }).pipe(Effect.scoped, Effect.flip)
-        assert.strictEqual(error.message, operatingSystemRefusal("linux"), session.persona.id)
-        assert.deepStrictEqual(yield* refusing.send("Target.getBrowserContexts", {}), before, session.persona.id)
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a Linux Persona without its desktop, or with what Chrome on Linux started without switches does not give pages, before allocating a context", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch()
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      const version = product.slice(product.indexOf("/") + 1)
+      const [linux] = linuxSessionsFor(version)
+      assert.isDefined(linux)
+      const { linuxDesktop: _linuxDesktop, ...withoutDesktop } = linux.persona
+      const windows = windowsSession(version).persona
+      const software = "media: Chrome on Linux decodes and encodes video in software unless started with switches"
+      const cases = [
+        { name: "no desktop", persona: withoutDesktop, reason: "linuxDesktop: a Linux Persona must hold its desktop" },
+        {
+          name: "a voice of the device's",
+          persona: {
+            ...linux.persona,
+            speech: { voices: [{ name: "Microsoft David - English (United States)", lang: "en-US" }] }
+          },
+          reason: "speech/voices: Chrome on Linux reaches no voice of the device's unless started with a switch"
+        },
+        {
+          name: "hardware video decoders",
+          persona: { ...linux.persona, media: { ...linux.persona.media, videoDecoders: windows.media.videoDecoders } },
+          reason: software
+        },
+        {
+          name: "hardware video encoders",
+          persona: {
+            ...linux.persona,
+            media: {
+              ...linux.persona.media,
+              videoEncoders: [{ profile: "h264High", maxWidth: 4096, maxHeight: 2304, maxFramerate: 60 }]
+            }
+          },
+          reason: software
+        },
+        {
+          name: "a Windows audio period",
+          persona: { ...linux.persona, audio: { ...linux.persona.audio, periodFrames: 480 } },
+          reason: "audio/periodFrames: Chrome on Linux asks PulseAudio for 512 frames"
+        }
+      ] satisfies ReadonlyArray<{ name: string; persona: BrowserContext.SessionSettings["persona"]; reason: string }>
+      for (const { name, persona, reason } of cases) {
+        const before = yield* connection.send("Target.getBrowserContexts", {})
+        const error = yield* connection.send("Xrio.createSessionContext", { persona }).pipe(Effect.flip)
+        assert.strictEqual(error.message, reason, name)
+        assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before, name)
       }
     }).pipe(Effect.scoped))
 
@@ -595,17 +629,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const site = yield* serve()
       const regular = yield* openRegularPage(connection, `${site.url}/regular/next`)
       const before = yield* readIdentity(regular)
+      const [linux] = linuxSessionsFor(version)
+      assert.isDefined(linux)
       const cases: ReadonlyArray<BrowserContext.SessionSettings> = [
         windowsSession(version),
         ...([
           { name: "windows", platformVersion: "10.0.0", architecture: "x86", bitness: "32", wow64: false },
           { name: "windows", platformVersion: "15.0.0", architecture: "x86", bitness: "64", wow64: true },
-          { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false }
+          { name: "windows", platformVersion: "19.0.0", architecture: "arm", bitness: "64", wow64: false },
+          { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false },
+          { name: "linux", platformVersion: "", architecture: "arm", bitness: "64", wow64: false }
         ] satisfies ReadonlyArray<BrowserContext.SessionSettings["persona"]["operatingSystem"]>).map((
           operatingSystem,
           index
         ) => ({
-          persona: { ...windowsSession(version).persona, id: `os-variant-${index}`, operatingSystem }
+          persona: {
+            ...(operatingSystem.name === "linux" ? linux : windowsSession(version)).persona,
+            id: `os-variant-${index}`,
+            operatingSystem
+          }
         }))
       ]
       yield* Effect.forEach(cases, (settings, index) =>

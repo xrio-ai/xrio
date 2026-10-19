@@ -75,7 +75,7 @@ describe("switches", () => {
     assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
   })
 
-  it("lets the browser admit Linux Personas only when a launch asks", () => {
+  it("passes the switch the browser no longer reads only when a launch asks", () => {
     const admitting = "--admit-linux-personas-for-testing"
     assert.notInclude(Browser.switches(options, "/tmp/p"), admitting)
     assert.notInclude(Browser.switches({ ...options, admitLinuxPersonasForTesting: false }, "/tmp/p"), admitting)

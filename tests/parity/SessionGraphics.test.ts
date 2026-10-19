@@ -372,21 +372,15 @@ const gl = {
 } as const
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it) => {
-  it.effect("refuses a Linux Persona without its desktop, with a GPU and display server whose WebGL is not presented, or with a WebGPU adapter, before allocating a context", () =>
+  it.effect("refuses a Linux Persona with a GPU and display server whose WebGL is not presented, or with a WebGPU adapter, before allocating a context", () =>
     Effect.gen(function*() {
-      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
       const [wayland, x11] = linuxSessionsFor(version)
       const notPresented =
         "graphics/gpu: Chrome on Linux's WebGL is presented for Intel's Gen9 big cores and Gen11, and NVIDIA's Turing to Blackwell under X11, only"
-      const { linuxDesktop: _, ...withoutDesktop } = wayland!.persona
       const cases = [
-        {
-          name: "no desktop",
-          session: { ...wayland!, persona: withoutDesktop },
-          reason: "linuxDesktop: a Linux Persona must hold its desktop"
-        },
         {
           name: "an AMD GPU",
           session: withGpu(wayland!, {
@@ -456,7 +450,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a Linux Session on Intel's Gen9 offers ASTC's LDR profile alone, as Mesa gives its big cores", (test) =>
     Effect.gen(function*() {
-      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
       const url = yield* serveBlankPage()
@@ -484,7 +478,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a Linux Session's shader translations are ANGLE's for its backend, kept from the last compile through a link and gone with the shader", () =>
     Effect.gen(function*() {
-      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
       const url = yield* serveBlankPage()

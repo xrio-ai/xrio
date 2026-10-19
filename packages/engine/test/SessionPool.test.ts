@@ -229,7 +229,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       assert.strictEqual((yield* Effect.flip(makePool({ url: proxy })))._tag, "BrowserLaunchError")
     }))
 
-  it.effect("never lets its browser admit Linux Personas, whatever options it is given", () =>
+  it.effect("launches its browser with WebRTC confined to proxied connections, whatever options it is given", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -237,14 +237,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       const executablePath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
       yield* fileSystem.writeFileString(executablePath, "#!/bin/sh\nprintf '%s\\n' \"$@\" >&2\nexit 1\n")
       yield* fileSystem.chmod(executablePath, 0o755)
-      // A value of the driver's wider type carries the field past the Engine's own.
+      // A value of the driver's wider type carries the WebRTC policy past the Engine's own.
       const browser: Browser.LaunchOptions = {
         executablePath,
         headless: true,
         screen: { width: 1, height: 1 },
         webRtcPolicy: "default",
-        environment: {},
-        admitLinuxPersonasForTesting: true
+        environment: {}
       }
       const error = yield* Effect.flip(
         Effect.flatMap(services, (provided) => SessionPool.make({ browser }).pipe(Effect.provide(provided)))
@@ -252,6 +251,5 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       assert.strictEqual(error._tag, "BrowserLaunchError")
       const stderr = error._tag === "BrowserLaunchError" ? error.stderr : ""
       assert.include(stderr, "--webrtc-ip-handling-policy=disable_non_proxied_udp")
-      assert.notInclude(stderr, "--admit-linux-personas-for-testing")
     }).pipe(Effect.scoped))
 })

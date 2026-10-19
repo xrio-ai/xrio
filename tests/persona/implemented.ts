@@ -54,9 +54,7 @@ export type Surface =
  * measured in Chrome on Linux desktops: each is listed by the pull request
  * that delivers it for Linux. `linuxFontSets` adds four desktops with Ubuntu
  * 24.04's, Linux Mint 22.3's and Debian 13's font sets to every Linux case;
- * other distributions' sets come with gates of their own. The harness's
- * launches ask the browser to admit Linux Personas, which it otherwise
- * refuses until they are all delivered (`Sessions.ts`'s `launch`).
+ * other distributions' sets come with gates of their own.
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",
