@@ -85,11 +85,88 @@ const withGpu = (changes: Partial<Device["graphics"]["gpu"]>) =>
   withDevice({ graphics: { ...device.graphics, gpu: { ...device.graphics.gpu, ...changes } } })
 const onWindows10 = { ...windows11, platformVersion: "10.0.0" }
 
+const linux = { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false } as const
+
+/** Ubuntu 24.04's GNOME on Wayland, as the acceptance tests' Ubuntu 24.04 Session has it. */
+const ubuntuWayland: NonNullable<Device["linuxDesktop"]> = {
+  displayServer: "wayland",
+  fontSet: "ubuntu-24.04",
+  systemUiFamily: "Ubuntu Sans",
+  frame: { width: 20, height: 110 },
+  selection: { background: "#f9ccbc", foreground: "#000000" },
+  keyboardLayout: "us"
+}
+
+/**
+ * A 14-inch laptop with Ubuntu 24.04's GNOME on Wayland and Intel UHD 620, at
+ * 1920x1080 and 100%, with its first window as Chrome opens it, which breaks
+ * no rule.
+ */
+const linuxDevice: Device = {
+  ...device,
+  id: "test-linux-laptop",
+  operatingSystem: linux,
+  display: {
+    ...device.display,
+    width: 1920,
+    height: 1080,
+    availableWidth: 1920,
+    availableHeight: 1080,
+    devicePixelRatio: 1
+  },
+  window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 945, height: 1060 },
+  graphics: {
+    gpu: { vendorId: 0x8086, deviceId: 0x5917, description: "Mesa Intel(R) UHD Graphics 620 (KBL GT2)" },
+    webgl: { maxSamples: 16 },
+    webgpu: null
+  },
+  audio: { ...device.audio, periodFrames: 512 },
+  media: { videoDecoders: [], videoEncoders: [] },
+  linuxDesktop: ubuntuWayland
+}
+
+const linuxEntry: Entry = {
+  ...entry,
+  device: linuxDevice,
+  model: "14-inch laptop, Intel UHD 620, Ubuntu 24.04 on Wayland, 1920x1080 at 100%"
+}
+
+const withLinux = (changes: Partial<Device>): Entry => ({ ...linuxEntry, device: { ...linuxDevice, ...changes } })
+
+/**
+ * A desktop with Linux Mint's Cinnamon under X11, its 40-pixel panel at the
+ * bottom and an RTX 3060, with its first window as Chrome opens it.
+ */
+const linuxX11: Device = {
+  ...linuxDevice,
+  id: "test-linux-desktop",
+  display: { ...linuxDevice.display, availableHeight: 1040 },
+  window: { state: "normal", bookmarksBar: false, x: 10, y: 10, width: 945, height: 1020 },
+  graphics: {
+    gpu: { vendorId: 0x10de, deviceId: 0x2504, description: "NVIDIA GeForce RTX 3060/PCIe/SSE2" },
+    webgl: { maxSamples: 8 },
+    webgpu: null
+  },
+  linuxDesktop: {
+    displayServer: "x11",
+    fontSet: "mint-22.3",
+    systemUiFamily: "Ubuntu",
+    frame: { width: 44, height: 131 },
+    selection: { background: "#1f9ede", foreground: "#ffffff" },
+    keyboardLayout: "us"
+  }
+}
+const withLinuxX11 = (changes: Partial<Device>): Entry => ({ ...linuxEntry, device: { ...linuxX11, ...changes } })
+const { linuxDesktop: _, ...withoutDesktop } = linuxDevice
+const adapter = { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: [] } as const
+
 const broken = (subject: Entry) => check(subject).map((breach) => breach.rule)
 
 describe("check", () => {
   it("passes a device that breaks no rule", () => {
     assert.deepStrictEqual(check(entry), [])
+    assert.deepStrictEqual(check(linuxEntry), [])
+    assert.deepStrictEqual(check({ ...linuxEntry, device: linuxX11 }), [])
   })
 
   it.each<readonly [string, Entry, RuleName]>([
@@ -98,7 +175,7 @@ describe("check", () => {
       withDevice({
         operatingSystem: { ...windows11, name: "macos", platformVersion: "15.5.0" }
       }),
-      "windows"
+      "operatingSystem"
     ],
     [
       "Windows 8.1, which Chrome no longer supports",
@@ -418,9 +495,211 @@ describe("check", () => {
         window: { state: "normal", bookmarksBar: false, x: 125, y: -10, width: 1250, height: 875 }
       }),
       "windowInWorkArea"
+    ],
+    ["a Windows device with a Linux desktop", withDevice({ linuxDesktop: ubuntuWayland }), "linuxDesktop"],
+    ["Linux on ARM", withLinux({ operatingSystem: { ...linux, architecture: "arm" } }), "linuxArchitecture"],
+    [
+      "a work area under Wayland",
+      withLinux({
+        display: { ...linuxDevice.display, availableHeight: 1040 },
+        window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 945, height: 1020 }
+      }),
+      "linuxWorkArea"
+    ],
+    [
+      "a hardware decoder on Linux",
+      withLinux({ media: { videoDecoders: device.media.videoDecoders, videoEncoders: [] } }),
+      "linuxMedia"
+    ],
+    [
+      "a hardware encoder on Linux",
+      withLinux({
+        media: {
+          videoDecoders: [],
+          videoEncoders: [{ profile: "h264High", maxWidth: 4096, maxHeight: 2304, maxFramerate: 60 }]
+        }
+      }),
+      "linuxMedia"
+    ],
+    ["Windows' audio period on Linux", withLinux({ audio: device.audio }), "linuxAudio"],
+    ["an extra family on Linux", withLinux({ fonts: { extraFamilies: ["Arial"] } }), "linuxFonts"],
+    [
+      "a Windows driver's description on Linux",
+      withLinux({
+        graphics: {
+          ...linuxDevice.graphics,
+          gpu: { ...linuxDevice.graphics.gpu, description: "Intel(R) UHD Graphics 620" }
+        }
+      }),
+      "gpuDescription"
+    ],
+    [
+      "NVIDIA's Windows description on Linux",
+      withLinuxX11({
+        graphics: { ...linuxX11.graphics, gpu: { ...linuxX11.graphics.gpu, description: "NVIDIA GeForce RTX 3060" } }
+      }),
+      "gpuDescription"
+    ],
+    [
+      "a scale GNOME does not offer",
+      withLinux({
+        display: {
+          ...linuxDevice.display,
+          width: 1477,
+          height: 831,
+          availableWidth: 1477,
+          availableHeight: 831,
+          devicePixelRatio: 1.3
+        },
+        window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 738, height: 811 }
+      }),
+      "panel"
+    ],
+    ["a Linux device without its desktop", { ...linuxEntry, device: withoutDesktop }, "linuxDesktop"],
+    [
+      "a Wayland window away from 0,0",
+      withLinux({ window: { state: "normal", bookmarksBar: false, x: 100, y: 10, width: 945, height: 1060 } }),
+      "linuxWindow"
+    ],
+    ["a maximized window on Linux", withLinux({ window: { state: "maximized", bookmarksBar: false } }), "linuxWindow"],
+    [
+      "the bookmarks bar on Linux",
+      withLinux({ window: { state: "normal", bookmarksBar: true, x: 0, y: 0, width: 945, height: 1060 } }),
+      "linuxWindow"
+    ],
+    [
+      "a WebGPU adapter on Intel's Gen 9",
+      withLinux({ graphics: { ...linuxDevice.graphics, webgpu: adapter } }),
+      "linuxWebgpu"
+    ],
+    [
+      "a WebGPU adapter on NVIDIA under X11",
+      withLinuxX11({ graphics: { ...linuxX11.graphics, webgpu: adapter } }),
+      "linuxWebgpu"
+    ],
+    [
+      "a WebGPU adapter on AMD",
+      withLinux({
+        graphics: {
+          gpu: { vendorId: 0x1002, deviceId: 0x1638, description: "AMD Radeon Graphics (radeonsi renoir ACO)" },
+          webgl: { maxSamples: 8 },
+          webgpu: adapter
+        }
+      }),
+      "linuxWebgpu"
+    ],
+    [
+      "a WebGPU adapter on NVIDIA's Kepler under Wayland",
+      withLinux({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x128b, description: "NVIDIA GeForce GT 710/PCIe/SSE2" },
+          webgl: { maxSamples: 8 },
+          webgpu: adapter
+        }
+      }),
+      "linuxWebgpu"
+    ],
+    [
+      "1366x768 at 200%, which leaves GNOME too small a logical area",
+      withLinux({
+        display: {
+          ...linuxDevice.display,
+          width: 683,
+          height: 384,
+          availableWidth: 683,
+          availableHeight: 384,
+          devicePixelRatio: 2
+        },
+        window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 663, height: 364 }
+      }),
+      "panel"
+    ],
+    [
+      "no audio output on Linux, with Chrome's substitute",
+      withLinux({
+        mediaDevices: { ...linuxDevice.mediaDevices, audioOutput: false },
+        audio: { ...linuxDevice.audio, sampleRate: 44100, periodFrames: 441 }
+      }),
+      "linuxAudio"
+    ],
+    [
+      "1920x1080 at 175% under Wayland, which 175% does not divide",
+      withLinux({
+        display: {
+          ...linuxDevice.display,
+          width: 1098,
+          height: 618,
+          availableWidth: 1098,
+          availableHeight: 618,
+          devicePixelRatio: 1.75
+        },
+        window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 598 }
+      }),
+      "panel"
+    ],
+    [
+      "an X11 work area reaching past the screen",
+      withLinuxX11({
+        display: { ...linuxX11.display, availableLeft: 66 },
+        window: { state: "normal", bookmarksBar: false, x: 76, y: 10, width: 945, height: 1020 }
+      }),
+      "linuxWorkArea"
+    ],
+    [
+      "an X11 work area reaching below the screen",
+      withLinuxX11({
+        display: { ...linuxX11.display, availableTop: 48 },
+        window: { state: "normal", bookmarksBar: false, x: 10, y: 58, width: 945, height: 1020 }
+      }),
+      "linuxWorkArea"
+    ],
+    [
+      "a frame with sides of odd width",
+      withLinux({ linuxDesktop: { ...ubuntuWayland, frame: { width: 21, height: 110 } } }),
+      "linuxWindow"
+    ],
+    [
+      "a frame without sides",
+      withLinux({ linuxDesktop: { ...ubuntuWayland, frame: { width: 0, height: 110 } } }),
+      "linuxWindow"
+    ],
+    [
+      "a frame shorter than Chrome's below the page",
+      withLinux({ linuxDesktop: { ...ubuntuWayland, frame: { width: 20, height: 12 } } }),
+      "linuxWindow"
+    ],
+    [
+      "a window with no room for the page inside its frame",
+      withLinux({ window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 20, height: 1060 } }),
+      "linuxWindow"
+    ],
+    [
+      "a window no taller than its frame",
+      withLinux({ window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 945, height: 110 } }),
+      "linuxWindow"
+    ],
+    [
+      "a Linux window as far past the work area as Windows' invisible border",
+      withLinuxX11({ window: { state: "normal", bookmarksBar: false, x: 983, y: 10, width: 945, height: 1020 } }),
+      "windowInWorkArea"
     ]
   ])("breaks one rule with %s", (_case, subject, rule) => {
     assert.deepStrictEqual(broken(subject), [rule])
+  })
+
+  it("breaks the window rule and the panel rule with X11 at 125%", () => {
+    const scaled = withLinuxX11({
+      display: {
+        ...linuxX11.display,
+        width: 1536,
+        height: 864,
+        availableWidth: 1536,
+        availableHeight: 824,
+        devicePixelRatio: 1.25
+      },
+      window: { state: "normal", bookmarksBar: false, x: 10, y: 10, width: 768, height: 804 }
+    })
+    assert.deepStrictEqual(broken(scaled), ["linuxWindow", "panel"])
   })
 
   it.each<readonly [string, Entry]>([
@@ -609,7 +888,118 @@ describe("check", () => {
       "an AMD GPU named only Radeon",
       withGpu({ vendorId: 0x1002, deviceId: 0x67df, description: "Radeon RX 580 Series" })
     ],
-    ["an AMD GPU", withGpu({ vendorId: 0x1002, deviceId: 0x1638, description: "AMD Radeon(TM) Graphics" })]
+    ["an AMD GPU", withGpu({ vendorId: 0x1002, deviceId: 0x1638, description: "AMD Radeon(TM) Graphics" })],
+    [
+      "a Linux laptop under Wayland at 125%",
+      withLinux({
+        display: {
+          ...linuxDevice.display,
+          width: 1536,
+          height: 864,
+          availableWidth: 1536,
+          availableHeight: 864,
+          devicePixelRatio: 1.25
+        },
+        window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 844 }
+      })
+    ],
+    [
+      "Ubuntu's GNOME on Xorg, with its top bar and dock",
+      withLinuxX11({
+        display: {
+          ...linuxX11.display,
+          availableWidth: 1854,
+          availableHeight: 1048,
+          availableLeft: 66,
+          availableTop: 32
+        },
+        window: { state: "normal", bookmarksBar: false, x: 76, y: 42, width: 912, height: 1028 },
+        // Chrome takes Yaru's selection colors otherwise under X11 than under Wayland.
+        linuxDesktop: {
+          displayServer: "x11",
+          fontSet: "ubuntu-24.04",
+          systemUiFamily: "Ubuntu Sans",
+          frame: { width: 44, height: 131 },
+          selection: { background: "#e95420", foreground: "#ffffff" },
+          keyboardLayout: "us"
+        }
+      })
+    ],
+    [
+      "a budget laptop with Linux Mint at 1366x768",
+      withLinuxX11({
+        hardware: { concurrency: 4, deviceMemory: 8, cpuPerformance: 2 },
+        display: { ...linuxX11.display, width: 1366, height: 768, availableWidth: 1366, availableHeight: 728 },
+        window: { state: "normal", bookmarksBar: false, x: 10, y: 10, width: 1050, height: 708 },
+        graphics: {
+          gpu: { vendorId: 0x8086, deviceId: 0x5916, description: "Mesa Intel(R) HD Graphics 620 (KBL GT2)" },
+          webgl: { maxSamples: 16 },
+          webgpu: null
+        }
+      })
+    ],
+    [
+      "a WebGPU adapter on Intel's Gen 12 under Wayland",
+      withLinux({
+        graphics: {
+          gpu: { vendorId: 0x8086, deviceId: 0x9a49, description: "Mesa Intel(R) Iris(R) Xe Graphics (TGL GT2)" },
+          webgl: { maxSamples: 16 },
+          webgpu: adapter
+        }
+      })
+    ],
+    [
+      "a WebGPU adapter on NVIDIA under Wayland",
+      withLinux({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x2882, description: "NVIDIA GeForce RTX 4060/PCIe/SSE2" },
+          webgl: { maxSamples: 8 },
+          webgpu: adapter
+        }
+      })
+    ],
+    [
+      "1920x1080 at 150% under Wayland",
+      withLinux({
+        display: {
+          ...linuxDevice.display,
+          width: 1280,
+          height: 720,
+          availableWidth: 1280,
+          availableHeight: 720,
+          devicePixelRatio: 1.5
+        },
+        window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 700 }
+      })
+    ],
+    [
+      "a 3840x2160 panel at 200% under X11",
+      withLinuxX11({ display: { ...linuxX11.display, devicePixelRatio: 2 } })
+    ],
+    [
+      "a frame exactly as tall as Chrome's below the page",
+      withLinux({ linuxDesktop: { ...ubuntuWayland, frame: { width: 20, height: 13 } } })
+    ],
+    [
+      "shader-f16 on a Pascal GPU under Wayland, which Windows' shares do not judge",
+      withLinux({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x1c03, description: "NVIDIA GeForce GTX 1060 6GB/PCIe/SSE2" },
+          webgl: { maxSamples: 8 },
+          webgpu: { ...adapter, optionalFeatures: ["shader-f16"] }
+        }
+      })
+    ],
+    [
+      "an AMD GPU on Linux",
+      withLinux({
+        graphics: {
+          gpu: { vendorId: 0x1002, deviceId: 0x1638, description: "AMD Radeon Graphics (radeonsi renoir ACO)" },
+          webgl: { maxSamples: 8 },
+          webgpu: null
+        }
+      })
+    ]
   ])("passes %s", (_case, subject) => {
     assert.deepStrictEqual(check(subject), [])
   })
@@ -647,13 +1037,28 @@ describe("complete", () => {
 
   it("makes no Persona for a string that is not a language tag", () => {
     assert.isUndefined(complete(device, "x-foo", "light", fieldTrials))
+    assert.isUndefined(complete(linuxDevice, "x-foo", "light", fieldTrials))
+  })
+
+  it("gives a Linux device no font pack and no voice, and its user the light color scheme", () => {
+    const persona = complete(linuxDevice, "ja-JP", "dark", fieldTrials)
+    assert.isDefined(persona)
+    const { fonts, speech, preferences, fieldTrials: groups, ...rest } = persona
+    assert.deepStrictEqual(fonts, { packs: [], extraFamilies: [] })
+    assert.deepStrictEqual(speech, { voices: [] })
+    assert.deepStrictEqual(preferences, { ...linuxDevice.preferences, colorScheme: "light" })
+    assert.deepStrictEqual(groups, fieldTrials)
+    const { fonts: _fonts, preferences: _preferences, ...deviceRest } = linuxDevice
+    assert.deepStrictEqual(rest, deviceRest)
   })
 
   it.effect("gives a Persona the contract accepts for the running browser", () =>
     Effect.gen(function*() {
       for (const language of ["en-US", "de-LU", "zh-TW", "fa-IR", "nb-NO"]) {
-        const persona = yield* decodePersona(complete(device, language, "light", fieldTrials), version)
-        assert.strictEqual(persona.id, device.id)
+        for (const subject of [device, linuxDevice, linuxX11]) {
+          const persona = yield* decodePersona(complete(subject, language, "dark", fieldTrials), version)
+          assert.strictEqual(persona.id, subject.id)
+        }
       }
     }))
 })
@@ -699,6 +1104,21 @@ describe("uncovered", () => {
     }
     assert.deepStrictEqual(uncovered(partly), ["media"])
     assert.deepStrictEqual(uncovered(entry), [])
+  })
+
+  it("names a Linux device's desktop, which only a Linux device has, when no source covers it", () => {
+    const [first, ...rest] = devicePartNames.filter((part) => part !== "linuxDesktop")
+    const parts = [first!, ...rest] as const
+    const desktopUncovered = (subject: Entry): Entry => ({
+      ...subject,
+      sources: [
+        { kind: "judged", covers: parts, reason: "a test fixture" },
+        { kind: "documented", covers: ["graphics.gpu"], reference: "https://example.com/specifications" }
+      ]
+    })
+    assert.deepStrictEqual(uncovered(desktopUncovered(linuxEntry)), ["linuxDesktop"])
+    assert.deepStrictEqual(uncovered(desktopUncovered(entry)), [])
+    assert.deepStrictEqual(uncovered(linuxEntry), [])
   })
 })
 

@@ -7,9 +7,10 @@ import { windowsLanguage } from "./WindowsLanguages.ts"
 
 /**
  * A device in the library: a Persona without what a Session adds to it, which
- * is the font packs and voices of the language its Windows is installed in,
- * the color scheme its user picked, and its Chrome installation's field-trial
- * groups.
+ * is its Chrome installation's field-trial groups, the color scheme its user
+ * picked and, for a Windows device, the font packs and voices of the language
+ * its Windows is installed in. A Linux device gets no font pack, no voice and
+ * the light scheme, and holds its desktop (`linuxDesktop`).
  */
 export const Device = Persona.mapFields(Struct.omit(["speech", "fieldTrials"])).mapFields((fields) => ({
   ...fields,
@@ -18,12 +19,17 @@ export const Device = Persona.mapFields(Struct.omit(["speech", "fieldTrials"])).
 }))
 export type Device = typeof Device.Type
 
+const onLinux = (device: Device) => device.operatingSystem.name === "linux"
+
 /**
  * A library device completed into a Session's Persona: with what its Windows
  * installs in the Session's first language, its font pack and voices
  * (`WindowsLanguages.ts`), the color scheme its user picked, and its Chrome
- * installation's field-trial groups. Undefined for a string that is not a
- * language tag.
+ * installation's field-trial groups. A Linux device gets no font pack and no
+ * voice: its fonts are its desktop's set alone, and Chrome on Linux reaches
+ * no voice of the device's. Its user keeps the light color scheme, as its
+ * desktop's selection colors are its theme's light ones, the only ones
+ * measured. Undefined for a string that is not a language tag.
  */
 export const complete = (
   device: Device,
@@ -31,8 +37,18 @@ export const complete = (
   colorScheme: Persona["preferences"]["colorScheme"],
   fieldTrials: Persona["fieldTrials"]
 ): Persona | undefined => {
+  // Not a language tag, whatever the operating system.
   const windows = windowsLanguage(language)
   if (windows === undefined) return undefined
+  if (onLinux(device)) {
+    return {
+      ...device,
+      preferences: { ...device.preferences, colorScheme: "light" },
+      fonts: { packs: [], extraFamilies: device.fonts.extraFamilies },
+      speech: { voices: [] },
+      fieldTrials
+    }
+  }
   return {
     ...device,
     preferences: { ...device.preferences, colorScheme },
@@ -56,7 +72,8 @@ export const devicePartNames = [
   "graphics.webgpu",
   "audio",
   "mediaDevices",
-  "media"
+  "media",
+  "linuxDesktop"
 ] as const
 const DevicePart = Schema.Literals(devicePartNames)
 
@@ -90,9 +107,14 @@ const plausibilityRuleNames = [
   "windowInWorkArea"
 ] as const
 
-/** Rules that Chrome on Windows guarantees, so that no real device breaks them. */
+/**
+ * Rules no entry may break: what Chrome guarantees on the device's operating
+ * system, so that no real device breaks them; on Linux, what the browser
+ * presents of a Linux window; and what no capture of Chrome on Linux has
+ * shown yet, which real devices may have.
+ */
 const hardRuleNames = [
-  "windows",
+  "operatingSystem",
   "windowsRelease",
   "gpuDeviceId",
   "gpuArchitecture",
@@ -107,9 +129,39 @@ const hardRuleNames = [
   "decoderProfiles",
   "decoderResolutions",
   "h264Decoder",
-  "extraFamilies"
+  "extraFamilies",
+  "linuxDesktop",
+  "linuxArchitecture",
+  "linuxWorkArea",
+  "linuxWindow",
+  "linuxWebgpu",
+  "linuxMedia",
+  "linuxAudio",
+  "linuxFonts"
 ] as const
 export type RuleName = typeof hardRuleNames[number] | typeof plausibilityRuleNames[number]
+
+// The rules that hold on one operating system only, which `check` applies to
+// its devices alone. `webgpuSupport` rests on Web3D Survey's shares for
+// Windows, through Dawn's Direct3D 12 backend, which say nothing of Chrome on Linux.
+const windowsOnly: ReadonlySet<RuleName> = new Set([
+  "windowsRelease",
+  "gpuArm",
+  "taskbar",
+  "h264Decoder",
+  "extraFamilies",
+  "webgpuSupport"
+])
+const linuxOnly: ReadonlySet<RuleName> = new Set([
+  "linuxArchitecture",
+  "linuxWorkArea",
+  "linuxWindow",
+  "linuxWebgpu",
+  "linuxMedia",
+  "linuxAudio",
+  "linuxFonts"
+])
+const appliesTo = (rule: RuleName, device: Device) => !(onLinux(device) ? windowsOnly : linuxOnly).has(rule)
 
 /** One entry of the library: a device, how often Sessions draw it, and where its values come from. */
 export const Entry = Schema.Struct({
@@ -141,12 +193,24 @@ export interface Breach {
 
 const qualcomm = 0x4d4f4351
 
-/** What each vendor's driver names its GPUs with, such as "Intel(R) Iris(R) Xe Graphics" or "Radeon RX 580 Series". */
-const vendorNames: ReadonlyMap<number, RegExp> = new Map([
+/** What each vendor's driver names its GPUs with on Windows, such as "Intel(R) Iris(R) Xe Graphics" or "Radeon RX 580 Series". */
+const windowsVendorNames: ReadonlyMap<number, RegExp> = new Map([
   [0x10de, /^NVIDIA /],
   [0x1002, /^(?:AMD |Radeon)/],
   [0x8086, /^Intel\(R\) /],
   [qualcomm, /^Qualcomm\(R\) Adreno\(TM\) /]
+])
+
+/**
+ * What each vendor's OpenGL driver names its GPUs with on Linux, as the
+ * renderer string: NVIDIA's, such as "NVIDIA GeForce RTX 3060/PCIe/SSE2";
+ * Mesa's for AMD, such as "AMD Radeon Graphics (radeonsi renoir ACO)"; and
+ * Mesa's for Intel, such as "Mesa Intel(R) UHD Graphics 620 (KBL GT2)".
+ */
+const linuxVendorNames: ReadonlyMap<number, RegExp> = new Map([
+  [0x10de, /^NVIDIA .+\/PCIe\/SSE2$/],
+  [0x1002, /^AMD .+ \(radeonsi /],
+  [0x8086, /^Mesa Intel\(R\) /]
 ])
 
 /**
@@ -178,9 +242,10 @@ const windows11Own = windowsOwnFamilies(windows11Families)
 
 /**
  * Physical panel sizes in landscape, from common laptops and monitors, and
- * Windows' display scale presets. Chrome on Windows reports the panel's size
- * divided by its scale, rounded up: the enclosing rectangle of
- * `ScaleToEnclosingRect` in `ui/display/win/screen_win.cc`.
+ * the display scales each desktop offers. Chrome on Windows reports the
+ * panel's size divided by its scale, rounded up: the enclosing rectangle of
+ * `ScaleToEnclosingRect` in `ui/display/win/screen_win.cc`. Chrome on Linux
+ * reports it divided by its scale, which the desktop keeps whole.
  */
 const panels: ReadonlyArray<readonly [number, number]> = [
   [1280, 800],
@@ -202,7 +267,30 @@ const panels: ReadonlyArray<readonly [number, number]> = [
   [3840, 2160],
   [3840, 2400]
 ]
-const scales = new Set([1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5])
+const windowsScales = new Set([1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5])
+// Under Wayland, GNOME offers the whole scales and the quarters between, but
+// a quarter only where the panel's logical size stays whole: it moves one
+// that does not to the nearest scale that does (`meta-monitor.c`'s
+// `get_closest_scale_factor_for_resolution` in mutter), and Chrome then
+// reports the panel's size over the logical one. So a quarter is common only
+// on a panel it divides, as 125% divides the measured 1920x1080 panel. Under
+// X11, GNOME and Cinnamon scale in whole steps unless fractional scaling is
+// turned on, and 1 and 2 are the common ones.
+const waylandScales = new Set([1, 1.25, 1.5, 1.75, 2])
+const x11Scales = new Set([1, 2])
+// The scales at which the browser presents Chrome's window under X11.
+const presentedX11Scales = new Set([1, 2])
+
+// GNOME and Cinnamon offer no scale that leaves the panel a logical area
+// under 800x480 (mutter's `MINIMUM_LOGICAL_AREA`, in `meta-monitor.c`).
+const smallestLogicalArea = 800 * 480
+
+// Intel's architectures before Gen 12, to which Chrome on Linux gives no
+// WebGPU adapter, and NVIDIA's that no modern driver supports: their last
+// drivers are the 390 and 470 legacy branches, and no branch since 495
+// supports them.
+const intelBeforeGen12 = new Set(["gen-7", "gen-8", "gen-9", "gen-11"])
+const nvidiaLegacy = new Set(["fermi", "kepler"])
 
 /**
  * The architecture of each GeForce series, by the first two digits of its
@@ -344,7 +432,10 @@ const invisibleBorder = 8
 type Rule = (device: Device) => string | undefined
 
 const rules: { readonly [Name in RuleName]: Rule } = {
-  windows: (device) => device.operatingSystem.name === "windows" ? undefined : "the library holds Windows devices only",
+  operatingSystem: ({ operatingSystem }) =>
+    operatingSystem.name === "windows" || operatingSystem.name === "linux"
+      ? undefined
+      : "the library holds Windows and Linux devices only",
   windowsRelease: (device) => {
     const major = windowsMajor(device)
     // Windows 11 is 64-bit only:
@@ -362,8 +453,9 @@ const rules: { readonly [Name in RuleName]: Rule } = {
     gpuArchitecture(gpu.vendorId, gpu.deviceId) === undefined
       ? "Dawn's table names no architecture for the GPU, so it is not one Chrome knows"
       : undefined,
-  gpuDescription: ({ graphics: { gpu } }) =>
-    vendorNames.get(gpu.vendorId)?.test(gpu.description) === true
+  gpuDescription: (device) =>
+    (onLinux(device) ? linuxVendorNames : windowsVendorNames).get(device.graphics.gpu.vendorId)
+        ?.test(device.graphics.gpu.description) === true
       ? undefined
       : "the description does not name a GPU of the device's vendor",
   gpuArm: ({ graphics: { gpu }, operatingSystem }) =>
@@ -434,7 +526,7 @@ const rules: { readonly [Name in RuleName]: Rule } = {
   h264Decoder: ({ media }) =>
     media.videoDecoders.some((decoder) => decoder.profile === "h264")
       ? undefined
-      : "Chrome always reports a hardware H.264 decoder",
+      : "Chrome on Windows always reports a hardware H.264 decoder",
   extraFamilies: (device) => {
     const extras = device.fonts.extraFamilies.map((family) => family.toLowerCase())
     if (new Set(extras).size !== extras.length) {
@@ -444,6 +536,76 @@ const rules: { readonly [Name in RuleName]: Rule } = {
     const repeated = device.fonts.extraFamilies.find((family) => own.has(family.toLowerCase()))
     return repeated === undefined ? undefined : `${repeated} comes with Windows or one of its font packs`
   },
+  linuxDesktop: (device) => {
+    if (onLinux(device) === (device.linuxDesktop !== undefined)) return undefined
+    return onLinux(device) ? "a Linux device holds its desktop" : "only a Linux device holds a Linux desktop"
+  },
+  linuxArchitecture: ({ operatingSystem }) =>
+    operatingSystem.architecture === "x86"
+      ? undefined
+      : "the library holds x86 Linux devices only: no capture shows what Chrome on Linux ARM reports",
+  linuxWorkArea: ({ display, linuxDesktop }) => {
+    if (linuxDesktop?.displayServer === "wayland") {
+      return display.availableWidth === display.width && display.availableHeight === display.height &&
+          display.availableLeft === 0 && display.availableTop === 0
+        ? undefined
+        : "Chrome under Wayland reports no work area, so its whole screen is available"
+    }
+    return display.availableLeft + display.availableWidth <= display.width &&
+        display.availableTop + display.availableHeight <= display.height
+      ? undefined
+      : "the work area lies inside the screen"
+  },
+  linuxWindow: ({ display, linuxDesktop, window }) => {
+    if (window.state === "maximized") return "the browser presents Chrome's window on Linux restored only"
+    if (window.bookmarksBar) return "the browser presents Chrome's window on Linux without the bookmarks bar only"
+    const wayland = linuxDesktop?.displayServer === "wayland"
+    if (wayland && (window.x !== 0 || window.y !== 0)) {
+      return "Chrome under Wayland gets no position, so its window is at 0,0"
+    }
+    if (!wayland && !presentedX11Scales.has(display.devicePixelRatio)) {
+      return "the browser presents Chrome's window under X11 at scales 1 and 2 only"
+    }
+    if (linuxDesktop === undefined) return undefined
+    // The browser places the page half the frame's width in from each side,
+    // and that plus 3 DIPs above the frame's bottom.
+    const { frame } = linuxDesktop
+    if (frame.width === 0 || frame.width % 2 !== 0) {
+      return "the browser presents Chrome's frame on Linux with sides of equal, nonzero width only"
+    }
+    if (frame.height < frame.width / 2 + 3) {
+      return "the frame is shorter than the part of it Chrome draws below the page"
+    }
+    return window.width > frame.width && window.height > frame.height
+      ? undefined
+      : "the window leaves no room for the page inside Chrome's frame"
+  },
+  // Chrome on Linux gives a WebGPU adapter only to Intel's Gen 12 and later
+  // (https://developer.chrome.com/blog/new-in-webgpu-144) and, under Wayland,
+  // to "modern NVIDIA drivers (2024-05)" (https://developer.chrome.com/blog/new-in-webgpu-147-148).
+  // It is rolling WebGPU out to them, so a device there may lack an adapter.
+  linuxWebgpu: ({ graphics: { gpu, webgpu }, linuxDesktop }) => {
+    if (webgpu === null) return undefined
+    const architecture = gpuArchitecture(gpu.vendorId, gpu.deviceId)
+    const intel = gpu.vendorId === 0x8086 && architecture !== undefined && !intelBeforeGen12.has(architecture)
+    const nvidia = gpu.vendorId === 0x10de && linuxDesktop?.displayServer === "wayland" &&
+      architecture !== undefined && !nvidiaLegacy.has(architecture)
+    return intel || nvidia
+      ? undefined
+      : "Chrome on Linux gives a WebGPU adapter to Intel's Gen 12 and later, and to NVIDIA's from Maxwell under Wayland, only"
+  },
+  linuxMedia: ({ media }) =>
+    media.videoDecoders.length === 0 && media.videoEncoders.length === 0
+      ? undefined
+      : "Chrome on Linux decodes and encodes video in software unless started with switches",
+  linuxAudio: ({ audio, mediaDevices }) => {
+    if (!mediaDevices.audioOutput) {
+      return "the library holds Linux devices with an audio output only: Chrome on Linux was not measured without one"
+    }
+    return audio.periodFrames === 512 ? undefined : "Chrome on Linux asks PulseAudio for 512 frames"
+  },
+  linuxFonts: ({ fonts }) =>
+    fonts.extraFamilies.length === 0 ? undefined : "a Linux device's fonts are its desktop's font set alone",
   gpuModel: ({ graphics: { gpu } }) => {
     const named = gpu.vendorId === 0x10de ? geForceArchitecture(gpu.description) : undefined
     return named === undefined || named === gpuArchitecture(gpu.vendorId, gpu.deviceId)
@@ -488,17 +650,28 @@ const rules: { readonly [Name in RuleName]: Rule } = {
       ? "the GPU has no HEVC decoder"
       : undefined
   },
-  panel: ({ display }) => {
+  panel: (device) => {
+    const { display } = device
     if (display.textScale !== undefined) return "the panel rule does not cover text scaling yet"
-    const fits = scales.has(display.devicePixelRatio) &&
-      panels.some(([width, height]) =>
-        Math.ceil(width / display.devicePixelRatio) === display.width &&
-        Math.ceil(height / display.devicePixelRatio) === display.height
-      )
-    return fits ? undefined : "the display is not a common panel at one of Windows' display scales"
+    const scale = display.devicePixelRatio
+    const isPanel = (toReported: (length: number) => number) =>
+      panels.some(([width, height]) => toReported(width) === display.width && toReported(height) === display.height)
+    const fits = onLinux(device)
+      ? (device.linuxDesktop?.displayServer === "x11" ? x11Scales : waylandScales).has(scale) &&
+        display.width * display.height >= smallestLogicalArea && isPanel((length) => length / scale)
+      : windowsScales.has(scale) && isPanel((length) => Math.ceil(length / scale))
+    return fits ? undefined : "the display is not a common panel at one of its desktop's common scales"
   },
-  windowInWorkArea: ({ display, window }) => {
+  windowInWorkArea: (device) => {
+    const { display, window } = device
     if (window.state === "maximized") return undefined
+    if (onLinux(device)) {
+      // A Linux window is in DIPs, as the work area is, and has no invisible border.
+      const inside = window.x >= display.availableLeft && window.y >= display.availableTop &&
+        window.x + window.width <= display.availableLeft + display.availableWidth &&
+        window.y + window.height <= display.availableTop + display.availableHeight
+      return inside ? undefined : "the window reaches past the work area"
+    }
     // The window is in device pixels, the work area in CSS pixels.
     const scale = display.devicePixelRatio
     const border = invisibleBorder * scale
@@ -512,14 +685,14 @@ const rules: { readonly [Name in RuleName]: Rule } = {
 
 /**
  * The rules an entry breaks: every hard rule its device breaks, and every
- * plausibility rule it breaks without an exemption. An exemption from a rule
- * the device keeps is a breach of that rule too, so that none outlives its
- * reason.
+ * plausibility rule it breaks without an exemption, of the rules that hold on
+ * its operating system. An exemption from a rule the device keeps is a breach
+ * of that rule too, so that none outlives its reason.
  */
 export const check = (entry: Entry): ReadonlyArray<Breach> => {
   const exempt = new Set<RuleName>(entry.exemptions?.map((exemption) => exemption.rule))
   return [...hardRuleNames, ...plausibilityRuleNames].flatMap((rule): ReadonlyArray<Breach> => {
-    const message = rules[rule](entry.device)
+    const message = appliesTo(rule, entry.device) ? rules[rule](entry.device) : undefined
     if (exempt.has(rule)) {
       return message === undefined ? [{ rule, message: "exempt from a rule the device keeps" }] : []
     }
@@ -527,10 +700,12 @@ export const check = (entry: Entry): ReadonlyArray<Breach> => {
   })
 }
 
-/** The parts of a device no source covers. */
+/** The parts of a device no source covers; only a Linux device has a desktop to cover. */
 export const uncovered = (entry: Entry): ReadonlyArray<typeof devicePartNames[number]> => {
   const covered = new Set(entry.sources.flatMap((source) => source.covers))
-  return devicePartNames.filter((part) => !covered.has(part))
+  return devicePartNames.filter((part) =>
+    !covered.has(part) && (part !== "linuxDesktop" || entry.device.linuxDesktop !== undefined)
+  )
 }
 
 /**
