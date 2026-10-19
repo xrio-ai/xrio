@@ -34,7 +34,7 @@ struct SessionWindowGeometry {
 // Lays out the Persona's window as Chrome on its operating system reports it,
 // or returns the field and the reason it cannot be presented exactly. Expects
 // a display that admission accepted: default text size, and a work area
-// inside the screen.
+// inside the screen; and, for a Linux Persona, its desktop.
 base::expected<SessionWindowGeometry, std::string_view> ComputeSessionWindow(
     const Persona& persona);
 

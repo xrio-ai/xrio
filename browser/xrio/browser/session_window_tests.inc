@@ -164,6 +164,134 @@ TEST(SessionWindowGeometryTest, OtherSystemsHaveNoInvisibleFrame) {
   EXPECT_EQ(geometry->fullscreen.bounds, gfx::Rect(0, 0, 1512, 982));
 }
 
+// A Linux desktop's screen at a scale, with Chrome's frame on its theme, as
+// two desktops measured them: the Ubuntu laptop's GNOME under Wayland, and
+// Plasma under X11 with a 44-pixel panel.
+xrio::Persona LinuxPersona(std::string display_server,
+                           xrio::PersonaWindow window) {
+  xrio::Persona persona;
+  persona.operating_system = {
+      .name = "linux", .architecture = "x86", .bitness = "64"};
+  const bool wayland = display_server == "wayland";
+  persona.display = {.width = wayland ? 1536.0 : 1920.0,
+                     .height = wayland ? 864.0 : 1080.0,
+                     .available_width = wayland ? 1536.0 : 1920.0,
+                     .available_height = wayland ? 864.0 : 1036.0,
+                     .color_depth = 24,
+                     .pixel_depth = 24,
+                     .device_pixel_ratio = wayland ? 1.25 : 1,
+                     .color_gamut = "srgb"};
+  persona.window = std::move(window);
+  persona.linux_desktop =
+      xrio::PersonaLinuxDesktop{.display_server = display_server,
+                                .frame = {.width = wayland ? 24.0 : 32.0,
+                                          .height = wayland ? 112.0 : 129.0}};
+  return persona;
+}
+
+// The first windows Chrome on Linux opened, as their pages read them, and
+// the pages' sizes, the whole part of each measured visual viewport.
+TEST(SessionWindowGeometryTest, LaysOutWindowsAsChromeOnLinuxReportedThem) {
+  const auto wayland = xrio::ComputeSessionWindow(
+      LinuxPersona("wayland", Restored(0, 0, 1050, 844)));
+  ASSERT_TRUE(wayland.has_value()) << wayland.error();
+  EXPECT_EQ(wayland->windowed.bounds, gfx::Rect(0, 0, 1050, 844));
+  // Where its first mouse event put the page.
+  EXPECT_EQ(wayland->windowed.page, gfx::Rect(12, 97, 1026, 732));
+  // Wayland tells Chrome no position, wherever the compositor put the window.
+  const auto placed = xrio::ComputeSessionWindow(
+      LinuxPersona("wayland", Restored(120, 60, 1050, 844)));
+  ASSERT_TRUE(placed.has_value()) << placed.error();
+  EXPECT_EQ(placed->windowed.bounds, gfx::Rect(0, 0, 1050, 844));
+  // Plasma under X11 measured the page's size only, not where it sits.
+  const auto x11 = xrio::ComputeSessionWindow(
+      LinuxPersona("x11", Restored(10, 10, 945, 1016)));
+  ASSERT_TRUE(x11.has_value()) << x11.error();
+  EXPECT_EQ(x11->windowed.bounds, gfx::Rect(10, 10, 945, 1016));
+  EXPECT_EQ(x11->windowed.page.size(), gfx::Size(913, 887));
+  // The laptop's GNOME under XWayland, at a scale of 2 with its top bar and
+  // dock, whose frame is wider, and where its first mouse event put the page.
+  auto gnome = LinuxPersona("x11", Restored(77, 42, 1050, 812));
+  gnome.display = {.width = 1536,
+                   .height = 864,
+                   .available_width = 1469,
+                   .available_height = 832,
+                   .available_left = 67,
+                   .available_top = 32,
+                   .color_depth = 24,
+                   .pixel_depth = 24,
+                   .device_pixel_ratio = 2,
+                   .color_gamut = "srgb"};
+  gnome.linux_desktop->frame = {.width = 44, .height = 131};
+  const auto xwayland = xrio::ComputeSessionWindow(gnome);
+  ASSERT_TRUE(xwayland.has_value()) << xwayland.error();
+  EXPECT_EQ(xwayland->windowed.bounds, gfx::Rect(77, 42, 1050, 812));
+  EXPECT_EQ(xwayland->windowed.page, gfx::Rect(99, 148, 1006, 681));
+}
+
+// Chrome on Linux in fullscreen was not measured. The window is the screen,
+// as a compositor or window manager sizes a fullscreen window, and the page
+// is the window, as Chrome hides its frame and toolbars there.
+TEST(SessionWindowGeometryTest, PresentsALinuxWindowInFullscreenAsTheScreen) {
+  for (const char* display_server : {"wayland", "x11"}) {
+    SCOPED_TRACE(display_server);
+    const auto persona =
+        LinuxPersona(display_server, Restored(10, 10, 945, 816));
+    const auto geometry = xrio::ComputeSessionWindow(persona);
+    ASSERT_TRUE(geometry.has_value()) << geometry.error();
+    const gfx::Rect screen(0, 0, static_cast<int>(persona.display.width),
+                           static_cast<int>(persona.display.height));
+    EXPECT_EQ(geometry->fullscreen, (xrio::WindowGeometry{screen, screen}));
+  }
+}
+
+// What Chrome on Linux was not measured with, and windows without room for
+// the page.
+TEST(SessionWindowGeometryTest, RefusesLinuxWindowsItCannotLayOutExactly) {
+  struct Refusal {
+    const char* name;
+    xrio::Persona persona;
+    std::string_view error;
+  };
+  xrio::Persona scaled = LinuxPersona("x11", Restored(10, 10, 945, 1016));
+  scaled.display.device_pixel_ratio = 1.25;
+  xrio::Persona sideless = LinuxPersona("wayland", Restored(0, 0, 1050, 844));
+  sideless.linux_desktop->frame.width = 0;
+  xrio::Persona odd = LinuxPersona("wayland", Restored(0, 0, 1050, 844));
+  odd.linux_desktop->frame.width = 25;
+  // Below the page is one side and 3 DIPs more, 15 in this frame.
+  xrio::Persona short_frame =
+      LinuxPersona("wayland", Restored(0, 0, 1050, 844));
+  short_frame.linux_desktop->frame = {.width = 24, .height = 14};
+  const Refusal refusals[] = {
+      {"maximized", LinuxPersona("wayland", Maximized(false)),
+       "window: Chrome's window on Linux is measured restored only"},
+      {"bookmarks bar", LinuxPersona("x11", Restored(10, 10, 945, 1016, true)),
+       "window/bookmarksBar: Chrome's bookmarks bar on Linux is not "
+       "measured"},
+      {"X11 at 1.25", scaled,
+       "display/devicePixelRatio: Chrome's window under X11 is measured at "
+       "scales 1 and 2 only"},
+      {"frame without sides", sideless,
+       "linuxDesktop/frame: Chrome's frame on Linux is measured with sides "
+       "of equal, nonzero width only"},
+      {"frame of an odd width", odd,
+       "linuxDesktop/frame: Chrome's frame on Linux is measured with sides "
+       "of equal, nonzero width only"},
+      {"frame too short", short_frame,
+       "linuxDesktop/frame: is shorter than Chrome's frame below the page"},
+      {"window no larger than its frame",
+       LinuxPersona("wayland", Restored(0, 0, 24, 112)),
+       "window: leaves no room for the page inside Chrome's frame"},
+  };
+  for (const auto& refusal : refusals) {
+    SCOPED_TRACE(refusal.name);
+    const auto geometry = xrio::ComputeSessionWindow(refusal.persona);
+    ASSERT_FALSE(geometry.has_value());
+    EXPECT_EQ(geometry.error(), refusal.error);
+  }
+}
+
 TEST(SessionWindowGeometryTest, RefusesWhatItCannotLayOutExactly) {
   struct Refusal {
     xrio::Persona persona;

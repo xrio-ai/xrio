@@ -138,6 +138,24 @@ std::optional<std::string_view> ValidateLinuxFonts(const Persona& persona) {
   return std::nullopt;
 }
 
+// A Linux Persona's screen as Chrome there reports it: Wayland tells Chrome
+// no work area, so its whole screen is available. ValidateOperatingSystem
+// has made sure a Linux Persona holds its desktop.
+std::optional<std::string_view> ValidateLinuxDisplay(const Persona& persona) {
+  if (persona.operating_system.name != "linux" ||
+      persona.linux_desktop->display_server != "wayland") {
+    return std::nullopt;
+  }
+  const PersonaDisplay& display = persona.display;
+  if (display.available_width != display.width ||
+      display.available_height != display.height ||
+      display.available_left != 0 || display.available_top != 0) {
+    return "display: Chrome under Wayland reports no work area, so its whole "
+           "screen is available";
+  }
+  return std::nullopt;
+}
+
 bool FeatureSwitchContains(const char* switch_name, std::string_view name) {
   for (const auto& feature : content::FeaturesFromSwitch(
            *base::CommandLine::ForCurrentProcess(), switch_name)) {
@@ -451,6 +469,10 @@ void SessionContextHandler::CreateSessionContext(
   }
 
   if (const auto error = ValidateDisplay(decoded->display)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+  if (const auto error = ValidateLinuxDisplay(*decoded)) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }

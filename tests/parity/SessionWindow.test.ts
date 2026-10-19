@@ -5,7 +5,7 @@ import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, Schedule, Schema } from "effect"
 import { createServer } from "node:http"
 import { measuredWindows } from "../persona/Measured.ts"
-import { measuredWindowSession, windowsSession } from "../persona/Sessions.ts"
+import { linuxSessionsFor, measuredWindowSession, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
@@ -288,4 +288,68 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         assert.deepStrictEqual(yield* readGeometry(regular), native)
       }).pipe(Effect.scoped))
   }
+
+  it.effect("refuses a Linux Persona whose window or screen Chrome on Linux was not measured in, or without room for the page, before allocation", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const sessions = linuxSessionsFor(yield* versionOf(connection))
+      const { persona } = sessions.find((session) => session.persona.linuxDesktop?.displayServer === "wayland")!
+      const x11 = sessions.find((session) => session.persona.linuxDesktop?.displayServer === "x11")!.persona
+      const restored = { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 844 } as const
+      const cases = [
+        {
+          name: "a maximized window",
+          persona: { ...persona, window: { state: "maximized", bookmarksBar: false } as const },
+          reason: "window: Chrome's window on Linux is measured restored only"
+        },
+        {
+          name: "the bookmarks bar",
+          persona: { ...persona, window: { ...restored, bookmarksBar: true } },
+          reason: "window/bookmarksBar: Chrome's bookmarks bar on Linux is not measured"
+        },
+        {
+          name: "a frame too short for what lies below the page",
+          persona: {
+            ...persona,
+            window: restored,
+            linuxDesktop: { ...persona.linuxDesktop!, frame: { width: 24, height: 14 } }
+          },
+          reason: "linuxDesktop/frame: is shorter than Chrome's frame below the page"
+        },
+        {
+          name: "a frame of an odd width",
+          persona: {
+            ...persona,
+            window: restored,
+            linuxDesktop: { ...persona.linuxDesktop!, frame: { width: 25, height: 112 } }
+          },
+          reason: "linuxDesktop/frame: Chrome's frame on Linux is measured with sides of equal, nonzero width only"
+        },
+        {
+          name: "a work area under Wayland",
+          persona: {
+            ...persona,
+            window: restored,
+            display: { ...persona.display, availableHeight: 832, availableTop: 32 }
+          },
+          reason: "display: Chrome under Wayland reports no work area, so its whole screen is available"
+        },
+        {
+          name: "X11 at a scale it was not measured at",
+          persona: { ...x11, display: { ...x11.display, devicePixelRatio: 1.25 } },
+          reason: "display/devicePixelRatio: Chrome's window under X11 is measured at scales 1 and 2 only"
+        },
+        {
+          name: "a window no larger than its frame",
+          persona: { ...persona, window: { ...restored, width: 24, height: 112 } },
+          reason: "window: leaves no room for the page inside Chrome's frame"
+        }
+      ] satisfies ReadonlyArray<{ name: string; persona: BrowserContext.SessionSettings["persona"]; reason: string }>
+      for (const { name, persona: refused, reason } of cases) {
+        const before = yield* connection.send("Target.getBrowserContexts", {})
+        const error = yield* connection.send("Xrio.createSessionContext", { persona: refused }).pipe(Effect.flip)
+        assert.strictEqual(error.message, reason, name)
+        assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before, name)
+      }
+    }).pipe(Effect.scoped))
 })

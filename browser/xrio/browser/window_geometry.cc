@@ -4,6 +4,7 @@
 #include <optional>
 #include <variant>
 
+#include "base/check.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/point_f.h"
@@ -17,6 +18,14 @@ namespace {
 // it shows. Chrome on Windows measured the same at 100%, 125% and 150%.
 constexpr int kToolbarsHeight = 87;
 constexpr int kBookmarksBarHeight = 34;
+
+// How much more of Chrome's frame on Linux lies below the page than at each
+// side, in DIPs: Chrome under GNOME drew the GTK theme's window frame, whose
+// thickness it takes from the theme's drawn shadow (WindowFrameProviderGtk),
+// and the page sat 3 DIPs higher than a frame as deep below the page as at
+// each side would put it. That the shadow falls lower is the measurement's,
+// not traced to the theme.
+constexpr int kLinuxFrameDropBelowPage = 3;
 
 // The invisible resize frame Windows gives a window with a caption, in device
 // pixels: SM_CXSIZEFRAME plus SM_CXPADDEDBORDER at the scale's DPI, measured
@@ -67,16 +76,94 @@ gfx::Rect ToRect(double x, double y, double width, double height) {
                    static_cast<int>(width), static_cast<int>(height));
 }
 
+// Chrome on Linux draws its own frame, which the desktop's theme sizes, and
+// gets a restored window's place and size in DIPs. Wayland tells it no
+// position, so it reports a window there at 0,0. Pages read the window as it
+// is, and the page as the window less the frame.
+//
+// Where the page sits in the frame is where Chrome under GNOME put it, as a
+// mouse event's screen position less its page position showed under Wayland
+// at a scale of 1.25 and XWayland at 2: the frame's sides split evenly, below
+// the page one side and kLinuxFrameDropBelowPage more, and the rest above it.
+//
+// Frames of an odd width or without sides were not measured, nor X11 at
+// scales other than 1 and 2, and are refused.
+//
+// Under Plasma, Chrome draws its own frame, whose shadow and resize border
+// give 16 DIPs at each side and 32 below (GetRestoredFrameBorderInsetsLinux).
+// That split was not measured, and the one above is presented there too.
+//
+// Fullscreen was not measured on Linux. The window is the screen, as a
+// compositor sizes a fullscreen window under Wayland and a window manager
+// under X11, and the page is the window, as Chrome hides its frame and
+// toolbars there on every system, which Windows Sessions measured.
+base::expected<SessionWindowGeometry, std::string_view> LinuxSessionWindow(
+    const Persona& persona) {
+  const auto* normal = std::get_if<PersonaWindowNormal>(&persona.window);
+  if (!normal) {
+    return base::unexpected(
+        "window: Chrome's window on Linux is measured restored only");
+  }
+  if (normal->bookmarks_bar) {
+    return base::unexpected(
+        "window/bookmarksBar: Chrome's bookmarks bar on Linux is not "
+        "measured");
+  }
+  // ValidateOperatingSystem has made sure a Linux Persona holds its desktop.
+  CHECK(persona.linux_desktop);
+  const PersonaDisplay& display = persona.display;
+  const PersonaLinuxDesktopFrame& frame = persona.linux_desktop->frame;
+  const bool wayland = persona.linux_desktop->display_server == "wayland";
+  if (!wayland && display.device_pixel_ratio != 1 &&
+      display.device_pixel_ratio != 2) {
+    return base::unexpected(
+        "display/devicePixelRatio: Chrome's window under X11 is measured at "
+        "scales 1 and 2 only");
+  }
+  const int frame_width = static_cast<int>(frame.width);
+  if (frame_width == 0 || frame_width % 2 != 0) {
+    return base::unexpected(
+        "linuxDesktop/frame: Chrome's frame on Linux is measured with sides "
+        "of equal, nonzero width only");
+  }
+  const gfx::Rect bounds =
+      ToRect(wayland ? 0 : normal->x, wayland ? 0 : normal->y, normal->width,
+             normal->height);
+  const int side = frame_width / 2;
+  const int below = side + kLinuxFrameDropBelowPage;
+  if (static_cast<int>(frame.height) < below) {
+    return base::unexpected(
+        "linuxDesktop/frame: is shorter than Chrome's frame below the page");
+  }
+  const gfx::Rect page(bounds.x() + side,
+                       bounds.y() + static_cast<int>(frame.height) - below,
+                       bounds.width() - frame_width,
+                       bounds.height() - static_cast<int>(frame.height));
+  if (page.IsEmpty()) {
+    return base::unexpected(
+        "window: leaves no room for the page inside Chrome's frame");
+  }
+  const gfx::Rect screen = ToRect(0, 0, display.width, display.height);
+  return SessionWindowGeometry{
+      .windowed = {.bounds = bounds, .page = page},
+      .fullscreen = {.bounds = screen, .page = screen},
+  };
+}
+
 }  // namespace
 
 base::expected<SessionWindowGeometry, std::string_view> ComputeSessionWindow(
     const Persona& persona) {
+  if (persona.operating_system.name == "linux") {
+    return LinuxSessionWindow(persona);
+  }
   const PersonaDisplay& display = persona.display;
   const float scale = static_cast<float>(display.device_pixel_ratio);
 
-  // Chrome subtracts a frame only on Windows, where it is invisible. A
-  // maximized window also needs the frame of the scale Windows was signed in
-  // at, which Chrome takes off its bounds, in fullscreen too.
+  // Of the systems laid out here, Chrome subtracts a frame only on Windows,
+  // where it is invisible. A maximized window also needs the frame of the
+  // scale Windows was signed in at, which Chrome takes off its bounds, in
+  // fullscreen too.
   const bool windows = persona.operating_system.name == "windows";
   const bool maximized =
       std::holds_alternative<PersonaWindowMaximized>(persona.window);
