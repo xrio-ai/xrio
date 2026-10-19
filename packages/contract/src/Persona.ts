@@ -426,7 +426,14 @@ export const PersonaLinuxDesktop = Schema.Struct({
    * rules, which choose `monospace` and each script's fallback. Each is one
    * install as it comes: Ubuntu Desktop's, Linux Mint's Cinnamon edition,
    * Debian's GNOME task from its netinst image, Fedora Workstation, Fedora's
-   * KDE Plasma edition, and Arch Linux with KDE Plasma's packages.
+   * KDE Plasma edition, and Arch Linux with KDE Plasma's packages. Debian
+   * 13's and Fedora 44's sets leave out Symbola, which both distributions
+   * install but Xrio Browser does not bundle: the license Symbola's author
+   * now gives forbids redistribution and claims to cover earlier versions
+   * too. So Chrome on those desktops finds one family more than a Session
+   * does, and draws in Symbola the characters fontconfig puts it first for,
+   * which on Debian 13 include some emoji that default to text presentation,
+   * such as U+1F321 THERMOMETER, and the symbols no other font of its set has.
    */
   fontSet: Schema.Literals([
     "ubuntu-24.04",
