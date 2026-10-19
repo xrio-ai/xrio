@@ -78,5 +78,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "linuxHardware",
   "linuxAudio",
   "linuxSpeech",
-  "linuxMedia"
+  "linuxMedia",
+  "linuxGraphics"
 ])

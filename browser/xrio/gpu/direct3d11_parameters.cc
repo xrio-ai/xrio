@@ -9,21 +9,14 @@
 namespace xrio {
 namespace {
 
-GlValue Scalar(double value) {
-  return {.components = {value}, .count = 1};
-}
-
-GlValue Pair(double first, double second) {
-  return {.components = {first, second}, .count = 2};
-}
-
-}  // namespace
-
-Direct3D11Parameters::Direct3D11Parameters(const SessionGraphics& graphics) {
+std::vector<std::pair<GLenum, GlParameters::Entry>> Direct3D11Entries(
+    const SessionGraphics& graphics) {
+  constexpr auto Scalar = GlParameters::Scalar;
+  constexpr auto Pair = GlParameters::Pair;
   constexpr int kMaxTextureSize = 16384;
   const int vertex_uniform_vectors =
       graphics.vendor == SessionGraphics::Vendor::kNvidia ? 4095 : 4096;
-  std::vector<std::pair<GLenum, Entry>> entries = {
+  return {
       {GL_MAX_TEXTURE_SIZE, {Scalar(kMaxTextureSize)}},
       {GL_MAX_CUBE_MAP_TEXTURE_SIZE, {Scalar(kMaxTextureSize)}},
       {GL_MAX_RENDERBUFFER_SIZE, {Scalar(kMaxTextureSize)}},
@@ -76,31 +69,12 @@ Direct3D11Parameters::Direct3D11Parameters(const SessionGraphics& graphics) {
       {GL_MAX_CULL_DISTANCES_EXT, {Scalar(8), true}},
       {GL_MAX_COMBINED_CLIP_AND_CULL_DISTANCES_EXT, {Scalar(8), true}},
   };
-  entries_ = base::flat_map<GLenum, Entry>(std::move(entries));
 }
 
-Direct3D11Parameters::Direct3D11Parameters(const Direct3D11Parameters&) =
-    default;
-Direct3D11Parameters& Direct3D11Parameters::operator=(
-    const Direct3D11Parameters&) = default;
-Direct3D11Parameters::~Direct3D11Parameters() = default;
+}  // namespace
 
-std::optional<GlValue> Direct3D11Parameters::Find(GLenum name,
-                                                  bool webgl2) const {
-  const auto found = entries_.find(name);
-  if (found == entries_.end() || (found->second.webgl2_only && !webgl2)) {
-    return std::nullopt;
-  }
-  return found->second.value;
-}
-
-const GlValue& Direct3D11Parameters::At(GLenum name) const {
-  return entries_.at(name).value;
-}
-
-int Direct3D11Parameters::Get(GLenum name) const {
-  return static_cast<int>(At(name).components[0]);
-}
+Direct3D11Parameters::Direct3D11Parameters(const SessionGraphics& graphics)
+    : GlParameters(Direct3D11Entries(graphics)) {}
 
 Direct3D11LinkLimits Direct3D11Parameters::LinkLimits() const {
   const GlValue& point_sizes = At(GL_ALIASED_POINT_SIZE_RANGE);

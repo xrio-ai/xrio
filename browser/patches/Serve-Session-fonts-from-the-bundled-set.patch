@@ -141,7 +141,7 @@ index 28b9095357c2dcf7bb33b46f2b5381e4faf037e2..ccb60d6b181fa18aba9fa65bda97c806
  }
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 727a33c15030f8730659ad2963a20a64d3de91f0..2fda2c7154e8ded68875225d69fa1a7e4c5ad945 100644
+index b9a574ba1b7be6627981d29beebf43b1195cade8..9f72a8ed0118dfd941101583bf9170bd55d84570 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3032,6 +3032,7 @@ test("content_unittests") {
@@ -152,7 +152,7 @@ index 727a33c15030f8730659ad2963a20a64d3de91f0..2fda2c7154e8ded68875225d69fa1a7e
      "//xrio/browser/session_media_devices_unittest.cc",
      "//xrio/browser/session_media_unittest.cc",
      "//xrio/browser/session_preferences_unittest.cc",
-@@ -3385,6 +3386,7 @@ test("content_unittests") {
+@@ -3386,6 +3387,7 @@ test("content_unittests") {
      "//xrio/common:persona",
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",

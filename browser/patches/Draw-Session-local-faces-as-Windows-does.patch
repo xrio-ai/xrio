@@ -23,10 +23,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 33 insertions(+)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 2fda2c7154e8ded68875225d69fa1a7e4c5ad945..62d2f6dee3f50cfd466ab731f9bbdf1ea16e0618 100644
+index 9f72a8ed0118dfd941101583bf9170bd55d84570..001a37e8f151f2e9e3ba6ab569231faf1bae78ef 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3395,6 +3395,7 @@ test("content_unittests") {
+@@ -3396,6 +3396,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:webgpu_on_software_gl",

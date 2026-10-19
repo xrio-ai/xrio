@@ -41,6 +41,7 @@
 #include "xrio/browser/session_settings.h"
 #include "xrio/browser/window_geometry.h"
 #include "xrio/common/persona.h"
+#include "xrio/common/session_graphics.h"
 #include "xrio/common/session_hardware_validation.h"
 #include "xrio/common/session_locale_validation.h"
 #include "xrio/common/session_timezone_validation.h"
@@ -58,7 +59,8 @@ constexpr char kAdmitLinuxPersonasForTestingSwitch[] =
 // Identity alone is insufficient: each accepted operating system must have
 // its native surface derivations before any context can use the Persona. A
 // Linux desktop on another operating system's Persona can never be presented,
-// and ignoring it would present a different Persona from the one asked for.
+// and ignoring it would present a different Persona from the one asked for;
+// a Linux Persona without one has no display server, frame or font set.
 std::optional<std::string_view> ValidateOperatingSystem(
     const Persona& persona) {
   const PersonaOperatingSystem& operating_system = persona.operating_system;
@@ -75,12 +77,42 @@ std::optional<std::string_view> ValidateOperatingSystem(
   if (operating_system.name == "linux") {
     if (base::CommandLine::ForCurrentProcess()->HasSwitch(
             kAdmitLinuxPersonasForTestingSwitch)) {
+      if (!persona.linux_desktop) {
+        return "linuxDesktop: a Linux Persona must hold its desktop";
+      }
       return std::nullopt;
     }
     return "operatingSystem: linux Personas cannot apply window geometry, "
            "fonts, graphics and media";
   }
   return "operatingSystem: surface delivery is not supported";
+}
+
+// Chrome on Linux's WebGL is presented for the GPUs and display servers
+// SessionGraphics::PresentsOnLinux names, to none of which Chrome on Linux
+// gives a WebGPU adapter, so a Linux Persona holding another GPU, display
+// server or an adapter cannot be presented. ValidateOperatingSystem has made
+// sure a Linux Persona holds its desktop.
+std::optional<std::string_view> ValidateLinuxGraphics(const Persona& persona) {
+  if (persona.operating_system.name != "linux") {
+    return std::nullopt;
+  }
+  const auto vendor = SessionGraphics::VendorOf(
+      static_cast<uint32_t>(persona.graphics.gpu.vendor_id));
+  const auto display_server = SessionGraphics::DisplayServerNamed(
+      persona.linux_desktop->display_server);
+  if (!vendor || !display_server ||
+      !SessionGraphics::PresentsOnLinux(
+          *vendor, static_cast<uint32_t>(persona.graphics.gpu.device_id),
+          *display_server)) {
+    return "graphics/gpu: Chrome on Linux's WebGL is presented for Intel's "
+           "Gen9 big cores and Gen11, and NVIDIA's Turing to Blackwell under "
+           "X11, only";
+  }
+  if (std::holds_alternative<PersonaGraphicsWebgpu>(persona.graphics.webgpu)) {
+    return "graphics/webgpu: a WebGPU adapter on Linux cannot be presented";
+  }
+  return std::nullopt;
 }
 
 bool FeatureSwitchContains(const char* switch_name, std::string_view name) {
@@ -362,6 +394,10 @@ void SessionContextHandler::CreateSessionContext(
   }
 
   if (const auto error = ValidateOperatingSystem(*decoded)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+  if (const auto error = ValidateLinuxGraphics(*decoded)) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }

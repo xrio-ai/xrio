@@ -126,6 +126,15 @@ std::string Graphics(const Persona& persona) {
         .optional_features = webgpu->optional_features,
     };
   }
+  // Admission refuses a Linux Persona without its desktop, whose display
+  // server chooses ANGLE's backend.
+  if (graphics.IsLinux()) {
+    if (!persona.linux_desktop) {
+      return std::string();
+    }
+    graphics.display_server = SessionGraphics::DisplayServerNamed(
+        persona.linux_desktop->display_server);
+  }
   return EncodeSessionGraphics(graphics);
 }
 

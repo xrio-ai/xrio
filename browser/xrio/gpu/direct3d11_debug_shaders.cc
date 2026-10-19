@@ -9,6 +9,7 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "ui/gl/gl_bindings.h"
+#include "xrio/gpu/webgl_translator.h"
 
 namespace xrio {
 
@@ -50,27 +51,11 @@ void Direct3D11DebugShaders::OnCompileShader(
     GLuint shader,
     const gfx::ExtensionSet& host_extensions,
     const gfx::ExtensionSet& presented_extensions) {
-  GLint type = 0;
-  GLint source_length = 0;
-  api.glGetShaderivFn(shader, GL_SHADER_TYPE, &type);
-  api.glGetShaderivFn(shader, GL_SHADER_SOURCE_LENGTH, &source_length);
-  std::string source(std::max(source_length, 0), '\0');
-  GLsizei length = 0;
-  if (source_length > 0) {
-    api.glGetShaderSourceFn(shader, source_length, &length, source.data());
-  }
-  source.resize(std::max(length, 0));
-  // Only names the translator reads, which outlive the shader.
-  gfx::ExtensionSet extensions;
-  for (const ShaderExtension& extension : kShaderExtensions) {
-    if (host_extensions.contains(extension.name) ||
-        presented_extensions.contains(extension.name)) {
-      extensions.insert(extension.name);
-    }
-  }
+  ShaderText text = ReadShader(api, shader);
   CompiledShader& compiled = shaders_[shader];
   compiled.snapshot = base::MakeRefCounted<ShaderSnapshot>(
-      static_cast<GLenum>(type), std::move(source), std::move(extensions));
+      text.type, std::move(text.source),
+      TranslatorExtensions(host_extensions, presented_extensions));
   compiled.links.clear();
 }
 

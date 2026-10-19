@@ -15,30 +15,23 @@
 #include "ui/gl/gl_bindings.h"
 #include "ui/gl/gl_implementation.h"
 #include "xrio/gpu/direct3d11_debug_shaders.h"
+#include "xrio/gpu/linux_gl_debug_shaders.h"
 
 namespace xrio {
 namespace {
 
-// The extensions ANGLE on Direct3D 11 offers WebGL that the host may lack:
-// timer queries, parallel compile, 16-bit normalized textures, the provoking
-// vertex, dual-source blending and SNORM rendering.
-constexpr std::array<std::string_view, 6> kDirect3D11Extensions = {
+// The extensions ANGLE offers WebGL on Direct3D 11 and on Linux's drivers
+// that the host may lack: timer queries, parallel compile, 16-bit normalized
+// textures, the provoking vertex, dual-source blending and SNORM rendering.
+constexpr std::array<std::string_view, 6> kPresentableExtensions = {
     SessionWebGl::kTimerQuery,        SessionWebGl::kParallelShaderCompile,
     SessionWebGl::kTextureNorm16,     SessionWebGl::kProvokingVertex,
     SessionWebGl::kBlendFuncExtended, SessionWebGl::kRenderSnorm,
 };
 
-// Compressed formats Direct3D 11 does not have, which the host may offer.
-constexpr std::array<std::string_view, 5> kHiddenExtensions = {
-    "GL_KHR_texture_compression_astc_ldr",
-    "GL_KHR_texture_compression_astc_hdr",
-    "GL_KHR_texture_compression_astc_sliced_3d",
-    "GL_ANGLE_compressed_texture_etc",
-    "GL_OES_compressed_ETC1_RGB8_texture",
-};
-
-// The renderbuffer formats EXT_texture_norm16 adds, which Direct3D 11
-// multisamples as it does every color format.
+// The renderbuffer formats EXT_texture_norm16 adds, which each backend
+// multisamples as it does every color format: down to 1 on Direct3D 11, and
+// to 2 on Linux's drivers.
 constexpr std::array<GLenum, 3> kNorm16Formats = {GL_R16_EXT, GL_RG16_EXT,
                                                   GL_RGBA16_EXT};
 
@@ -67,25 +60,25 @@ std::string_view VendorName(SessionGraphics::Vendor vendor) {
   }
 }
 
-// Direct3D 11 runs every precision qualifier at full 32-bit precision.
+// Direct3D 11 and Mesa's drivers on Linux report every precision qualifier
+// at full 32-bit precision; NVIDIA's driver on Linux reports lowp and mediump
+// floats at half precision.
 void PresentPrecision(GLenum precision_type,
+                      bool half_precision_floats,
                       gpu::GLCapabilities::ShaderPrecision& precision) {
+  if (half_precision_floats &&
+      (precision_type == GL_LOW_FLOAT || precision_type == GL_MEDIUM_FLOAT)) {
+    precision.min_range = 15;
+    precision.max_range = 15;
+    precision.precision = 10;
+    return;
+  }
   const bool is_float = precision_type == GL_LOW_FLOAT ||
                         precision_type == GL_MEDIUM_FLOAT ||
                         precision_type == GL_HIGH_FLOAT;
   precision.min_range = is_float ? 127 : 31;
   precision.max_range = is_float ? 127 : 30;
   precision.precision = is_float ? 23 : 0;
-}
-
-// ANGLE lists each format's sample counts as the powers of two the driver
-// accepts, from the largest down to 1. The Persona holds only the largest.
-std::vector<GLint> SampleCounts(int max_samples) {
-  std::vector<GLint> counts;
-  for (GLint count = max_samples; count >= 1; count /= 2) {
-    counts.push_back(count);
-  }
-  return counts;
 }
 
 bool SetOne(GLint value, GLsizei bufsize, GLsizei* length, GLint* params) {
@@ -123,12 +116,21 @@ SessionWebGl::SessionWebGl(const SessionGraphics& graphics,
       webgl2_(webgl2),
       direct3d11_(graphics.IsWindows()
                       ? std::optional<Direct3D11Parameters>(graphics)
-                      : std::nullopt) {
-  if (!direct3d11_) {
+                      : std::nullopt),
+      linux_gl_(LinuxGl::For(graphics)),
+      parameters_(direct3d11_ ? &*direct3d11_
+                  : linux_gl_ ? &linux_gl_->parameters()
+                              : nullptr) {
+  if (!parameters_) {
     return;
   }
-  debug_shaders_ = std::make_unique<Direct3D11DebugShaders>(*direct3d11_,
-                                                            graphics_, webgl2_);
+  if (direct3d11_) {
+    debug_shaders_ = std::make_unique<Direct3D11DebugShaders>(
+        *direct3d11_, graphics_, webgl2_);
+  } else {
+    debug_shaders_ = std::make_unique<LinuxGlDebugShaders>(
+        *linux_gl_, graphics_.max_samples, webgl2_);
+  }
   api.glGetIntegervFn(GL_MAX_TEXTURE_SIZE, &host_images_.texture_size);
   api.glGetIntegervFn(GL_MAX_CUBE_MAP_TEXTURE_SIZE,
                       &host_images_.cube_map_size);
@@ -136,25 +138,26 @@ SessionWebGl::SessionWebGl(const SessionGraphics& graphics,
                       &host_images_.renderbuffer_size);
   api.glGetIntegervFn(GL_MAX_VIEWPORT_DIMS, host_viewport_.data());
   presented_images_ = {
-      .texture_size = direct3d11_->Get(GL_MAX_TEXTURE_SIZE),
-      .cube_map_size = direct3d11_->Get(GL_MAX_CUBE_MAP_TEXTURE_SIZE),
-      .renderbuffer_size = direct3d11_->Get(GL_MAX_RENDERBUFFER_SIZE),
+      .texture_size = parameters_->Get(GL_MAX_TEXTURE_SIZE),
+      .cube_map_size = parameters_->Get(GL_MAX_CUBE_MAP_TEXTURE_SIZE),
+      .renderbuffer_size = parameters_->Get(GL_MAX_RENDERBUFFER_SIZE),
   };
   if (webgl2_) {
     api.glGetIntegervFn(GL_MAX_3D_TEXTURE_SIZE, &host_images_.texture_3d_size);
     api.glGetIntegervFn(GL_MAX_ARRAY_TEXTURE_LAYERS,
                         &host_images_.array_layers);
     presented_images_.texture_3d_size =
-        direct3d11_->Get(GL_MAX_3D_TEXTURE_SIZE);
+        parameters_->Get(GL_MAX_3D_TEXTURE_SIZE);
     presented_images_.array_layers =
-        direct3d11_->Get(GL_MAX_ARRAY_TEXTURE_LAYERS);
+        parameters_->Get(GL_MAX_ARRAY_TEXTURE_LAYERS);
   }
   const gfx::ExtensionSet host =
       gl::GetRequestableGLExtensionsFromCurrentContext();
   const auto enabled = gfx::MakeExtensionSet(
       reinterpret_cast<const char*>(api.glGetStringFn(GL_EXTENSIONS)));
-  for (const auto extension : kDirect3D11Extensions) {
-    if (!host.contains(extension) && !enabled.contains(extension)) {
+  for (const auto extension : kPresentableExtensions) {
+    if (!std::ranges::contains(HiddenExtensions(), extension) &&
+        !host.contains(extension) && !enabled.contains(extension)) {
       presented_only_extensions_.insert(extension);
     }
   }
@@ -167,14 +170,15 @@ void SessionWebGl::PresentCapabilities(
   if (capabilities.max_samples) {
     capabilities.max_samples = graphics_.max_samples;
   }
-  if (!direct3d11_) {
+  if (!parameters_) {
     return;
   }
-  const Direct3D11Parameters& parameters = *direct3d11_;
+  const GlParameters& parameters = *parameters_;
+  const bool half_precision_floats = HalfPrecisionFloats();
   capabilities.VisitPrecisions(
-      [](GLenum, GLenum precision_type,
-         gpu::GLCapabilities::ShaderPrecision* precision) {
-        PresentPrecision(precision_type, *precision);
+      [half_precision_floats](GLenum, GLenum precision_type,
+                              gpu::GLCapabilities::ShaderPrecision* precision) {
+        PresentPrecision(precision_type, half_precision_floats, *precision);
       });
   capabilities.max_texture_size = parameters.Get(GL_MAX_TEXTURE_SIZE);
   capabilities.max_combined_texture_image_units =
@@ -251,14 +255,20 @@ void SessionWebGl::PresentCapabilities(
 std::optional<std::string> SessionWebGl::GetString(
     GLenum name,
     const gfx::ExtensionSet& enabled_extensions) const {
-  if (!direct3d11_) {
+  if (!parameters_) {
     return std::nullopt;
   }
   const auto vendor = VendorName(graphics_.vendor);
   switch (name) {
     case GL_VENDOR:
+      if (linux_gl_) {
+        return linux_gl_->UnmaskedVendor();
+      }
       return base::StrCat({"Google Inc. (", vendor, ")"});
     case GL_RENDERER:
+      if (linux_gl_) {
+        return linux_gl_->UnmaskedRenderer(graphics_.description);
+      }
       // ANGLE's Direct3D 11 renderer string, whose version part WebGL keeps
       // without the driver's version.
       return base::StrCat({"ANGLE (", vendor, ", ", graphics_.description,
@@ -267,7 +277,7 @@ std::optional<std::string> SessionWebGl::GetString(
     case GL_EXTENSIONS: {
       gfx::ExtensionSet presented;
       for (const auto extension : enabled_extensions) {
-        if (!std::ranges::contains(kHiddenExtensions, extension)) {
+        if (!std::ranges::contains(HiddenExtensions(), extension)) {
           presented.insert(extension);
         }
       }
@@ -282,10 +292,10 @@ std::optional<std::string> SessionWebGl::GetString(
 
 void SessionWebGl::PresentRequestableExtensions(
     gfx::ExtensionSet& requestable) const {
-  if (!direct3d11_) {
+  if (!parameters_) {
     return;
   }
-  for (const auto extension : kHiddenExtensions) {
+  for (const auto extension : HiddenExtensions()) {
     requestable.erase(extension);
   }
   for (const auto extension : presented_only_extensions_) {
@@ -345,14 +355,39 @@ std::optional<GlValue> SessionWebGl::Numeric(gl::GLApi& api,
     default:
       break;
   }
-  return direct3d11_ ? direct3d11_->Find(pname, webgl2_) : std::nullopt;
+  return parameters_ ? parameters_->Find(pname, webgl2_) : std::nullopt;
+}
+
+base::span<const std::string_view> SessionWebGl::HiddenExtensions() const {
+  if (linux_gl_) {
+    return linux_gl_->HiddenExtensions();
+  }
+  return direct3d11_
+             ? base::span<const std::string_view>(kAstcAndEtcExtensions)
+             : base::span<const std::string_view>();
+}
+
+bool SessionWebGl::HalfPrecisionFloats() const {
+  return linux_gl_ && linux_gl_->ReportsHalfPrecisionFloats();
+}
+
+std::vector<GLint> SessionWebGl::SampleCounts() const {
+  // ANGLE lists the powers of two the driver accepts, from the largest down:
+  // to 1 on Direct3D 11, where every format multisamples once, and to 2 on
+  // Mesa's and NVIDIA's drivers. The Persona holds only the largest.
+  const GLint lowest = linux_gl_ ? 2 : 1;
+  std::vector<GLint> counts;
+  for (GLint count = graphics_.max_samples; count >= lowest; count /= 2) {
+    counts.push_back(count);
+  }
+  return counts;
 }
 
 bool SessionWebGl::GetShaderPrecisionFormat(GLenum shader_type,
                                             GLenum precision_type,
                                             GLint* range,
                                             GLint* precision) const {
-  if (!direct3d11_ ||
+  if (!parameters_ ||
       (shader_type != GL_VERTEX_SHADER && shader_type != GL_FRAGMENT_SHADER)) {
     return false;
   }
@@ -364,7 +399,7 @@ bool SessionWebGl::GetShaderPrecisionFormat(GLenum shader_type,
     case GL_MEDIUM_INT:
     case GL_HIGH_INT: {
       gpu::GLCapabilities::ShaderPrecision presented;
-      PresentPrecision(precision_type, presented);
+      PresentPrecision(precision_type, HalfPrecisionFloats(), presented);
       // SAFETY: GetShaderPrecisionFormat gives `range` two values.
       const auto range_values = UNSAFE_BUFFERS(base::span(range, 2u));
       range_values[0] = presented.min_range;
@@ -393,7 +428,7 @@ bool SessionWebGl::GetInternalformat(gl::GLApi& api,
   if (!PresentsOnlyFormat(format) && HostSampleCounts(api, format) < 1) {
     return false;
   }
-  const auto counts = SampleCounts(graphics_.max_samples);
+  const auto counts = SampleCounts();
   if (pname == GL_NUM_SAMPLE_COUNTS) {
     return SetOne(static_cast<GLint>(counts.size()), bufsize, length, params);
   }
@@ -446,7 +481,7 @@ bool SessionWebGl::MustFailAsOutOfMemory(GLenum target,
                                          GLsizei height,
                                          GLsizei depth,
                                          GLsizei samples) const {
-  return direct3d11_ &&
+  return parameters_ &&
          xrio::MustFailAsOutOfMemory(host_images_, presented_images_, target,
                                      level, width, height, depth, samples);
 }
@@ -516,7 +551,7 @@ void SessionWebGl::OnRenderbufferStorage(gl::GLApi& api,
   // count the format lists that is not less.
   GLsizei presented = 0;
   if (samples > 0) {
-    const auto counts = SampleCounts(graphics_.max_samples);
+    const auto counts = SampleCounts();
     const auto found = std::ranges::find_if(
         counts.rbegin(), counts.rend(),
         [samples](GLint count) { return count >= samples; });
@@ -619,11 +654,11 @@ GLenum SessionWebGl::PresentFramebufferStatus(gl::GLApi& api,
 }
 
 void SessionWebGl::OnViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
-  if (!direct3d11_ || width < 0 || height < 0) {
+  if (!parameters_ || width < 0 || height < 0) {
     return;
   }
   // GL clamps the viewport's size to the maximum, the presented one here.
-  const GlValue& maximum = direct3d11_->At(GL_MAX_VIEWPORT_DIMS);
+  const GlValue& maximum = parameters_->At(GL_MAX_VIEWPORT_DIMS);
   if (width > host_viewport_[0] || height > host_viewport_[1]) {
     viewport_ = {x, y,
                  std::min(width, static_cast<GLsizei>(maximum.components[0])),

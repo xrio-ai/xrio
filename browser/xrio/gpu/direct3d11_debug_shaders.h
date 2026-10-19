@@ -17,6 +17,7 @@
 #include "xrio/gpu/direct3d11_hlsl.h"
 #include "xrio/gpu/direct3d11_link.h"
 #include "xrio/gpu/direct3d11_parameters.h"
+#include "xrio/gpu/webgl_debug_shaders.h"
 
 namespace xrio {
 
@@ -24,36 +25,27 @@ namespace xrio {
 // Direct3D 11 translation of each shader as it last compiled, then the
 // HLSL of the Direct3D link step for each link of a program from source
 // since. Both are made when a page first reads them, so a context whose page
-// never reads them pays nothing for them. Methods that read the host's state
-// take the decoder's GL API, which this does not keep.
-class Direct3D11DebugShaders {
+// never reads them pays nothing for them.
+class Direct3D11DebugShaders : public WebGlDebugShaders {
  public:
   Direct3D11DebugShaders(const Direct3D11Parameters& parameters,
                          const SessionGraphics& graphics,
                          bool webgl2);
   Direct3D11DebugShaders(const Direct3D11DebugShaders&) = delete;
   Direct3D11DebugShaders& operator=(const Direct3D11DebugShaders&) = delete;
-  ~Direct3D11DebugShaders();
+  ~Direct3D11DebugShaders() override;
 
-  // Keeps what a shader is translated from as it compiles, until it is
-  // deleted: its source, and those of the extensions the translator reads
-  // that the host or the presentation enabled.
   void OnCompileShader(gl::GLApi& api,
                        GLuint shader,
                        const gfx::ExtensionSet& host_extensions,
-                       const gfx::ExtensionSet& presented_extensions);
-  void OnDeleteShader(GLuint shader);
-
-  // Keeps a link from source of a program the host linked. `seen_before`
-  // records the program and returns whether it was linked before, so that
-  // Chrome would load it from its program cache, which adds nothing.
-  void OnLinkProgram(gl::GLApi& api,
-                     GLuint program,
-                     base::FunctionRef<bool(std::string_view)> seen_before);
-
-  // The text for a shader; empty for one never compiled, or one that does
-  // not compile on Direct3D 11.
-  std::string TranslatedShaderSource(GLuint shader) const;
+                       const gfx::ExtensionSet& presented_extensions) override;
+  void OnDeleteShader(GLuint shader) override;
+  // A program loaded from Chrome's program cache adds nothing.
+  void OnLinkProgram(
+      gl::GLApi& api,
+      GLuint program,
+      base::FunctionRef<bool(std::string_view)> seen_before) override;
+  std::string TranslatedShaderSource(GLuint shader) const override;
 
  private:
   // A shader as it compiled. Links refer to it after it compiles again.

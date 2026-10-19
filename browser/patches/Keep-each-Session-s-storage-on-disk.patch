@@ -317,7 +317,7 @@ index 794f4ba30701e304ca289d0e8148929b6261db4b..df3e0615cc5f62f37615a7dc7b01a8c7
  
  StoragePartitionConfig::StoragePartitionConfig(
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index c495d4529ff3abaea24b53d072533d43bcfe1062..17a7d3fca5d7a93a8725a15c2e68a87ee5e726b1 100644
+index 45e6ecb3d2f0f47074750c3bdd9f66f4b2ae1ab6..592dd472a5e32cc7c2786f2dcc83826bc16f65fb 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3035,6 +3035,7 @@ test("content_unittests") {
@@ -328,7 +328,7 @@ index c495d4529ff3abaea24b53d072533d43bcfe1062..17a7d3fca5d7a93a8725a15c2e68a87e
      "//xrio/browser/session_voices_tests.inc",
      "//xrio/browser/session_window_tests.inc",
      "//xrio/common/session_graphics_unittest.cc",
-@@ -3367,6 +3368,7 @@ test("content_unittests") {
+@@ -3368,6 +3369,7 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:field_trial_state",

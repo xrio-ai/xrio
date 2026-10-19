@@ -25,6 +25,7 @@ constexpr std::array<uint32_t, 4> kVendorIds = {0x10de, 0x1002, 0x8086,
                                                 0x4d4f4351};
 constexpr std::array<int, 4> kMaxSamples = {4, 8, 16, 32};
 constexpr std::array<int, 7> kSubgroupSizes = {0, 4, 8, 16, 32, 64, 128};
+constexpr std::array<const char*, 2> kDisplayServerNames = {"wayland", "x11"};
 constexpr std::array<const char*, 6> kOptionalFeatures = {
     "timestamp-query",       "shader-f16",         "subgroups",
     "subgroup-size-control", "bgra8unorm-storage", "texture-formats-tier2"};
@@ -50,6 +51,92 @@ TEST(SessionGraphicsTest, DecodesWhatItEncodes) {
   qualcomm.webgpu.reset();
   qualcomm.operating_system = SessionGraphics::OperatingSystem::kMacos;
   EXPECT_EQ(DecodeSessionGraphics(EncodeSessionGraphics(qualcomm)), qualcomm);
+
+  SessionGraphics on_linux = Nvidia();
+  on_linux.operating_system = SessionGraphics::OperatingSystem::kLinux;
+  on_linux.webgpu.reset();
+  for (const auto display_server : {SessionGraphics::DisplayServer::kWayland,
+                                    SessionGraphics::DisplayServer::kX11}) {
+    on_linux.display_server = display_server;
+    EXPECT_EQ(DecodeSessionGraphics(EncodeSessionGraphics(on_linux)), on_linux);
+  }
+}
+
+// A Linux Persona names its display server, which ANGLE's backend follows,
+// and no other Persona names one.
+TEST(SessionGraphicsTest, RefusesADisplayServerOnlyALinuxPersonaHolds) {
+  SessionGraphics on_linux = Nvidia();
+  on_linux.operating_system = SessionGraphics::OperatingSystem::kLinux;
+  on_linux.display_server = SessionGraphics::DisplayServer::kX11;
+  const std::string valid = EncodeSessionGraphics(on_linux);
+  const auto replaced = [&](std::string_view from, std::string_view to) {
+    std::string changed = valid;
+    base::ReplaceFirstSubstringAfterOffset(&changed, 0, from, to);
+    EXPECT_NE(changed, valid) << from;
+    return DecodeSessionGraphics(changed);
+  };
+  EXPECT_TRUE(DecodeSessionGraphics(valid));
+  EXPECT_FALSE(replaced("\"x11\"", "null"));
+  EXPECT_FALSE(replaced("\"x11\"", "\"mir\""));
+  EXPECT_FALSE(replaced("\"x11\"", "1"));
+  EXPECT_FALSE(replaced("\"linux\"", "\"windows\""));
+  EXPECT_FALSE(replaced("\"displayServer\"", "\"display\""));
+  EXPECT_EQ(SessionGraphics::DisplayServerNamed("wayland"),
+            SessionGraphics::DisplayServer::kWayland);
+  EXPECT_FALSE(SessionGraphics::DisplayServerNamed("Wayland"));
+}
+
+TEST(SessionGraphicsTest, PresentsLinuxWebGlForItsGenerationsAndArchitectures) {
+  using DisplayServer = SessionGraphics::DisplayServer;
+  using Vendor = SessionGraphics::Vendor;
+  const auto presents = [](Vendor vendor, uint32_t device_id) {
+    return SessionGraphics::PresentsOnLinux(vendor, device_id,
+                                            DisplayServer::kWayland) &&
+           SessionGraphics::PresentsOnLinux(vendor, device_id,
+                                            DisplayServer::kX11);
+  };
+  // Intel's Gen9 big cores, Kaby Lake and Coffee Lake, and Gen11's Ice
+  // Lake, the measured one.
+  EXPECT_TRUE(presents(Vendor::kIntel, 0x5917));
+  EXPECT_TRUE(presents(Vendor::kIntel, 0x3e92));
+  EXPECT_TRUE(presents(Vendor::kIntel, 0x8a56));
+  EXPECT_FALSE(SessionGraphics::IntelHasAstcHdr(0x5917));
+  EXPECT_TRUE(SessionGraphics::IntelHasAstcHdr(0x8a56));
+  // Not Broadwell (Gen8, without ASTC), Gemini Lake (Gen9's low power, with
+  // ASTC HDR), Ivy Bridge (Gen7, crocus), Tiger Lake (Gen12, with a WebGPU
+  // adapter) or a device Dawn does not know.
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kIntel, 0x1616,
+                                                DisplayServer::kWayland));
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kIntel, 0x3185,
+                                                DisplayServer::kWayland));
+  // Apollo Lake, a Broxton whose ids Dawn's Gen9 holds beside Cannon Lake's.
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kIntel, 0x5a84,
+                                                DisplayServer::kWayland));
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kIntel, 0x5a84,
+                                                DisplayServer::kX11));
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kIntel, 0x0166,
+                                                DisplayServer::kX11));
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kIntel, 0x9a49,
+                                                DisplayServer::kWayland));
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kIntel, 0xffff,
+                                                DisplayServer::kWayland));
+  // NVIDIA's Turing to Blackwell under X11 alone: a GTX 1650, an RTX 3060,
+  // the measured RTX 4060 Ti and an RTX 5090, not a Pascal GTX 1060; and
+  // never AMD's or Qualcomm's.
+  for (const uint32_t device_id : {0x1f82, 0x2503, 0x2803, 0x2b85}) {
+    EXPECT_TRUE(SessionGraphics::PresentsOnLinux(Vendor::kNvidia, device_id,
+                                                 DisplayServer::kX11))
+        << device_id;
+    EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kNvidia, device_id,
+                                                  DisplayServer::kWayland))
+        << device_id;
+  }
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kNvidia, 0x1c03,
+                                                DisplayServer::kX11));
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kAmd, 0x1638,
+                                                DisplayServer::kX11));
+  EXPECT_FALSE(SessionGraphics::PresentsOnLinux(Vendor::kQualcomm, 0x0636,
+                                                DisplayServer::kWayland));
 }
 
 // The GPU service refuses anything a Persona could not hold.
@@ -74,6 +161,8 @@ TEST(SessionGraphicsTest, RefusesValuesNoPersonaHolds) {
   EXPECT_FALSE(replaced("shader-f16", "timestamp-query"));
   EXPECT_FALSE(replaced("shader-f16", "texture-compression-bc"));
   EXPECT_FALSE(replaced("\"vendorId\"", "\"vendor\""));
+  // A display server no Persona names, on any operating system.
+  EXPECT_FALSE(replaced("\"displayServer\":null", "\"displayServer\":\"mir\""));
 }
 
 TEST(SessionGraphicsTest, NamesEachVendorAndOperatingSystemItKnows) {
@@ -104,6 +193,15 @@ TEST(SessionGraphicsTest, DecodesEveryValueOfTheSchemasFiniteFields) {
             *SessionGraphics::OperatingSystemNamed(name);
         graphics.vendor = *SessionGraphics::VendorOf(vendor_id);
         graphics.max_samples = max_samples;
+        if (graphics.IsLinux()) {
+          for (const char* display_server : kDisplayServerNames) {
+            graphics.display_server =
+                *SessionGraphics::DisplayServerNamed(display_server);
+            EXPECT_TRUE(decodes(graphics))
+                << name << " " << display_server << " " << vendor_id;
+          }
+          continue;
+        }
         EXPECT_TRUE(decodes(graphics)) << name << " " << vendor_id;
       }
     }
@@ -184,6 +282,10 @@ SessionGraphics Admitted(Generator& random) {
   }
   graphics.description = Description(random);
   graphics.max_samples = kMaxSamples[random.Below(kMaxSamples.size())];
+  if (graphics.IsLinux()) {
+    graphics.display_server = *SessionGraphics::DisplayServerNamed(
+        kDisplayServerNames[random.Below(kDisplayServerNames.size())]);
+  }
   if (random.Below(4) == 0) {
     return graphics;
   }
@@ -293,10 +395,19 @@ void PushOutOfBounds(base::DictValue& object, Generator& random) {
       object.Set("extra", 1);
       break;
     case 14: {
-      constexpr std::array<const char*, 6> kKeys = {
-          "operatingSystem", "vendorId",   "deviceId",
-          "description",     "maxSamples", "webgpu"};
-      object.Remove(kKeys[random.Below(kKeys.size())]);
+      constexpr std::array<const char*, 7> kKeys = {
+          "operatingSystem", "vendorId", "deviceId",     "description",
+          "maxSamples",      "webgpu",   "displayServer"};
+      const std::string_view key = kKeys[random.Below(kKeys.size())];
+      // A display server is out of bounds missing, or named as no Persona
+      // names one.
+      constexpr std::array<const char*, 4> kUnnamed = {"mir", "Wayland",
+                                                       "x11 ", ""};
+      if (key == "displayServer" && random.Below(2)) {
+        object.Set(key, kUnnamed[random.Below(kUnnamed.size())]);
+      } else {
+        object.Remove(key);
+      }
       break;
     }
     case 15: {

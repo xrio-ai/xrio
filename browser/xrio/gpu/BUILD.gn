@@ -28,8 +28,17 @@ source_set("session_webgl") {
     "direct3d11_link.h",
     "direct3d11_parameters.cc",
     "direct3d11_parameters.h",
+    "gl_parameters.cc",
+    "gl_parameters.h",
+    "linux_gl.cc",
+    "linux_gl.h",
+    "linux_gl_debug_shaders.cc",
+    "linux_gl_debug_shaders.h",
     "session_webgl.cc",
     "session_webgl.h",
+    "webgl_debug_shaders.h",
+    "webgl_translator.cc",
+    "webgl_translator.h",
   ]
   # The shader headers include the translator's types.
   public_deps = [

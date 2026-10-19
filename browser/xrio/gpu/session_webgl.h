@@ -15,6 +15,7 @@
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/functional/function_ref.h"
+#include "base/memory/raw_ptr.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/types/expected.h"
 #include "gpu/command_buffer/common/capabilities.h"
@@ -22,23 +23,27 @@
 #include "ui/gl/gl_bindings.h"
 #include "xrio/common/session_graphics.h"
 #include "xrio/gpu/direct3d11_parameters.h"
+#include "xrio/gpu/gl_parameters.h"
 #include "xrio/gpu/image_limits.h"
+#include "xrio/gpu/linux_gl.h"
+#include "xrio/gpu/webgl_debug_shaders.h"
 
 namespace xrio {
 
-class Direct3D11DebugShaders;
-
 // What one WebGL context of a Session presents in place of the host's: the
 // values Chrome on the Session's operating system derives for its GPU. On
-// Windows that is ANGLE on Direct3D 11. For other operating systems only what
-// the Persona holds is presented, the sample counts. Work still runs on the
-// host, so where a value claims more than the host has, the context keeps the
-// claimed value for queries and uses the host's capacity, and fails as a GPU
-// that runs out of memory where even that cannot hold the work. Methods that
-// read the host's state take the decoder's GL API, which this does not keep.
+// Windows that is ANGLE on Direct3D 11, and on Linux ANGLE on the GPU's
+// OpenGL driver, through the backend the display server chooses. For macOS
+// only what the Persona holds is presented, the sample counts. Work still
+// runs on the host, so where a value claims more than the host has, the
+// context keeps the claimed value for queries and uses the host's capacity,
+// and fails as a GPU that runs out of memory where even that cannot hold the
+// work. Methods that read the host's state take the decoder's GL API, which
+// this does not keep.
 class SessionWebGl {
  public:
-  // The extensions ANGLE on Direct3D 11 offers WebGL that the host may lack.
+  // The extensions ANGLE offers WebGL on Direct3D 11 and on Linux's drivers
+  // that the host may lack.
   static constexpr std::string_view kTimerQuery = "GL_EXT_disjoint_timer_query";
   static constexpr std::string_view kParallelShaderCompile =
       "GL_KHR_parallel_shader_compile";
@@ -201,7 +206,7 @@ class SessionWebGl {
                        const gfx::ExtensionSet& enabled_extensions);
   void OnDeleteShader(GLuint shader);
   // Keeps a link from source of a program the host linked, as
-  // Direct3D11DebugShaders describes.
+  // WebGlDebugShaders describes.
   void OnLinkProgram(gl::GLApi& api,
                      GLuint program,
                      base::FunctionRef<bool(std::string_view)> seen_before);
@@ -214,6 +219,14 @@ class SessionWebGl {
 
  private:
   std::optional<GlValue> Numeric(gl::GLApi& api, GLenum pname) const;
+  // The extensions the backend does not offer, which the host's ANGLE may.
+  base::span<const std::string_view> HiddenExtensions() const;
+  // Whether the driver reports lowp and mediump floats at half precision.
+  bool HalfPrecisionFloats() const;
+  // Each multisampled format's sample counts: the powers of two from the
+  // Persona's largest down to 1 on Direct3D 11, and down to 2 on Linux's
+  // drivers.
+  std::vector<GLint> SampleCounts() const;
   std::optional<GLsizei> PresentedSamples(GLuint renderbuffer) const;
   // The presented samples of the bound framebuffer's attachments, when every
   // one is a renderbuffer whose storage this context presents.
@@ -225,8 +238,12 @@ class SessionWebGl {
 
   const SessionGraphics graphics_;
   const bool webgl2_;
-  // What Direct3D 11 gives WebGL, for a Windows Persona.
+  // What Direct3D 11 gives WebGL, for a Windows Persona, and what the GPU's
+  // OpenGL driver gives it, for a Linux Persona.
   const std::optional<Direct3D11Parameters> direct3d11_;
+  const std::optional<LinuxGl> linux_gl_;
+  // The parameters of whichever of those applies, or null for neither.
+  const raw_ptr<const GlParameters> parameters_;
   // The images and viewport the host allows, where the Persona's may be
   // larger, and the images presented.
   ImageLimits host_images_;
@@ -243,8 +260,8 @@ class SessionWebGl {
   // A viewport the host clamped, as the page set it.
   std::optional<std::array<GLint, 4>> viewport_;
   GLenum provoking_vertex_ = GL_LAST_VERTEX_CONVENTION_ANGLE;
-  // The text WEBGL_debug_shaders gives, for a Windows Persona.
-  std::unique_ptr<Direct3D11DebugShaders> debug_shaders_;
+  // The text WEBGL_debug_shaders gives, for a Windows or Linux Persona.
+  std::unique_ptr<WebGlDebugShaders> debug_shaders_;
 };
 
 }  // namespace xrio

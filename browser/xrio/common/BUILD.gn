@@ -78,6 +78,7 @@ source_set("session_graphics") {
     "session_graphics.h",
   ]
   public_deps = [ "//base" ]
+  deps = [ "//third_party/dawn/src/dawn/common" ]
 }
 
 source_set("session_media_devices") {

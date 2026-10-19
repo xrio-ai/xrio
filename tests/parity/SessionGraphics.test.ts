@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import type { Connection, Page } from "@xrio/driver"
+import { BrowserContext, type Connection, type Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
+import { linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { evaluate, makeWindowsSession, openPage, openWindowsSession } from "./GraphicsPages.ts"
 import { launch } from "./Launch.ts"
@@ -86,6 +87,37 @@ const linkProgram = (constant: string) =>
 })()`
 
 const uniqueProgram = () => linkProgram((1 + Math.random()).toFixed(6))
+
+/** A Session's settings with another GPU. */
+const withGpu = (
+  session: BrowserContext.SessionSettings,
+  gpu: BrowserContext.SessionSettings["persona"]["graphics"]["gpu"]
+): BrowserContext.SessionSettings => ({
+  ...session,
+  persona: { ...session.persona, graphics: { ...session.persona.graphics, gpu } }
+})
+
+// The ASTC profiles a WebGL 2 context offers, or null without ASTC.
+const readAstcProfiles = `(() => {
+  const astc = document.createElement("canvas").getContext("webgl2").getExtension("WEBGL_compressed_texture_astc");
+  return astc ? astc.getSupportedProfiles() : null;
+})()`
+const AstcProfiles = Schema.NullOr(Schema.Array(Schema.String))
+
+// Compiles a shader, deletes it, and reads the translation of the next shader
+// made, before it compiles.
+const readAfterDelete = `(() => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  const debug = gl.getExtension("WEBGL_debug_shaders");
+  const compiled = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(compiled, "void main(){gl_Position=vec4(0.);}");
+  gl.compileShader(compiled);
+  if (debug.getTranslatedShaderSource(compiled) === "") return "the first shader has no translation";
+  gl.deleteShader(compiled);
+  const next = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(next, "void main(){gl_Position=vec4(1.);}");
+  return debug.getTranslatedShaderSource(next);
+})()`
 
 /** The ID of the renderer process that runs `page`, from a user timing mark the page makes while traced. */
 const rendererProcess = Effect.fn("SessionGraphics.rendererProcess")(function*(
@@ -340,6 +372,141 @@ const gl = {
 } as const
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it) => {
+  it.effect("refuses a Linux Persona without its desktop, with a GPU and display server whose WebGL is not presented, or with a WebGPU adapter, before allocating a context", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      const version = product.slice(product.indexOf("/") + 1)
+      const [wayland, x11] = linuxSessionsFor(version)
+      const notPresented =
+        "graphics/gpu: Chrome on Linux's WebGL is presented for Intel's Gen9 big cores and Gen11, and NVIDIA's Turing to Blackwell under X11, only"
+      const { linuxDesktop: _, ...withoutDesktop } = wayland!.persona
+      const cases = [
+        {
+          name: "no desktop",
+          session: { ...wayland!, persona: withoutDesktop },
+          reason: "linuxDesktop: a Linux Persona must hold its desktop"
+        },
+        {
+          name: "an AMD GPU",
+          session: withGpu(wayland!, {
+            vendorId: 0x1002,
+            deviceId: 0x1638,
+            description: "AMD Radeon Graphics (radeonsi renoir ACO)"
+          }),
+          reason: notPresented
+        },
+        {
+          // Gen12, to which Chrome on Linux gives a WebGPU adapter.
+          name: "an Intel Gen12 GPU",
+          session: withGpu(wayland!, {
+            vendorId: 0x8086,
+            deviceId: 0x9a49,
+            description: "Mesa Intel(R) Iris(R) Xe Graphics (TGL GT2)"
+          }),
+          reason: notPresented
+        },
+        {
+          // Gen8, which Mesa gives no ASTC, and with it no OpenGL ES 3.2.
+          name: "an Intel Gen8 GPU",
+          session: withGpu(wayland!, {
+            vendorId: 0x8086,
+            deviceId: 0x1616,
+            description: "Mesa Intel(R) HD Graphics 5500 (BDW GT2)"
+          }),
+          reason: notPresented
+        },
+        {
+          // Gen7, which Mesa's crocus driver runs at a lower OpenGL version.
+          name: "an Intel Gen7 GPU",
+          session: withGpu(x11!, {
+            vendorId: 0x8086,
+            deviceId: 0x0166,
+            description: "Mesa Intel(R) HD Graphics 4000 (IVB GT2)"
+          }),
+          reason: notPresented
+        },
+        {
+          name: "NVIDIA under Wayland",
+          session: {
+            ...x11!,
+            persona: { ...x11!.persona, linuxDesktop: { ...x11!.persona.linuxDesktop!, displayServer: "wayland" } }
+          },
+          reason: notPresented
+        },
+        {
+          name: "a WebGPU adapter",
+          session: {
+            ...wayland!,
+            persona: {
+              ...wayland!.persona,
+              graphics: { ...wayland!.persona.graphics, webgpu: windowsSession(version).persona.graphics.webgpu }
+            }
+          },
+          reason: "graphics/webgpu: a WebGPU adapter on Linux cannot be presented"
+        }
+      ] satisfies ReadonlyArray<{ name: string; session: BrowserContext.SessionSettings; reason: string }>
+      for (const { name, session, reason } of cases) {
+        const before = yield* connection.send("Target.getBrowserContexts", {})
+        const error = yield* BrowserContext.make(connection, { session }).pipe(Effect.scoped, Effect.flip)
+        assert.strictEqual(error.message, reason, name)
+        assert.deepStrictEqual(yield* connection.send("Target.getBrowserContexts", {}), before, name)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("a Linux Session on Intel's Gen9 offers ASTC's LDR profile alone, as Mesa gives its big cores", (test) =>
+    Effect.gen(function*() {
+      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
+      const url = yield* serveBlankPage()
+      const host = yield* evaluate(yield* openRegularPage(connection, url), readAstcProfiles, AstcProfiles)
+      // Only a host with the HDR profile tells the presentation from the host;
+      // LinuxGlTest.HidesAstcHdrWhereTheGpuLacksIt covers it everywhere.
+      if (!host?.includes("hdr")) test.skip("the host offers no ASTC HDR")
+      const profilesOf = (gpu: BrowserContext.SessionSettings["persona"]["graphics"]["gpu"]) =>
+        BrowserContext.make(connection, { session: withGpu(wayland!, gpu) }).pipe(
+          Effect.flatMap((session) => openPage(session, url)),
+          Effect.flatMap((page) => evaluate(page, readAstcProfiles, AstcProfiles))
+        )
+      // Kaby Lake, a Gen9 big core, whose sampler Mesa gives LDR and not HDR.
+      assert.deepStrictEqual(
+        yield* profilesOf({
+          vendorId: 0x8086,
+          deviceId: 0x5917,
+          description: "Mesa Intel(R) UHD Graphics 620 (KBL GT2)"
+        }),
+        ["ldr"]
+      )
+      // Ice Lake keeps what the host's ANGLE offers.
+      assert.deepStrictEqual(yield* profilesOf(wayland!.persona.graphics.gpu), host)
+    }).pipe(Effect.scoped))
+
+  it.effect("a Linux Session's shader translations are ANGLE's for its backend, kept from the last compile through a link and gone with the shader", () =>
+    Effect.gen(function*() {
+      const connection = yield* launch(["--admit-linux-personas-for-testing"])
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
+      const url = yield* serveBlankPage()
+      const session = yield* openPage(yield* BrowserContext.make(connection, { session: wayland! }), url)
+      // ESSL, as ANGLE's OpenGL ES backend translates, made at the last compile:
+      // an ESSL 1.00 shader stays without a #version line, where GLSL 4.50 has one.
+      const translations = yield* evaluate(session, readTranslations, Translations)
+      assert.strictEqual(translations.uncompiled, "")
+      assert.include(translations.compiled, "(gl_Position = vec4(0.0, 0.0, 0.0, 0.0));")
+      assert.notInclude(translations.compiled, "#version")
+      assert.strictEqual(translations.sourceReplaced, translations.compiled)
+      assert.include(translations.recompiled, "(gl_Position = vec4(0.5, 0.5, 0.5, 0.5));")
+      // ANGLE's OpenGL backends add nothing at a link, from source or from the cache.
+      const program = uniqueProgram()
+      for (const link of [yield* evaluate(session, program, Link), yield* evaluate(session, program, Link)]) {
+        assert.notStrictEqual(link.compiled, "")
+        assert.strictEqual(link.linked, link.compiled)
+      }
+      // A shader created after one is deleted, under the name it freed, has no translation until it compiles.
+      assert.strictEqual(yield* evaluate(session, readAfterDelete, Schema.String), "")
+    }).pipe(Effect.scoped))
+
   it.effect("a Session presents its GPU while a regular page keeps the host's", () =>
     Effect.gen(function*() {
       const connection = yield* launch()

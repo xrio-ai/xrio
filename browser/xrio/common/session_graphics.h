@@ -16,6 +16,9 @@ namespace xrio {
 struct SessionGraphics {
   enum class OperatingSystem { kWindows, kMacos, kLinux };
   enum class Vendor { kNvidia, kAmd, kIntel, kQualcomm };
+  // The display server Chrome on Linux draws through, which chooses ANGLE's
+  // backend for WebGL: OpenGL ES under Wayland, desktop OpenGL under X11.
+  enum class DisplayServer { kWayland, kX11 };
 
   // The WebGPU adapter's values that differ between GPUs.
   struct WebGpu {
@@ -34,10 +37,33 @@ struct SessionGraphics {
   // The operating system a Persona names.
   static std::optional<OperatingSystem> OperatingSystemNamed(
       std::string_view name);
+  // The display server a Linux Persona names.
+  static std::optional<DisplayServer> DisplayServerNamed(std::string_view name);
+  // Whether the GPU service presents WebGL for a GPU on Linux under a display
+  // server. Chrome's values were measured on Intel's Ice Lake (Gen11) and an
+  // NVIDIA RTX 4060 Ti (Lovelace) under X11:
+  // - Intel's Gen11, and Gen9's big cores (Skylake to Comet Lake), under
+  //   either. Mesa's iris driver gives them the same limits, and Gen9 no
+  //   ASTC HDR, which Mesa's format table starts at Gen11 (LinuxGl).
+  // - NVIDIA's Turing to Blackwell under X11, which its current driver serves
+  //   and gives the same OpenGL limits, as the one measured is assumed to.
+  // Not Intel's Gen8, which Mesa gives no ASTC, and with it no OpenGL ES 3.2;
+  // nor Gen9's low-power Gemini Lake and Broxton, which have ASTC HDR; nor
+  // Gen7 and older, which Mesa's crocus driver runs at a lower OpenGL
+  // version; nor Gen12 and newer, to which Chrome on Linux gives a WebGPU
+  // adapter. Not AMD's GPUs, nor NVIDIA's under Wayland, nor its older
+  // architectures. Generations and architectures are Dawn's, by device id.
+  static bool PresentsOnLinux(Vendor vendor,
+                              uint32_t device_id,
+                              DisplayServer display_server);
+  // Of the Intel GPUs presented, whether Mesa gives it ASTC HDR: Gen11 does,
+  // and Gen9's big cores do not.
+  static bool IntelHasAstcHdr(uint32_t device_id);
 
   bool IsWindows() const {
     return operating_system == OperatingSystem::kWindows;
   }
+  bool IsLinux() const { return operating_system == OperatingSystem::kLinux; }
   uint32_t vendor_id() const { return VendorId(vendor); }
 
   OperatingSystem operating_system = OperatingSystem::kWindows;
@@ -49,6 +75,8 @@ struct SessionGraphics {
   int max_samples = 4;
   // Absent where a page gets no WebGPU adapter.
   std::optional<WebGpu> webgpu;
+  // Present exactly for Linux.
+  std::optional<DisplayServer> display_server;
 
   bool operator==(const SessionGraphics&) const = default;
 };

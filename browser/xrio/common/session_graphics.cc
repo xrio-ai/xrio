@@ -10,18 +10,26 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/values.h"
+#include "src/dawn/common/GPUInfo.h"
 
 namespace xrio {
 namespace {
 
 using OperatingSystem = SessionGraphics::OperatingSystem;
 using Vendor = SessionGraphics::Vendor;
+using DisplayServer = SessionGraphics::DisplayServer;
 
 constexpr std::array<std::pair<OperatingSystem, std::string_view>, 3>
     kOperatingSystems = {{
         {OperatingSystem::kWindows, "windows"},
         {OperatingSystem::kMacos, "macos"},
         {OperatingSystem::kLinux, "linux"},
+    }};
+
+constexpr std::array<std::pair<DisplayServer, std::string_view>, 2>
+    kDisplayServers = {{
+        {DisplayServer::kWayland, "wayland"},
+        {DisplayServer::kX11, "x11"},
     }};
 
 constexpr std::array<Vendor, 4> kVendors = {Vendor::kNvidia, Vendor::kAmd,
@@ -120,6 +128,54 @@ std::optional<OperatingSystem> SessionGraphics::OperatingSystemNamed(
                                           : std::optional(found->first);
 }
 
+// static
+std::optional<DisplayServer> SessionGraphics::DisplayServerNamed(
+    std::string_view name) {
+  const auto found =
+      std::ranges::find(kDisplayServers, name,
+                        &std::pair<DisplayServer, std::string_view>::second);
+  return found == kDisplayServers.end() ? std::nullopt
+                                        : std::optional(found->first);
+}
+
+// static
+bool SessionGraphics::PresentsOnLinux(Vendor vendor,
+                                      uint32_t device_id,
+                                      DisplayServer display_server) {
+  constexpr uint32_t kIntel = dawn::gpu_info::kVendorID_Intel;
+  constexpr uint32_t kNvidia = dawn::gpu_info::kVendorID_Nvidia;
+  switch (vendor) {
+    case Vendor::kIntel:
+      switch (dawn::gpu_info::GetIntelGen(kIntel, device_id)) {
+        case dawn::gpu_info::IntelGen::Gen9:
+          // Dawn's Gen9 holds Gemini Lake (0x31xx) and, with Cannon Lake,
+          // Broxton (0x5Axx), whose low-power cores have ASTC HDR.
+          return (device_id & 0xff00) != 0x3100 &&
+                 (device_id & 0xff00) != 0x5a00;
+        case dawn::gpu_info::IntelGen::Gen11:
+          return true;
+        default:
+          return false;
+      }
+    case Vendor::kNvidia:
+      return display_server == DisplayServer::kX11 &&
+             (dawn::gpu_info::IsNvidiaTuring(kNvidia, device_id) ||
+              dawn::gpu_info::IsNvidiaAmpere(kNvidia, device_id) ||
+              dawn::gpu_info::IsNvidiaLovelace(kNvidia, device_id) ||
+              dawn::gpu_info::IsNvidiaBlackwell(kNvidia, device_id));
+    case Vendor::kAmd:
+    case Vendor::kQualcomm:
+      return false;
+  }
+}
+
+// static
+bool SessionGraphics::IntelHasAstcHdr(uint32_t device_id) {
+  return dawn::gpu_info::GetIntelGen(dawn::gpu_info::kVendorID_Intel,
+                                     device_id) ==
+         dawn::gpu_info::IntelGen::Gen11;
+}
+
 std::string EncodeSessionGraphics(const SessionGraphics& graphics) {
   base::DictValue object;
   for (const auto& [operating_system, name] : kOperatingSystems) {
@@ -144,12 +200,18 @@ std::string EncodeSessionGraphics(const SessionGraphics& graphics) {
   } else {
     object.Set("webgpu", base::Value());
   }
+  object.Set("displayServer", base::Value());
+  for (const auto& [display_server, name] : kDisplayServers) {
+    if (display_server == graphics.display_server) {
+      object.Set("displayServer", name);
+    }
+  }
   return base::WriteJson(object).value_or(std::string());
 }
 
 std::optional<SessionGraphics> DecodeSessionGraphics(std::string_view encoded) {
   const auto object = base::JSONReader::ReadDict(encoded, base::JSON_PARSE_RFC);
-  if (!object || object->size() != 6) {
+  if (!object || object->size() != 7) {
     return std::nullopt;
   }
   SessionGraphics graphics;
@@ -182,6 +244,24 @@ std::optional<SessionGraphics> DecodeSessionGraphics(std::string_view encoded) {
       return std::nullopt;
     }
   } else if (!webgpu->is_none()) {
+    return std::nullopt;
+  }
+
+  // A Linux Persona names its display server, and no other does.
+  const auto* display_server = object->Find("displayServer");
+  if (!display_server) {
+    return std::nullopt;
+  }
+  if (display_server->is_string()) {
+    graphics.display_server =
+        SessionGraphics::DisplayServerNamed(display_server->GetString());
+    if (!graphics.display_server) {
+      return std::nullopt;
+    }
+  } else if (!display_server->is_none()) {
+    return std::nullopt;
+  }
+  if (graphics.display_server.has_value() != graphics.IsLinux()) {
     return std::nullopt;
   }
   return graphics;

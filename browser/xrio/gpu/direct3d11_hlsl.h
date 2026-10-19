@@ -13,44 +13,9 @@
 #include "xrio/common/session_graphics.h"
 #include "xrio/gpu/direct3d11_link.h"
 #include "xrio/gpu/direct3d11_parameters.h"
+#include "xrio/gpu/webgl_translator.h"
 
 namespace xrio {
-
-// An extension a shader can enable, and the member of the translator's
-// resources that says the shader's context enabled it. WebGL 2 builds some
-// of WebGL 1's in, which ANGLE never enables in a WebGL 2 context and its
-// translator refuses to be given there.
-struct ShaderExtension {
-  std::string_view name;
-  int ShBuiltInResources::* resource;
-  bool webgl1_only = false;
-};
-// The extensions ANGLE's translator reads from a context, of which a shader
-// keeps those enabled when it compiles.
-inline constexpr ShaderExtension kShaderExtensions[] = {
-    {"GL_ANGLE_base_vertex_base_instance_shader_builtin",
-     &ShBuiltInResources::ANGLE_base_vertex_base_instance_shader_builtin},
-    {"GL_ANGLE_clip_cull_distance",
-     &ShBuiltInResources::ANGLE_clip_cull_distance},
-    {"GL_ANGLE_multi_draw", &ShBuiltInResources::ANGLE_multi_draw},
-    {"GL_EXT_blend_func_extended",
-     &ShBuiltInResources::EXT_blend_func_extended},
-    {"GL_EXT_clip_cull_distance", &ShBuiltInResources::EXT_clip_cull_distance},
-    {"GL_EXT_conservative_depth", &ShBuiltInResources::EXT_conservative_depth},
-    {"GL_EXT_draw_buffers", &ShBuiltInResources::EXT_draw_buffers, true},
-    {"GL_EXT_frag_depth", &ShBuiltInResources::EXT_frag_depth, true},
-    {"GL_EXT_shader_texture_lod", &ShBuiltInResources::EXT_shader_texture_lod,
-     true},
-    {"GL_NV_shader_noperspective_interpolation",
-     &ShBuiltInResources::NV_shader_noperspective_interpolation},
-    {"GL_OES_sample_variables", &ShBuiltInResources::OES_sample_variables},
-    {"GL_OES_shader_multisample_interpolation",
-     &ShBuiltInResources::OES_shader_multisample_interpolation},
-    {"GL_OES_standard_derivatives",
-     &ShBuiltInResources::OES_standard_derivatives},
-    {"GL_OVR_multiview", &ShBuiltInResources::OVR_multiview},
-    {"GL_OVR_multiview2", &ShBuiltInResources::OVR_multiview2},
-};
 
 // ANGLE's translation of a shader to HLSL for Direct3D 11, with the Direct3D
 // 11 parameters, the vendor's workarounds and the extensions enabled when
