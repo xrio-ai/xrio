@@ -27,10 +27,21 @@ import {
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
 import { describedListening, isLoopback, listeningSockets, multicastGroups } from "./Sockets.ts"
 
-/** The page's name in a Session, which only the exit resolves, from its table. */
-const pageName = "page.leak.test"
+/**
+ * The page's name in a Session, which only the exit resolves, from its table.
+ * It is under a public suffix, so that Chromium classes the page as public and
+ * unique (`net::IsHostnameNonUnique`), as it does a site on the internet: some
+ * of its work is done only for such pages, password protection's reputation
+ * lookups among them. A name under `.test` is public to Safe Browsing's other
+ * lookups but not unique. And it is under a domain reserved for
+ * documentation, so that it names no one's host.
+ */
+const pageName = "page.example.com"
 
-/** A name the exit also resolves, which a control's page fetches. */
+/**
+ * A name the exit also resolves, which a control's Session fetches and then
+ * navigates to: under `.test`, so Chromium classes it as non-unique.
+ */
 const otherName = "echo.leak.test"
 
 /** The name the namespace's resolvers must see once, from the test itself, so their check can fail. */
@@ -54,7 +65,7 @@ const forms = {
 }
 
 /**
- * The local page, for `session`: an address form and a password form, which
+ * The check's page, for `session`: an address form and a password form, which
  * the test types into and submits, for Autofill and the password manager; a
  * spell-checked field, which it types into; `discover`, which asks for
  * Presentation API and Remote Playback availability, either of which in
@@ -64,7 +75,7 @@ const forms = {
  * answers; and `started`, which, with user activation, starts a presentation,
  * whose device picker in Chromium starts discovery too.
  */
-const localPage = (_port: number, session: string) =>
+const formsPage = (_port: number, session: string) =>
   `<!doctype html><title>Forms</title>
 <form id="address" method="post" action="/submitted?session=${session}&via=address">
 <input name="name" autocomplete="name"><input name="email" type="email" autocomplete="email">
@@ -178,7 +189,7 @@ const submitted = (requests: ReadonlyArray<EchoRequest>, session: string) => (fo
   requests.some((request) => request.session === session && request.path === "/submitted" && request.via === form)
 
 /**
- * Uses the local page at `url` as a person would: fills in the address form
+ * Uses the page at `url` as a person would: fills in the address form
  * and submits it, then the password form, each on a fresh load of the page,
  * then types into the spell-checked field and runs `discover`, which leaves
  * the page open with its peer connection, `prompted` and `started`.
@@ -226,6 +237,28 @@ const poll = Effect.fn("PhoneHome.poll")(function*<R>(read: Effect.Effect<Readon
   return { stop: Effect.andThen(Fiber.interrupt(fiber), Effect.sync(() => [...seen])) }
 })
 
+/** The histogram in which Chromium counts main-frame navigations to another page, by scheme. */
+const navigationsByScheme = "Navigation.MainFrameSchemeDifferentPage2"
+
+/** HTTPS, in Chromium's enumeration of schemes for `navigationsByScheme`. */
+const httpsScheme = 2
+
+/**
+ * How many main-frame navigations to another HTTPS page the browser counted,
+ * and how many of them went to a host that `net::IsHostnameNonUnique` calls
+ * non-unique: an address that is not publicly routable, or a name under no
+ * public suffix, such as one under `.test`. Chromium keeps these histograms
+ * in memory whether or not it reports them.
+ */
+const httpsNavigations = Effect.fn("PhoneHome.httpsNavigations")(function*(connection: Connection.Connection) {
+  const { histograms } = yield* connection.send("Browser.getHistograms", { query: navigationsByScheme })
+  const counted = (name: string) =>
+    (histograms.find((histogram) => histogram.name === name)?.buckets ?? [])
+      .filter((bucket) => bucket.low <= httpsScheme && httpsScheme < bucket.high)
+      .reduce((sum, bucket) => sum + bucket.count, 0)
+  return { all: counted(navigationsByScheme), nonUnique: counted(`${navigationsByScheme}NonUniqueHostname`) }
+})
+
 /** How a control's browser differs from the Engine's. */
 interface Control {
   readonly settings?: Browser.RequestSettings
@@ -241,8 +274,9 @@ interface Control {
  * completes as it exits. Returns what `use` returned, what the NetLog names,
  * the sockets of the browser's processes found listening off the loopback
  * by readings every 250 milliseconds from when it first answers until it is
- * asked to close, and its exit code. With `XRIO_NETLOG_DIR`, the NetLog is
- * written there, as `<name>.json`, so that it is kept whatever happens.
+ * asked to close, its HTTPS navigations as `httpsNavigations` counts them,
+ * and its exit code. With `XRIO_NETLOG_DIR`, the NetLog is written there, as
+ * `<name>.json`, so that it is kept whatever happens.
  */
 const runBrowser = Effect.fn("PhoneHome.runBrowser")(
   function*<A, E, R>(
@@ -270,10 +304,11 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
     const used = yield* use(browser)
     yield* Effect.sleep(control.watch ?? watchedFor)
     const listened = yield* listening.stop
+    const navigated = yield* httpsNavigations(browser.connection)
     yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
     const exitCode = yield* browser.exitCode.pipe(Effect.timeout("15 seconds"))
     const reading = Destinations.read(yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(netLog)))
-    return { name, used, netLog: reading, listened, exitCode }
+    return { name, used, netLog: reading, listened, navigated, exitCode }
   },
   Effect.scoped
 )
@@ -306,11 +341,11 @@ const sessionPage = Effect.fn("PhoneHome.sessionPage")(function*({ connection, v
 
 /**
  * Whether the browser contacts any host of its own accord: an idle browser,
- * and one whose page, in a Session or in the regular profile, is used as a
- * person would use it, may contact no host but the page's. Each browser is
- * launched as the Engine launches it, in a network namespace from
- * `network.sh`, and several witnesses watch it, each of which a control shows
- * can fail:
+ * and one whose page, in a Session on a public host or in the regular profile
+ * on a local one, is used as a person would use it, may contact no host but
+ * the page's. Each browser is launched as the Engine launches it, in a
+ * network namespace from `network.sh`, and several witnesses watch it, each
+ * of which a control shows can fail:
  *
  * - its NetLog: every destination in the fields that name one, which hold
  *   every connection and datagram of its network service and what asked
@@ -339,11 +374,11 @@ layer(
   { excludeTestServices: true }
 )("Phone home", (it) => {
   it.effect(
-    "an idle browser, and one using a local page in a Session or the regular profile, contact no host but the page's",
+    "an idle browser, and one using a public page in a Session or a local one in the regular profile, contact no host but the page's",
     () =>
       Effect.gen(function*() {
         yield* resolversListen(controlName)
-        const echo = yield* serveEcho(localPage)
+        const echo = yield* serveEcho(formsPage)
         const exit = yield* serveExit()
         const sessionUrl = `https://${pageName}:${echo.port}/page?session=session`
         const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=regular`
@@ -368,6 +403,9 @@ layer(
         yield* Effect.logInfo(
           `What the pages read: ${JSON.stringify({ session: session.used, regular: regular.used })}`
         )
+        yield* Effect.logInfo(
+          `HTTPS navigations: ${JSON.stringify({ session: session.navigated, regular: regular.navigated })}`
+        )
         // Each page loaded through its route, and its NetLog saw it, or the
         // silence of everything else would mean nothing.
         for (const [browser, host] of [[session, pageName], [regular, addresses.echo.v4]] as const) {
@@ -379,6 +417,19 @@ layer(
           )
         }
         assert.isNotEmpty(exit.targets, "The Session's page did not go through the exit")
+        // Chromium classed the Session's page as public and unique, or the
+        // work it does only for such pages would go unchecked, and the
+        // regular profile's, on a loopback address, as non-unique. The
+        // controls show a Session's navigation to a `.test` name counted as
+        // non-unique, so a count of none here is the page's classification,
+        // not a histogram that records nothing for a Session.
+        assert.isAbove(session.navigated.all, 0, "The Session's browser counted no navigation to its page")
+        assert.strictEqual(session.navigated.nonUnique, 0, "Chromium classed the Session's page as non-unique")
+        assert.isAbove(
+          regular.navigated.nonUnique,
+          0,
+          "Chromium counted no navigation of the regular profile's to a non-unique host"
+        )
         const browsers = [[idle, []], [session, [pageName]], [regular, [addresses.echo.v4]]] as const
         const domains = searchDomains()
         const findings: Record<string, unknown> = {
@@ -419,7 +470,7 @@ layer(
 
   it.effect("each check fails for a browser that does send", () =>
     Effect.gen(function*() {
-      const echo = yield* serveEcho(localPage)
+      const echo = yield* serveEcho(formsPage)
       const exit = yield* serveExit()
       const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=control`
 
@@ -456,7 +507,18 @@ layer(
             until: "load"
           })
           yield* evaluate(opened, `fetch("https://${otherName}:${echo.port}/echo?session=other", { mode: "no-cors" })`)
+          yield* Page.navigate(opened, `https://${otherName}:${echo.port}/page?session=other`, {
+            maxWait: Duration.seconds(30),
+            until: "load"
+          })
         }), { watch: 0 })
+      // In the same Session, Chromium counted the page's own name as unique
+      // and the other, under `.test`, as non-unique.
+      assert.deepStrictEqual(
+        other.navigated,
+        { all: 2, nonUnique: 1 },
+        "A Session's navigations were not counted by their hosts' classes"
+      )
       assert.isTrue(
         Destinations.elsewhere(other.netLog, [pageName]).some(({ host }) => host === otherName),
         "The NetLog does not show the other host"

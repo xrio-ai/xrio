@@ -187,9 +187,10 @@ export interface EchoRequest {
 
 /**
  * A certificate made for this run alone with `openssl`, for every name under
- * `leak.test` and `other.test` and the echo server's two addresses, and the base64 SHA-256 of
- * its SubjectPublicKeyInfo, which the browsers trust it by through
- * `--ignore-certificate-errors-spki-list`: no trust store changes.
+ * `leak.test`, `other.test` and `example.com` and the echo server's two
+ * addresses, and the base64 SHA-256 of its SubjectPublicKeyInfo, which the
+ * browsers trust it by through `--ignore-certificate-errors-spki-list`: no
+ * trust store changes.
  */
 const makeCertificate = Effect.fn("Fixtures.makeCertificate")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
@@ -213,7 +214,7 @@ const makeCertificate = Effect.fn("Fixtures.makeCertificate")(function*() {
       "-subj",
       "/CN=leak.test",
       "-addext",
-      `subjectAltName=DNS:*.leak.test,DNS:*.other.test,IP:${addresses.echo.v4},IP:${addresses.echo.v6}`
+      `subjectAltName=DNS:*.leak.test,DNS:*.other.test,DNS:*.example.com,IP:${addresses.echo.v4},IP:${addresses.echo.v6}`
     ], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
   ).pipe(Effect.flatMap((handle) => handle.exitCode), Effect.scoped)
   if (exitCode !== 0) {
