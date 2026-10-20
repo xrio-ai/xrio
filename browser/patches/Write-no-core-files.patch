@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 20 Oct 2026 21:38:59 +0000
+Subject: Write no core files
+
+A process that crashed ended by its signal's default action, after
+Crashpad's handler had seen it, and the system then saved the process's
+whole memory, pages' data included, where its core pattern says: a file
+in the process's working directory, which the browser inherits from
+whatever launched it, or a crash collector's store such as apport's or
+systemd-coredump's. Either is outside the browser's user data directory
+and outlives it. Measured on Ubuntu 22.04 with apport: a browser started
+on the host with an unlimited core size limit, which Docker's daemon
+there also gives its containers, left cores of its browser process, GPU
+process, network service, unsandboxed zygote and Crashpad's handler in
+apport's directory, the largest 343 MB.
+
+The browser now sets its core size limit to 1 byte, soft and hard, as
+the first thing it does, before it starts any other process. Every
+process it starts inherits the limit and cannot raise it. From the
+kernel's source (do_coredump in fs/coredump.c), a core pattern naming a
+file then writes nothing, the limit being under a page, and one piping
+to a collector starts none, a limit of exactly 1 being the kernel's own
+mark for that. A limit of 0 would still start the collector and leave
+the choice to it: apport keeps nothing then for a program no package
+installed, measured, but Ubuntu 22.04's systemd-coredump package, read
+from its files, gives its collector a constant in place of the limit, so
+it would keep every core. Crashes still end processes as before.
+
+A browser started with a hard limit of 0 cannot raise it: setrlimit
+fails without the privilege to raise a hard limit, and the browser and
+its processes keep 0, so a piping collector decides again. Whoever turns
+core files off leaves the browser a hard limit above 0, which it lowers
+to 1 byte itself. bash's and dash's ulimit -c 0 set the hard limit to 0
+too; ulimit -S -c 0 sets the soft limit alone.
+
+License: AGPL-3.0-only
+Verified-By: packages/driver/test/Browser.integration.test.ts, "starts every process with a core size limit of 1 byte"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/app/chrome_exe_main_aura.cc | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/chrome/app/chrome_exe_main_aura.cc b/chrome/app/chrome_exe_main_aura.cc
+index 16f1d1fe087f5e60c36caf0d1b3053cf53170213..703814291d13d18fd812414f0868da3610d00270 100644
+--- a/chrome/app/chrome_exe_main_aura.cc
++++ b/chrome/app/chrome_exe_main_aura.cc
+@@ -2,6 +2,8 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <sys/resource.h>
++
+ #include "build/build_config.h"
+ 
+ // The entry point for all invocations of Chromium, browser and renderer. On
+@@ -14,5 +16,19 @@ int ChromeMain(int argc, const char** argv);
+ }
+ 
+ int main(int argc, const char** argv) {
++  // Xrio Browser writes no core files. A process that crashes ends by its
++  // signal's default action, and the system then saves its whole memory,
++  // pages' data included, where its core pattern says, outside the
++  // browser's user data directory: a file in the process's working
++  // directory, or a crash collector's store. A core size limit of 1 byte
++  // stops both: the kernel writes no core file when the limit is under a
++  // page, and starts no collector for a process whose limit is exactly 1.
++  // With a limit of 0 it would still start one and leave the choice to it;
++  // Ubuntu 22.04's systemd-coredump, as packaged, is not told the limit, and
++  // keeps the core. Every process the browser starts inherits the limit, and
++  // none can raise it. A browser started with a hard limit of 0 cannot raise
++  // it to 1 either, and keeps 0.
++  const struct rlimit no_core_files = {1, 1};
++  setrlimit(RLIMIT_CORE, &no_core_files);
+   return ChromeMain(argc, argv);
+ }

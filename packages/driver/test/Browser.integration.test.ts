@@ -29,6 +29,37 @@ const options = (path: string): Browser.LaunchOptions => ({
   environment: Browser.environmentFrom(process.env)
 })
 
+/**
+ * On Linux, each process whose command line names `userDataDir`, as every
+ * process of a browser using it and Crashpad's handler do: its type and its
+ * core size limit, soft then hard.
+ */
+const processesOf = Effect.fn("Browser.processesOf")(function*(userDataDir: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const ids = (yield* fileSystem.readDirectory("/proc")).filter((entry) => /^\d+$/.test(entry))
+  const found = yield* Effect.forEach(ids, (id) =>
+    Effect.all([
+      fileSystem.readFileString(`/proc/${id}/cmdline`),
+      fileSystem.readFileString(`/proc/${id}/limits`)
+    ]).pipe(
+      Effect.map(([commandLine, limits]) => {
+        // Chromium rewrites its children's command lines into one string.
+        const words = commandLine.split(/[\0 ]/)
+        if (!commandLine.includes(userDataDir)) return []
+        const type = words.find((word) => word.startsWith("--type="))?.slice("--type=".length)
+          ?? (words[0]?.endsWith("chrome_crashpad_handler") ? "crashpad-handler" : "browser")
+        const core = /^Max core file size\s+(\S+)\s+(\S+)/m.exec(limits)
+        return [{ type, core: `${core?.[1]} ${core?.[2]}` }]
+      }),
+      // A process that ended while the others were read, before its files
+      // were opened or between opening and reading one.
+      Effect.catch((error) =>
+        Effect.flatMap(fileSystem.exists(`/proc/${id}`), (remains) => remains ? Effect.fail(error) : Effect.succeed([]))
+      )
+    ))
+  return found.flat()
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   it.effect.skipIf(executablePath === undefined)(
     "starts, answers, and closes itself with its scope",
@@ -150,6 +181,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         assert.deepStrictEqual(yield* dumps, [])
         const inHome = yield* fileSystem.readDirectory(home, { recursive: true })
         assert.deepStrictEqual(inHome.filter((entry) => entry.includes("Crash Reports") || entry.endsWith(".dmp")), [])
+      })
+  )
+
+  // On Linux, these tests run Xrio Browser, which this case checks. CI's
+  // runner containers start every process with an unlimited core size limit,
+  // from their Docker daemon, which a crashing process would otherwise use.
+  // The limit is 1 byte, not 0, so that a core pattern piping to a collector
+  // starts none (`do_coredump`). Launched with a hard limit of 0, the browser
+  // keeps 0, and this case fails.
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+    "starts every process with a core size limit of 1 byte",
+    () =>
+      Effect.gen(function*() {
+        const { connection, userDataDir } = yield* Browser.launch(options(executablePath ?? ""))
+        const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
+        // Answered by the page's renderer, so it runs when the processes are read.
+        yield* page.send("Runtime.evaluate", { expression: "1" })
+
+        const processes = yield* processesOf(userDataDir)
+        assert.includeMembers(
+          processes.map(({ type }) => type),
+          ["browser", "crashpad-handler", "zygote", "gpu-process", "utility", "renderer"]
+        )
+        assert.deepStrictEqual(processes.filter(({ core }) => core !== "1 1"), [])
       })
   )
 

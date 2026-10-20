@@ -60,3 +60,4 @@ End-a-Windows-Session-s-native-lines-with-CRLF.patch
 Serve-Linux-Session-fonts-from-their-font-set.patch
 Give-Linux-Sessions-their-Persona-s-keyboard-layout.patch
 Write-no-crash-dumps.patch
+Write-no-core-files.patch
