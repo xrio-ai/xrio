@@ -45,7 +45,9 @@ export interface LaunchOptions {
   readonly screen: { readonly width: number; readonly height: number }
   readonly webRtcPolicy: WebRtcPolicy
   /**
-   * The browser's environment variables, exactly. Build them with
+   * The browser's environment variables, exactly, but for those a launch sets:
+   * on Linux, `TMPDIR` (`temporaryEnvironment`), and the X server's for a
+   * browser with windows (`virtualDisplay`). Build them with
    * `environmentFrom`, so that the Engine's own secrets stay out.
    */
   readonly environment: Readonly<Record<string, string>>
@@ -67,9 +69,10 @@ export interface Browser {
   /**
    * The browser's temporary user data directory: its profile, its Sessions'
    * storage, downloads and crash database. It is in a directory of the launch's
-   * own (`UserDataDir.make`). Closing the browser's scope removes both, and
-   * should the process that launched the browser be killed first, on Linux
-   * and macOS a later launch does: see `launch`.
+   * own (`UserDataDir.make`), beside, on Linux, the browser's temporary
+   * directory (`temporaryEnvironment`). Closing the browser's scope removes
+   * the launch's directory, and should the process that launched the browser
+   * be killed first, on Linux and macOS a later launch does: see `launch`.
    */
   readonly userDataDir: string
 }
@@ -139,6 +142,55 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
         && (inheritedVariables.has(name) || name.startsWith("XDG_") || name.startsWith("LC_"))
     })
   )
+
+/**
+ * How many bytes longer than its directory's path is the path of the socket
+ * that Chromium's ProcessSingleton makes in its temporary directory on
+ * Linux: `/org.chromium.Chromium.XXXXXX/SingletonSocket`.
+ */
+const singletonSocketSuffix = "/org.chromium.Chromium.XXXXXX/SingletonSocket".length
+
+/** The longest path a Unix socket takes on Linux, in bytes: `sun_path`, less the NUL that ends it. */
+const longestSocketPath = 107
+
+/**
+ * The environment a launch adds for the browser's temporary directory, given
+ * `temporaryDirectory`, a directory of the launch's own beside the user data
+ * directory (`UserDataDir.make`). On Linux, that directory as `TMPDIR`, so
+ * that what Chromium keeps in its temporary directory goes with the launch's
+ * other files, by the launch's scope or, should the launching process be
+ * killed, by a later launch. Chromium writes a download's first file there
+ * when the download's directory, a Session's storage, cannot take it, as
+ * when it cannot be written to, and that file holds the response's first
+ * bytes until Chromium deletes it. A browser killed in the meantime left it,
+ * with the page's data, in the system's temporary directory.
+ *
+ * Nothing, so that the browser keeps the `TMPDIR` it inherits, with a
+ * warning, when the socket Chromium's ProcessSingleton makes in that
+ * directory would have a path too long for a Unix socket, which stops
+ * Chromium as it starts; and nothing on other platforms, where Chromium
+ * reads other variables: `MAC_CHROMIUM_TMPDIR` on macOS, `TMP` and `TEMP` on
+ * Windows.
+ */
+export const temporaryEnvironment = Effect.fn("Browser.temporaryEnvironment")(function*(
+  temporaryDirectory: string,
+  platform: NodeJS.Platform = process.platform
+) {
+  const none: Record<string, string> = {}
+  if (platform !== "linux") return none
+  if (Buffer.byteLength(temporaryDirectory) + singletonSocketSuffix > longestSocketPath) {
+    yield* Effect.logWarning(
+      "The browser keeps the TMPDIR it inherits, where a killed browser can leave a download's first bytes"
+    ).pipe(
+      Effect.annotateLogs({
+        directory: temporaryDirectory,
+        reason: "its path is too long for the socket Chromium makes in it"
+      })
+    )
+    return none
+  }
+  return { TMPDIR: temporaryDirectory }
+})
 
 /** Whether the browser runs on an X server of its own: with windows, on Linux, where a server has no screen. */
 const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
@@ -697,10 +749,10 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
   // Where `make` puts the launch's directory, and so where earlier ones are.
-  const temporaryDirectory = tmpdir()
-  yield* UserDataDir.removeAbandoned(temporaryDirectory)
+  const systemTemporaryDirectory = tmpdir()
+  yield* UserDataDir.removeAbandoned(systemTemporaryDirectory)
 
-  const { launchDirectory, userDataDir } = yield* UserDataDir.make(temporaryDirectory).pipe(
+  const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(systemTemporaryDirectory).pipe(
     Effect.mapError((cause) =>
       new BrowserLaunchError({ message: "Could not create the launch's directory", stderr: "", cause })
     )
@@ -718,7 +770,11 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
       options.executablePath,
       [...requestSwitches(requestSettings), ...(display?.switches ?? []), ...switches(options, userDataDir)],
       {
-        env: { ...options.environment, ...display?.environment },
+        env: {
+          ...options.environment,
+          ...yield* temporaryEnvironment(temporaryDirectory),
+          ...display?.environment
+        },
         extendEnv: false,
         stdin: "ignore",
         stdout: "ignore",

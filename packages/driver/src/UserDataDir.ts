@@ -6,17 +6,21 @@ import { basename, dirname, join } from "node:path"
 
 /**
  * How the temporary directories that `make` creates, one per launch, are
- * named. Each holds the browser's user data directory, `user-data`, and
- * beside it what the launch alone uses: the socket that holds the
- * directory, its record and, for a browser with windows on Linux, the X
- * server's cookie. Beside it, they are out of reach of the browser's
- * network service, which on Linux may open any file under the user data
- * directory: its sandbox's broker allows it everything there.
+ * named. Each holds the browser's user data directory, `user-data`, its
+ * temporary directory on Linux, `tmp`, and beside them what the launch alone
+ * uses: the socket that holds the directory, its record and, for a browser
+ * with windows on Linux, the X server's cookie. Beside the user data
+ * directory, they are out of reach of the browser's network service, which on
+ * Linux may open any file under it: its sandbox's broker allows it everything
+ * there.
  */
 const prefix = "xrio-browser-"
 
 /** The browser's user data directory, in a launch's directory. */
 const userDataName = "user-data"
+
+/** The browser's temporary directory, in a launch's directory. */
+const temporaryName = "tmp"
 
 /**
  * How a directory is renamed before it is removed, by the launcher that made
@@ -178,7 +182,10 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   )
 })
 
-/** What `make` creates: a launch's directory, and the browser's user data directory in it. */
+/**
+ * What `make` creates: a launch's directory, and the browser's user data
+ * and temporary directories in it.
+ */
 interface Directories {
   /**
    * The launch's directory, `xrio-browser-*`, which the launch holds and
@@ -188,20 +195,27 @@ interface Directories {
   readonly launchDirectory: string
   /** The browser's user data directory, in `launchDirectory`. */
   readonly userDataDir: string
+  /**
+   * The browser's temporary directory on Linux (`Browser.temporaryEnvironment`),
+   * in `launchDirectory`: Chromium's own temporary files, which go with the
+   * launch. Elsewhere, and on Linux when its path is too long for Chromium,
+   * it stays empty.
+   */
+  readonly temporaryDirectory: string
 }
 
 /**
  * Creates a launch's temporary directory in `directory`, with the browser's
- * user data directory in it, and holds it until the scope closes, which
- * removes it. It records this host, then holds the directory with a Unix
- * socket in it, which this process listens on. Once it listens, a refused
- * connection means every thread of this process has ended, in whatever PID
- * namespace it ran, which a process id cannot tell. On Linux and macOS only:
- * on Windows, Node's local sockets are named pipes, outside the directory,
- * so it is neither recorded nor held there, and a later launch leaves it.
- * Should the socket not open, for example because the directory's path is
- * too long for one, the directory is still made, with a warning: a later
- * launch will not remove it if this process is killed.
+ * user data and temporary directories in it, and holds it until the scope
+ * closes, which removes it. It records this host, then holds the directory with
+ * a Unix socket in it, which this process listens on. Once it listens, a
+ * refused connection means every thread of this process has ended, in whatever
+ * PID namespace it ran, which a process id cannot tell. On Linux and macOS
+ * only: on Windows, Node's local sockets are named pipes, outside the
+ * directory, so it is neither recorded nor held there, and a later launch
+ * leaves it. Should the socket not open, for example because the directory's
+ * path is too long for one, the directory is still made, with a warning: a
+ * later launch will not remove it if this process is killed.
  *
  * Closing the scope moves the directory aside, as `xrio-removed-*`, while
  * the socket still listens, then closes the socket and removes the
@@ -240,8 +254,13 @@ export const make = Effect.fn("UserDataDir.make")(function*(directory: string) {
       )
     )
   }
-  const directories: Directories = { launchDirectory, userDataDir: join(launchDirectory, userDataName) }
+  const directories: Directories = {
+    launchDirectory,
+    userDataDir: join(launchDirectory, userDataName),
+    temporaryDirectory: join(launchDirectory, temporaryName)
+  }
   yield* fileSystem.makeDirectory(directories.userDataDir)
+  yield* fileSystem.makeDirectory(directories.temporaryDirectory)
   return directories
 })
 
@@ -400,15 +419,16 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
 }, (effect) => Effect.ignore(effect))
 
 /**
- * Removes the directories in `directory` that `make` created and that
- * outlived the process that launched their browser, killed without removing
- * them, by SIGKILL, an out-of-memory kill or a power loss: their profiles,
- * the storage of the Sessions they had open, their crash databases and their X
- * servers' cookies. `Browser.launch` runs it first, so an Engine that starts removes
- * what a killed one left. It also removes the directories moved aside to be
- * removed, `xrio-removed-*`, which another launcher may still be removing,
- * since a launcher removes its own a moment after moving it aside. On Linux
- * and macOS only, where `make` holds its directories.
+ * Removes the directories in `directory` that `make` created and that outlived
+ * the process that launched their browser, killed without removing them, by
+ * SIGKILL, an out-of-memory kill or a power loss: their profiles, their
+ * browsers' temporary files, the storage of the Sessions they had open, their
+ * crash databases and their X servers' cookies. `Browser.launch` runs it first,
+ * so an Engine that starts removes what a killed one left. It also removes the
+ * directories moved aside to be removed, `xrio-removed-*`, which another
+ * launcher may still be removing, since a launcher removes its own a moment
+ * after moving it aside. On Linux and macOS only, where `make` holds its
+ * directories.
  *
  * It removes this user's directories, never a link:
  *

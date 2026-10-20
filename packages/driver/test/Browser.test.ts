@@ -4,6 +4,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path, PlatformError, Stream } from "effect"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import { browserScript, standInBrowser } from "./StandInBrowser.ts"
@@ -89,6 +91,28 @@ describe("switches", () => {
       assert.isFalse(all.some((value) => value.startsWith(forbidden)), forbidden)
     }
   })
+})
+
+describe("temporaryEnvironment", () => {
+  it.effect("gives the browser the launch's temporary directory, on Linux only", () =>
+    Effect.gen(function*() {
+      const directory = "/tmp/xrio-browser-AbCdEf/tmp"
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(directory, "linux"), { TMPDIR: directory })
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(directory, "darwin"), {})
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(directory, "win32"), {})
+    }))
+
+  it.effect("leaves the browser its own when ProcessSingleton's socket would not fit there", () =>
+    Effect.gen(function*() {
+      // `<directory>/org.chromium.Chromium.XXXXXX/SingletonSocket` takes 45
+      // more bytes, and a Unix socket's path on Linux 107 at most: measured,
+      // Chromium starts with a 62-byte TMPDIR and stops with a 63-byte one.
+      const longest = `/${"d".repeat(61)}`
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(longest, "linux"), { TMPDIR: longest })
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(`${longest}d`, "linux"), {})
+      // Counted in bytes: 62 characters, 63 bytes.
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(`/${"d".repeat(60)}é`, "linux"), {})
+    }))
 })
 
 describe("xvfbArguments", () => {
@@ -309,7 +333,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
     }))
 
-  it.effect("starts the browser with exactly the environment it is given", () =>
+  it.effect.skipIf(process.platform !== "linux")(
+    "gives the browser a temporary directory beside its user data directory, on Linux",
+    () =>
+      Effect.gen(function*() {
+        const executablePath = yield* browserScript([
+          "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
+          "test -d \"$TMPDIR\" && printf '%s\\n%s\\n' \"$TMPDIR\" \"$directory\" >&2",
+          "exit 1"
+        ].join("\n"))
+        const environment = { ...options.environment, TMPDIR: tmpdir() }
+        const error = yield* Effect.flip(Browser.launch({ ...options, environment, executablePath }))
+        const [given, userDataDir] = error.stderr.split("\n")
+        // Unless this host's temporary directory is too long for one.
+        const own = yield* Browser.temporaryEnvironment(join(dirname(userDataDir ?? ""), "tmp"), "linux")
+        assert.strictEqual(given, own.TMPDIR ?? environment.TMPDIR)
+      })
+  )
+
+  it.effect("starts the browser with the environment it is given, adding at most its own temporary directory", () =>
     Effect.gen(function*() {
       const executablePath = yield* browserScript("echo \"${ONLY-unset} ${HOME-unset}\" >&2\nexit 1")
       const error = yield* Effect.flip(Browser.launch({ ...options, executablePath, environment: { ONLY: "this" } }))

@@ -316,16 +316,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
       assert.isFalse(yield* fileSystem.exists(removing))
     }))
 
-  it.effect("keeps the browser's user data directory apart from the launch's own files", () =>
+  it.effect("keeps the browser's user data and temporary directories apart from the launch's own files", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { directory } = yield* Launcher.temporaryDirectory
-      const { launchDirectory, userDataDir } = yield* UserDataDir.make(directory)
+      const { launchDirectory, temporaryDirectory, userDataDir } = yield* UserDataDir.make(directory)
       assert.strictEqual(userDataDir, join(launchDirectory, "user-data"))
+      assert.strictEqual(temporaryDirectory, join(launchDirectory, "tmp"))
       assert.deepStrictEqual(yield* fileSystem.readDirectory(userDataDir), [])
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(temporaryDirectory), [])
       assert.deepStrictEqual(
         (yield* fileSystem.readDirectory(launchDirectory)).toSorted(),
-        process.platform === "win32" ? ["user-data"] : ["user-data", "xrio-browser.json", "xrio-launcher"]
+        process.platform === "win32" ? ["tmp", "user-data"] : ["tmp", "user-data", "xrio-browser.json", "xrio-launcher"]
       )
     }))
 
