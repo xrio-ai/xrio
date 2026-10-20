@@ -144,9 +144,10 @@ fi
 grep -qF "browser inputs changed during the build" "$work/native-build-race.log"
 [[ ! -e $fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt ]]
 
-# A DCHECK build, staged whole, with native tests from a stand-in test
-# launcher, which writes the summary the real one writes for the outcome
-# XRIO_FIXTURE_TESTS names: pass, fail, skip, all-skipped or none.
+# A DCHECK build, staged whole, with native tests from a stand-in launcher.
+# It writes summary statuses with empty snippets and an independent full log.
+# XRIO_FIXTURE_TESTS selects pass, fail, skip, all-skipped, missing-result or
+# none. missing-result omits one successful test's result from the log.
 cp "$work/original-persona.cc" "$work/repo/browser/xrio/common/persona.cc"
 cp "$work/original-persona.cc" "$fixture_src/xrio/common/persona.cc"
 cp /bin/true "$fixture_out/xrio_persona_validator_fixture"
@@ -168,24 +169,35 @@ done
 # A binary that passes without writing its summary, for the filter Silent.*.
 [[ $filter != Silent.* ]] || exit 0
 [[ $filter == Fixture.* ]] || exit 3
+# The same summary accompanies passing, skipped and missing log results.
+runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": ""}], "Fixture.Two": [{"status": "SUCCESS", "output_snippet": ""}]}'
 case ${XRIO_FIXTURE_TESTS:-pass} in
-  pass) runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.One (0 ms)\n"}], "Fixture.Two": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.Two (0 ms)\n"}]}' ;;
-  skip) runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.One (0 ms)\n"}], "Fixture.Two": [{"status": "SUCCESS", "output_snippet": "[ RUN      ] Fixture.Two\nfixture.cc:10: Skipped\n[  SKIPPED ] Fixture.Two (0 ms)\n"}]}' ;;
-  fail) runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.One (0 ms)\n"}], "Fixture.Two": [{"status": "FAILURE"}]}' ;;
-  all-skipped) runs='{"Fixture.Two": [{"status": "SUCCESS", "output_snippet": "[  SKIPPED ] Fixture.Two (0 ms)\n"}]}' ;;
-  none) runs='{}' ;;
+  pass)
+    output=$'[       OK ] Fixture.One (0 ms)\n[       OK ] Fixture.Two (0 ms)\n'
+    ;;
+  skip)
+    output=$'[       OK ] Fixture.One (0 ms)\n[ RUN      ] Fixture.Two\nfixture.cc:10: Skipped\n[  SKIPPED ] Fixture.Two (0 ms)\n'
+    ;;
+  fail)
+    runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": ""}], "Fixture.Two": [{"status": "FAILURE", "output_snippet": ""}]}'
+    output=$'[       OK ] Fixture.One (0 ms)\n[  FAILED  ] Fixture.Two (0 ms)\n'
+    ;;
+  all-skipped)
+    runs='{"Fixture.Two": [{"status": "SUCCESS", "output_snippet": ""}]}'
+    output=$'[  SKIPPED ] Fixture.Two (0 ms)\n'
+    ;;
+  missing-result)
+    output=$'[       OK ] Fixture.One (0 ms)\n'
+    ;;
+  none)
+    runs='{}'
+    output=''
+    ;;
 esac
 printf '{"per_iteration_data": [%s]}\n' "$runs" >"$summary"
 # The real launcher leaves summary snippets empty in this mode; outcomes and
-# setup/teardown output are in its unredirected log.
-python3 - "$runs" <<'PY'
-import json
-import sys
-print("fixture setup output")
-for runs in json.loads(sys.argv[1]).values():
-    print(runs[-1].get("output_snippet", ""), end="")
-print("fixture teardown output")
-PY
+# setup/teardown output are in its unredirected log, independent of the summary.
+printf 'fixture setup output\n%sfixture teardown output\n' "$output"
 [[ ${XRIO_FIXTURE_TESTS:-pass} != fail ]]
 SH
 chmod +x "$fixture_out/content_unittests"
@@ -246,6 +258,8 @@ reject_dcheck "a native test binary changed since its record" "native test build
 cp "$work/content_unittests.built" "$fixture_out/content_unittests"
 XRIO_FIXTURE_TESTS=fail reject_dcheck "a failing native test" "did not pass"
 XRIO_FIXTURE_TESTS=all-skipped reject_dcheck "an entirely skipped filter" "ran no passing test"
+XRIO_FIXTURE_TESTS=missing-result reject_dcheck "a summary success without its log result" \
+  "native log has no unambiguous result for Fixture.Two"
 XRIO_FIXTURE_TESTS=skip PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.sh" --variant dcheck \
   "$work/repo" "$fixture_out" "$work/skipped-ci" >"$work/skipped.log"
 grep -qx "native tests content_unittests Fixture.\*: 1 passed, 1 skipped in [0-9]* seconds" \
@@ -518,4 +532,4 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
   { echo "Two stages hold their own copies of one font" >&2; exit 1; }
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection"
-echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"
+echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"

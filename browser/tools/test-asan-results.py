@@ -186,6 +186,8 @@ class AsanResultsTest(unittest.TestCase):
                          dict(total=2, passed=1, skipped=1, failed=0))
 
     def test_native_setup_and_teardown_diagnostics_remain_visible(self):
+        # This checks scanning a supplied log; test-stage-browser.sh checks
+        # the launcher's capture settings.
         for before, after in (("ERROR: AddressSanitizer: setup\n", ""),
                               ("", "ERROR: LeakSanitizer: teardown\n")):
             with self.subTest(before=before, after=after):
