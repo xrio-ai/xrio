@@ -403,7 +403,7 @@ const removeIfAbandoned = Effect.fn("UserDataDir.removeIfAbandoned")(function*(p
  * Removes the directories in `directory` that `make` created and that
  * outlived the process that launched their browser, killed without removing
  * them, by SIGKILL, an out-of-memory kill or a power loss: their profiles,
- * the storage of the Sessions they had open, their crash dumps and their X
+ * the storage of the Sessions they had open, their crash databases and their X
  * servers' cookies. `Browser.launch` runs it first, so an Engine that starts removes
  * what a killed one left. It also removes the directories moved aside to be
  * removed, `xrio-removed-*`, which another launcher may still be removing,

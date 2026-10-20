@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 20 Oct 2026 21:11:53 +0000
+Subject: Write no crash dumps
+
+Crashpad's handler wrote a minidump of every process that crashed, and
+of every process that called base::debug::DumpWithoutCrashing(), as
+Chromium does when some internal checks fail. A dump holds the memory of
+the process it was taken of: a renderer's holds its pages' data, and the
+GPU and browser processes' hold data of every open Session. Each dump
+stayed in the crash database until the browser's user data directory was
+removed, outliving the Sessions whose data it held.
+
+Every process that starts Crashpad's client now tells the handler to
+take no action on its exceptions, which the handler reads before it
+writes anything. The client is otherwise as before: a crashing process
+waits for the handler, then ends by its signal, and the signal handler
+still passes WebAssembly's traps to V8 first.
+
+License: AGPL-3.0-only
+Verified-By: packages/driver/test/Browser.integration.test.ts, "writes no crash dump while a Session is open"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ components/crash/core/app/crashpad.cc | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/components/crash/core/app/crashpad.cc b/components/crash/core/app/crashpad.cc
+index db68eaa22030aca74f31a9d8612b4952a3b25642..45fea3ad345694b9ae0da2541aa1520f9fb4143d 100644
+--- a/components/crash/core/app/crashpad.cc
++++ b/components/crash/core/app/crashpad.cc
+@@ -114,6 +114,17 @@ bool InitializeCrashpadImpl(bool initial_client,
+     return false;
+   }
+ 
++  // Xrio Browser writes no crash dumps. A dump holds the memory of the
++  // process it was taken of: a renderer's holds its pages' data, and the GPU
++  // and browser processes' hold data of every open Session. Chromium also
++  // takes one without crashing when some internal checks fail. Kept in the
++  // crash database, a dump would outlive the Sessions whose data it holds.
++  // The handler still receives every exception, so a crashing process ends
++  // as before, and the signal handler still passes WebAssembly's traps to V8
++  // first.
++  crashpad::CrashpadInfo::GetCrashpadInfo()->set_crashpad_handler_behavior(
++      crashpad::TriState::kDisabled);
++
+ #if BUILDFLAG(IS_APPLE)
+ #if defined(NDEBUG)
+   const bool is_debug_build = false;

@@ -281,8 +281,8 @@ TEST_F(WebGpuOnSoftwareGlTest, CopiesNothingOnceTheSharedContextIsLost) {
 
 // Chromium dumps the GPU process the first time a GL texture is copied for
 // Dawn, to learn whether that path is used. Over software GL it is the path
-// by design, and Crashpad writes dumps under the default user data
-// directory, outside a launch's own.
+// by design, so a dump would tell nothing, and asking for one stops the GPU
+// process while Crashpad's handler reads it, though the handler writes none.
 TEST_F(WebGpuOnSoftwareGlTest, WritesNoMinidumpForTheCopies) {
   const gpu::Mailbox mailbox = gpu::Mailbox::Generate();
   ASSERT_TRUE(CreateSwapChain(mailbox, viz::SinglePlaneFormat::kRGBA_8888));

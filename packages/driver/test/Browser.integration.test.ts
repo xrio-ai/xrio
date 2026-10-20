@@ -3,20 +3,23 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Schedule, Scope } from "effect"
+import { Effect, Exit, FileSystem, Schedule, Scope, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
+import * as BrowserContext from "../src/BrowserContext.ts"
+import * as Page from "../src/Page.ts"
 import * as Launcher from "./Launcher.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 /**
- * Whether the browser writes crash dumps. An ASan build, as
- * `browser/tools/run-asan.sh` starts it, writes none: Crashpad fails to
- * snapshot the renderer that asks for one ("thread ID 1 not found in
- * process"). Release and DCHECK builds write them, so both still run the case.
+ * Whether the crash dump case runs. Not on an ASan build, as
+ * `browser/tools/run-asan.sh` starts it: the case crashes processes on
+ * purpose, which ASan is expected to report, and a full ASan run counts every
+ * report as a failure. There, also, Crashpad cannot snapshot a renderer that
+ * asks for a dump ("thread ID 1 not found in process").
  */
-const writesCrashDumps = process.env["XRIO_BROWSER_VARIANT"] !== "asan"
+const crashesProcesses = process.env["XRIO_BROWSER_VARIANT"] !== "asan"
 
 const options = (path: string): Browser.LaunchOptions => ({
   executablePath: path,
@@ -93,40 +96,60 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  it.effect.skipIf(executablePath === undefined || process.platform !== "linux" || !writesCrashDumps)(
-    "keeps crash dumps in its user data directory, never in the default profile's",
+  // Xrio Browser, which these tests run on Linux. Chrome writes dumps.
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux" || !crashesProcesses)(
+    "writes no crash dump while a Session is open",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         // A home of its own, where Chromium keeps its default profile, and
-        // so every launch's crash dumps unless told otherwise.
+        // with it Crashpad's database unless told otherwise.
         const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-test-home-" })
-        const browser = yield* Browser.launch({
+        const { connection, userDataDir } = yield* Browser.launch({
           ...options(executablePath ?? ""),
           environment: { ...Browser.environmentFrom(process.env), HOME: home, XDG_CONFIG_HOME: `${home}/.config` }
         })
-        // The page's renderer takes a dump without crashing, as Chromium
-        // does when some of its checks fail.
-        const { targetId } = yield* browser.connection.send("Target.createTarget", { url: "about:blank" })
-        const { sessionId } = yield* browser.connection.send("Target.attachToTarget", { targetId, flatten: true })
-        yield* browser.connection.attached(sessionId).send("Page.navigate", { url: "chrome://crashdump/" })
+        const sessionScope = yield* Scope.make()
+        const page = yield* BrowserContext.make(connection).pipe(
+          Effect.flatMap(Page.open),
+          Scope.provide(sessionScope)
+        )
 
-        const crashFiles = (directory: string) =>
-          fileSystem.readDirectory(directory, { recursive: true }).pipe(
-            Effect.map((entries) =>
-              entries.filter((entry) => entry.includes("Crash Reports") || entry.endsWith(".dmp"))
-            )
-          )
-        // The folder appears with the first dump.
-        yield* crashFiles(`${browser.userDataDir}/Crash Reports`).pipe(
-          Effect.orElseSucceed(() => []),
-          Effect.repeat({
-            schedule: Schedule.spaced("100 millis"),
-            until: (entries) => entries.some((entry) => entry.endsWith(".dmp"))
-          }),
+        // The GPU process, which serves every Session, crashes. A crashing
+        // process ends only once Crashpad's handler is done with it, so a
+        // dump is on disk by the time it has gone. Chromium handles a debug
+        // URL without navigating to it, so each `Page.navigate` in this case
+        // answers at once.
+        const gpuProcess = connection.send("SystemInfo.getProcessInfo").pipe(
+          Effect.map(({ processInfo }) => processInfo.find((info) => info.type === "GPU")?.id)
+        )
+        const gpu = yield* gpuProcess
+        assert.isDefined(gpu, "the browser runs a GPU process")
+        // Handled only as if typed in the address bar.
+        yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://gpucrash/", transitionType: "address_bar" }))
+        yield* gpuProcess.pipe(
+          Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (id) => id !== gpu }),
           Effect.timeout("10 seconds")
         )
-        assert.deepStrictEqual(yield* crashFiles(home), [])
+
+        // The page's renderer takes a dump without crashing, as Chromium
+        // does when some of its checks fail, then crashes. It handles both
+        // in order, and its crash is reported once it has ended.
+        const targetCrashed = yield* page.listen("Inspector.targetCrashed")
+        yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crashdump/" }))
+        yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crash/" }))
+        yield* Stream.runHead(targetCrashed).pipe(Effect.timeout("10 seconds"))
+
+        // Crashpad's database, where its handler writes every dump.
+        const dumps = fileSystem.readDirectory(`${userDataDir}/Crash Reports`, { recursive: true }).pipe(
+          Effect.map((entries) => entries.filter((entry) => entry.endsWith(".dmp")))
+        )
+        assert.deepStrictEqual(yield* dumps, [])
+        // Nor once the Session has closed while the browser runs.
+        yield* Scope.close(sessionScope, Exit.void)
+        assert.deepStrictEqual(yield* dumps, [])
+        const inHome = yield* fileSystem.readDirectory(home, { recursive: true })
+        assert.deepStrictEqual(inHome.filter((entry) => entry.includes("Crash Reports") || entry.endsWith(".dmp")), [])
       })
   )
 

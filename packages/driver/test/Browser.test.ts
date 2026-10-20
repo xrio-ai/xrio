@@ -71,7 +71,7 @@ describe("switches", () => {
     assert.include(Browser.switches({ ...options, headless: false }, "/tmp/p"), "--gpu-sandbox-failures-fatal")
   })
 
-  it("keeps crash dumps in the user data directory", () => {
+  it("keeps Crashpad's database in the user data directory", () => {
     assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
   })
 

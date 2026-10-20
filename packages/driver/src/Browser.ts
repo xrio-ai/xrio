@@ -66,7 +66,7 @@ export interface Browser {
   readonly version: BrowserDomain.GetVersionResult
   /**
    * The browser's temporary user data directory: its profile, its Sessions'
-   * storage, downloads and crash dumps. It is in a directory of the launch's
+   * storage, downloads and crash database. It is in a directory of the launch's
    * own (`UserDataDir.make`). Closing the browser's scope removes both, and
    * should the process that launched the browser be killed first, on Linux
    * and macOS a later launch does: see `launch`.
@@ -151,13 +151,14 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  * - `--remote-debugging-pipe`: control over private pipes, with no port that a
  *   page or another local process could reach.
  * - `--user-data-dir`: a fresh, temporary profile directory.
- * - `--breakpad-dump-location`: crash dumps in that directory, so that they
- *   go with it. On Linux and macOS, Chromium otherwise keeps every launch's
- *   dumps in its default profile's directory, whatever `--user-data-dir`
- *   says, and a dump holds the memory of the process it was taken of, pages'
+ * - `--breakpad-dump-location`: Crashpad's crash database in that directory,
+ *   so that it goes with it. On Linux and macOS, Chromium otherwise keeps
+ *   every launch's database in its default profile's directory, whatever
+ *   `--user-data-dir` says. Xrio Browser writes no dumps into it; Chrome
+ *   does, and a dump holds the memory of the process it was taken of, pages'
  *   data included. Besides crashes, Chromium takes one when some internal
  *   checks fail, without crashing. On Windows, where Chromium ignores the
- *   switch, its dumps already go in the user data directory. Pages cannot
+ *   switch, the database is already in the user data directory. Pages cannot
  *   observe it.
  * - `--no-first-run`, `--no-default-browser-check`: no first-run pages.
  * - `--disable-background-networking`, `--disable-component-update`:
