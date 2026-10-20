@@ -3,6 +3,7 @@
 
 import json
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -24,9 +25,8 @@ class AsanResultsTest(unittest.TestCase):
         self.write_resources(self.phases)
         (self.root / "RUN.txt").write_text("inputs 0123456789abcdef\nlimits --memory 16g --shm-size 2g\n")
         self.write_limits("17179869184", "max 100000")
-        self.write_json(self.phases[0], {"per_iteration_data": [{
-            "Owner.Test": [{"status": "SUCCESS"}]
-        }]})
+        self.write_native({"Owner.Test": [{"status": "SUCCESS"}]},
+                          "[ RUN      ] Owner.Test\n[       OK ] Owner.Test (0 ms)\n")
         for phase in self.phases[1:]:
             self.write_json(phase, dict(numTotalTests=2, numPassedTests=1,
                                         numPendingTests=1, numFailedTests=0))
@@ -47,6 +47,11 @@ class AsanResultsTest(unittest.TestCase):
 
     def write_json(self, phase, data):
         (self.root / (phase + ".json")).write_text(json.dumps(data))
+
+    def write_native(self, results, output):
+        self.write_json(self.phases[0], {"per_iteration_data": [results]})
+        (self.root / (self.phases[0] + ".log")).write_bytes(
+            output.encode() if isinstance(output, str) else output)
 
     def test_complete_run_keeps_partial_skips(self):
         result = check_results(self.root)
@@ -135,6 +140,87 @@ class AsanResultsTest(unittest.TestCase):
                 results = {} if status is None else {"Owner.Test": [{"status": status}]}
                 self.write_json(self.phases[0], {"per_iteration_data": [results]})
                 self.assertTrue(check_results(self.root).failures)
+
+    def test_native_runtime_skip_is_counted_apart_from_success(self):
+        skipped = "[ RUN      ] Owner.Skips\nfixture.cc:10: Skipped\n[  SKIPPED ] Owner.Skips (0 ms)\n"
+        for output in (skipped.encode(),
+                       skipped.replace("[  SKIPPED ]", "\x1b[0;33m[  SKIPPED ]\x1b[m").encode(),
+                       b"\xff" + skipped.encode()):
+            with self.subTest(output=output):
+                self.write_native({"Owner.Passes": [{"status": "SUCCESS", "output_snippet": ""}],
+                                   "Owner.Skips": [{"status": "SUCCESS", "output_snippet": ""}]},
+                                  b"[       OK ] Owner.Passes (0 ms)\n" + output)
+                result = check_results(self.root)
+                self.assertEqual(result.counts[self.phases[0]],
+                                 dict(total=2, passed=1, skipped=1, failed=0))
+                self.assertEqual(result.failures, [])
+
+    def test_entirely_runtime_skipped_native_phase_fails(self):
+        self.write_native({"Owner.Skips": [{"status": "SUCCESS"}]},
+                          "[  SKIPPED ] Owner.Skips (0 ms)\n")
+        self.assertIn("No passing result: " + self.phases[0], check_results(self.root).failures)
+
+    def test_native_success_requires_a_named_log_result(self):
+        for output in ("", "noise", "[ OK ] Owner.Other (0 ms)\n"):
+            with self.subTest(output=output):
+                self.write_native({"Owner.Test": [{"status": "SUCCESS"}]}, output)
+                self.assertTrue(any(failure.startswith("Invalid test result for native-")
+                                    for failure in check_results(self.root).failures))
+        (self.root / (self.phases[0] + ".log")).unlink()
+        self.assertTrue(any(failure.startswith("Invalid test result for native-")
+                            for failure in check_results(self.root).failures))
+
+    def test_a_prefix_matched_result_cannot_count_as_the_test_result(self):
+        for terminal in ("OK", "SKIPPED"):
+            with self.subTest(terminal=terminal):
+                self.write_native({"Owner.Test": [{"status": "SUCCESS"}]},
+                                  f"[ RUN      ] Owner.TestLonger\n[ {terminal} ] Owner.TestLonger (0 ms)\n")
+                self.assertTrue(any(failure.startswith("Invalid test result for native-")
+                                    for failure in check_results(self.root).failures))
+
+    def test_full_log_distinguishes_prefix_names(self):
+        self.write_native({"Owner.TestLonger": [{"status": "SUCCESS"}],
+                           "Owner.Test": [{"status": "SUCCESS"}]},
+                          "[ OK ] Owner.TestLonger (0 ms)\n[ SKIPPED ] Owner.Test (0 ms)\n")
+        self.assertEqual(check_results(self.root).counts[self.phases[0]],
+                         dict(total=2, passed=1, skipped=1, failed=0))
+
+    def test_native_setup_and_teardown_diagnostics_remain_visible(self):
+        for before, after in (("ERROR: AddressSanitizer: setup\n", ""),
+                              ("", "ERROR: LeakSanitizer: teardown\n")):
+            with self.subTest(before=before, after=after):
+                self.write_native({"Owner.Test": [{"status": "SUCCESS"}]},
+                                  before + "[ OK ] Owner.Test (0 ms)\n" + after)
+                self.assertEqual(check_results(self.root).reports,
+                                 [self.root / (self.phases[0] + ".log")])
+
+    def test_runtime_skip_marker_is_a_line_not_prose(self):
+        randomizer = random.Random(384)
+        tokens = ["[", "]", "SKIPPED", "OK", "note:", " ", "\t", "\n", "Owner.Test", "Owner.TestLonger", "(0 ms)"]
+        for _ in range(100):
+            before = "".join(randomizer.choices(tokens, k=30))
+            after = "".join(randomizer.choices(tokens, k=30))
+            for marker in ("[ OK ] Owner.Test (0 ms)", "[ SKIPPED ] Owner.Test (0 ms)",
+                           "note: [ SKIPPED ] Owner.Test (0 ms)", "[ SKIPPED ] Owner.TestLonger (0 ms)"):
+                snippet = before + "\n" + marker + "\n" + after
+                own_results = []
+                for line in snippet.splitlines():
+                    if not line.startswith("[") or "]" not in line:
+                        continue
+                    tag, _, tail = line[1:].partition("]")
+                    fields = tail.split()
+                    if (tag.strip(" \t") in ("OK", "SKIPPED") and tail[:1] in (" ", "\t")
+                            and len(fields) >= 2 and fields[0] == "Owner.Test" and fields[1].startswith("(")):
+                        own_results.append(tag.strip(" \t"))
+                self.write_native({"Owner.Test": [{"status": "SUCCESS"}]}, snippet)
+                result = check_results(self.root)
+                if len(own_results) != 1:
+                    self.assertTrue(any(failure.startswith("Invalid test result for native-")
+                                        for failure in result.failures))
+                else:
+                    skipped = int(own_results[0] == "SKIPPED")
+                    self.assertEqual(result.counts[self.phases[0]],
+                                     dict(total=1, passed=1 - skipped, skipped=skipped, failed=0))
 
     def test_each_native_filter_must_match(self):
         (self.root / "unit_tests.txt").write_text("content_unittests Owner.*:Missing.*\n")
@@ -256,7 +342,7 @@ class AsanResultsTest(unittest.TestCase):
         for name in ("first", "second"):
             (self.root / "raw" / name).write_text("ERROR: AddressSanitizer: " + name)
         result = subprocess.run(
-            [sys.executable, str(Path(__file__).with_name("asan_results.py")),
+            [sys.executable, "-B", str(Path(__file__).with_name("asan_results.py")),
              str(self.root), str(chromium), str(self.root / "browser")],
             capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 1)
@@ -271,7 +357,7 @@ class AsanResultsTest(unittest.TestCase):
         script.parent.mkdir(parents=True)
         script.write_text("raise SystemExit(1)\n")
         result = subprocess.run(
-            [sys.executable, str(Path(__file__).with_name("asan_results.py")),
+            [sys.executable, "-B", str(Path(__file__).with_name("asan_results.py")),
              str(self.root), str(chromium), str(self.root / "browser")],
             capture_output=True, text=True, check=False)
         self.assertEqual(json.loads((self.root / "diagnostic-reports.json").read_text()), [])

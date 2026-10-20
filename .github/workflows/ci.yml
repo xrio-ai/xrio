@@ -55,6 +55,7 @@ jobs:
       - run: bash infra/ci-runner/test-cleanup-browsers.sh
       - run: bash infra/ci-runner/test-run-browser-tests.sh
       - run: bash browser/tools/test-build-targets.sh
+      - run: python3 -B browser/tools/test-browser-inputs.py
       - run: python3 -B browser/tools/test-asan-results.py
       - run: python3 -B browser/tools/test-asan-resources.py
       - run: python3 -B browser/tools/test-linux-font-set.py

@@ -131,9 +131,7 @@ while read -r binary filter extra || [[ -n ${binary:-} ]]; do
     exit 1
   fi
   name=native-${binary//\//_}
-  phase "$name" "/browser/$binary" --ozone-platform=headless \
-    --test-launcher-jobs=1 --test-launcher-retry-limit=0 \
-    --gtest_filter="$filter" --test-launcher-summary-output="/reports/$name.json"
+  phase "$name" bash /work/browser/tools/run-native-tests.sh "/browser/$binary" "$filter" "/reports/$name.json"
 done < /work/browser/unit_tests.txt
 # ASan browser processes exceed the runner's memory limit at the default file
 # concurrency. Some Persona files read many Sessions at once in one browser,

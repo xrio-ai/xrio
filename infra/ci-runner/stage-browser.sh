@@ -18,7 +18,8 @@
 # variant, and the native test binaries' record when browser/unit_tests.txt
 # lists any. Every line of browser/unit_tests.txt, a test binary and its
 # GoogleTest filter, runs against the unstripped output directory, and a
-# failure, or a filter that runs no test, refuses the build. It is staged in
+# failure, or a filter with no passing test, refuses the build. Runtime skips
+# are counted separately. It is staged in
 # <ci-dir>/builds/<hash>, the hash of what the variant is made from
 # (browser-inputs.sh), which CI looks for, with the variant and the native
 # tests' results in its STAGED.txt. Only the files
@@ -132,8 +133,9 @@ artifacts() {
 # meanwhile, or new inputs, would otherwise be staged under the hash checked
 # with the earlier tests' results.
 fingerprint() {
-  local file
-  echo "inputs $(bash "$here/browser-inputs.sh" "$repo" "$variant")"
+  local file current_inputs
+  current_inputs=$(bash "$here/browser-inputs.sh" "$repo" "$variant") || return
+  echo "inputs $current_inputs"
   echo "source $(git -C "$src" rev-parse HEAD) xrio $(git -C "$src" rev-parse --verify --quiet refs/heads/xrio || true)"
   {
     artifacts
@@ -169,9 +171,7 @@ repo_ids=$(grep -v -e '^#' -e '^$' "$browser_dir/patches/series" |
   while read -r patch; do git patch-id --stable <"$browser_dir/patches/$patch" | cut -d' ' -f1; done)
 [[ $branch_ids == "$repo_ids" ]] ||
   die "the xrio branch of $src does not hold exactly the patches of $browser_dir/patches"
-if [[ -d $browser_dir/xrio ]]; then
-  diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "$src/xrio differs from $browser_dir/xrio: build again"
-fi
+diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "$src/xrio differs from $browser_dir/xrio: build again"
 [[ -x $out/chrome ]] || die "$out has no chrome"
 (($(stat -c %Y "$out/chrome") >= $(git -C "$src" log -1 --format=%ct refs/heads/xrio))) ||
   die "$out/chrome is older than the last commit of the xrio branch: build again"
@@ -214,14 +214,18 @@ chmod 755 "$ci" "$builds"
 
 if [[ -d $builds/$inputs ]]; then
   cat "$builds/$inputs/STAGED.txt"
+  if [[ -n $entries ]]; then
+    grep -qxF 'native tests: runtime skips counted' "$builds/$inputs/STAGED.txt" ||
+      die "the build staged for these inputs has no runtime-skip check: remove $builds/$inputs when no job uses it, and stage again"
+  fi
   # A stage of these inputs counts only with a passing result for every entry
-  # of the current list: a stage from before the list, or from before an
-  # entry was added, does not.
+  # of the current list, checked for runtime skips: older stages may have
+  # counted a skipped case as passed.
   while read -r binary filter; do
     [[ -n $binary ]] || continue
     found=false
     while IFS= read -r line; do
-      if [[ $line == "native tests $binary $filter: "*" passed in "*" seconds" ]]; then found=true; fi
+      if [[ $line == "native tests $binary $filter: "*" passed, "*" skipped in "*" seconds" ]]; then found=true; fi
     done <"$builds/$inputs/STAGED.txt"
     $found || die "the build staged for these inputs has no passing result for $binary $filter, which browser/unit_tests.txt lists: remove $builds/$inputs when no job uses it, and stage again"
   done <<<"$entries"
@@ -235,8 +239,8 @@ trap 'rm -rf "$next"' EXIT
 
 # Runs each entry of the native test list against the unstripped output
 # directory, as the list's owner measured it, and records each entry's passing
-# count and time. A test that does not pass, or an entry that runs none, stops
-# the staging.
+# and skipped counts and time. A failure, or an entry with no passing test,
+# stops the staging.
 tests=$next/.native-tests.txt
 : >"$tests"
 summary=$next/.summary.json
@@ -246,30 +250,33 @@ while read -r binary filter; do
   # Each run writes its own summary, never read from an earlier run.
   rm -f "$summary"
   started=$(date +%s)
-  # One shard, the whole filter, whatever sharding the environment asks for.
-  if ! (cd "$out" && env -u GTEST_TOTAL_SHARDS -u GTEST_SHARD_INDEX timeout 30m "./$binary" \
-    --ozone-platform=headless --test-launcher-jobs=1 --test-launcher-retry-limit=0 \
-    --test-launcher-total-shards=1 --test-launcher-shard-index=0 \
-    --test-launcher-summary-output="$summary" --gtest_filter="$filter") \
+  if ! (cd "$out" && timeout 30m bash "$browser_dir/tools/run-native-tests.sh" "./$binary" "$filter" "$summary") \
     >"$next/.native-test.log" 2>&1; then
     tail -n 40 "$next/.native-test.log" >&2
     die "$binary did not pass for the filter $filter: the build is not staged"
   fi
-  passed=$(python3 - "$summary" <<'PY'
+  counts=$(python3 -B - "$summary" "$next/.native-test.log" "$browser_dir/tools" <<'PY'
 import json
 import sys
+
+sys.path.insert(0, sys.argv[3])
+from native_test_results import native_test_statuses
 
 # The test launcher's summary: each test's runs, in its one iteration.
 with open(sys.argv[1]) as summary:
     iteration = json.load(summary)["per_iteration_data"][0]
-failed = sorted(name for name, runs in iteration.items() if runs[-1]["status"] != "SUCCESS")
+with open(sys.argv[2], errors="replace") as log:
+    statuses = native_test_statuses(iteration, log.read())
+failed = sorted(f"{name} ({status})" for name, status in statuses.items() if status not in ("SUCCESS", "SKIPPED"))
 if failed:
     sys.exit("tests that did not pass: " + ", ".join(failed))
-print(len(iteration))
+print(list(statuses.values()).count("SUCCESS"), list(statuses.values()).count("SKIPPED"))
 PY
   ) || die "$binary did not pass every test of $filter: the build is not staged"
-  ((passed > 0)) || die "$binary ran no test for the filter $filter: the build is not staged"
-  echo "native tests $binary $filter: $passed passed in $(($(date +%s) - started)) seconds" >>"$tests"
+  read -r passed skipped <<<"$counts"
+  ((passed + skipped > 0)) || die "$binary ran no test for the filter $filter: the build is not staged"
+  ((passed > 0)) || die "$binary ran no passing test for the filter $filter: the build is not staged"
+  echo "native tests $binary $filter: $passed passed, $skipped skipped in $(($(date +%s) - started)) seconds" >>"$tests"
 done <<<"$entries"
 
 # The fonts take a few hundred MB and change rarely, so each staged build
@@ -333,7 +340,12 @@ while read -r file; do copy "$file"; done < <(artifacts)
   echo "inputs $inputs"
   echo "xrio branch at $(git -C "$src" rev-parse refs/heads/xrio), built $(date -u -d "@$(stat -c %Y "$out/chrome")" +%FT%TZ)"
   echo "staged $(date -u +%FT%TZ) from $out"
-  if [[ -s $tests ]]; then cat "$tests"; else echo "native tests: none listed"; fi
+  if [[ -s $tests ]]; then
+    echo "native tests: runtime skips counted"
+    cat "$tests"
+  else
+    echo "native tests: none listed"
+  fi
 } >"$next/STAGED.txt"
 rm -f "$tests" "$next/.summary.json" "$next/.native-test.log"
 [[ $(fingerprint) == "$verified" ]] || die "the build or its inputs changed while it was staged: stage it again"

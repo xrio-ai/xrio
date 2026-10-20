@@ -127,15 +127,24 @@ copy_xrio() {
 # The shared input identity used by build records and CI. A variant changes
 # settings, but the release identity remains byte-for-byte compatible with CI.
 browser_input_hash() (
-  local variant=${1:-release} patch file checksum checksums=
+  set -o pipefail
+  local variant=${1:-release} patch file checksum checksums='' inventory series
   cd "$browser_dir" || exit
   local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt)
+  # read cannot distinguish an I/O error from EOF. Finish reading the series
+  # with a checked status before interpreting any of its entries.
+  series=$(cat patches/series) || exit
   while IFS= read -r patch; do
     [[ $patch == "" || $patch == \#* ]] || files+=("patches/$patch")
-  done <patches/series || exit
-  if [[ -d xrio ]]; then
-    while IFS= read -r -d '' file; do files+=("$file"); done < <(find xrio -type f -print0 | LC_ALL=C sort -z)
-  fi
+  done <<<"$series"
+  [[ -d xrio && ! -L xrio ]] || die "browser/xrio is missing or is not a real directory"
+  # Separate commands keep the failure statuses that process substitution
+  # hides. Read the inventory only after discovery and sorting succeed.
+  inventory=$(mktemp) || exit
+  trap 'rm -f "$inventory"' EXIT
+  find xrio -type f -print0 >"$inventory" || exit
+  LC_ALL=C sort -z -o "$inventory" "$inventory" || exit
+  while IFS= read -r -d '' file; do files+=("$file"); done <"$inventory"
   # Publish an identity only once every listed input has been read.
   for file in "${files[@]}"; do
     checksum=$(sha256sum <"$file") || exit
@@ -148,8 +157,9 @@ browser_input_hash() (
 # after every listed executable was requested and the inputs stayed unchanged.
 browser_native_tests_record() {
   local src=$1 out=$2 variant=$3 binary
-  local filter extra
-  echo "inputs $(browser_input_hash "$variant")"
+  local filter extra input_hash
+  input_hash=$(browser_input_hash "$variant") || return
+  echo "inputs $input_hash"
   echo "variant $variant"
   echo "source $(git -C "$src" rev-parse HEAD)"
   # shellcheck disable=SC2034
@@ -166,8 +176,9 @@ browser_native_tests_record() {
 # writes this record; a partial target build removes an earlier record instead of
 # leaving a browser from different inputs.
 chrome_build_record() {
-  local src=$1 out=$2 variant=$3
-  echo "inputs $(browser_input_hash "$variant")"
+  local src=$1 out=$2 variant=$3 input_hash
+  input_hash=$(browser_input_hash "$variant") || return
+  echo "inputs $input_hash"
   echo "variant $variant"
   echo "source $(git -C "$src" rev-parse HEAD)"
   echo "chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)"
@@ -176,8 +187,9 @@ chrome_build_record() {
 # Identifies the completed generated codec fixture. Only build.sh writes this
 # record, after the explicit target finishes with unchanged source inputs.
 persona_validator_build_record() {
-  local src=$1 out=$2 variant=$3
-  echo "inputs $(browser_input_hash "$variant")"
+  local src=$1 out=$2 variant=$3 input_hash
+  input_hash=$(browser_input_hash "$variant") || return
+  echo "inputs $input_hash"
   echo "variant $variant"
   echo "source $(git -C "$src" rev-parse HEAD)"
   echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture" | cut -d' ' -f1)"

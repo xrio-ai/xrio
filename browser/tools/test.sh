@@ -101,6 +101,8 @@ check "imports in one second keep every previous tip" "$tools/test-import-backup
 
 echo "== Build and ASan checks"
 check "default build targets and test-list inputs" "$tools/test-build-targets.sh"
+# This test also needs infra/ci-runner, which the browser-only copy lacks.
+check "complete browser input identities" python3 -B "$browser_dir/tools/test-browser-inputs.py"
 check "ASan report capture and copied resources" env \
   CXX="${CXX:-$src/third_party/llvm-build/Release+Asserts/bin/clang++}" "$tools/test-asan-executable.sh"
 check "ASan result validation" python3 -B "$tools/test-asan-results.py"

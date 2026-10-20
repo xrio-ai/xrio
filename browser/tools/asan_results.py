@@ -9,6 +9,8 @@ import re
 import subprocess
 import sys
 
+from native_test_results import native_test_statuses
+
 
 CAPTURE_COMPLETE = "[xrio] ASan stderr kept in full"
 
@@ -94,7 +96,8 @@ def check_results(root: Path) -> Validation:
                 if phase.startswith("native-"):
                     iterations = data.get("per_iteration_data", [])
                     results = iterations[0] if iterations else {}
-                    statuses = [history[-1]["status"] for history in results.values() if history]
+                    output = (root / (phase + ".log")).read_text(errors="replace")
+                    statuses = list(native_test_statuses(results, output).values())
                     passed = statuses.count("SUCCESS")
                     skipped = statuses.count("SKIPPED")
                     counts[phase] = dict(total=len(statuses), passed=passed, skipped=skipped,

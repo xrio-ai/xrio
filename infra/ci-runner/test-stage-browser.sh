@@ -146,7 +146,7 @@ grep -qF "browser inputs changed during the build" "$work/native-build-race.log"
 
 # A DCHECK build, staged whole, with native tests from a stand-in test
 # launcher, which writes the summary the real one writes for the outcome
-# XRIO_FIXTURE_TESTS names: pass, fail or none.
+# XRIO_FIXTURE_TESTS names: pass, fail, skip, all-skipped or none.
 cp "$work/original-persona.cc" "$work/repo/browser/xrio/common/persona.cc"
 cp "$work/original-persona.cc" "$fixture_src/xrio/common/persona.cc"
 cp /bin/true "$fixture_out/xrio_persona_validator_fixture"
@@ -160,6 +160,8 @@ for argument in "$@"; do
 done
 # The whole filter in one shard, whatever sharding the environment asks for.
 [[ " $* " == *" --test-launcher-total-shards=1 "* && " $* " == *" --test-launcher-shard-index=0 "* ]] || exit 4
+[[ " $* " == *" --test-launcher-jobs=1 "* && " $* " != *" --test-launcher-bot-mode "* ]] || exit 4
+[[ -z ${CHROMIUM_TEST_LAUNCHER_BOT_MODE+x} ]] || exit 4
 [[ -z ${GTEST_TOTAL_SHARDS:-} && -z ${GTEST_SHARD_INDEX:-} ]] || exit 4
 # A build that finishes while the tests run, rewriting the file it names.
 [[ -z ${XRIO_FIXTURE_REBUILD:-} ]] || printf '# Rebuilt\n' >>"$XRIO_FIXTURE_REBUILD"
@@ -167,11 +169,23 @@ done
 [[ $filter != Silent.* ]] || exit 0
 [[ $filter == Fixture.* ]] || exit 3
 case ${XRIO_FIXTURE_TESTS:-pass} in
-  pass) runs='{"Fixture.One": [{"status": "SUCCESS"}], "Fixture.Two": [{"status": "SUCCESS"}]}' ;;
-  fail) runs='{"Fixture.One": [{"status": "SUCCESS"}], "Fixture.Two": [{"status": "FAILURE"}]}' ;;
+  pass) runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.One (0 ms)\n"}], "Fixture.Two": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.Two (0 ms)\n"}]}' ;;
+  skip) runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.One (0 ms)\n"}], "Fixture.Two": [{"status": "SUCCESS", "output_snippet": "[ RUN      ] Fixture.Two\nfixture.cc:10: Skipped\n[  SKIPPED ] Fixture.Two (0 ms)\n"}]}' ;;
+  fail) runs='{"Fixture.One": [{"status": "SUCCESS", "output_snippet": "[       OK ] Fixture.One (0 ms)\n"}], "Fixture.Two": [{"status": "FAILURE"}]}' ;;
+  all-skipped) runs='{"Fixture.Two": [{"status": "SUCCESS", "output_snippet": "[  SKIPPED ] Fixture.Two (0 ms)\n"}]}' ;;
   none) runs='{}' ;;
 esac
 printf '{"per_iteration_data": [%s]}\n' "$runs" >"$summary"
+# The real launcher leaves summary snippets empty in this mode; outcomes and
+# setup/teardown output are in its unredirected log.
+python3 - "$runs" <<'PY'
+import json
+import sys
+print("fixture setup output")
+for runs in json.loads(sys.argv[1]).values():
+    print(runs[-1].get("output_snippet", ""), end="")
+print("fixture teardown output")
+PY
 [[ ${XRIO_FIXTURE_TESTS:-pass} != fail ]]
 SH
 chmod +x "$fixture_out/content_unittests"
@@ -231,6 +245,11 @@ printf '# Changed since its record\n' >>"$fixture_out/content_unittests"
 reject_dcheck "a native test binary changed since its record" "native test build record is missing or stale"
 cp "$work/content_unittests.built" "$fixture_out/content_unittests"
 XRIO_FIXTURE_TESTS=fail reject_dcheck "a failing native test" "did not pass"
+XRIO_FIXTURE_TESTS=all-skipped reject_dcheck "an entirely skipped filter" "ran no passing test"
+XRIO_FIXTURE_TESTS=skip PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.sh" --variant dcheck \
+  "$work/repo" "$fixture_out" "$work/skipped-ci" >"$work/skipped.log"
+grep -qx "native tests content_unittests Fixture.\*: 1 passed, 1 skipped in [0-9]* seconds" \
+  "$work/skipped-ci/builds/$dcheck_inputs/STAGED.txt"
 XRIO_FIXTURE_TESTS=none reject_dcheck "a native filter that runs nothing" "ran no test"
 use_list 'content_unittests Fixture.*'
 XRIO_FIXTURE_TESTS=fail reject_dcheck "a failing native test on a last line without its newline" "did not pass"
@@ -268,16 +287,18 @@ fi
 [[ $(<"$work/unstaged-ci/main-inputs.txt") == "$main_release" ]] ||
   { echo "A failed record replaced main's release build" >&2; exit 1; }
 # A missing input must fail before staging or replacing main's build record.
-for input in chromium_version.txt args/common.gn args/release.gn args/dcheck.gn unit_tests.txt patches/series patches/fixture.patch; do
+for input in chromium_version.txt args/common.gn args/release.gn args/dcheck.gn unit_tests.txt patches/series patches/fixture.patch xrio; do
   input_variant=release
   if [[ $input == args/dcheck.gn ]]; then input_variant=dcheck; fi
+  input_error=$input
+  if [[ $input == xrio ]]; then input_error='browser/xrio is missing'; fi
   mv "$work/repo/browser/$input" "$work/missing-input"
   if bash "$here/browser-inputs.sh" "$work/repo" "$input_variant" >"$work/hash.log" 2>"$work/rejection.log"; then
     echo "Hashing succeeded without $input" >&2
     exit 1
   fi
   [[ ! -s $work/hash.log ]] || { echo "Hashing printed a hash without $input" >&2; exit 1; }
-  grep -qF "$input" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
+  grep -qF "$input_error" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
   # build.sh hashes in a substitution, where Bash disables errexit.
   if bash -c 'source "$1"; inputs=$(browser_input_hash "$2") || exit; printf "%s\n" "$inputs"' \
     _ "$work/repo/browser/tools/common.sh" "$input_variant" >"$work/hash.log" 2>"$work/rejection.log"; then
@@ -286,9 +307,9 @@ for input in chromium_version.txt args/common.gn args/release.gn args/dcheck.gn 
   fi
   [[ ! -s $work/hash.log ]] || { echo "Command substitution printed a hash without $input" >&2; exit 1; }
   if [[ $input_variant == dcheck ]]; then
-    reject_dcheck "missing $input" "$input"
+    reject_dcheck "missing $input" "$input_error"
   else
-    reject "missing $input" "$input"
+    reject "missing $input" "$input_error"
   fi
   if grep -qF "build record is missing or stale" "$work/rejection.log"; then
     echo "Staging reached build-record checks without $input" >&2
@@ -308,6 +329,53 @@ for input in chromium_version.txt args/common.gn args/release.gn args/dcheck.gn 
   mv "$work/missing-input" "$work/repo/browser/$input"
 done
 echo "Missing browser inputs refused: hashing prints no hash, staging fails, and main's release record stays unchanged"
+
+# A failed enumeration can return some paths before failing. Neither hashing,
+# staging nor main's record writer may use that incomplete inventory.
+mkdir "$work/inventory-tools"
+real_find=$(command -v find)
+cat >"$work/inventory-tools/find" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == xrio ]]; then
+  count=0
+  [[ ! -f $XRIO_INVENTORY_COUNT ]] || count=$(<"$XRIO_INVENTORY_COUNT")
+  count=$((count + 1))
+  echo "$count" >"$XRIO_INVENTORY_COUNT"
+  if (( count >= XRIO_INVENTORY_FAIL_AT )); then
+    printf 'xrio/common/persona.cc\0'
+    echo 'fixture: native inventory is unreadable' >&2
+    exit 1
+  fi
+fi
+exec "$XRIO_REAL_FIND" "$@"
+SH
+chmod +x "$work/inventory-tools/find"
+inventory_command() {
+  PATH="$work/inventory-tools:$PATH" XRIO_REAL_FIND="$real_find" \
+    XRIO_INVENTORY_COUNT="$work/inventory-count" XRIO_INVENTORY_FAIL_AT="$failure_at" "$@"
+}
+failure_at=1
+inventory_command reject "incomplete native discovery" "native inventory is unreadable"
+if grep -qF "build record is missing or stale" "$work/rejection.log"; then
+  echo 'Staging reached build-record checks after incomplete native discovery' >&2
+  exit 1
+fi
+if inventory_command bash "$here/record-main-inputs.sh" "$work/repo" "$work/unstaged-ci" >"$work/record.log" 2>&1; then
+  echo 'Main recording succeeded after incomplete native discovery' >&2
+  exit 1
+fi
+[[ $(<"$work/unstaged-ci/main-inputs.txt") == "$main_release" && ! -e $work/unstaged-ci/main-inputs.txt.new ]] ||
+  { echo 'Incomplete native discovery replaced or left a partial main record' >&2; exit 1; }
+# The initial hash succeeds, then fingerprint's own hash fails. It must
+# return that failure before emitting the rest of a fingerprint.
+rm "$work/inventory-count"
+failure_at=2
+inventory_command reject "incomplete native discovery during fingerprinting" "native inventory is unreadable"
+if grep -qF 'the browser inputs changed as staging started' "$work/rejection.log"; then
+  echo 'Fingerprint hid a hashing failure in an incomplete record' >&2
+  exit 1
+fi
+echo "Incomplete native discovery refused by hashing, fingerprinting, staging and main recording"
 # Older stages, of both variants, which retention keeps apart: a hundred and
 # one of each, the oldest release stage main's.
 for index in $(seq 1 101); do
@@ -378,7 +446,7 @@ mkdir "$work/font-barrier"
 mkfifo "$work/font-barrier/ready" "$work/font-barrier/continue"
 # Staged with a CI directory relative to where staging starts, and an
 # environment that asks for sharding. Bound the paused child if a check fails.
-(cd "$work" && GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX=1 PATH="$work/stand-ins:$PATH" \
+(cd "$work" && GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX=1 CHROMIUM_TEST_LAUNCHER_BOT_MODE=1 PATH="$work/stand-ins:$PATH" \
   XRIO_FIXTURE_FONT_BARRIER="$work/font-barrier" \
   XRIO_FIXTURE_FONT_CACHE="$work/ci/fonts" \
   timeout 1m bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" ci) >"$work/dcheck.log" &
@@ -412,22 +480,30 @@ grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
   { echo "The staged font set's file is not linked to its shared copy at its path" >&2; exit 1; }
 [[ -z $(compgen -G "$work/ci/fonts/*.??????") ]] ||
   { echo "Staging left a copy of its own beside the shared ones" >&2; exit 1; }
-grep -qx "native tests content_unittests Fixture.\*: 2 passed in [0-9]* seconds" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
+grep -qx "native tests content_unittests Fixture.\*: 2 passed, 0 skipped in [0-9]* seconds" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
 [[ $(compgen -G "$work/ci/builds/old-release-*" | wc -l) -eq 100 && -e $work/ci/builds/$main_release ]] ||
   { echo "A DCHECK staging removed release stages" >&2; exit 1; }
 # The newest hundred DCHECK stages, this one included.
 [[ $(compgen -G "$work/ci/builds/old-dcheck-*" | wc -l) -eq 99 && ! -e $work/ci/builds/old-dcheck-1 && ! -e $work/ci/builds/old-dcheck-2 ]] ||
   { echo "Retention did not keep the newest hundred DCHECK stages" >&2; exit 1; }
+# A newly written stage must satisfy its own cached-stage checks.
+stage_dcheck >"$work/dcheck-cached.log"
+grep -qF 'staged already' "$work/dcheck-cached.log"
 # A release stage of these inputs counts only with a passing result for
 # every entry of the current list.
 record_variant=release
 use_list "$fixture_list"
 release_inputs=$(bash "$here/browser-inputs.sh" "$work/repo")
 mkdir -p "$work/ci/builds/$release_inputs"
-printf 'External cached-build fixture\n' >"$work/ci/builds/$release_inputs/STAGED.txt"
+printf 'External cached-build fixture\nnative tests: runtime skips counted\n' >"$work/ci/builds/$release_inputs/STAGED.txt"
 reject "a cached stage without the list's native results" "no passing result for content_unittests Fixture.*"
 printf 'External cached-build fixture\nnative tests content_unittests Fixture.*: 2 passed in 1 seconds\n' \
   >"$work/ci/builds/$release_inputs/STAGED.txt"
+reject "a cached stage whose counts predate runtime-skip checks" "has no runtime-skip check"
+printf 'External cached-build fixture\nnative tests content_unittests Fixture.*: 2 passed, 0 skipped in 1 seconds\n' \
+  >"$work/ci/builds/$release_inputs/STAGED.txt"
+reject "new count formatting without the validation marker" "has no runtime-skip check"
+printf 'native tests: runtime skips counted\n' >>"$work/ci/builds/$release_inputs/STAGED.txt"
 stage >"$work/cached.log"
 grep -qF "staged already" "$work/cached.log"
 # A release build staged for real: the newest hundred release stages stay,
@@ -442,4 +518,4 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
   { echo "Two stages hold their own copies of one font" >&2; exit 1; }
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection"
-echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, empty, malformed and missing tests refused, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"
+echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"
