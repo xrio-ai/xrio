@@ -20,10 +20,12 @@ const pages: Readonly<Record<string, readonly [status: number, type: string, bod
   "/refused": [403, "text/html", "<!DOCTYPE html><h1>Access denied</h1>"]
 }
 
-/** A local site serving `pages`, until the scope closes. */
+/** A local site serving `pages`, and `/never`, which never answers, until the scope closes. */
 const site = Effect.acquireRelease(
   Effect.callback<{ readonly origin: string; readonly close: () => void }>((resume) => {
     const server = createServer((req, res) => {
+      // Never answered, so that a fetch of it runs out of time.
+      if (req.url === "/never") return
       const [status, type, body] = pages[req.url ?? ""] ?? [404, "text/plain", "not found"]
       res.writeHead(status, { "content-type": type })
       res.end(body)
@@ -99,5 +101,14 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(ran.code, exitCodes.blocked)
       assert.strictEqual(ran.stdout, "")
       assert.match(ran.stderr, /^xrio: blocked: The site refused .* \(trying again may work\)\n$/m)
+    }))
+
+  it.effect("exits with the code of a timeout when the page does not answer in time, and says so", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const ran = yield* xrio(["fetch", `${origin}/never`, "--timeout", "1", ...settings(origin)])
+      assert.strictEqual(ran.code, exitCodes.timeout, ran.stderr)
+      assert.strictEqual(ran.stdout, "")
+      assert.match(ran.stderr, /^xrio: timeout: /m)
     }))
 })

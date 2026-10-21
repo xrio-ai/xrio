@@ -2,7 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { ConfigProvider, Console, Effect, Layer, PlatformError, Runtime, Sink, Stdio } from "effect"
+import { Clock, ConfigProvider, Console, Effect, Layer, PlatformError, Runtime, Sink, Stdio } from "effect"
 import { format } from "node:util"
 import { runWith } from "../src/Cli.ts"
 
@@ -32,7 +32,10 @@ const failing = () => Sink.fail(PlatformError.systemError({ _tag: "WriteZero", m
  * Runs `xrio` in this process with `args`, the command line without the
  * program's name, collecting what it writes to standard output and standard
  * error, through the Stdio service or the console, as effect/cli writes help.
- * The code is computed as the runtime of `main.ts` computes it.
+ * The code is computed as the runtime of `main.ts` computes it. It runs on
+ * the live clock, as the program does, whatever clock the test has: on a
+ * test clock, which moves only when the test moves it, none of the Engine's
+ * time limits would ever end a wait.
  */
 export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
   Effect.gen(function*() {
@@ -71,7 +74,8 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       runWith(args).pipe(
         Effect.provide(Layer.merge(NodeServices.layer, stdio)),
         Effect.provideService(Console.Console, console),
-        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
       )
     )
     let code = -1
