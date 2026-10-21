@@ -66,3 +66,14 @@ source_set("webgpu_canvas_readback") {
     "//third_party/blink/public:blink_headers",
   ]
 }
+
+# WebRTC resolvers that resolve no name, for peer connections whose remote
+# candidates' names must not reach the machine's resolvers.
+source_set("name_refusing_dns_resolver") {
+  sources = [
+    "name_refusing_dns_resolver.cc",
+    "name_refusing_dns_resolver.h",
+  ]
+  public_deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
+  deps = [ "//base" ]
+}

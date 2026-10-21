@@ -41,6 +41,14 @@ const names = {
 const controlName = "control.leak.test"
 
 /**
+ * The names the leak page gives a peer connection as its peer's candidates,
+ * which no exit resolves: one for DNS, and one for multicast DNS, which
+ * Chromium uses for a `.local` name while it hides local addresses behind
+ * such names.
+ */
+const remoteCandidateNames = ["remote-candidate.leak.test", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0.local"]
+
+/**
  * The leak page for `session`, served by the echo server on `port`. With
  * `withNames`, it hints, prefetches and loads by name, which only the exit may
  * resolve; without, it uses addresses alone, for a route that resolves on the
@@ -48,7 +56,10 @@ const controlName = "control.leak.test"
  * `present`, which starts a presentation, for `visit` to call with a click.
  * Asking whether a presentation display is available, as it does too, and
  * starting a presentation are what make Chromium look for cast devices on the
- * local network, from the machine's own addresses.
+ * local network, from the machine's own addresses. Once its peer connection
+ * has gathered, a second one answers it, and the page gives the first its
+ * peer's candidates by name, which WebRTC resolves through the machine's
+ * resolvers rather than the Session's proxy unless the browser stops it.
  */
 const leakPage = (port: number, session: string, withNames: boolean) => {
   const query = `session=${session}`
@@ -92,14 +103,28 @@ window.leaks = async () => {
   }))
   await peer.setLocalDescription(await peer.createOffer())
   await Promise.race([gathered, new Promise((resolve) => setTimeout(resolve, 10000))])
-  // A few more seconds for STUN packets a browser might still send.
+  const answerer = new RTCPeerConnection()
+  await answerer.setRemoteDescription(peer.localDescription)
+  await answerer.setLocalDescription(await answerer.createAnswer())
+  await peer.setRemoteDescription(answerer.localDescription)
+  const remoteCandidateOutcomes = []
+  for (const name of ${JSON.stringify(remoteCandidateNames)}) {
+    // On port 9999: WebRTC drops a candidate on a port below 1024 but 80 and
+    // 443 before resolving its name, though addIceCandidate still resolves.
+    const candidate = "candidate:1 1 udp 2122260223 " + name + " 9999 typ host"
+    remoteCandidateOutcomes.push(await peer.addIceCandidate({ candidate, sdpMid: "0", sdpMLineIndex: 0 })
+      .then(() => "added", (error) => error.name))
+  }
+  // A few more seconds for STUN packets a browser might still send, and for
+  // the candidates' names to be resolved.
   await new Promise((resolve) => setTimeout(resolve, 3000))
   // Left open for the test to read the browser's sockets, then closed.
-  window.closePeer = () => peer.close()
+  window.closePeer = () => { peer.close(); answerer.close() }
   return {
     candidates,
     sdp: peer.localDescription.sdp,
     state: peer.iceGatheringState,
+    remoteCandidateOutcomes,
     presentation: { available, start: window.startOutcome }
   }
 }
@@ -107,14 +132,16 @@ window.leaks = async () => {
 }
 
 /**
- * What the leak page read: WebRTC's gathering, and the browser's answers to
- * the presentation it asked about and started, which must be Chrome's for the
+ * What the leak page read: WebRTC's gathering, how `addIceCandidate` answered
+ * for each of `remoteCandidateNames`, and the browser's answers to the
+ * presentation it asked about and started, which must be Chrome's for the
  * socket and group checks to guard discovery.
  */
 const LeakReading = Schema.Struct({
   candidates: Schema.Array(Schema.String),
   sdp: Schema.String,
   state: Schema.String,
+  remoteCandidateOutcomes: Schema.Array(Schema.String),
   presentation: Schema.Struct({ available: Schema.Boolean, start: Schema.String })
 })
 
@@ -315,6 +342,7 @@ layer(
           { available: false, start: "pending" },
           "The browser did not answer the page's presentation requests as Chrome does"
         )
+        yield* Effect.logInfo(`The page's candidates by name: ${JSON.stringify(proxied.remoteCandidateOutcomes)}`)
         assert.deepStrictEqual(proxied.udp, [], "The browser held UDP sockets off the loopback")
         assert.deepStrictEqual(proxied.groups, [], "The browser joined multicast groups")
         const during = resolverQueries().filter((query) => query.name !== controlName)
@@ -326,10 +354,23 @@ layer(
         const direct = echo.requests.filter((request) => request.session === "direct" && request.path === "/echo")
         assert.lengthOf(direct, 2)
         assert.isTrue(direct.every((request) => !isExit(request)), "The Direct control's requests came from the exit")
+        const queriedBefore = resolverQueries().length
         const unprotected = yield* visit("unprotected", "Direct", echo, proxy.port, {
           webRtcPolicy: "default",
           hideLocalIps: false
         })
+        // The page's candidates by name are ones WebRTC resolves where nothing
+        // stops it: without its hiding of local addresses, by DNS alone.
+        assert.deepStrictEqual(
+          unprotected.remoteCandidateOutcomes,
+          ["added", "added"],
+          "The control did not add the candidates"
+        )
+        assert.includeMembers(
+          resolverQueries().slice(queriedBefore).map((query) => query.name),
+          remoteCandidateNames,
+          "The control without the WebRTC policy did not resolve the candidates' names"
+        )
         assert.isAbove(stun.v4, 0, "The control without the WebRTC policy sent no IPv4 STUN packet")
         assert.isAbove(stun.v6, 0, "The control without the WebRTC policy sent no IPv6 STUN packet")
         assert.isNotEmpty(revealedBy(unprotected), `The control that shows local addresses revealed none`)
@@ -341,6 +382,7 @@ layer(
           hideLocalIps: true
         })
         yield* Effect.logInfo(`The hidden control's multicast groups: ${JSON.stringify(hidden.groups)}`)
+        yield* Effect.logInfo(`The hidden control's UDP sockets: ${JSON.stringify(hidden.udp)}`)
         assert.isNotEmpty(
           hidden.groups,
           "The control that hides local addresses behind names joined no multicast group"
