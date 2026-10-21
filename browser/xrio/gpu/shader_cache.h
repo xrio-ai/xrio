@@ -4,14 +4,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/base64.h"
+#include "base/containers/lru_cache.h"
 #include "base/containers/span.h"
-#include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/synchronization/lock.h"
+#include "base/thread_annotations.h"
 #include "base/unguessable_token.h"
 
 namespace gl {
@@ -24,33 +29,140 @@ namespace xrio {
 // shader and program lookup path. Other clients retain their feature setting.
 bool UseContextBlobCache(bool webgl, bool enabled);
 
-// WebGL keys carry the BrowserContext of the renderer that made them, so that
-// every renderer of a BrowserContext finds its programs, as every renderer of
-// Chrome finds Chrome's, and no other BrowserContext does. The browser names
-// the BrowserContext when it establishes the GPU channel, never the renderer.
-// Always prefix WebGL keys so a late disk-cache handle cannot change a live
-// context's in-memory namespace.
-std::vector<uint8_t> ShaderCacheKey(
-    bool webgl,
-    const base::UnguessableToken& browser_context,
-    base::span<const uint8_t> key);
+// The WebGL shaders and programs of each BrowserContext, which the GPU
+// process keeps apart from its program cache. Every renderer of a
+// BrowserContext finds the entries the others made, as every renderer of
+// Chrome finds Chrome's, and no other BrowserContext does. Each BrowserContext
+// has the whole program cache budget, so that only its own work evicts its
+// entries, as only Chrome's work evicts Chrome's: in one shared budget, a page
+// could tell how much another BrowserContext had compiled by its own entries'
+// eviction. The browser names the BrowserContext when it establishes the GPU
+// channel, never the renderer.
+class BrowserContextShaders {
+ public:
+  using Key = std::vector<uint8_t>;
+  using Value = std::vector<uint8_t>;
+
+  // The GPU process's entries.
+  static BrowserContextShaders& Get();
+
+  BrowserContextShaders();
+  BrowserContextShaders(const BrowserContextShaders&) = delete;
+  BrowserContextShaders& operator=(const BrowserContextShaders&) = delete;
+  ~BrowserContextShaders();
+
+  // Returns the size of the BrowserContext's entry for `key`, or 0 if it has
+  // none, and copies the entry into `value` when `value_size` holds it, as
+  // Chromium's program cache does.
+  size_t Read(const base::UnguessableToken& browser_context,
+              const Key& key,
+              void* value,
+              size_t value_size);
+
+  // Keeps `value` for `key`, evicting the BrowserContext's least recently used
+  // entries beyond `budget` bytes. Returns false, keeping nothing, for a value
+  // larger than the budget.
+  bool Write(const base::UnguessableToken& browser_context,
+             Key key,
+             Value value,
+             size_t budget);
+
+  // Trims every BrowserContext's entries to `limit` bytes, under the memory
+  // pressure that trims Chromium's program cache to it.
+  void Trim(size_t limit);
+
+  // A BrowserContext's entries go once the browser has ended it and no channel
+  // of its renderers remains, whichever comes last. An ended BrowserContext's
+  // renderers can still be ending, and a BrowserContext can outlive all of its
+  // renderers, as a Session between two pages does, so its entries last as
+  // long as one of its pages can use them, and no ended BrowserContext keeps
+  // memory. `channel_remains` says whether a channel of it remains.
+
+  // The browser has ended the BrowserContext.
+  void EndBrowserContext(const base::UnguessableToken& browser_context,
+                         bool channel_remains);
+
+  // A channel of one of the BrowserContext's renderers has ended.
+  void EndChannel(const base::UnguessableToken& browser_context,
+                  bool channel_remains);
+
+ private:
+  struct Entries {
+    Entries();
+    ~Entries();
+
+    base::LRUCache<Key, Value> store{base::LRUCache<Key, Value>::NO_AUTO_EVICT};
+    size_t bytes = 0;
+  };
+
+  // Evicts the least recently used of `entries` until they hold `limit` bytes.
+  static void TrimEntries(Entries& entries, size_t limit);
+
+  // Drops an ended BrowserContext's entries once no channel of it remains.
+  // `ended_by` names the end that came last, for the release's trace event.
+  void ReleaseLocked(const base::UnguessableToken& browser_context,
+                     bool channel_remains,
+                     const char* ended_by) EXCLUSIVE_LOCKS_REQUIRED(lock_);
+
+  base::Lock lock_;
+  std::map<base::UnguessableToken, Entries> entries_ GUARDED_BY(lock_);
+  // BrowserContexts the browser has ended, whose renderers' channels remain.
+  std::set<base::UnguessableToken> ended_ GUARDED_BY(lock_);
+};
+
+// Whether one of `channels` belongs to `browser_context`.
+template <typename Channels>
+bool HasChannel(const base::UnguessableToken& browser_context,
+                const Channels& channels) {
+  for (const auto& [client_id, channel] : channels) {
+    if (channel->browser_context_token() == browser_context) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The browser has ended `browser_context`; `channels` are the GPU process's.
+template <typename Channels>
+void EndBrowserContextShaders(const base::UnguessableToken& browser_context,
+                              const Channels& channels) {
+  BrowserContextShaders::Get().EndBrowserContext(
+      browser_context, HasChannel(browser_context, channels));
+}
+
+// Channels of `browser_contexts` have ended; `channels` are those that remain.
+template <typename Channels>
+void EndChannelShaders(
+    const std::vector<base::UnguessableToken>& browser_contexts,
+    const Channels& channels) {
+  for (const auto& browser_context : browser_contexts) {
+    BrowserContextShaders::Get().EndChannel(
+        browser_context, HasChannel(browser_context, channels));
+  }
+}
+
+// The BrowserContexts `channels` belong to, before they end.
+template <typename Channels>
+std::vector<base::UnguessableToken> ChannelBrowserContexts(
+    const Channels& channels) {
+  std::vector<base::UnguessableToken> browser_contexts;
+  for (const auto& [client_id, channel] : channels) {
+    browser_contexts.push_back(channel->browser_context_token());
+  }
+  return browser_contexts;
+}
 
 // Replacing live callbacks with stateless misses prevents deferred program
 // destruction from writing an isolated context's data into the display cache.
 void ClearShaderCacheCallbacks(bool webgl, bool has_disk_cache, gl::GLApi* api);
 
-// Disk entries retain ANGLE's original keys so they work after browser restart.
-base::RepeatingCallback<void(const std::string&, const std::string&)>
-ShaderDiskCacheCallback(
-    bool webgl,
-    base::span<const uint8_t> key,
-    base::RepeatingCallback<void(const std::string&, const std::string&)>
-        callback);
-
-// A real disk-cache handle permits original keys from the shared store. This
-// preserves regular-profile behavior; it does not partition persistent
-// profiles. The size types match PassthroughProgramCache::Get's existing
-// boundary.
+// Reads a WebGL context's entry from its BrowserContext's shaders, and any
+// other client's from `cache`. After a WebGL miss, a real disk-cache handle
+// permits the entries `cache` loaded from the disk, under ANGLE's original
+// keys, so a regular profile reuses its programs after a restart. That
+// fallback is gated by having a handle, not scoped to it: it reads `cache`'s
+// other entries too. The size types match PassthroughProgramCache::Get's
+// existing boundary.
 template <typename Cache>
 size_t ReadShaderCache(Cache* cache,
                        bool webgl,
@@ -59,18 +171,24 @@ size_t ReadShaderCache(Cache* cache,
                        const std::vector<uint8_t>& key,
                        void* value,
                        size_t value_size) {
-  size_t size = cache->Get(ShaderCacheKey(webgl, browser_context, key), value,
-                           value_size);
-  // A raw fallback hit records one miss and one hit in Chromium's
-  // Gpu.PassthroughProgramCacheLoadHitInCache histogram.
-  if (size == 0 && webgl && has_disk_cache) {
+  if (!webgl) {
+    return cache->Get(key, value, value_size);
+  }
+  // Each lookup counts in Chromium's Gpu.PassthroughProgramCacheLoadHitInCache
+  // histogram, as it did in `cache`, so a fallback hit counts a miss, then a
+  // hit.
+  size_t size = BrowserContextShaders::Get().Read(browser_context, key, value,
+                                                  value_size);
+  if (size == 0 && has_disk_cache) {
     size = cache->Get(key, value, value_size);
   }
   return size;
 }
 
-// Keeps original disk keys separate from the BrowserContext's memory
-// namespace.
+// Keeps a WebGL context's entry in its BrowserContext's shaders, within the
+// budget `cache` has now, and any other client's in `cache`. Like `cache`, it
+// hands a kept entry to `callback` under its original key, for a disk cache to
+// keep if the channel has a handle.
 template <typename Cache>
 void WriteShaderCache(
     Cache* cache,
@@ -80,14 +198,23 @@ void WriteShaderCache(
     std::vector<uint8_t> value,
     base::RepeatingCallback<void(const std::string&, const std::string&)>
         callback) {
-  cache->Set(ShaderCacheKey(webgl, browser_context, key), std::move(value),
-             ShaderDiskCacheCallback(webgl, key, std::move(callback)));
+  if (!webgl) {
+    cache->Set(std::move(key), std::move(value), std::move(callback));
+    return;
+  }
+  const size_t budget = cache->CurrentMaxSizeBytes();
+  if (value.size() > budget) {
+    return;
+  }
+  callback.Run(base::Base64Encode(key), base::Base64Encode(value));
+  BrowserContextShaders::Get().Write(browser_context, std::move(key),
+                                     std::move(value), budget);
 }
 
-// Records a program a Session's WebGL context linked from source in the
-// BrowserContext's namespace of the program cache, where ANGLE keeps the
-// program itself, and returns whether one of its renderers linked it before,
-// so that the link loads it from the cache. No disk cache keeps the record.
+// Records a program a Session's WebGL context linked from source among its
+// BrowserContext's shaders, where ANGLE keeps the program itself, and returns
+// whether one of its renderers linked it before, so that the link loads it
+// from the cache. No disk cache keeps the record.
 template <typename Cache>
 bool RecordLinkedProgram(Cache* cache,
                          const base::UnguessableToken& browser_context,
@@ -96,14 +223,14 @@ bool RecordLinkedProgram(Cache* cache,
     return false;
   }
   const std::string marker = "xrio-linked-program:" + std::string(program);
-  std::vector<uint8_t> key = ShaderCacheKey(/*webgl=*/true, browser_context,
-                                            base::as_byte_span(marker));
-  if (cache->Get(key, nullptr, 0) > 0) {
+  BrowserContextShaders::Key key(marker.begin(), marker.end());
+  BrowserContextShaders& shaders = BrowserContextShaders::Get();
+  if (shaders.Read(browser_context, key, nullptr, 0) > 0) {
     return true;
   }
-  cache->Set(
-      std::move(key), std::vector<uint8_t>(1, 1),
-      base::BindRepeating([](const std::string&, const std::string&) {}));
+  shaders.Write(browser_context, std::move(key),
+                BrowserContextShaders::Value(1, 1),
+                cache->CurrentMaxSizeBytes());
   return false;
 }
 

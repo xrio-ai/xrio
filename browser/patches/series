@@ -62,3 +62,4 @@ Give-Linux-Sessions-their-Persona-s-keyboard-layout.patch
 Write-no-crash-dumps.patch
 Write-no-core-files.patch
 Write-no-dump-of-Crashpad-s-handler.patch
+Give-each-BrowserContext-its-own-program-budget.patch

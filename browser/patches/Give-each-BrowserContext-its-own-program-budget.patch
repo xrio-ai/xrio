@@ -1,0 +1,336 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 20 Oct 2026 23:04:36 +0000
+Subject: Give each BrowserContext its own program budget
+
+The GPU process kept every BrowserContext's WebGL shaders and programs
+in its one program cache, under one budget, so one BrowserContext's
+work evicted another's entries: after a page linked enough programs, a
+page of another BrowserContext found its own program gone and linked it
+again, and could tell from the time how much the other had compiled.
+
+Keep WebGL entries in xrio::BrowserContextShaders instead, each
+BrowserContext with the budget the program cache has, so that only a
+BrowserContext's own work evicts its entries, as only Chrome's work
+evicts Chrome's. Every renderer of a BrowserContext still finds the
+entries the others made, and a BrowserContext keeps them between its
+pages, as a profile keeps them in Chrome. The browser tells the GPU
+service when a BrowserContext ends, and its entries go once the last of
+its renderers' channels has ended too, however the channels end; a
+trace event in category gpu marks the release. Memory pressure trims
+each BrowserContext's entries as it trims the program cache, and a
+lowered budget applies to their later entries as to the cache's. The
+program cache keeps the entries of other clients and those its disk
+cache loads, which a WebGL context reads after a miss only when its
+channel has a disk-cache handle, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/ShaderCache.test.ts, "keeps one BrowserContext's programs when another links many", "releases a Session's programs once it ends"; content_unittests --gtest_filter=BrowserContextShadersTest.*:BrowserContextShaderCacheTest.*
+---
+ components/viz/host/gpu_host_impl.cc                |  6 ++++++
+ components/viz/host/gpu_host_impl.h                 |  1 +
+ components/viz/service/gl/gpu_service_impl.cc       | 12 ++++++++++++
+ components/viz/service/gl/gpu_service_impl.h        |  2 ++
+ components/viz/test/stub_gpu_service.cc             |  3 +++
+ components/viz/test/stub_gpu_service.h              |  2 ++
+ content/browser/browser_context_impl.cc             |  9 +++++++++
+ content/test/BUILD.gn                               |  2 ++
+ .../service/passthrough_program_cache.cc            | 10 ++++++++++
+ .../service/passthrough_program_cache.h             |  4 ++++
+ gpu/ipc/service/BUILD.gn                            |  1 +
+ gpu/ipc/service/gpu_channel_manager.cc              | 13 +++++++++++++
+ gpu/ipc/service/gpu_channel_manager.h               |  4 ++++
+ services/viz/privileged/mojom/gl/gpu_service.mojom  |  5 +++++
+ 14 files changed, 74 insertions(+)
+
+diff --git a/components/viz/host/gpu_host_impl.cc b/components/viz/host/gpu_host_impl.cc
+index 3b65e20027f3621f013eced9b413a564e0ab5c69..84b53f0a21447f12029ae50f6f10a44e425cee38 100644
+--- a/components/viz/host/gpu_host_impl.cc
++++ b/components/viz/host/gpu_host_impl.cc
+@@ -404,6 +404,12 @@ void GpuHostImpl::CloseChannel(int client_id) {
+   channel_requests_.erase(client_id);
+ }
+ 
++void GpuHostImpl::EndBrowserContext(
++    const base::UnguessableToken& browser_context_token) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  gpu_service_remote_->EndBrowserContext(browser_context_token);
++}
++
+ void GpuHostImpl::CancelEstablishGpuChannel(int client_id) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   CHECK(channel_requests_.contains(client_id));
+diff --git a/components/viz/host/gpu_host_impl.h b/components/viz/host/gpu_host_impl.h
+index 885b59c1a5c5472332d97dddbb435caefd1cba83..e4c75bd89398c82061be5c2c0cb001d8268912d1 100644
+--- a/components/viz/host/gpu_host_impl.h
++++ b/components/viz/host/gpu_host_impl.h
+@@ -229,6 +229,7 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
+                                  const gpu::GpuDiskCacheHandle& handle);
+   void RemoveChannelDiskCacheHandles(int client_id);
+   void CloseChannel(int client_id);
++  void EndBrowserContext(const base::UnguessableToken& browser_context_token);
+   void CancelEstablishGpuChannel(int client_id);
+ 
+ #if BUILDFLAG(USE_VIZ_DEBUGGER)
+diff --git a/components/viz/service/gl/gpu_service_impl.cc b/components/viz/service/gl/gpu_service_impl.cc
+index cb26c613392657ff73a6881f78f7b4295a9bdf2d..cf529880aec0f7f8fd4988c259b010abb7641df0 100644
+--- a/components/viz/service/gl/gpu_service_impl.cc
++++ b/components/viz/service/gl/gpu_service_impl.cc
+@@ -1023,6 +1023,18 @@ void GpuServiceImpl::CloseChannel(int32_t client_id) {
+   gpu_channel_manager_->RemoveChannel(client_id);
+ }
+ 
++void GpuServiceImpl::EndBrowserContext(
++    const base::UnguessableToken& browser_context_token) {
++  // On the main thread, where channels end and their contexts write.
++  if (!main_runner_->BelongsToCurrentThread()) {
++    main_runner_->PostTask(
++        FROM_HERE, base::BindOnce(&GpuServiceImpl::EndBrowserContext, weak_ptr_,
++                                  browser_context_token));
++    return;
++  }
++  gpu_channel_manager_->EndBrowserContext(browser_context_token);
++}
++
+ void GpuServiceImpl::SetWakeUpGpuClosure(base::RepeatingClosure closure) {
+   wake_up_closure_ = std::move(closure);
+ }
+diff --git a/components/viz/service/gl/gpu_service_impl.h b/components/viz/service/gl/gpu_service_impl.h
+index 26e42195cfb033a7731d2b48335e7dd8969fa0ec..9d203a84e5aadcd480d8cdc3da7481f4779d18c6 100644
+--- a/components/viz/service/gl/gpu_service_impl.h
++++ b/components/viz/service/gl/gpu_service_impl.h
+@@ -182,6 +182,8 @@ class VIZ_SERVICE_EXPORT GpuServiceImpl
+   void OnDiskCacheHandleDestoyed(
+       const gpu::GpuDiskCacheHandle& handle) override;
+   void CloseChannel(int32_t client_id) override;
++  void EndBrowserContext(
++      const base::UnguessableToken& browser_context_token) override;
+ #if BUILDFLAG(IS_CHROMEOS)
+   void CreateJpegDecodeAccelerator(
+       mojo::PendingReceiver<chromeos_camera::mojom::MjpegDecodeAccelerator>
+diff --git a/components/viz/test/stub_gpu_service.cc b/components/viz/test/stub_gpu_service.cc
+index 7cea410b424a6da6930c20d2ba48a46105ec4ddf..f0b31d7cb593758c21f9deacf92a1b445edaf870 100644
+--- a/components/viz/test/stub_gpu_service.cc
++++ b/components/viz/test/stub_gpu_service.cc
+@@ -40,6 +40,9 @@ void StubGpuService::OnDiskCacheHandleDestoyed(
+ 
+ void StubGpuService::CloseChannel(int32_t client_id) {}
+ 
++void StubGpuService::EndBrowserContext(
++    const base::UnguessableToken& browser_context_token) {}
++
+ void StubGpuService::StartPeakMemoryMonitor(uint32_t sequence_num) {}
+ 
+ void StubGpuService::GetPeakMemoryUsage(uint32_t sequence_num,
+diff --git a/components/viz/test/stub_gpu_service.h b/components/viz/test/stub_gpu_service.h
+index f7ed3ea92c38b4e9f9a3759100ce057ff9d8df9d..d64d3fb28b7d5921e6499f7bada9d7270220cbe8 100644
+--- a/components/viz/test/stub_gpu_service.h
++++ b/components/viz/test/stub_gpu_service.h
+@@ -44,6 +44,8 @@ class StubGpuService : public mojom::GpuService {
+   void OnDiskCacheHandleDestoyed(
+       const gpu::GpuDiskCacheHandle& handle) override;
+   void CloseChannel(int32_t client_id) override;
++  void EndBrowserContext(
++      const base::UnguessableToken& browser_context_token) override;
+   void StartPeakMemoryMonitor(uint32_t sequence_num) override;
+   void GetPeakMemoryUsage(uint32_t sequence_num,
+                           GetPeakMemoryUsageCallback callback) override;
+diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
+index bc6f97719172be916da1e79fecb5c8447920259c..52f507646381342754f80bb316230522421853c5 100644
+--- a/content/browser/browser_context_impl.cc
++++ b/content/browser/browser_context_impl.cc
+@@ -16,10 +16,12 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "components/content_settings/core/common/features.h"
++#include "components/viz/host/gpu_host_impl.h"
+ #include "content/browser/background_sync/background_sync_scheduler.h"
+ #include "content/browser/browsing_data/browsing_data_remover_impl.h"
+ #include "content/browser/btm/btm_service_impl.h"
+ #include "content/browser/download/download_manager_impl.h"
++#include "content/browser/gpu/gpu_process_host.h"
+ #include "content/browser/in_memory_federated_permission_context.h"
+ #include "content/browser/permissions/permission_controller_impl.h"
+ #include "content/browser/preloading/prefetch/prefetch_service.h"
+@@ -153,6 +155,13 @@ BrowserContextImpl::~BrowserContextImpl() {
+ 
+   TtsControllerImpl::GetInstance()->OnBrowserContextDestroyed(self_);
+ 
++  // The GPU process keeps the BrowserContext's WebGL entries until it ends
++  // here and its last channel has ended.
++  if (GpuProcessHost* gpu = GpuProcessHost::Get(GPU_PROCESS_KIND_SANDBOXED,
++                                                /*force_create=*/false)) {
++    gpu->gpu_host()->EndBrowserContext(unique_token_);
++  }
++
+   // Corresponds to the TRACE_EVENT_BEGIN in NotifyWillBeDestroyed.
+   TRACE_EVENT_END("shutdown", perfetto::Track::FromPointer(this),
+                   "browser_context_impl", static_cast<void*>(this));
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 9599ec67920fed572a8cd663992617de0f41311b..78de338a38c31a88982b253126c512ff371d75f0 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3051,6 +3051,7 @@ test("content_unittests") {
+     "//xrio/gpu/direct3d11_link_unittest.cc",
+     "//xrio/gpu/image_limits_unittest.cc",
+     "//xrio/gpu/linux_gl_unittest.cc",
++    "//xrio/gpu/shader_cache_unittest.cc",
+     "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
+     "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
+     "//xrio/renderer/session_audio_tests.inc",
+@@ -3399,6 +3400,7 @@ test("content_unittests") {
+     "//xrio/common:windows_log10f",
+     "//xrio/gpu:angle_on_swiftshader",
+     "//xrio/gpu:session_webgl",
++    "//xrio/gpu:shader_cache",
+     "//xrio/gpu:webgpu_on_software_gl",
+     "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+diff --git a/gpu/command_buffer/service/passthrough_program_cache.cc b/gpu/command_buffer/service/passthrough_program_cache.cc
+index 4e5e46d99cde4ab2ec5a5916f64bfd86467bb7dc..cf00a7a4036c51a29d313518a74bcaac6fa8732a 100644
+--- a/gpu/command_buffer/service/passthrough_program_cache.cc
++++ b/gpu/command_buffer/service/passthrough_program_cache.cc
+@@ -23,6 +23,7 @@
+ #include "ui/gl/gl_bindings.h"
+ #include "ui/gl/gl_display.h"
+ #include "ui/gl/gl_surface_egl.h"
++#include "xrio/gpu/shader_cache.h"
+ 
+ namespace gpu {
+ namespace gles2 {
+@@ -139,6 +140,11 @@ void PassthroughProgramCache::LoadProgram(const std::string& key,
+   store_.Put(entry_key, ProgramCacheValue(std::move(entry_value), this));
+ }
+ 
++size_t PassthroughProgramCache::CurrentMaxSizeBytes() {
++  base::AutoLock auto_lock(lock_);
++  return GetCurrentMaxSizeBytes();
++}
++
+ size_t PassthroughProgramCache::Trim(size_t limit) {
+   base::AutoLock auto_lock(lock_);
+   return TrimLocked(limit);
+@@ -163,14 +169,18 @@ void PassthroughProgramCache::OnReleaseMemory() {
+     size_t target_size = max_size_bytes() * std::pow(ratio, 2.0);
+     current_max_size_bytes_ = target_size;
+     TrimLocked(current_max_size_bytes_);
++    // Each BrowserContext's WebGL entries are trimmed as this cache is.
++    xrio::BrowserContextShaders::Get().Trim(current_max_size_bytes_);
+     return;
+   }
+ 
+   int limit = memory_limit();
+   if (limit <= base::kCriticalMemoryPressureThreshold) {
+     TrimLocked(0);
++    xrio::BrowserContextShaders::Get().Trim(0);
+   } else if (limit <= base::kModerateMemoryPressureThreshold) {
+     TrimLocked(max_size_bytes() / 4);
++    xrio::BrowserContextShaders::Get().Trim(max_size_bytes() / 4);
+   }
+ }
+ 
+diff --git a/gpu/command_buffer/service/passthrough_program_cache.h b/gpu/command_buffer/service/passthrough_program_cache.h
+index 324a58bcc8b7f3ca8ab6e72cdb4f4428279a0fff..02bfbe08dfebd03868723b6eee6fb9a45d1794f9 100644
+--- a/gpu/command_buffer/service/passthrough_program_cache.h
++++ b/gpu/command_buffer/service/passthrough_program_cache.h
+@@ -75,6 +75,10 @@ class GPU_GLES2_EXPORT PassthroughProgramCache : public ProgramCache,
+   size_t Get(const Key& key, void* out_value, size_t value_size);
+   void Set(Key&& key, Value&& value, CacheProgramCallback callback);
+ 
++  // The budget a new entry has now, which each BrowserContext's WebGL
++  // entries also have, for themselves.
++  size_t CurrentMaxSizeBytes();
++
+  private:
+   class ProgramCacheValue {
+    public:
+diff --git a/gpu/ipc/service/BUILD.gn b/gpu/ipc/service/BUILD.gn
+index 2035ca6d60302071dd65dce88fb50ea5988ff97d..1a7824203ede0876bd968531b128f94c9feb77e8 100644
+--- a/gpu/ipc/service/BUILD.gn
++++ b/gpu/ipc/service/BUILD.gn
+@@ -87,6 +87,7 @@ component("service") {
+     "//services/on_device_model:ml_internal_buildflags",
+     "//ui/base:ozone_buildflags",
+     "//xrio/gpu:angle_on_swiftshader",
++    "//xrio/gpu:shader_cache",
+   ]
+   libs = []
+   ldflags = []
+diff --git a/gpu/ipc/service/gpu_channel_manager.cc b/gpu/ipc/service/gpu_channel_manager.cc
+index 3b9644399957d65be5fc432578e236a3c5861b09..48763a19826c35daec7886e442dc595bf47d06fe 100644
+--- a/gpu/ipc/service/gpu_channel_manager.cc
++++ b/gpu/ipc/service/gpu_channel_manager.cc
+@@ -59,6 +59,7 @@
+ #include "ui/gl/gl_surface_egl.h"
+ #include "ui/gl/gl_version_info.h"
+ #include "ui/gl/init/gl_factory.h"
++#include "xrio/gpu/shader_cache.h"
+ 
+ #if BUILDFLAG(USE_DAWN)
+ #include "gpu/command_buffer/service/dawn_caching_interface.h"
+@@ -482,13 +483,22 @@ void GpuChannelManager::RemoveChannel(int client_id) {
+   // avoid reentrancy problems from the GpuChannel destructor.
+   std::unique_ptr<GpuChannel> channel = std::move(it->second);
+   gpu_channels_.erase(it);
++  const base::UnguessableToken browser_context =
++      channel->browser_context_token();
+   channel.reset();
++  xrio::EndChannelShaders({browser_context}, gpu_channels_);
+ 
+   if (gpu_channels_.empty()) {
+     delegate_->DidDestroyAllChannels();
+   }
+ }
+ 
++void GpuChannelManager::EndBrowserContext(
++    const base::UnguessableToken& browser_context) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  xrio::EndBrowserContextShaders(browser_context, gpu_channels_);
++}
++
+ GpuChannel* GpuChannelManager::LookupChannel(int32_t client_id) const {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
+@@ -663,7 +673,10 @@ void GpuChannelManager::DestroyAllChannels() {
+   // destructor.
+   auto gpu_channels = std::move(gpu_channels_);
+   gpu_channels_.clear();
++  const std::vector<base::UnguessableToken> browser_contexts =
++      xrio::ChannelBrowserContexts(gpu_channels);
+   gpu_channels.clear();
++  xrio::EndChannelShaders(browser_contexts, gpu_channels_);
+ }
+ 
+ void GpuChannelManager::GetVideoMemoryUsageStats(
+diff --git a/gpu/ipc/service/gpu_channel_manager.h b/gpu/ipc/service/gpu_channel_manager.h
+index caf38710724061427aaa2d928b83288b04223fab..1b22472c2c6039d725f01c9e104002fddc144d04 100644
+--- a/gpu/ipc/service/gpu_channel_manager.h
++++ b/gpu/ipc/service/gpu_channel_manager.h
+@@ -139,6 +139,10 @@ class GPU_IPC_SERVICE_EXPORT GpuChannelManager
+   // Remove the channel for a particular renderer.
+   void RemoveChannel(int client_id);
+ 
++  // Ends the BrowserContext: its WebGL entries go now, or with its last
++  // channel.
++  void EndBrowserContext(const base::UnguessableToken& browser_context);
++
+   void OnContextLost(int context_lost_count,
+                      bool synthetic_loss,
+                      error::ContextLostReason context_lost_reason);
+diff --git a/services/viz/privileged/mojom/gl/gpu_service.mojom b/services/viz/privileged/mojom/gl/gpu_service.mojom
+index c3f507473673ac490843a55bc677dfae209de121..98b0aa8f19c7a9acef92cf6263cce9ebda3b0c64 100644
+--- a/services/viz/privileged/mojom/gl/gpu_service.mojom
++++ b/services/viz/privileged/mojom/gl/gpu_service.mojom
+@@ -112,6 +112,11 @@ interface GpuService {
+   // If no channel can be identified, do nothing.
+   CloseChannel(int32 client_id);
+ 
++  // Tells the GPU process that the BrowserContext named by
++  // |browser_context_token| has ended: its WebGL entries go now, or with its
++  // last channel.
++  EndBrowserContext(mojo_base.mojom.UnguessableToken browser_context_token);
++
+   // Creates a new MjpegDecodeAccelerator and binds it to |jda|.
+   [EnableIf=is_chromeos]
+   CreateJpegDecodeAccelerator(

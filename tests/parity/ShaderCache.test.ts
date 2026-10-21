@@ -24,7 +24,8 @@ const serve = Effect.fn("ShaderCache.serve")(function*() {
     performance.mark('xrio-shader-cache');
     const marker = new URL(location.href).searchParams.get('marker');
     const mode = new URL(location.href).searchParams.get('mode');
-    const compile = () => {
+    const flood = Number(new URL(location.href).searchParams.get('flood') ?? 0);
+    const compile = marker => {
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 1;
       document.body.append(canvas);
@@ -74,7 +75,9 @@ const serve = Effect.fn("ShaderCache.serve")(function*() {
     };
     const report = document.createElement('pre');
     report.id = 'report';
-    report.setAttribute('data-reading', JSON.stringify(compile()));
+    report.setAttribute('data-reading', JSON.stringify(compile(marker)));
+    // More programs of the page's own, to fill its program budget.
+    for (let index = 1; index <= flood; index++) compile(marker + '-' + index);
     document.body.append(report);
     </script>`)
   })
@@ -179,6 +182,31 @@ const measure = Effect.fn("ShaderCache.measure")(
   }
 )
 
+/** Waits until none of the renderer processes `pids` remains. */
+const untilRenderersEnd = Effect.fn("ShaderCache.untilRenderersEnd")(
+  function*(connection: Connection.Connection, pids: ReadonlyArray<number>) {
+    while (true) {
+      const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {})
+      if (!processInfo.some((process) => pids.includes(process.id))) return
+      yield* Effect.sleep("50 millis")
+    }
+  },
+  Effect.timeout("10 seconds")
+)
+
+const Release = Schema.Struct({
+  cat: Schema.Literal("gpu"),
+  name: Schema.Literal("BrowserContextShaders::Release"),
+  args: Schema.Struct({ bytes: Schema.Int, ended_by: Schema.Literals(["browser context", "channel"]) })
+})
+
+/** The releases of ended BrowserContexts' entries among `events`. */
+const releases = (events: ReadonlyArray<unknown>) =>
+  events.flatMap((event) => {
+    const release = Schema.decodeUnknownOption(Release)(event)
+    return Option.isSome(release) ? [release.value.args] : []
+  })
+
 const close = Effect.fn("ShaderCache.close")(
   function*<Failure>(connection: Connection.Connection & { readonly exitCode: Effect.Effect<number, Failure> }) {
     yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
@@ -271,6 +299,77 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.strictEqual(isolated.programs, 0)
         assert.strictEqual(regularCold.hits, 0, "the regular profile's program is new")
         assert.isAbove(regularShared.programs, 0, "another renderer of the regular profile loads its program")
+      }))
+
+    it.effect(`${mode} keeps one BrowserContext's programs when another links many`, () =>
+      Effect.gen(function*() {
+        const base = yield* serve()
+        const query = `?mode=${mode}&marker=budget-${Date.now()}`
+        // A small program budget, which a hundred small programs fill.
+        const connection = yield* launch(["--gpu-disk-cache-size-kb=128"])
+        const kept = yield* Page.open(yield* BrowserContext.make(connection))
+        const linking = yield* Page.open(yield* BrowserContext.make(connection))
+        const keptCold = yield* measure(connection, kept, `${base}${query}-kept`)
+        const ownCold = yield* measure(connection, linking, `${base}${query}-own`)
+        yield* measure(connection, linking, `${base}${query}-many&flood=100`)
+        const own = yield* measure(connection, linking, `${base}${query}-own`)
+        const keptAgain = yield* measure(connection, kept, `${base}${query}-kept`)
+        for (const result of [ownCold, own, keptAgain]) {
+          assert.deepEqual(result.gpuPids, keptCold.gpuPids, "the same GPU process remains alive")
+        }
+        yield* close(connection)
+        assert.strictEqual(own.programs, 0, "a BrowserContext's own programs evict its earlier ones")
+        assert.isAbove(keptAgain.programs, 0, "another BrowserContext's programs evict none of its")
+      }))
+
+    it.effect(`${mode} keeps a Session's programs between its pages, as Chrome keeps a profile's`, () =>
+      Effect.gen(function*() {
+        const base = yield* serve()
+        const url = `${base}?mode=${mode}&marker=between-${Date.now()}`
+        const connection = yield* launch()
+        const session = yield* BrowserContext.make(connection)
+        const first = yield* Effect.scoped(Effect.flatMap(Page.open(session), (page) => measure(connection, page, url)))
+        assert.lengthOf(first.rendererPids, 1)
+        // The Session's only page has closed. Another Session's page takes
+        // the spare renderer Chrome keeps for the last BrowserContext that
+        // navigated, so none of this Session's renderers remains.
+        yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
+          maxWait: "10 seconds",
+          until: "load"
+        })
+        yield* untilRenderersEnd(connection, first.rendererPids)
+        const later = yield* measure(connection, yield* Page.open(session), url)
+        assert.deepEqual(later.gpuPids, first.gpuPids, "the same GPU process remains alive")
+        assert.deepEqual(later.reading, first.reading)
+        yield* close(connection)
+        assert.isAbove(later.programs, 0, "a later page of the Session loads its program")
+      }))
+
+    it.effect(`${mode} releases a Session's programs once it ends`, () =>
+      Effect.gen(function*() {
+        const base = yield* serve()
+        const url = `${base}?mode=${mode}&marker=released-${Date.now()}`
+        const connection = yield* launch()
+        const session = yield* BrowserContext.make(connection)
+        const linked = yield* measure(connection, yield* Page.open(session), url)
+        const { events } = yield* traceDuring(
+          connection,
+          ["gpu"],
+          Effect.gen(function*() {
+            yield* connection.send("Target.disposeBrowserContext", { browserContextId: session.id })
+            yield* untilRenderersEnd(connection, linked.rendererPids)
+            // The GPU process releases on its main thread once both the channel
+            // and the BrowserContext have ended there.
+            yield* Effect.sleep("2 seconds")
+          })
+        )
+        yield* close(connection)
+        // Measured, the Session's channels end before the browser ends it, so
+        // the release comes at its end: ended_by "browser context".
+        assert.isTrue(
+          releases(events).some(({ bytes }) => bytes > 0),
+          `the ended Session's entries go; releases: ${JSON.stringify(releases(events))}`
+        )
       }))
 
     it.effect(`${mode} keeps Session teardown out of a regular page's cache`, () =>
