@@ -1,14 +1,28 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Codex <noreply@openai.com>
 Date: Wed, 7 Oct 2026 09:19:12 +0000
-Subject: Keep Session notification rules independent
+Subject: Keep Session permission rules independent
 
-Initialize the Session notification preference overlay before its
-content-setting providers read the regular profile. Global defaults and
-other providers keep their existing paths.
+A Session's preferences fall back to the regular profile's, so the
+regular profile's per-site permission blocks and its permission
+embargoes reached each Session at the origin they name, whether a
+person's site settings or a page's denied request made them:
+geolocation, camera, microphone, MIDI, clipboard, sensors, persistent
+storage, local network access, the device and file pickers and FedCM
+among them.
 
+Initialize the Session's preference overlay with an empty rule list for
+each permission setting, and an empty embargo record, before its
+content-setting providers read them. A permission setting is one that
+Chromium's permission layer answers or embargoes, or one of its device
+and file guards; the file picker's read guard and automatic downloads,
+which pages read as permissions, are named as well. Global defaults, the
+other site settings and the managed and extension providers keep their
+existing paths, and a Session's own decisions stay its own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: tests/parity/SessionPermissions.test.ts, page-generated and manual per-site inheritance regressions
+Verified-By: tests/parity/SessionPermissions.test.ts, "a regular-page notification denial does not reach fresh or already-open Sessions", "a manually configured per-site notification block stays in the regular profile", "a regular profile's per-site permission blocks, guards included, stay out of Sessions", "a regular profile's permission embargoes stay out of Sessions"
 ---
  chrome/browser/prefs/BUILD.gn                      | 1 +
  chrome/browser/prefs/pref_service_syncable_util.cc | 5 ++++-
@@ -27,7 +41,7 @@ index 2122b050eddef482f820dc1c8b2fd8ffc2e84aef..35bb2b9ceed26cc4e92907dafe029350
  }
  
 diff --git a/chrome/browser/prefs/pref_service_syncable_util.cc b/chrome/browser/prefs/pref_service_syncable_util.cc
-index a8db727c168fbc313ecad49212f57f9f03b69e42..248bfbe23a5f48b51f4e03912eba6939b3c707b9 100644
+index a8db727c168fbc313ecad49212f57f9f03b69e42..8cfe70c5e6655752e58e033a8d0f5f01479191c0 100644
 --- a/chrome/browser/prefs/pref_service_syncable_util.cc
 +++ b/chrome/browser/prefs/pref_service_syncable_util.cc
 @@ -9,6 +9,7 @@
@@ -46,6 +60,6 @@ index a8db727c168fbc313ecad49212f57f9f03b69e42..248bfbe23a5f48b51f4e03912eba6939
 +  auto session_preferences = pref_service->CreateIncognitoPrefService(
        std::move(incognito_extension_pref_store),
        /* persistent_pref_names */ {});
-+  xrio::InitializeSessionNotificationPreferences(*session_preferences);
++  xrio::InitializeSessionPermissionPreferences(*session_preferences);
 +  return session_preferences;
  }

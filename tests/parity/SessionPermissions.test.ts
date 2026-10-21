@@ -7,10 +7,7 @@ import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
 import { launch } from "./Launch.ts"
-
-class PermissionFixtureError extends Schema.TaggedError<PermissionFixtureError>()("PermissionFixtureError", {
-  message: Schema.String
-}) {}
+import { listen } from "./Server.ts"
 
 const fixture = Effect.fn("SessionPermissions.fixture")(function*() {
   const server = createServer((_request, response) => {
@@ -35,27 +32,7 @@ const fixture = Effect.fn("SessionPermissions.fixture")(function*() {
         };
       </script>`)
   })
-  const port = yield* Effect.acquireRelease(
-    Effect.callback<number, PermissionFixtureError>((resume) => {
-      const onError = (error: Error) => resume(Effect.fail(new PermissionFixtureError({ message: error.message })))
-      server.once("error", onError)
-      server.listen(0, "127.0.0.1", () => {
-        server.removeListener("error", onError)
-        const address = server.address()
-        resume(
-          address === null || typeof address === "string"
-            ? Effect.fail(new PermissionFixtureError({ message: "No fixture port" })) :
-            Effect.succeed(address.port)
-        )
-      })
-    }),
-    () =>
-      Effect.callback<void>((resume) => {
-        server.closeAllConnections()
-        server.close(() => resume(Effect.void))
-      })
-  )
-  return `http://127.0.0.1:${port}/`
+  return `http://127.0.0.1:${yield* listen(server)}/`
 })
 
 const attribute = Effect.fn("SessionPermissions.attribute")(function*(page: Page.Page, name: string) {
@@ -102,6 +79,308 @@ const launchPreferences = Effect.fn("SessionPermissions.launchPreferences")(func
   yield* fileSystem.writeFileString(`${directory}/Default/Preferences`, preferences)
   return yield* launch([], directory)
 })
+
+/**
+ * A permission a page queries: the descriptor it asks, the per-site rules its
+ * answer reads, by Chromium's preference names, and the embargo it reads, by
+ * Chromium's name for the permission. Chromium reports a blocked display
+ * capture or top-level storage access as `prompt`, so they have no rule here,
+ * and it consults no embargo for a permission whose default allows.
+ */
+interface Query {
+  readonly descriptor: Record<string, unknown>
+  readonly rules: ReadonlyArray<string>
+  readonly embargo?: string
+  /** Asked by the page's frame. */
+  readonly frame?: true
+}
+
+/** Every permission query a per-site rule or an embargo answers, by a name of the test's own. */
+const queries = {
+  "geolocation": { descriptor: { name: "geolocation" }, rules: ["geolocation"], embargo: "Geolocation" },
+  "notifications": { descriptor: { name: "notifications" }, rules: ["notifications"], embargo: "Notifications" },
+  "push": { descriptor: { name: "push", userVisibleOnly: true }, rules: ["notifications"], embargo: "Notifications" },
+  // Chromium blocks MIDI by default, so plain MIDI reads SysEx's rule.
+  "midi": { descriptor: { name: "midi" }, rules: ["midi_sysex"], embargo: "Midi" },
+  "midi-sysex": { descriptor: { name: "midi", sysex: true }, rules: ["midi_sysex"], embargo: "MidiSysEx" },
+  "camera": { descriptor: { name: "camera" }, rules: ["media_stream_camera"], embargo: "VideoCapture" },
+  "camera-pan-tilt-zoom": {
+    descriptor: { name: "camera", panTiltZoom: true },
+    rules: ["camera_pan_tilt_zoom"],
+    embargo: "CameraPanTiltZoom"
+  },
+  "microphone": { descriptor: { name: "microphone" }, rules: ["media_stream_mic"], embargo: "AudioCapture" },
+  "background-sync": { descriptor: { name: "background-sync" }, rules: ["background_sync"] },
+  "persistent-storage": {
+    descriptor: { name: "persistent-storage" },
+    rules: ["durable_storage"],
+    embargo: "DurableStorage"
+  },
+  "accelerometer": { descriptor: { name: "accelerometer" }, rules: ["sensors"] },
+  "gyroscope": { descriptor: { name: "gyroscope" }, rules: ["sensors"] },
+  "magnetometer": { descriptor: { name: "magnetometer" }, rules: ["sensors"] },
+  "clipboard-read": { descriptor: { name: "clipboard-read" }, rules: ["clipboard"], embargo: "ClipboardReadWrite" },
+  "clipboard-write-unsanitized": {
+    descriptor: { name: "clipboard-write", allowWithoutSanitization: true },
+    rules: ["clipboard"],
+    embargo: "ClipboardReadWrite"
+  },
+  "payment-handler": { descriptor: { name: "payment-handler" }, rules: ["payment_handler"] },
+  "idle-detection": { descriptor: { name: "idle-detection" }, rules: ["idle_detection"], embargo: "IdleDetection" },
+  "window-management": {
+    descriptor: { name: "window-management" },
+    rules: ["window_placement"],
+    embargo: "WindowManagement"
+  },
+  "local-fonts": { descriptor: { name: "local-fonts" }, rules: ["local_fonts"], embargo: "LocalFonts" },
+  "captured-surface-control": {
+    descriptor: { name: "captured-surface-control" },
+    rules: ["captured_surface_control"],
+    embargo: "CapturedSurfaceControl"
+  },
+  // Local network access reads the two settings that replaced its own.
+  "local-network-access": {
+    descriptor: { name: "local-network-access" },
+    rules: ["local_network", "loopback_network"],
+    embargo: "LocalNetworkAccess"
+  },
+  "local-network": { descriptor: { name: "local-network" }, rules: ["local_network"], embargo: "LocalNetwork" },
+  "loopback-network": {
+    descriptor: { name: "loopback-network" },
+    rules: ["loopback_network"],
+    embargo: "LoopbackNetwork"
+  },
+  "display-capture": { descriptor: { name: "display-capture" }, rules: [], embargo: "DisplayCapture" },
+  // The page asks about its own origin.
+  "top-level-storage-access": {
+    descriptor: { name: "top-level-storage-access", requestedOrigin: "" },
+    rules: [],
+    embargo: "TopLevelStorageAccess"
+  },
+  // Background fetch reads automatic downloads only in a frame.
+  "background-fetch": {
+    descriptor: { name: "background-fetch" },
+    rules: ["automatic_downloads"],
+    embargo: "BackgroundFetch",
+    frame: true
+  }
+} satisfies Record<string, Query>
+
+/**
+ * A permission no query reports, which a click asks of a device chooser, a
+ * file picker or FedCM: the call, the per-site rules and the embargo it reads,
+ * and how it settles in a blank profile and when blocked. The page names how
+ * the call settled, or `pending` after a second, as a headless chooser stays.
+ */
+interface Guard {
+  readonly call: string
+  readonly rules: ReadonlyArray<string>
+  readonly embargo?: string
+  /**
+   * The fixture's path whose request is the outcome, for a call that delays
+   * its errors on purpose, as FedCM does.
+   */
+  readonly request?: string
+  readonly blank: string
+  readonly blocked: string
+}
+
+const guards = {
+  "hid": {
+    call: "navigator.hid.requestDevice({ filters: [] }).then(devices => 'devices ' + devices.length)",
+    rules: ["hid_guard"],
+    blank: "pending",
+    blocked: "devices 0"
+  },
+  "usb": {
+    call: "navigator.usb.requestDevice({ filters: [] }).then(() => 'device')",
+    rules: ["usb_guard"],
+    blank: "pending",
+    blocked: "NotFoundError"
+  },
+  "serial": {
+    call: "navigator.serial.requestPort().then(() => 'port')",
+    rules: ["serial_guard"],
+    blank: "pending",
+    blocked: "NotFoundError"
+  },
+  "open-file": {
+    call: "showOpenFilePicker().then(() => 'file')",
+    rules: ["file_system_read_guard"],
+    blank: "AbortError",
+    blocked: "NotAllowedError"
+  },
+  "save-file": {
+    call: "showSaveFilePicker().then(() => 'file')",
+    rules: ["file_system_write_guard"],
+    blank: "AbortError",
+    blocked: "NotAllowedError"
+  },
+  "edit-directory": {
+    call: "showDirectoryPicker({ mode: 'readwrite' }).then(() => 'directory')",
+    rules: ["file_system_read_guard", "file_system_write_guard"],
+    blank: "AbortError",
+    blocked: "NotAllowedError"
+  },
+  "fedcm": {
+    call: "navigator.credentials.get({ identity: { providers: [{ configURL: location.origin + '/fedcm.json', " +
+      "clientId: 'fixture' }] }, mediation: 'optional' }).then(() => 'credential')",
+    rules: ["webid_api"],
+    embargo: "FederatedIdentityApi",
+    request: "/fedcm.json",
+    blank: "requests /fedcm.json",
+    blocked: "requests nothing"
+  }
+} satisfies Record<string, Guard>
+
+const queryEntries: ReadonlyArray<readonly [string, Query]> = Object.entries(queries)
+const guardEntries: ReadonlyArray<readonly [string, Guard]> = Object.entries(guards)
+const permissions = [...queryEntries, ...guardEntries].map(([, permission]) => permission)
+const rules = [...new Set(permissions.flatMap((permission) => permission.rules))]
+const embargoes = [...new Set(permissions.flatMap((permission) => permission.embargo ?? []))]
+const blockable = queryEntries.filter(([, query]) => query.rules.length > 0).map(([name]) => name)
+const embargoable = queryEntries.filter(([, query]) => query.embargo !== undefined).map(([name]) => name)
+const guardOutcomes = (outcome: (guard: Guard) => string) =>
+  Object.fromEntries(guardEntries.map(([name, guard]) => [name, outcome(guard)]))
+const denied = (names: ReadonlyArray<string>) => Object.fromEntries(names.map((name) => [name, "denied"]))
+
+/**
+ * The script that asks the queries of the page, or of its frame, and publishes
+ * their states as the report's attribute `report`.
+ */
+const askQueries = (report: string, frame: boolean) => {
+  const descriptors = Object.fromEntries(
+    queryEntries.filter(([, query]) => (query.frame ?? false) === frame).map((
+      [name, query]
+    ) => [name, query.descriptor])
+  )
+  return `
+    const descriptors = ${JSON.stringify(descriptors)};
+    Promise.all(Object.entries(descriptors).map(([name, descriptor]) => {
+      if ('requestedOrigin' in descriptor) descriptor.requestedOrigin = location.origin;
+      return navigator.permissions.query(descriptor).then(status => [name, status.state]);
+    })).then(states => parent.document.querySelector('#report')
+      .setAttribute('${report}', JSON.stringify(Object.fromEntries(states))));`
+}
+
+/**
+ * Serves a page that publishes every query's state, its frame's included, and
+ * has a button for each guard. Returns its address, and `requested`, which
+ * waits up to two seconds for a request for a path of the fixture's since the
+ * last call to `forget`. A blank profile's FedCM asks its provider within
+ * milliseconds.
+ */
+const permissionFixture = Effect.fn("SessionPermissions.permissionFixture")(function*() {
+  const requests: Array<string> = []
+  const forget = Effect.sync(() => requests.splice(0))
+  const requested = (path: string) =>
+    Effect.gen(function*() {
+      while (!requests.includes(path)) yield* Effect.sleep("20 millis")
+    }).pipe(Effect.timeout("2 seconds"), Effect.as(true), Effect.orElseSucceed(() => false))
+  const server = createServer((request, response) => {
+    if (request.url === "/frame") {
+      response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" })
+        .end(`<!doctype html><script>${askQueries("data-frame-states", true)}</script>`)
+      return
+    }
+    if (request.url !== "/") {
+      requests.push(request.url ?? "")
+      response.writeHead(404).end()
+      return
+    }
+    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(`<!doctype html>
+      <pre id="report"></pre>
+      ${
+      guardEntries.map(([name], index) =>
+        `<button style="position:fixed;left:20px;top:${20 + index * 40}px;width:200px;height:30px" ` +
+        `onclick="use('${name}')">${name}</button>`
+      ).join("")
+    }
+      <iframe src="/frame" style="position:fixed;left:300px;top:20px"></iframe>
+      <script>
+        ${askQueries("data-states", false)}
+        const report = document.querySelector('#report');
+        const guards = { ${guardEntries.map(([name, guard]) => `"${name}": () => ${guard.call}`).join(", ")} };
+        const use = name => {
+          const settle = outcome => {
+            if (!report.hasAttribute('data-' + name)) report.setAttribute('data-' + name, outcome);
+          };
+          guards[name]().then(settle, error => settle(error.name));
+          setTimeout(() => settle('pending'), 1000);
+        };
+      </script>`)
+  })
+  return { url: `http://127.0.0.1:${yield* listen(server)}/`, forget, requested }
+})
+
+type PermissionFixture = Effect.Success<ReturnType<typeof permissionFixture>>
+
+const States = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Literals(["prompt", "denied", "granted"])))
+
+/** Reads every query's state in `page`, its frame's included. */
+const readQueries = Effect.fn("SessionPermissions.readQueries")(function*(page: Page.Page) {
+  return {
+    ...yield* Schema.decodeEffect(States)(yield* attribute(page, "data-states")),
+    ...yield* Schema.decodeEffect(States)(yield* attribute(page, "data-frame-states"))
+  }
+})
+
+/** Clicks each guard's button in `page` and returns how each call settled. */
+const useGuards = Effect.fn("SessionPermissions.useGuards")(
+  function*(connection: Connection.Connection, page: Page.Page, served: PermissionFixture) {
+    yield* served.forget
+    const outcomes: Record<string, string> = {}
+    for (const [index, [name, guard]] of guardEntries.entries()) {
+      yield* connection.send("Target.activateTarget", { targetId: page.targetId })
+      const y = 35 + index * 40
+      yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y, button: "left", clickCount: 1 })
+      yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 80, y, button: "left", clickCount: 1 })
+      if (guard.request === undefined) {
+        outcomes[name] = yield* attribute(page, `data-${name}`)
+      } else {
+        const requested = yield* served.requested(guard.request)
+        outcomes[name] = requested ? `requests ${guard.request}` : "requests nothing"
+      }
+    }
+    return outcomes
+  }
+)
+
+/**
+ * Starts a browser whose regular profile holds `preferences`, and returns what
+ * a regular page and a Session's page read there, and what their guards do.
+ */
+const readBrowser = Effect.fn("SessionPermissions.readBrowser")(
+  function*(preferences: (origin: string) => unknown) {
+    const served = yield* permissionFixture()
+    const connection = yield* launchPreferences(JSON.stringify(preferences(new URL(served.url).origin)))
+    const regularPage = yield* openRegularPage(connection, served.url)
+    const regular = {
+      states: yield* readQueries(regularPage),
+      guards: yield* useGuards(connection, regularPage, served)
+    }
+    const sessionPage = yield* openSessionPage(connection, served.url)
+    const session = {
+      states: yield* readQueries(sessionPage),
+      guards: yield* useGuards(connection, sessionPage, served)
+    }
+    yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
+    assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+    return { regular, session }
+  },
+  Effect.scoped
+)
+
+/** A blank profile's readings beside those of one holding `preferences`. */
+const readBlankAndSeeded = (preferences: (origin: string) => unknown) =>
+  Effect.all([readBrowser(() => ({})), readBrowser(preferences)], { concurrency: "unbounded" })
+
+const pick = (states: Record<string, string>, names: ReadonlyArray<string>) =>
+  Object.fromEntries(names.map((name) => [name, states[name]]))
+
+/** Per-site entries for `origin`, keyed as Chromium keys an entry for one origin. */
+const siteRules = (origin: string, preferences: ReadonlyArray<string>, setting: unknown) =>
+  Object.fromEntries(preferences.map((preference) => [preference, { [`${origin},*`]: { setting } }]))
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", (it) => {
   it.effect("a Session denies a notification request at once, as a regular profile does", () =>
@@ -160,19 +439,53 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
       assert.strictEqual(state, "prompt")
     }))
 
-  it.effect("a configured global notification block still applies to Sessions", () =>
+  it.effect("a regular profile's per-site permission blocks, guards included, stay out of Sessions", () =>
     Effect.gen(function*() {
-      const url = yield* fixture()
-      const connection = yield* launchPreferences(JSON.stringify({
-        profile: { default_content_setting_values: { notifications: 2 } }
+      const [blank, blocked] = yield* readBlankAndSeeded((origin) => ({
+        profile: { content_settings: { exceptions: siteRules(origin, rules, 2) } }
       }))
-      const regular = yield* openRegularPage(connection, url)
-      assert.strictEqual(yield* attribute(regular, "data-state"), "denied")
-      const session = yield* openSessionPage(connection, url)
-      const state = yield* attribute(session, "data-state")
-      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
-      assert.strictEqual(state, "denied")
+      // The regular profile reads every block, where a blank one reads none.
+      for (const reading of [blank.regular, blank.session]) {
+        assert.notInclude(Object.values(pick(reading.states, blockable)), "denied")
+        assert.deepEqual(reading.guards, guardOutcomes((guard) => guard.blank))
+      }
+      assert.deepEqual(pick(blocked.regular.states, blockable), denied(blockable))
+      assert.deepEqual(blocked.regular.guards, guardOutcomes((guard) => guard.blocked))
+      assert.deepEqual(blocked.session, blank.session)
+    }))
+
+  it.effect("a regular profile's permission embargoes stay out of Sessions", () =>
+    Effect.gen(function*() {
+      // Embargo starts at a time in Chromium's own units: microseconds since 1601.
+      const now = (Date.now() + 11_644_473_600_000) * 1000
+      const embargo = { dismiss_count: 3, dismissal_embargo_days: now }
+      const [blank, embargoed] = yield* readBlankAndSeeded((origin) => ({
+        profile: {
+          content_settings: {
+            exceptions: siteRules(
+              origin,
+              ["permission_autoblocking_data"],
+              Object.fromEntries(embargoes.map((name) => [name, embargo]))
+            )
+          }
+        }
+      }))
+      for (const reading of [blank.regular, blank.session]) {
+        assert.notInclude(Object.values(pick(reading.states, embargoable)), "denied")
+        assert.strictEqual(reading.guards["fedcm"], guards.fedcm.blank)
+      }
+      assert.deepEqual(pick(embargoed.regular.states, embargoable), denied(embargoable))
+      assert.strictEqual(embargoed.regular.guards["fedcm"], guards.fedcm.blocked, "FedCM's embargo")
+      assert.deepEqual(embargoed.session, blank.session)
+    }))
+
+  it.effect("configured global permission blocks still apply to Sessions", () =>
+    Effect.gen(function*() {
+      const blocked = yield* readBrowser(() => ({
+        profile: { default_content_setting_values: Object.fromEntries(rules.map((rule) => [rule, 2])) }
+      }))
+      assert.deepEqual(pick(blocked.session.states, blockable), denied(blockable))
+      assert.deepEqual(blocked.session.guards, guardOutcomes((guard) => guard.blocked))
     }))
 
   it.effect("a Session keeps its own notification denial without giving it to other pages", () =>
