@@ -7,6 +7,7 @@ import { Effect, Exit, FileSystem, Schedule, Scope, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
+import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -31,8 +32,8 @@ const options = (path: string): Browser.LaunchOptions => ({
 
 /**
  * On Linux, each process whose command line names `userDataDir`, as every
- * process of a browser using it and Crashpad's handler do: its type and its
- * core size limit, soft then hard.
+ * process of a browser using it and Crashpad's handler do: its id, when it
+ * started, its type and its core size limit, soft then hard.
  */
 const processesOf = Effect.fn("Browser.processesOf")(function*(userDataDir: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -40,16 +41,18 @@ const processesOf = Effect.fn("Browser.processesOf")(function*(userDataDir: stri
   const found = yield* Effect.forEach(ids, (id) =>
     Effect.all([
       fileSystem.readFileString(`/proc/${id}/cmdline`),
-      fileSystem.readFileString(`/proc/${id}/limits`)
+      fileSystem.readFileString(`/proc/${id}/limits`),
+      fileSystem.readFileString(`/proc/${id}/stat`)
     ]).pipe(
-      Effect.map(([commandLine, limits]) => {
+      Effect.map(([commandLine, limits, stat]) => {
         // Chromium rewrites its children's command lines into one string.
         const words = commandLine.split(/[\0 ]/)
         if (!commandLine.includes(userDataDir)) return []
         const type = words.find((word) => word.startsWith("--type="))?.slice("--type=".length)
           ?? (words[0]?.endsWith("chrome_crashpad_handler") ? "crashpad-handler" : "browser")
         const core = /^Max core file size\s+(\S+)\s+(\S+)/m.exec(limits)
-        return [{ type, core: `${core?.[1]} ${core?.[2]}` }]
+        const started = Number(UserDataDir.parseStat(stat).started)
+        return [{ id: Number(id), started, type, core: `${core?.[1]} ${core?.[2]}` }]
       }),
       // A process that ended while the others were read, before its files
       // were opened or between opening and reading one.
@@ -170,6 +173,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crashdump/" }))
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crash/" }))
         yield* Stream.runHead(targetCrashed).pipe(Effect.timeout("10 seconds"))
+
+        // Crashpad's handler, the one the browser started and so the earliest,
+        // crashes too. Chrome would have a second handler monitor it and
+        // write its dump, so the case waits for every handler to end; Xrio
+        // Browser starts none.
+        const crashpadHandlers = (yield* processesOf(userDataDir))
+          .filter(({ type }) => type === "crashpad-handler")
+          .toSorted((first, second) => first.started - second.started || first.id - second.id)
+        const [handler] = crashpadHandlers
+        assert.isDefined(handler, "the browser runs Crashpad's handler")
+        yield* Effect.try(() => process.kill(handler.id, "SIGSEGV"))
+        yield* Effect.forEach(crashpadHandlers, ({ id }) => Launcher.untilEnded(id))
 
         // Crashpad's database, where its handler writes every dump.
         const dumps = fileSystem.readDirectory(`${userDataDir}/Crash Reports`, { recursive: true }).pipe(
