@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Fiber } from "effect"
+import { Duration, Effect, Fiber, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -81,13 +81,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const page = yield* openPage()
-        const navigating = yield* Effect.forkChild(
-          Effect.flip(Page.navigate(page, `${server.origin}/never-loads`, { maxWait }))
-        )
-        yield* Effect.sleep("500 millis")
-        // The renderer dies before it can answer.
-        yield* Effect.forkChild(page.send("Page.crash"))
-        const [elapsed, error] = yield* Effect.timed(Fiber.join(navigating))
+        const url = `${server.origin}/never-loads`
+        const navigated = yield* page.listen("Page.frameNavigated")
+        const navigating = yield* Effect.forkChild(Effect.flip(Page.navigate(page, url, { maxWait })))
+        // The browser refuses to crash a page while a navigation is pending,
+        // so the crash waits for the document to commit, however long a
+        // browser just launched takes to start the request. The page then
+        // goes on loading, since its image never arrives. A navigation that
+        // ends without committing fails the case at once with its result.
+        const committed = navigated.pipe(Stream.filter(({ frame }) => frame.url === url), Stream.runHead)
+        yield* Effect.raceFirst(committed, Effect.flatMap(Fiber.join(navigating), (ended) => Effect.fail(ended)))
+        // The browser answers only to refuse: the renderer dies before it can
+        // answer, and the browser answers for it only once the page is alive
+        // again. A refusal fails the case at once.
+        const crash = Effect.andThen(page.send("Page.crash"), Effect.never)
+        const [elapsed, error] = yield* Effect.timed(Effect.raceFirst(Fiber.join(navigating), crash))
         assert.strictEqual(error._tag, "PageCrashed")
         assert.isBelow(Duration.toMillis(elapsed), 5_000)
       })
