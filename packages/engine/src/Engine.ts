@@ -3,6 +3,7 @@ import { Content } from "@xrio/content"
 import type { Browser } from "@xrio/driver"
 import { type FileSystem, Layer, type Path } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
+import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
 import * as LocationDatabase from "./LocationDatabase.ts"
@@ -36,7 +37,9 @@ export type EngineUnavailable =
 /**
  * The Engine: its Guard, its Relay, the location database,
  * the Session Pool, which starts the browser, and the Fetcher, wired together
- * as every interface needs them. Closing the Layer stops the browser.
+ * as every interface needs them. Closing the Layer stops the browser. First,
+ * on Linux, it lowers this process's core size limit to 1 byte, so that the
+ * browser and every other process it starts inherit it (`CoreSizeLimit`).
  */
 export const layer = (
   options: EngineOptions
@@ -57,5 +60,8 @@ export const layer = (
       Content.layer
     ))
   )
-  return Fetcher.layer.pipe(Layer.provide(Layer.mergeAll(pool, Content.layer, guard)))
+  return Fetcher.layer.pipe(
+    Layer.provide(Layer.mergeAll(pool, Content.layer, guard)),
+    Layer.provide(CoreSizeLimit.layer)
+  )
 }
