@@ -114,6 +114,14 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       assert.notInclude(direct.stderr + proxied.stderr + noSession.stderr, "secret")
     }))
 
+  it.effect("refuses a name resolver that is not an https URL without credentials, as a command line it cannot read", () =>
+    Effect.gen(function*() {
+      for (const resolver of ["http://resolver.test/dns-query", "https://user:secret@resolver.test/dns-query"]) {
+        const ran = yield* xrio(["fetch", "https://example.com/", "--name-resolver", resolver, ...noBrowser])
+        assert.strictEqual(ran.code, usageError, resolver)
+      }
+    }))
+
   it.effect("exits as for an internal failure when it cannot write its output", () =>
     Effect.gen(function*() {
       const ran = yield* xrio(["fetch", "not-a-url", "--json", ...noBrowser], { failingStdout: true })

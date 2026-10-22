@@ -152,6 +152,13 @@ describe("Guard.checkHost", () => {
           "printer.local",
           "metadata.google.internal",
           "nas.home.arpa",
+          // Multicast DNS answers these too (RFC 6762, section 4).
+          "1.0.254.169.in-addr.arpa",
+          "peer.254.169.in-addr.arpa",
+          "x.8.e.f.ip6.arpa",
+          "x.9.e.f.ip6.arpa",
+          "x.a.e.f.ip6.arpa",
+          "x.b.e.f.ip6.arpa",
           "router",
           "127.0.0.1",
           "[::1]",
@@ -170,6 +177,15 @@ describe("Guard.checkHost", () => {
       ) {
         assert.isTrue(yield* isAllowed(guard.checkHost(host)), host)
       }
+    }))
+
+  it.effect("gives the host as it read it", () =>
+    Effect.gen(function*() {
+      const guard = yield* Guard.make({ allow: [] })
+      assert.strictEqual(yield* guard.checkHost("Peer.Example."), "peer.example")
+      assert.strictEqual(yield* guard.checkHost("bücher.example"), "xn--bcher-kva.example")
+      assert.strictEqual(yield* guard.checkHost("93.184.215.14"), "93.184.215.14")
+      assert.strictEqual(yield* guard.checkHost("0x5d.184.215.14"), "93.184.215.14")
     }))
 })
 

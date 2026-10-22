@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, type Duration, Effect, FiberSet, Layer, Schema, type Scope } from "effect"
+import { Context, type Duration, Effect, FiberSet, Layer, Result, Schema, type Scope } from "effect"
 import * as Arr from "effect/Array"
 import { lookup } from "node:dns/promises"
 import { Agent, type ClientRequest, createServer, type IncomingMessage, request, type ServerResponse } from "node:http"
 import { connect, isIP, type LookupFunction, type Socket } from "node:net"
 import { type Duplex, pipeline } from "node:stream"
+import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { ForbiddenDestination, Guard } from "./Guard.ts"
 
 /** How one Session's traffic leaves the machine. */
@@ -47,10 +48,48 @@ export interface RelayOptions {
   /**
    * How long opening a tunnel may take, from the browser's request to the
    * answer of the site or the Proxy Source. Defaults to 30 seconds, the time
-   * Chrome gives a proxy to open one.
+   * Chrome gives a proxy to open one. A name request has as long.
    */
   readonly setupTimeout?: Duration.Input
+  /**
+   * The DNS-over-HTTPS server (RFC 8484) that resolves a name request's name
+   * through a Proxy Source. Without one, such a request gets no address: the
+   * Relay sends a page's names to no server the user did not name.
+   */
+  readonly nameResolver?: DnsOverHttps.NameResolverUrl
+  /**
+   * Certificates to trust for the name resolver in place of the system's,
+   * for a resolver with a certificate of its own, such as a test's.
+   */
+  readonly nameResolverCertificates?: string
 }
+
+/**
+ * The host of a name request: a plain-HTTP proxy request to
+ * `http://name-request.invalid/?name=<name>`, with the header
+ * {@link nameRequestHeader}, which the browser sends its proxy for the
+ * addresses of a name it must not resolve on the machine, such as a WebRTC
+ * candidate's. The Relay answers it itself, by the Session's Route: for
+ * Direct with the machine's resolver, since the machine is that Session's
+ * way out; through a Proxy Source only with the name resolver the user set,
+ * over a tunnel through the source, so the query leaves from the Exit IP.
+ * Either way the Guard reads and checks the name as for a connection, an
+ * address is its own answer, and the Guard checks every address resolved.
+ * The answer is `200` with `{"addresses":[...]}`, `403` when the Guard
+ * refuses the name or an address, or `502` when there is no address: the
+ * name does not resolve, the resolver fails, or no resolver is set. No other
+ * proxy can resolve an `.invalid` name (RFC 6761). The host and header name
+ * nothing of Xrio's: a proxy other than the Relay receives them.
+ */
+export const nameRequestHost = "name-request.invalid"
+
+/**
+ * The header that makes a request to {@link nameRequestHost} a name request,
+ * with any value. The Fetch standard forbids pages to set any `Proxy-`
+ * header, so only the browser itself sends it. Without it, the host is any
+ * other `.invalid` name, which resolves nowhere.
+ */
+export const nameRequestHeader = "proxy-name-request"
 
 /**
  * The Engine's local proxy that every Session's traffic passes through.
@@ -290,6 +329,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   const guard = yield* Guard
   const resolve = options.resolve ?? systemResolve
   const setupTimeout = options.setupTimeout ?? "30 seconds"
+  const nameResolver = options.nameResolver === undefined
+    ? undefined
+    : DnsOverHttps.nameResolverAt(options.nameResolver, options.nameResolverCertificates)
 
   const open = Effect.fn("Relay.open")(function*(route: Route) {
     const upstream = route._tag === "ProxySource" ? yield* parseProxySource(route.url) : undefined
@@ -354,11 +396,10 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
         return Effect.sync(() => socket.destroy())
       })
 
-    // For Direct Sessions: the host and every address it resolves to must
-    // pass the Guard, and connections go only to those addresses, so the name
-    // cannot change in between (DNS rebinding).
-    const checkedAddresses = Effect.fn("Relay.checkedAddresses")(function*(host: string) {
-      yield* guard.checkHost(host)
+    // For Direct Sessions: every address a host the Guard allowed resolves to
+    // must pass it too, and connections go only to those addresses, so the
+    // name cannot change in between (DNS rebinding).
+    const resolvedAddresses = Effect.fn("Relay.resolvedAddresses")(function*(host: string) {
       const bare = unbracket(host)
       const addresses = isIP(bare) === 0 ? yield* resolve(bare) : [bare]
       if (!Arr.isReadonlyArrayNonEmpty(addresses)) {
@@ -367,6 +408,30 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       yield* guard.checkResolved(host, addresses)
       return addresses
     })
+
+    const checkedAddresses = Effect.fn("Relay.checkedAddresses")(function*(host: string) {
+      yield* guard.checkHost(host)
+      return yield* resolvedAddresses(host)
+    })
+
+    // Asks the Proxy Source for a tunnel to `authority`, with `headers` and
+    // the source's credentials, and returns it with what followed the answer.
+    const tunnelThrough = Effect.fn("Relay.tunnelThrough")(
+      function*(source: Upstream, authority: string, headers: RawHeaders, opened: Set<Socket>) {
+        const socket = yield* connectTo(source, opened)
+        const lines = [`CONNECT ${authority} HTTP/1.1`]
+        for (let index = 0; index + 1 < headers.length; index += 2) {
+          lines.push(`${headers[index]}: ${headers[index + 1]}`)
+        }
+        if (source.authorization !== undefined) lines.push(`Proxy-Authorization: ${source.authorization}`)
+        socket.write(`${lines.join("\r\n")}\r\n\r\n`)
+        const answer = yield* readResponseHead(socket)
+        if (answer.status < 200 || answer.status > 299) {
+          return yield* new ForwardFailed({ reason: `the proxy answered ${answer.status}` })
+        }
+        return { socket, rest: answer.rest }
+      }
+    )
 
     // Opens the connection a tunnel runs through: to the site for a Direct
     // Session, or to the Proxy Source, asking it for a tunnel of its own.
@@ -377,23 +442,85 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           return { socket: yield* connectTo({ ...target, addresses }, opened), rest: Buffer.alloc(0) }
         }
         yield* guard.checkHost(target.host)
-        const socket = yield* connectTo(upstream, opened)
         // Chrome's own CONNECT request, plus the source's credentials.
         const headers = mapHeaders(
           req.rawHeaders,
           (name, value) => isProxyAuthorization(name) ? undefined : [name, value]
         )
-        const lines = [`CONNECT ${req.url ?? ""} HTTP/1.1`]
-        for (let index = 0; index + 1 < headers.length; index += 2) {
-          lines.push(`${headers[index]}: ${headers[index + 1]}`)
-        }
-        if (upstream.authorization !== undefined) lines.push(`Proxy-Authorization: ${upstream.authorization}`)
-        socket.write(`${lines.join("\r\n")}\r\n\r\n`)
-        const answer = yield* readResponseHead(socket)
-        if (answer.status < 200 || answer.status > 299) {
-          return yield* new ForwardFailed({ reason: `the proxy answered ${answer.status}` })
-        }
-        return { socket, rest: answer.rest }
+        return yield* tunnelThrough(upstream, req.url ?? "", headers, opened)
+      }
+    )
+
+    // Asks the name resolver for `name`'s addresses of `type`, over a tunnel
+    // through the Proxy Source, so that the query leaves from the Exit IP.
+    const askNameResolver = Effect.fn("Relay.askNameResolver")(
+      function*(source: Upstream, resolver: DnsOverHttps.NameResolver, name: string, type: "A" | "AAAA") {
+        // The sockets of this one exchange, closed once it is over, however it ends.
+        const opened = new Set<Socket>()
+        return yield* Effect.gen(function*() {
+          const { socket } = yield* tunnelThrough(source, resolver.authority, ["Host", resolver.authority], opened)
+          return yield* DnsOverHttps.ask(socket, resolver, name, type).pipe(
+            Effect.mapError((error) => new ForwardFailed({ reason: error.reason }))
+          )
+        }).pipe(Effect.ensuring(Effect.sync(() => {
+          for (const socket of opened) socket.destroy()
+        })))
+      }
+    )
+
+    // A name request's addresses, by the Session's Route, never from the
+    // machine's resolver through a Proxy Source, even when the resolver fails.
+    const resolveForSession = Effect.fn("Relay.resolveForSession")(function*(name: string) {
+      // Resolved as the Guard read it, so that what is resolved is what it checked.
+      const host = yield* guard.checkHost(name)
+      // An address, which the Guard checked as one, is its own answer.
+      if (isIP(host) !== 0) return [host]
+      if (upstream === undefined) return yield* resolvedAddresses(host)
+      if (nameResolver === undefined) {
+        return yield* new ForwardFailed({ reason: "no name resolver is set for a Proxy Source" })
+      }
+      // Each type's addresses count on their own, so a resolver that fails
+      // one query, as some fail AAAA, still gives the other's.
+      const results = yield* Effect.all(
+        [
+          Effect.result(askNameResolver(upstream, nameResolver, host, "A")),
+          Effect.result(askNameResolver(upstream, nameResolver, host, "AAAA"))
+        ],
+        { concurrency: 2 }
+      )
+      const addresses = results.flatMap((result) => Result.isSuccess(result) ? result.success : [])
+      if (!Arr.isReadonlyArrayNonEmpty(addresses)) {
+        const failed = results.find(Result.isFailure)
+        return yield* new ForwardFailed({
+          reason: failed === undefined ? `${host} does not resolve` : failed.failure.reason
+        })
+      }
+      yield* guard.checkResolved(host, addresses)
+      return addresses
+    })
+
+    const answerNameRequest = Effect.fn("Relay.answerNameRequest")(
+      function*(req: IncomingMessage, url: URL, res: ServerResponse) {
+        const name = url.searchParams.get("name") ?? ""
+        const answer = yield* resolveForSession(name).pipe(
+          Effect.timeoutOrElse({
+            duration: setupTimeout,
+            orElse: () => Effect.fail(new ForwardFailed({ reason: "the name took too long to resolve" }))
+          }),
+          // A browser that gives up closes its connection, which ends the lookup.
+          Effect.raceFirst(closedBy(req.socket)),
+          Effect.map((addresses) => ({ status: 200, body: { addresses } })),
+          Effect.catch((error) =>
+            Effect.logInfo(
+              error._tag === "ForbiddenDestination" ? "The Guard refused a name" : "A name could not be resolved"
+            ).pipe(
+              Effect.annotateLogs({ name, reason: error.reason }),
+              Effect.as({ status: error._tag === "ForbiddenDestination" ? 403 : 502, body: {} })
+            )
+          )
+        )
+        res.writeHead(answer.status, { "content-type": "application/json", "cache-control": "no-store" })
+        res.end(JSON.stringify(answer.body))
       }
     )
 
@@ -511,6 +638,10 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     const forward = Effect.fn("Relay.forward")(function*(req: IncomingMessage, res: ServerResponse) {
       const target = req.url ?? ""
       const url = yield* proxyRequestUrl(target)
+      if (url.hostname === nameRequestHost && req.headers[nameRequestHeader] !== undefined) {
+        yield* answerNameRequest(req, url, res)
+        return
+      }
       const port = url.port === "" ? 80 : Number(url.port)
       const outgoing = yield* Effect.gen(function*() {
         if (upstream === undefined) {
@@ -592,5 +723,6 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
 /** The Relay as a Layer, for the Engine to provide. */
 export const layer = (options: RelayOptions = {}) => Layer.effect(Relay, make(options))
 
-// Re-exported for callers that handle the Guard's refusals.
+// Re-exported for callers that handle the Guard's refusals, and for those that set a name resolver.
 export { ForbiddenDestination }
+export { NameResolverUrl } from "./DnsOverHttps.ts"

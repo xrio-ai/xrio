@@ -92,6 +92,7 @@ export const checkRequest = Effect.fn("Fetcher.checkRequest")(
       })
     }
     return yield* guard.checkHost(new URL(request.url).hostname).pipe(
+      Effect.asVoid,
       Effect.mapError((error) =>
         new ForbiddenTarget({ message: `The Guard refuses ${request.url}: ${error.reason}`, url: request.url })
       )

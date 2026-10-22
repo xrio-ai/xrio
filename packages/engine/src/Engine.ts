@@ -4,6 +4,7 @@ import type { Browser } from "@xrio/driver"
 import { type FileSystem, Layer, type Path } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
+import type { NameResolverUrl } from "./DnsOverHttps.ts"
 import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
 import * as LocationDatabase from "./LocationDatabase.ts"
@@ -21,6 +22,12 @@ export interface EngineOptions {
   readonly proxySource?: SessionPool.ProxySource
   /** The IP echo endpoint; the default one if not given. */
   readonly echoEndpoint?: string
+  /**
+   * The DNS-over-HTTPS server that the Relay asks, through the Proxy Source,
+   * for the addresses of a name request. Without one, such a request gets no
+   * address through a Proxy Source.
+   */
+  readonly nameResolver?: NameResolverUrl
   /** Destinations on a private network that the Guard lets through. */
   readonly allow: ReadonlyArray<string>
 }
@@ -55,7 +62,9 @@ export const layer = (
     ...(options.echoEndpoint === undefined ? {} : { echoEndpoint: options.echoEndpoint })
   }).pipe(
     Layer.provide(Layer.mergeAll(
-      Relay.layer().pipe(Layer.provide(guard)),
+      Relay.layer(options.nameResolver === undefined ? {} : { nameResolver: options.nameResolver }).pipe(
+        Layer.provide(guard)
+      ),
       LocationDatabase.layer(options.locationDatabase),
       Content.layer
     ))

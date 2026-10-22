@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { HttpUrl } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import type { Engine, SessionPool } from "@xrio/engine"
+import { type Engine, Relay, type SessionPool } from "@xrio/engine"
 import { Config, Effect, Option, Redacted, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { homedir } from "node:os"
@@ -36,6 +36,16 @@ export const settingsFlags = {
     Flag.optional,
     Flag.withDescription(
       "The IP echo endpoint that tells each Session its Exit IP, an http or https URL (or XRIO_ECHO_ENDPOINT)"
+    )
+  ),
+  nameResolver: Flag.String("name-resolver").pipe(
+    Flag.withSchema(Relay.NameResolverUrl),
+    Flag.withFallbackConfig(Config.schema(Relay.NameResolverUrl, "XRIO_NAME_RESOLVER")),
+    Flag.optional,
+    Flag.withDescription(
+      "The DNS-over-HTTPS server, an https URL, that the Relay asks through the Proxy Source for the addresses of a "
+        + "name the browser must not look up on the machine, which the browser sends the Relay in a name request; "
+        + "without it, such a request gets no address through a Proxy Source (or XRIO_NAME_RESOLVER)"
     )
   ),
   allow: Flag.String("allow").pipe(
@@ -84,5 +94,6 @@ export const engineOptions = (
   locationDatabase: settings.locationDatabase,
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),
   ...Option.match(settings.echoEndpoint, { onNone: () => ({}), onSome: (echoEndpoint) => ({ echoEndpoint }) }),
+  ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),
   allow: settings.allow
 })

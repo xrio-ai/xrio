@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Schema, Scope } from "effect"
+import { connect } from "node:net"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
 import {
@@ -13,6 +14,7 @@ import {
   makeFakeProxy,
   makeForgetfulSite,
   makeHttpSite,
+  makeNameResolver,
   makeStreamingSite,
   openTunnel
 } from "./Servers.ts"
@@ -334,6 +336,241 @@ describe("Relay with plain HTTP", () => {
       assert.strictEqual(yield* leaveMidAnswer(port, `http://${host}/`, ["Host", host]), 200)
       yield* eventually(() => site.open() === 0)
     }))
+})
+
+/** Asks the Relay at `port` for `name`'s addresses, as the browser does, and returns its status and answer. */
+const askForName = (port: number, name: string) =>
+  getThrough(port, `http://${Relay.nameRequestHost}/?name=${encodeURIComponent(name)}`, [
+    "Host",
+    Relay.nameRequestHost,
+    "Proxy-Name-Request",
+    "1"
+  ]).pipe(
+    Effect.map((result) =>
+      result._tag === "Response" ? { status: result.status, body: JSON.parse(result.body) as unknown } : result
+    )
+  )
+
+/** Sends the Relay at `port` a name request for `name`, as the browser does, and returns a way to leave without its answer. */
+const askForNameAndLeave = (port: number, name: string) =>
+  Effect.callback<{ readonly leave: () => void }>((resume) => {
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.write(
+        `GET http://${Relay.nameRequestHost}/?name=${encodeURIComponent(name)} HTTP/1.1\r\n`
+          + `Host: ${Relay.nameRequestHost}\r\nProxy-Name-Request: 1\r\n\r\n`
+      )
+      resume(Effect.succeed({ leave: () => socket.destroy() }))
+    })
+    socket.on("error", () => socket.destroy())
+    return Effect.sync(() => socket.destroy())
+  })
+
+/** A name resolver's address, as the Relay's options take it. */
+const resolverAt = (url: string) => Schema.decodeUnknownSync(Relay.NameResolverUrl)(url)
+
+/** A Relay with `options` that records every name it asks the machine's resolver for, answering none. */
+const makeRecordingRelay = (options: Relay.RelayOptions = {}) =>
+  Effect.gen(function*() {
+    const asked: Array<string> = []
+    const relay = yield* Relay.make({
+      resolve: (host) => Effect.sync(() => asked.push(host)).pipe(Effect.as([])),
+      ...options
+    }).pipe(Effect.provide(Guard.layer({ allow: [] })))
+    return { relay, asked }
+  })
+
+describe("Relay name requests", () => {
+  it.live("resolves a Direct Session's name with the machine's resolver, as the Guard allows", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay([], {
+        "peer.example": ["93.184.215.14", "2606:2800:21f:cb07::6801"],
+        "inside.example": ["93.184.215.14", "10.0.0.7"]
+      })
+      const { port } = yield* relay.open(direct)
+      assert.deepStrictEqual(yield* askForName(port, "peer.example"), {
+        status: 200,
+        body: { addresses: ["93.184.215.14", "2606:2800:21f:cb07::6801"] }
+      })
+      // Read as a browser reads a host, as the Guard reads it.
+      assert.deepStrictEqual(yield* askForName(port, "Peer.Example."), {
+        status: 200,
+        body: { addresses: ["93.184.215.14", "2606:2800:21f:cb07::6801"] }
+      })
+      // An address is its own answer, once the Guard allows it.
+      assert.deepStrictEqual(yield* askForName(port, "93.184.215.14"), {
+        status: 200,
+        body: { addresses: ["93.184.215.14"] }
+      })
+      assert.deepStrictEqual(yield* askForName(port, "10.0.0.7"), { status: 403, body: {} })
+      // A private address among a name's, as for a connection.
+      assert.deepStrictEqual(yield* askForName(port, "inside.example"), { status: 403, body: {} })
+      // Names that a system resolver sends to multicast DNS (RFC 6762, section 4).
+      for (const name of ["peer.local", "peer.254.169.in-addr.arpa", "x.8.e.f.ip6.arpa"]) {
+        assert.deepStrictEqual(yield* askForName(port, name), { status: 403, body: {} }, name)
+      }
+      assert.deepStrictEqual(yield* askForName(port, "none.example"), { status: 502, body: {} })
+    }))
+
+  it.live("resolves a name through the Proxy Source with the name resolver, never on the machine", () =>
+    Effect.gen(function*() {
+      const resolver = yield* makeNameResolver("resolver.test", {
+        "peer.example": { A: ["93.184.215.14"], AAAA: ["2606:2800:21f:cb07::6801"] },
+        "inside.example": { A: ["10.0.0.7"] },
+        "one.example": { A: ["93.184.215.14"], AAAA: { status: 500 } }
+      })
+      const proxy = yield* makeFakeProxy({ tunnels: { "resolver.test:443": resolver.port } })
+      const { relay, asked } = yield* makeRecordingRelay({
+        nameResolver: resolverAt("https://resolver.test/dns-query"),
+        nameResolverCertificates: resolver.certificates
+      })
+      const { port, transferred } = yield* relay.open(proxySource(proxy.port))
+      assert.deepStrictEqual(yield* askForName(port, "peer.example"), {
+        status: 200,
+        body: { addresses: ["93.184.215.14", "2606:2800:21f:cb07::6801"] }
+      })
+      assert.sameDeepMembers(resolver.queries, [{ name: "peer.example", type: 1 }, { name: "peer.example", type: 28 }])
+      // One tunnel per query, with the source's credentials, counted as the Session's, and closed after.
+      assert.deepStrictEqual(proxy.received.map((received) => received.line), [
+        "CONNECT resolver.test:443 HTTP/1.1",
+        "CONNECT resolver.test:443 HTTP/1.1"
+      ])
+      for (const received of proxy.received) assert.include(received.headers, credentials)
+      assert.isAbove(yield* transferred, 0)
+      yield* eventually(() => proxy.open() === 0)
+      // The addresses of the query that answered, when the other fails.
+      assert.deepStrictEqual(yield* askForName(port, "one.example"), {
+        status: 200,
+        body: { addresses: ["93.184.215.14"] }
+      })
+      // A private address among the resolver's answers, a name it says does
+      // not exist, a name only the machine's network answers, and an address.
+      assert.deepStrictEqual(yield* askForName(port, "inside.example"), { status: 403, body: {} })
+      assert.deepStrictEqual(yield* askForName(port, "none.example"), { status: 502, body: {} })
+      assert.deepStrictEqual(yield* askForName(port, "peer.local"), { status: 403, body: {} })
+      const queried = resolver.queries.length
+      assert.deepStrictEqual(yield* askForName(port, "93.184.215.14"), {
+        status: 200,
+        body: { addresses: ["93.184.215.14"] }
+      })
+      assert.strictEqual(resolver.queries.length, queried, "The resolver was asked for an address")
+      assert.deepStrictEqual(asked, [], "The machine's resolver was asked")
+    }))
+
+  it.live("asks a name resolver given by its address, checking its certificate for that address", () =>
+    Effect.gen(function*() {
+      for (const [host, authority] of [["127.0.0.1", "127.0.0.1:443"], ["::1", "[::1]:443"]] as const) {
+        const resolver = yield* makeNameResolver(host, { "peer.example": { A: ["93.184.215.14"] } })
+        const proxy = yield* makeFakeProxy({ tunnels: { [authority]: resolver.port } })
+        const { relay } = yield* makeRecordingRelay({
+          nameResolver: resolverAt(`https://${authority.replace(":443", "")}/dns-query`),
+          nameResolverCertificates: resolver.certificates
+        })
+        const { port } = yield* relay.open(proxySource(proxy.port))
+        assert.deepStrictEqual(yield* askForName(port, "peer.example"), {
+          status: 200,
+          body: { addresses: ["93.184.215.14"] }
+        }, host)
+        assert.strictEqual(proxy.received[0]?.line, `CONNECT ${authority} HTTP/1.1`)
+      }
+    }))
+
+  it.live("answers no address through a Proxy Source without a name resolver, and sends the name nowhere", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const { relay, asked } = yield* makeRecordingRelay()
+      const { port } = yield* relay.open(proxySource(proxy.port))
+      assert.deepStrictEqual(yield* askForName(port, "peer.example"), { status: 502, body: {} })
+      assert.strictEqual(proxy.accepted(), 0)
+      assert.deepStrictEqual(asked, [])
+    }))
+
+  it.live("answers no address when the name resolver or the Proxy Source fails, and asks the machine nothing", () =>
+    Effect.gen(function*() {
+      const failing = yield* makeNameResolver("resolver.test", {
+        "peer.example": { A: { status: 500 }, AAAA: { status: 500 } },
+        "huge.example": { A: "huge", AAAA: "huge" }
+      })
+      const { relay, asked } = yield* makeRecordingRelay({
+        nameResolver: resolverAt("https://resolver.test/dns-query"),
+        nameResolverCertificates: failing.certificates
+      })
+      const tunnels = yield* makeFakeProxy({ tunnels: { "resolver.test:443": failing.port } })
+      const throughFailing = yield* relay.open(proxySource(tunnels.port))
+      assert.deepStrictEqual(yield* askForName(throughFailing.port, "peer.example"), { status: 502, body: {} })
+      // An answer longer than any answer to the query.
+      assert.deepStrictEqual(yield* askForName(throughFailing.port, "huge.example"), { status: 502, body: {} })
+      const refusing = yield* relay.open(proxySource((yield* makeFakeProxy(407)).port))
+      assert.deepStrictEqual(yield* askForName(refusing.port, "peer.example"), { status: 502, body: {} })
+      // A resolver whose certificate the Relay does not trust: one made for this run.
+      const selfSigned = yield* makeNameResolver("resolver.test", { "peer.example": { A: ["93.184.215.14"] } })
+      const untrusting = yield* makeRecordingRelay({ nameResolver: resolverAt("https://resolver.test/dns-query") })
+      const unverified = yield* untrusting.relay.open(
+        proxySource((yield* makeFakeProxy({ tunnels: { "resolver.test:443": selfSigned.port } })).port)
+      )
+      assert.deepStrictEqual(yield* askForName(unverified.port, "peer.example"), { status: 502, body: {} })
+      assert.deepStrictEqual([...asked, ...untrusting.asked], [], "The machine's resolver was asked")
+      yield* eventually(() => tunnels.open() === 0)
+    }))
+
+  it.live("gives up on a name that takes too long, or that the browser stops waiting for, closing its tunnels", () =>
+    Effect.gen(function*() {
+      const silent = yield* makeNameResolver("resolver.test", { "peer.example": { A: "silent", AAAA: "silent" } })
+      const proxy = yield* makeFakeProxy({ tunnels: { "resolver.test:443": silent.port } })
+      const { relay } = yield* makeRecordingRelay({
+        nameResolver: resolverAt("https://resolver.test/dns-query"),
+        nameResolverCertificates: silent.certificates,
+        setupTimeout: "500 millis"
+      })
+      const { port } = yield* relay.open(proxySource(proxy.port))
+      assert.deepStrictEqual(yield* askForName(port, "peer.example"), { status: 502, body: {} })
+      yield* eventually(() => proxy.open() === 0)
+      // A Proxy Source that never answers the tunnel's request.
+      const silentProxy = yield* makeFakeProxy("silent")
+      const throughSilent = yield* relay.open(proxySource(silentProxy.port))
+      assert.deepStrictEqual(yield* askForName(throughSilent.port, "peer.example"), { status: 502, body: {} })
+      yield* eventually(() => silentProxy.open() === 0)
+      const patient = yield* makeRecordingRelay({
+        nameResolver: resolverAt("https://resolver.test/dns-query"),
+        nameResolverCertificates: silent.certificates
+      })
+      const opened = yield* patient.relay.open(proxySource(proxy.port))
+      const queried = silent.queries.length
+      const asked = yield* askForNameAndLeave(opened.port, "peer.example")
+      // Its A and AAAA queries.
+      yield* eventually(() => silent.queries.length === queried + 2)
+      asked.leave()
+      yield* eventually(() => proxy.open() === 0)
+    }))
+
+  it.live("treats a request without the browser's header as any request to an .invalid name, as a page sees it", () =>
+    Effect.gen(function*() {
+      const { relay, asked } = yield* makeRecordingRelay()
+      const { port } = yield* relay.open(direct)
+      const url = `http://${Relay.nameRequestHost}/?name=peer.example`
+      assert.deepStrictEqual(yield* getThrough(port, url, ["Host", Relay.nameRequestHost]), { _tag: "Closed" })
+      assert.deepStrictEqual(yield* getThrough(port, "http://other.invalid/", ["Host", "other.invalid"]), {
+        _tag: "Closed"
+      })
+      // Resolved as any name a Direct Session asks for, never as a name request's name.
+      assert.deepStrictEqual(asked, [Relay.nameRequestHost, "other.invalid"])
+    }))
+})
+
+describe("Relay.NameResolverUrl", () => {
+  it("is an absolute https URL without credentials", () => {
+    const decode = Schema.decodeUnknownExit(Relay.NameResolverUrl)
+    assert.isTrue(Exit.isSuccess(decode("https://resolver.test/dns-query?ct=application/dns-message")))
+    for (
+      const url of [
+        "not a url",
+        "http://resolver.test/dns-query",
+        "https://user:secret@resolver.test/q",
+        " https://resolver.test/"
+      ]
+    ) {
+      assert.isTrue(Exit.isFailure(decode(url)), url)
+    }
+  })
 })
 
 describe("Relay ports", () => {

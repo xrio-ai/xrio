@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Duration, Effect } from "effect"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { type Duration, Effect, FileSystem, Schema } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createServer as createHttpServer, type IncomingMessage, request } from "node:http"
-import { connect, createServer, type Server, type Socket } from "node:net"
+import { connect, createServer, isIP, type Server, type Socket } from "node:net"
+import { createServer as createTlsServer } from "node:tls"
+import { addressBytes, answer as dnsAnswer, questionOf } from "./DnsAnswers.ts"
 
 /** Listens on a free loopback port until the scope closes. */
 export const listen = (server: Server, connections: Set<Socket>) =>
@@ -48,9 +52,16 @@ const parseHead = (head: string): Received => {
 /**
  * How a fake proxy answers: opens tunnels (echoing what is sent through them)
  * and serves plain HTTP, answers every request with a status, never answers,
- * or resets the connection.
+ * or resets the connection; or with `tunnels`, connects each CONNECT target
+ * it names, as `host:port`, to that loopback port, and refuses any other
+ * with 502.
  */
-export type ProxyAnswer = "tunnel" | "silent" | "reset" | number
+export type ProxyAnswer =
+  | "tunnel"
+  | "silent"
+  | "reset"
+  | number
+  | { readonly tunnels: Readonly<Record<string, number>> }
 
 /**
  * A stand-in for a residential proxy. It records every request's head and
@@ -78,6 +89,21 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
           socket.resetAndDestroy()
         } else if (typeof answer === "number") {
           socket.end(`HTTP/1.1 ${answer} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
+        } else if (typeof answer === "object") {
+          const port = answer.tunnels[/^CONNECT (\S+) /.exec(head.line)?.[1] ?? ""]
+          if (port === undefined) {
+            socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            return
+          }
+          const target = connect(port, "127.0.0.1", () => {
+            socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
+            target.write(rest)
+            socket.pipe(target).pipe(socket)
+          })
+          // Either side's end closes the tunnel, as a proxy closes it.
+          target.on("error", () => socket.destroy())
+          target.on("close", () => socket.destroy())
+          socket.on("close", () => target.destroy())
         } else if (head.line.startsWith("CONNECT ")) {
           socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
           if (rest.length > 0) socket.write(rest)
@@ -91,6 +117,121 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
     })
     const port = yield* listen(server, connections)
     return { port, received, accepted: () => accepted, open: () => connections.size }
+  })
+
+/** A test server could not be set up. */
+class ServerSetupError extends Schema.TaggedError<ServerSetupError>()("ServerSetupError", {
+  message: Schema.String
+}) {}
+
+/**
+ * A certificate for `host`, a name or an address, made for this run alone
+ * with `openssl` and valid for a day, with its key.
+ */
+const makeCertificate = Effect.fn("Servers.makeCertificate")(
+  function*(host: string) {
+    const fileSystem = yield* FileSystem.FileSystem
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-relay-tls-" })
+    const exitCode = yield* spawner.spawn(
+      ChildProcess.make("openssl", [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        `${directory}/key.pem`,
+        "-out",
+        `${directory}/cert.pem`,
+        "-days",
+        "1",
+        "-subj",
+        "/CN=resolver",
+        "-addext",
+        `subjectAltName=${isIP(host) === 0 ? "DNS" : "IP"}:${host}`
+      ], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+    ).pipe(Effect.flatMap((handle) => handle.exitCode))
+    if (exitCode !== 0) {
+      return yield* new ServerSetupError({
+        message: `openssl could not make a certificate: it exited with ${exitCode}`
+      })
+    }
+    return {
+      key: yield* fileSystem.readFileString(`${directory}/key.pem`),
+      cert: yield* fileSystem.readFileString(`${directory}/cert.pem`)
+    }
+  },
+  Effect.scoped,
+  Effect.provide(NodeServices.layer)
+)
+
+/**
+ * How a stand-in name resolver answers one query: with these addresses, an
+ * HTTP status, never, or with a valid answer padded past any answer's length.
+ */
+type ResolverAnswer = ReadonlyArray<string> | { readonly status: number } | "silent" | "huge"
+
+/** A stand-in name resolver's answers, by name and record type; a name it does not know does not exist. */
+export type ResolverAnswers = Readonly<Record<string, { readonly A?: ResolverAnswer; readonly AAAA?: ResolverAnswer }>>
+
+/** An HTTP/1.1 response head and body, keeping the connection open. */
+const httpResponse = (status: number, body: Uint8Array = new Uint8Array()) =>
+  Buffer.concat([
+    Buffer.from(
+      `HTTP/1.1 ${status} ${status === 200 ? "OK" : "Failed"}\r\nContent-Type: application/dns-message\r\n`
+        + `Content-Length: ${body.length}\r\n\r\n`,
+      "latin1"
+    ),
+    body
+  ])
+
+/**
+ * A DNS-over-HTTPS server (RFC 8484) for `host`, a name or an address, with a
+ * certificate made for this run, which answers GET queries from `answers`.
+ * It never closes a connection itself, whatever the client asks, so that only
+ * the client can end one. It records each query's name and type.
+ */
+export const makeNameResolver = (host: string, answers: ResolverAnswers) =>
+  Effect.gen(function*() {
+    const certificate = yield* makeCertificate(host)
+    const queries: Array<{ readonly name: string; readonly type: number }> = []
+    const connections = new Set<Socket>()
+    const answerFor = (head: string): Buffer | undefined => {
+      const target = /^GET (\S+) HTTP\/1\.1/.exec(head)?.[1] ?? "/"
+      const asked = Buffer.from(new URL(target, "https://resolver").searchParams.get("dns") ?? "", "base64url")
+      const question = questionOf(asked)
+      if (question === undefined) return httpResponse(400)
+      queries.push(question)
+      const known = answers[question.name]
+      const reply = known?.[question.type === 1 ? "A" : "AAAA"] ?? []
+      if (reply === "silent") return undefined
+      if (reply === "huge") {
+        // An answer read alone, without the limit, gives this address.
+        const address = question.type === 1 ? "93.184.215.14" : "2606:2800:21f:cb07::6801"
+        const answer = dnsAnswer(asked, [{ type: question.type, data: addressBytes(address) }])
+        return httpResponse(200, Buffer.concat([answer, Buffer.alloc(70 * 1024)]))
+      }
+      if ("status" in reply) return httpResponse(reply.status)
+      const records = reply.map((address) => ({ type: question.type, data: addressBytes(address) }))
+      return httpResponse(200, dnsAnswer(asked, records, known === undefined ? 0x8183 : 0x8180))
+    }
+    const server = createTlsServer(certificate, (socket) => {
+      let buffered = ""
+      socket.on("data", (chunk: Buffer) => {
+        buffered += chunk.toString("latin1")
+        const end = buffered.indexOf("\r\n\r\n")
+        if (end === -1) return
+        const response = answerFor(buffered.slice(0, end))
+        buffered = buffered.slice(end + 4)
+        if (response !== undefined) socket.write(response)
+      })
+      socket.on("error", () => socket.destroy())
+    })
+    const port = yield* listen(server, connections)
+    return { port, certificates: certificate.cert, queries }
   })
 
 /** A stand-in for a site behind a tunnel: echoes whatever it receives. */

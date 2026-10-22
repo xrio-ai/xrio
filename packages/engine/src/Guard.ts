@@ -34,10 +34,12 @@ export class Guard extends Context.Service<Guard, {
   readonly checkAddress: (address: string) => Effect.Effect<void, ForbiddenDestination>
   /**
    * Checks a host as it appears in a URL, a name or an IP address, without
-   * resolving it. The host is read as a browser reads it, so `127.1` and
-   * `0x7f.0.0.1` are the loopback address they spell.
+   * resolving it, and gives the host as it read it. The host is read as a
+   * browser reads it, so `127.1` and `0x7f.0.0.1` are the loopback address
+   * they spell, and a name is in lowercase and punycode, without the DNS
+   * root's dot.
    */
-  readonly checkHost: (host: string) => Effect.Effect<void, ForbiddenDestination>
+  readonly checkHost: (host: string) => Effect.Effect<string, ForbiddenDestination>
   /**
    * Checks the addresses a host resolved to, before connecting to one of
    * them. A name on the allow-list opens all of them; for any other host,
@@ -107,10 +109,17 @@ const rules: ReadonlyArray<Rule> = [
   ...reservedIpv6.map(([base, prefix, reason]) => rule(base, prefix, "ipv6", reason))
 ]
 
-// Domains reserved for names that only a private network resolves.
+// Domains reserved for names that only a private network resolves. A system
+// resolver sends any query under `local` or the reverse-mapping domains of
+// link-local addresses to multicast DNS (RFC 6762, section 4).
 const localDomains: ReadonlyArray<readonly [domain: string, reason: string]> = [
   ["localhost", "loopback (RFC 6761)"],
   ["local", "multicast DNS on the local network (RFC 6762)"],
+  ["254.169.in-addr.arpa", "multicast DNS for link-local addresses (RFC 6762)"],
+  ["8.e.f.ip6.arpa", "multicast DNS for link-local addresses (RFC 6762)"],
+  ["9.e.f.ip6.arpa", "multicast DNS for link-local addresses (RFC 6762)"],
+  ["a.e.f.ip6.arpa", "multicast DNS for link-local addresses (RFC 6762)"],
+  ["b.e.f.ip6.arpa", "multicast DNS for link-local addresses (RFC 6762)"],
   ["internal", "private networks (reserved by ICANN in 2024)"],
   ["home.arpa", "home networks (RFC 8375)"]
 ]
@@ -232,7 +241,10 @@ export const make = Effect.fn("Guard.make")(function*(options: GuardOptions) {
   })
 
   const checkHost = Effect.fn("Guard.checkHost")(function*(host: string) {
-    return yield* refuse(host, hostRefusal(host))
+    yield* refuse(host, hostRefusal(host))
+    // Defined once the Guard allows the host.
+    const canonical = canonicalHost(host) ?? host
+    return familyOf(canonical) === undefined ? withoutRootDot(canonical) : canonical
   })
 
   const checkResolved = Effect.fn("Guard.checkResolved")(function*(host: string, addresses: ReadonlyArray<string>) {
