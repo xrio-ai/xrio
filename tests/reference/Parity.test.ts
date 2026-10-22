@@ -11,6 +11,7 @@ import { compare, flatten, passes } from "./Compare.ts"
 import { serve } from "./Fixture.ts"
 import { expectedBrands, languagesCovers, personaCovers, presentsWindows } from "./Persona.ts"
 import * as Report from "./Report.ts"
+import { expectedRevalidation } from "./Revalidation.ts"
 import { checkIsolated } from "./Setup.ts"
 
 // What a page reads does not depend on the route, so the pass through the
@@ -92,15 +93,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
           ["offTheRecord-languages", languagesPass.offTheRecord]
         ])
         const results: ReadonlyArray<Report.Pass> = [
-          { name: "Direct", comparison: compare(direct, allowed), readings: direct },
+          {
+            name: "Direct",
+            comparison: compare(direct, allowed, () => true, expectedRevalidation(direct.headful)),
+            readings: direct
+          },
           {
             name: "Through a Proxy Source",
-            comparison: compare(proxied, allowed, network),
+            comparison: compare(proxied, allowed, network, expectedRevalidation(proxied.headful)),
             readings: proxied
           },
           {
             name: "With a Windows Persona",
-            comparison: compare(persona, allowed, personaCovers, expectedBrands(persona.xrio, persona.xrio.version)),
+            comparison: compare(
+              persona,
+              allowed,
+              personaCovers,
+              new Map([
+                ...expectedBrands(persona.xrio, persona.xrio.version),
+                ...expectedRevalidation(persona.headful)
+              ])
+            ),
             readings: persona
           },
           {

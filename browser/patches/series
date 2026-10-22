@@ -64,3 +64,4 @@ Write-no-core-files.patch
 Write-no-dump-of-Crashpad-s-handler.patch
 Give-each-BrowserContext-its-own-program-budget.patch
 Resolve-no-remote-candidate-s-name-on-the-machine.patch
+Revalidate-a-Session-s-navigations-from-DevTools.patch

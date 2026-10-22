@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 22 Oct 2026 03:43:35 +0000
+Subject: Revalidate a Session's navigations from DevTools
+
+A site can answer a revalidating navigation differently from a first
+visit, and the Engine's Fetch reads a page as it is now. A Session's
+navigation asked for its page as a first visit does.
+
+Give a Session's top-level navigation that starts through an API, which
+in a Session is DevTools and so the Engine's own, the validation a
+reload asks for (LOAD_VALIDATE_CACHE). The network stack then sends
+Cache-Control: max-age=0 on the navigation's requests, including its
+redirects, where Chrome's reload puts it, and revalidates a cached copy
+before using it; a service worker that controls the page sees the cache
+mode a reload gives it. The page's own requests, its frames, the
+navigations it starts itself, history navigations and the regular
+profile's navigations cache as Chrome's do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionRevalidation.test.ts, "a Session's navigation from DevTools revalidates as a reload, and the page's own requests do not"
+Verified-By: tests/reference/Parity.test.ts, "finds nothing a page or server sees that tells Xrio Browser from Chrome of the same version, but what it allows"
+---
+ .../renderer_host/navigation_request.cc        | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 9b7d10d014da750fbabe12d3e41784e453938bbe..a660dbae70321d7b9dd61d5d3320ef9a7ada0e27 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -249,6 +249,7 @@
+ #include "ui/android/window_android_compositor.h"
+ #endif
+ 
++#include "xrio/browser/session_context.h"
+ #include "xrio/browser/session_settings.h"
+ 
+ namespace content {
+@@ -2034,6 +2035,23 @@ NavigationRequest::NavigationRequest(
+                                 common_params_->navigation_type,
+                                 common_params_->method == "POST");
+ 
++  // A Session's top-level navigation that starts through an API, which in a
++  // Session is DevTools and so the Engine's own, revalidates as a reload
++  // does: a site can answer a revalidating navigation differently from a
++  // first visit, and the Engine's Fetch reads the page as it is now. Every
++  // request of the navigation, including its redirects, carries a reload's
++  // `Cache-Control: max-age=0`, and a service worker that controls the page
++  // sees the cache mode a reload gives it. The page's own requests and
++  // navigations, and history navigations, cache as Chrome's do.
++  if (browser_initiated && frame_tree_node->IsOutermostMainFrame() &&
++      (common_params_->transition & ui::PAGE_TRANSITION_FROM_API) &&
++      common_params_->navigation_type ==
++          blink::mojom::NavigationType::DIFFERENT_DOCUMENT &&
++      xrio::IsSessionContext(
++          *frame_tree_node->navigator().controller().GetBrowserContext())) {
++    begin_params_->load_flags |= net::LOAD_VALIDATE_CACHE;
++  }
++
+   // Add necessary headers that may not be present in the
+   // blink::mojom::BeginNavigationParams.
+   if (entry) {
