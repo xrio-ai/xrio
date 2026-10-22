@@ -201,7 +201,8 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
         const fileSystem = yield* FileSystem.FileSystem
         const { environment: { DISPLAY, XAUTHORITY }, switches } = yield* Browser.virtualDisplay(
           screen,
-          yield* fileSystem.makeTempDirectoryScoped()
+          yield* fileSystem.makeTempDirectoryScoped(),
+          Browser.environmentFrom(process.env)
         )
         assert.deepStrictEqual(switches, ["--ozone-platform=x11"])
         const socket = `/tmp/.X11-unix/X${DISPLAY.slice(1)}`
@@ -212,6 +213,20 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
         // Its abstract socket too, which clients try first.
         assert.strictEqual(yield* answer(`\0${socket}`, cookie), 1)
         assert.strictEqual((yield* fileSystem.stat(XAUTHORITY)).mode & 0o077, 0)
+      }))
+
+    // The Engine's environment holds credentials, which a record of the
+    // server's crash would keep with its environment.
+    it.effect("which starts with no variable but the browser's PATH", () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        // Not this process's PATH, so that the server's can have come only from the browser's environment.
+        const path = `${process.env["PATH"] ?? ""}${delimiter}${directory}`
+        yield* Browser.virtualDisplay(screen, directory, { ...Browser.environmentFrom(process.env), PATH: path })
+        const xvfb = yield* xvfbGiven(`${directory}/Xauthority\0`)
+        const environment = yield* fileSystem.readFileString(`/proc/${xvfb}/environ`)
+        assert.deepStrictEqual(environment.split("\0").filter((variable) => variable !== ""), [`PATH=${path}`])
       }))
 
     // A stand-in browser never connects to the X server, as a browser would

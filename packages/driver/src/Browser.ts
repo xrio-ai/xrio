@@ -47,8 +47,9 @@ export interface LaunchOptions {
   /**
    * The browser's environment variables, exactly, but for those a launch sets:
    * on Linux, `TMPDIR` (`temporaryEnvironment`), and the X server's for a
-   * browser with windows (`virtualDisplay`). Build them with
-   * `environmentFrom`, so that the Engine's own secrets stay out.
+   * browser with windows (`virtualDisplay`). The X server itself starts with
+   * only their `PATH`. Build them with `environmentFrom`, so that the
+   * Engine's own secrets stay out.
    */
   readonly environment: Readonly<Record<string, string>>
   /** How long to wait for the browser to answer once started. Defaults to 30 seconds. */
@@ -498,22 +499,40 @@ const holdDisplay = Effect.fn("Browser.holdDisplay")(function*(display: string, 
 })
 
 /**
+ * The environment Xvfb starts with: of the browser's `environment`, only
+ * `PATH`, by which it is found. Xvfb needs no other variable, and the
+ * Engine's environment holds credentials, which would outlive the browser
+ * in a record of Xvfb's crash: on Linux, a crash collector such as
+ * systemd-coredump records the crashing process's environment, where its
+ * user can read it.
+ */
+const xvfbEnvironment = (environment: LaunchOptions["environment"]): Record<string, string> => {
+  const path = environment["PATH"]
+  return path === undefined ? {} : { PATH: path }
+}
+
+/**
  * Starts an X server for a browser with windows on Linux: Xvfb, with a screen
  * of the given size (`xvfbArguments`), and its cookie in `directory`, which
  * only this process's user may read and the browser's network service
  * cannot reach, removed with the browser's files: such as a launch's
- * directory, beside the browser's user data directory. The server stops
- * when the scope closes. Until then this process stays connected to it,
- * from the moment it reports its display, so that, should this process be
- * killed, the server ends by itself once the browser has gone too, or at
- * once if no browser had connected. Killed while the server starts, this
- * process leaves none either: a server that cannot report its display
- * stops. Only a kill in the moment between the report and this process's
- * connection leaves it running.
+ * directory, beside the browser's user data directory. Xvfb is found by the
+ * `PATH` of `environment`, the browser's, and starts with that variable
+ * alone (`xvfbEnvironment`); with no `PATH` there, it is looked for only in
+ * the C library's default directories, `/usr/bin` and `/bin` with glibc,
+ * and starts with none. The server stops when the scope closes. Until then
+ * this process stays connected to it, from the moment it reports its
+ * display, so that, should this process be killed, the server ends by
+ * itself once the browser has gone too, or at once if no browser had
+ * connected. Killed while the server starts, this process leaves none
+ * either: a server that cannot report its display stops. Only a kill in the
+ * moment between the report and this process's connection leaves it
+ * running.
  */
 export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(
   screen: LaunchOptions["screen"],
-  directory: string
+  directory: string,
+  environment: LaunchOptions["environment"]
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -524,6 +543,8 @@ export const virtualDisplay = Effect.fn("Browser.virtualDisplay")(function*(
   )
   const handle = yield* spawner.spawn(
     ChildProcess.make("Xvfb", xvfbArguments(screen, authority), {
+      env: xvfbEnvironment(environment),
+      extendEnv: false,
       stdin: "ignore",
       stdout: "ignore",
       forceKillAfter: closeTimeout,
@@ -758,7 +779,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     )
   )
   const display = onVirtualDisplay(options, process.platform)
-    ? yield* virtualDisplay(options.screen, launchDirectory)
+    ? yield* virtualDisplay(options.screen, launchDirectory, options.environment)
     : undefined
   yield* prepareUserDataDir(userDataDir).pipe(
     Effect.mapError(failed("Could not write the browser's Local State and Preferences"))

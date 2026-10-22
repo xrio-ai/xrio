@@ -360,8 +360,9 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-" })
   const userDataDir = `${directory}/user-data`
   yield* fileSystem.makeDirectory(userDataDir)
+  const inherited = Browser.environmentFrom(process.env)
   // Headful on an X server of its own, as the driver starts one for Xrio Browser, with no switch for its graphics.
-  const display = mode.headless ? undefined : yield* Browser.virtualDisplay(screen, directory)
+  const display = mode.headless ? undefined : yield* Browser.virtualDisplay(screen, directory, inherited)
   if (mode.languages !== undefined) {
     yield* fileSystem.makeDirectory(`${userDataDir}/Default`)
     yield* fileSystem.writeFileString(
@@ -369,7 +370,7 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
       JSON.stringify({ intl: { accept_languages: mode.languages.join(",") } })
     )
   }
-  const environment = { ...Browser.environmentFrom(process.env), ...display?.environment }
+  const environment = { ...inherited, ...display?.environment }
   const { connection, version } = yield* start(
     executablePath,
     [...(display?.switches ?? []), ...referenceSwitches(userDataDir, mode, fixture)],
