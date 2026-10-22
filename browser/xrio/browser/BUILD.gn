@@ -78,20 +78,6 @@ source_set("session_context") {
   ]
 }
 
-source_set("session_permissions") {
-  sources = [
-    "session_permissions.cc",
-    "session_permissions.h",
-  ]
-  deps = [
-    "//base",
-    "//components/content_settings/core/browser",
-    "//components/content_settings/core/common",
-    "//components/permissions",
-    "//components/prefs",
-  ]
-}
-
 source_set("session_settings") {
   sources = [
     "session_settings.h",
@@ -103,6 +89,18 @@ source_set("session_settings") {
     "//third_party/blink/public/common",
     "//ui/gfx/geometry",
     "//xrio/common:persona",
+  ]
+}
+
+source_set("session_site_settings") {
+  sources = [
+    "session_site_settings.cc",
+    "session_site_settings.h",
+  ]
+  deps = [
+    "//base",
+    "//components/content_settings/core/browser",
+    "//components/prefs",
   ]
 }
 

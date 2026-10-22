@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { assert } from "@effect/vitest"
 import { Browser, Connection, PipeTransport } from "@xrio/driver"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -138,3 +139,33 @@ export const launch = Effect.fn("Launch.launch")(function*(
   yield* connection.send("Browser.getVersion", {}, { timeout: Duration.seconds(30) })
   return { ...connection, exitCode: handle.exitCode }
 })
+
+/** A browser `launch` started: its connection, and its exit code once it ends. */
+export type Launched = Effect.Success<ReturnType<typeof launch>>
+
+/** Closes a browser `launch` started, which must then exit cleanly. */
+export const closeBrowser = Effect.fn("Launch.closeBrowser")(function*(browser: Launched) {
+  yield* browser.send("Browser.close", {}).pipe(Effect.ignore)
+  assert.strictEqual(yield* browser.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+})
+
+/**
+ * Starts the browser as `launch` does, on a user data directory of its own
+ * that holds only `Default/Preferences`, the regular profile's preferences as
+ * Chromium keeps them, written from `preferences`; nothing else of the
+ * driver's own preparation. The directory goes with the scope.
+ */
+export const launchWithPreferences = Effect.fn("Launch.launchWithPreferences")(function*(preferences: unknown) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-preferences-" })
+  yield* fileSystem.makeDirectory(`${directory}/Default`)
+  yield* fileSystem.writeFileString(`${directory}/Default/Preferences`, JSON.stringify(preferences))
+  return yield* launch([], directory)
+})
+
+/**
+ * A time `milliseconds` from now as Chromium's preferences keep it:
+ * microseconds since 1601.
+ */
+export const chromiumTime = (milliseconds: number = 0): number =>
+  (Date.now() + milliseconds + 11_644_473_600_000) * 1000

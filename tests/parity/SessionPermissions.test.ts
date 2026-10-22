@@ -2,11 +2,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { type Connection, Page } from "@xrio/driver"
-import { Effect, FileSystem, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { chromiumTime, closeBrowser, launch, launchWithPreferences } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 const fixture = Effect.fn("SessionPermissions.fixture")(function*() {
@@ -71,14 +71,6 @@ const requestDenial = Effect.fn("SessionPermissions.requestDenial")(
     return milliseconds
   }
 )
-
-const launchPreferences = Effect.fn("SessionPermissions.launchPreferences")(function*(preferences: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-permission-parity-" })
-  yield* fileSystem.makeDirectory(`${directory}/Default`)
-  yield* fileSystem.writeFileString(`${directory}/Default/Preferences`, preferences)
-  return yield* launch([], directory)
-})
 
 /**
  * A permission a page queries: the descriptor it asks, the per-site rules its
@@ -273,10 +265,14 @@ const askQueries = (report: string, frame: boolean) => {
 const permissionFixture = Effect.fn("SessionPermissions.permissionFixture")(function*() {
   const requests: Array<string> = []
   const forget = Effect.sync(() => requests.splice(0))
-  const requested = (path: string) =>
-    Effect.gen(function*() {
+  const requested = Effect.fn("SessionPermissions.requested")(
+    function*(path: string) {
       while (!requests.includes(path)) yield* Effect.sleep("20 millis")
-    }).pipe(Effect.timeout("2 seconds"), Effect.as(true), Effect.orElseSucceed(() => false))
+    },
+    Effect.timeout("2 seconds"),
+    Effect.as(true),
+    Effect.orElseSucceed(() => false)
+  )
   const server = createServer((request, response) => {
     if (request.url === "/frame") {
       response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" })
@@ -353,7 +349,7 @@ const useGuards = Effect.fn("SessionPermissions.useGuards")(
 const readBrowser = Effect.fn("SessionPermissions.readBrowser")(
   function*(preferences: (origin: string) => unknown) {
     const served = yield* permissionFixture()
-    const connection = yield* launchPreferences(JSON.stringify(preferences(new URL(served.url).origin)))
+    const connection = yield* launchWithPreferences(preferences(new URL(served.url).origin))
     const regularPage = yield* openRegularPage(connection, served.url)
     const regular = {
       states: yield* readQueries(regularPage),
@@ -364,8 +360,7 @@ const readBrowser = Effect.fn("SessionPermissions.readBrowser")(
       states: yield* readQueries(sessionPage),
       guards: yield* useGuards(connection, sessionPage, served)
     }
-    yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-    assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+    yield* closeBrowser(connection)
     return { regular, session }
   },
   Effect.scoped
@@ -392,8 +387,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
       // before the off-the-record check.
       const session = yield* requestDenial(connection, yield* openSessionPage(connection, url))
       const regular = yield* requestDenial(connection, yield* openRegularPage(connection, url))
-      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      yield* closeBrowser(connection)
       // Off the record, Chromium waits a random one to two seconds before it
       // denies; a headless regular profile denies within a few milliseconds.
       assert.isBelow(regular, 500, "the regular profile denies at once")
@@ -415,27 +409,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
       const freshState = yield* attribute(fresh, "data-state")
       yield* Page.navigate(live, url, { until: "load", maxWait: "10 seconds" })
       const liveState = yield* attribute(live, "data-state")
-      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      yield* closeBrowser(connection)
       assert.deepEqual({ freshState, liveState }, { freshState: "prompt", liveState: "prompt" })
     }))
 
   it.effect("a manually configured per-site notification block stays in the regular profile", () =>
     Effect.gen(function*() {
       const url = yield* fixture()
-      const connection = yield* launchPreferences(JSON.stringify({
+      const connection = yield* launchWithPreferences({
         profile: {
           content_settings: {
             exceptions: { notifications: { [`${new URL(url).origin},*`]: { setting: 2 } } }
           }
         }
-      }))
+      })
       const regular = yield* openRegularPage(connection, url)
       assert.strictEqual(yield* attribute(regular, "data-state"), "denied", "native preferences load the site block")
       const session = yield* openSessionPage(connection, url)
       const state = yield* attribute(session, "data-state")
-      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      yield* closeBrowser(connection)
       assert.strictEqual(state, "prompt")
     }))
 
@@ -456,9 +448,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
 
   it.effect("a regular profile's permission embargoes stay out of Sessions", () =>
     Effect.gen(function*() {
-      // Embargo starts at a time in Chromium's own units: microseconds since 1601.
-      const now = (Date.now() + 11_644_473_600_000) * 1000
-      const embargo = { dismiss_count: 3, dismissal_embargo_days: now }
+      const embargo = { dismiss_count: 3, dismissal_embargo_days: chromiumTime() }
       const [blank, embargoed] = yield* readBlankAndSeeded((origin) => ({
         profile: {
           content_settings: {
@@ -509,7 +499,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
       assert.strictEqual(yield* attribute(regular, "data-state"), "prompt", "Session writes do not reach the parent")
       const fresh = yield* openSessionPage(connection, url)
       assert.strictEqual(yield* attribute(fresh, "data-state"), "prompt")
-      yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      yield* closeBrowser(connection)
     }))
 })
