@@ -9,7 +9,8 @@
 #
 # CHROMIUM_SRC is the `src` directory of a checkout made with depot_tools'
 # `fetch chromium`, and depot_tools must be on PATH. The xrio branch is left
-# as it is; run import.sh afterwards to put the patches back on top.
+# as it is, and so is each patched dependency's; run import.sh afterwards to
+# put the patches back on top.
 # XRIO_SYNC_JOBS sets how many repositories are fetched at once (6 by
 # default).
 set -euo pipefail
@@ -19,8 +20,19 @@ source "$(dirname "$0")/common.sh"
 (( $# == 1 )) || die "usage: sync.sh CHROMIUM_SRC"
 src=$(chromium_src "$1")
 version=$(pinned_version)
-require_clean "$src"
+require_no_import_in_progress "$src"
 require_no_am_in_progress "$src"
+# The dependencies on xrio branches of their own, which import.sh put there,
+# are synced too, after the same checks as src. Any other dependency off its
+# pinned revision holds changes the sync would throw away.
+moved=$(moved_xrio_dependencies "$src" "check it out at that revision, or put its commits on an xrio branch")
+while IFS= read -r path; do
+  [[ -n $path ]] || continue
+  require_no_am_in_progress "$src/$path" "$src"
+  require_clean "$src/$path"
+done <<<"$moved"
+# shellcheck disable=SC2086 # Dependency paths are single words.
+require_clean "$src" $moved
 command -v gclient >/dev/null || die "gclient not found: put depot_tools on PATH"
 
 # gclient fetches without tags, so a fresh checkout may not have this one.
@@ -28,6 +40,9 @@ git -C "$src" fetch --quiet --no-tags origin "+refs/tags/$version:refs/tags/$ver
 # On a branch that tracks no remote, such as xrio, gclient would try to rebase
 # the branch onto the new version. Detached, it only moves HEAD.
 git -C "$src" switch --quiet --detach
+while IFS= read -r path; do
+  if [[ -n $path ]]; then git -C "$src/$path" switch --quiet --detach; fi
+done <<<"$moved"
 
 # Chromium's source server limits how fast anonymous clients may fetch (HTTP
 # 429), so fetch with few parallel jobs, and retry the whole sync after a

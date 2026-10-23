@@ -11,6 +11,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -R "$browser_dir" "$work/browser"
 : >"$work/browser/patches/series"
+# The fixture checkout pins no dependency to patch.
+find "$work/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
 src=$work/src
 mkdir -p "$src/chrome" "$work/clock"
 : >"$work/.gclient"

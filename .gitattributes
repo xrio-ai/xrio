@@ -1,0 +1,3 @@
+# Patches keep the line endings of the files they change, carriage returns
+# included, as browser/tools/export.sh writes them and import.sh applies them.
+/browser/patches/** -text

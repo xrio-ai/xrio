@@ -29,12 +29,34 @@ chromium_src() {
   (cd "$src" && pwd)
 }
 
-# Fails if the checkout has uncommitted changes, which a sync or an import
-# would otherwise throw away, or an unfinished merge.
+# Fails if a repository has uncommitted changes, which a sync or an import
+# would otherwise throw away, or an unfinished merge. For src, a dependency
+# whose HEAD is not the revision src records counts as a change too, as git
+# reports it, unless it is one of the patched dependencies named after src,
+# whose HEAD is their own xrio branch: their own checks cover them.
 require_clean() {
-  local src=$1
-  [[ -z $(git -C "$src" status --porcelain --untracked-files=no) ]] ||
+  local src=$1 status line path allowed
+  shift
+  status=$(git -C "$src" status --porcelain=v2 --untracked-files=no) || die "git cannot read the status of $src"
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    # An ordinary entry: "1 XY SUB MODES... HASHES PATH". A dependency that
+    # moved to other commits, and nothing else, is ".M" with SUB "SC..".
+    if [[ $line == "1 .M SC"* ]]; then
+      path=$(status_path "$line")
+      for allowed in "$@"; do
+        [[ $path != "$allowed" ]] || continue 2
+      done
+      die "the dependency $path of $src is not at the revision $src records for it: import.sh resets one on its xrio branch, sync.sh any other"
+    fi
     die "$src has uncommitted changes; commit them (and run export.sh) or discard them first"
+  done <<<"$status"
+}
+
+# The path of an ordinary entry of `git status --porcelain=v2`: "1 XY SUB
+# MODES... HASHES PATH", eight fields before it.
+status_path() {
+  echo "${1#* * * * * * * * }"
 }
 
 # The version a checkout's source says it is, from chrome/VERSION, which
@@ -44,23 +66,193 @@ source_version() {
     END { print part["MAJOR"] "." part["MINOR"] "." part["BUILD"] "." part["PATCH"] }' "$1/chrome/VERSION"
 }
 
-# Fails while a `git am` that import.sh started is stopped at a conflict:
-# exporting or importing then would drop the patches not yet applied.
+# Fails while a `git am` is stopped at a conflict in a repository, src or one
+# of its dependencies, given with its src: exporting or importing then would
+# drop the patches not yet applied. Only an import that import.sh started
+# goes on with import.sh --continue.
 require_no_am_in_progress() {
-  local src=$1
+  local directory=$1 src=${2:-$1} finish=' there' cancel=''
+  if [[ -e $(import_marker "$src") ]]; then
+    finish=' there, then import.sh --continue'
+    cancel=', then start the import again with import.sh'
+  fi
   # Absolute, because git gives other paths relative to the checkout, not to
   # the directory this script runs in.
-  [[ ! -d $(git -C "$src" rev-parse --absolute-git-dir)/rebase-apply ]] ||
-    die "a patch import is stopped at a conflict in $src: finish it with git am --continue, or cancel it with git am --abort"
+  [[ ! -d $(git -C "$directory" rev-parse --absolute-git-dir)/rebase-apply ]] ||
+    die "a patch import is stopped at a conflict in $directory: finish it with git am --continue$finish, or cancel it with git am --abort$cancel"
 }
 
-# Fails unless the checkout is on the xrio branch, based on the release tag.
+# Fails unless the checkout is on the xrio branch, based on the release tag,
+# with every gitlink as the tag records it.
 require_xrio_branch() {
   local src=$1 version=$2
   [[ $(git -C "$src" branch --show-current) == xrio ]] ||
     die "$src is not on the xrio branch: run import.sh"
   git -C "$src" merge-base --is-ancestor "refs/tags/$version" xrio ||
     die "the xrio branch is not based on $version: run import.sh"
+  require_release_gitlinks "$src" "$version"
+}
+
+# Fails if a commit on src's xrio branch changes a gitlink. The dependency's
+# commits it records would be built, and a later check would find the
+# dependency at the revision src records, though no series holds them. A
+# dependency's changes go on its own xrio branch, from the revision the
+# release pins.
+require_release_gitlinks() {
+  local src=$1 version=$2 changed
+  changed=$(git -C "$src" diff --raw --no-renames --ignore-submodules=none "refs/tags/$version" refs/heads/xrio |
+    awk '$1 == ":160000" || $2 == "160000" { print $NF }') ||
+    die "git cannot compare the xrio branch of $src with $version"
+  [[ -z $changed ]] ||
+    die "the xrio branch of $src records other revisions of $(tr '\n' ' ' <<<"$changed")than $version does: commit a dependency's changes on its own xrio branch, from the revision $version pins"
+}
+
+# The dependencies of a checkout whose HEAD is not the revision src records
+# for them, one path per line: patched dependencies, on their xrio branches,
+# among them. src's own status finds them, in one call rather than one per
+# dependency.
+moved_dependencies() {
+  local src=$1 status line
+  status=$(git -C "$src" status --porcelain=v2 --untracked-files=no) || die "git cannot read the status of $src"
+  while IFS= read -r line; do
+    if [[ $line == "1 "??" SC"* ]]; then status_path "$line"; fi
+  done <<<"$status"
+}
+
+# The dependency repositories this directory patches, one path relative to
+# src per line, sorted so that every tool and the input hash take them in one
+# order. A dependency is patched when patches/<path>/series exists, written
+# by export.sh as patches/series is for src.
+patched_dependencies() (
+  set -o pipefail
+  local list path pattern='^[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*$'
+  cd "$browser_dir/patches" || exit
+  # A link would let two paths name one series, or a series outside this
+  # directory, and the copies made of this directory do not keep it.
+  [[ -z $(find . -type l) ]] || die "browser/patches holds a symbolic link: use a file instead"
+  list=$(find . -mindepth 2 -type f -name series) || exit
+  while IFS= read -r path; do
+    [[ -n $path ]] || continue
+    path=${path#./}
+    path=${path%/series}
+    # The characters of Chromium's dependency paths, so that a path is one
+    # word on each line it is written on, and never leaves src.
+    [[ $path =~ $pattern && /$path/ != */./* && /$path/ != */../* ]] ||
+      die "browser/patches/$path/series names no dependency path"
+    echo "$path"
+  done <<<"$list" | LC_ALL=C sort
+)
+
+# The revision the release tag pins a dependency at: the commit its gitlink in
+# the tag's tree records, which gclient syncs the dependency to.
+dependency_base() {
+  local src=$1 version=$2 path=$3 entry pattern=$'^160000 commit ([0-9a-f]+)\t(.*)$'
+  entry=$(git -C "$src" ls-tree "refs/tags/$version" -- "$path") || die "git cannot read $version's tree in $src"
+  [[ $entry =~ $pattern && ${BASH_REMATCH[2]} == "$path" ]] ||
+    die "$path is no dependency of $version: browser/patches/$path has patches for a repository the release does not pin"
+  echo "${BASH_REMATCH[1]}"
+}
+
+# Checks that a dependency is a repository of its own in the checkout, so that
+# git, given its directory, never acts on src instead, and prints its path.
+dependency_dir() {
+  local src=$1 path=$2 top
+  [[ -e $src/$path/.git ]] || die "$src/$path is not a repository: sync the checkout (sync.sh)"
+  top=$(git -C "$src/$path" rev-parse --show-toplevel) || die "git cannot read $src/$path"
+  [[ $top == "$(cd "$src/$path" && pwd -P)" ]] || die "$src/$path is not a repository of its own"
+  echo "$src/$path"
+}
+
+# The repositories the patches change are named by their paths in src, "."
+# for src itself. These give each one's name in messages, its directory, the
+# commit its patches start from and the directory of its series.
+repository_name() {
+  if [[ $1 == . ]]; then echo src; else echo "$1"; fi
+}
+repository_dir() {
+  local src=$1 path=$2
+  if [[ $path == . ]]; then echo "$src"; else dependency_dir "$src" "$path"; fi
+}
+repository_base() {
+  local src=$1 version=$2 path=$3
+  if [[ $path == . ]]; then echo "refs/tags/$version"; else dependency_base "$src" "$version" "$path"; fi
+}
+repository_patches() {
+  if [[ $1 == . ]]; then echo "$browser_dir/patches"; else echo "$browser_dir/patches/$1"; fi
+}
+
+# The paths among the lines of its arguments, once each, sorted as every tool
+# takes them.
+sorted_paths() {
+  printf '%s\n' "$@" | sed '/^$/d' | LC_ALL=C sort -u
+}
+
+# The dependencies whose HEAD is not the revision src records, one path per
+# line, failing unless each is on an xrio branch, where import.sh puts a
+# patched one. `hint` says what to do about one that is not.
+moved_xrio_dependencies() {
+  local src=$1 hint=$2 moved path directory
+  moved=$(moved_dependencies "$src") || exit
+  while IFS= read -r path; do
+    [[ -n $path ]] || continue
+    directory=$(dependency_dir "$src" "$path") || exit
+    [[ $(git -C "$directory" branch --show-current) == xrio ]] ||
+      die "the dependency $path is not at the revision src records, and not on an xrio branch: $hint"
+  done <<<"$moved"
+  if [[ -n $moved ]]; then echo "$moved"; fi
+}
+
+# Fails unless a patched dependency is on its own xrio branch, based on the
+# revision the release pins it at.
+require_dependency_xrio_branch() {
+  local src=$1 version=$2 path=$3 directory base
+  base=$(dependency_base "$src" "$version" "$path") || exit
+  directory=$(dependency_dir "$src" "$path") || exit
+  [[ $(git -C "$directory" branch --show-current) == xrio ]] ||
+    die "the dependency $path is not on its xrio branch: run import.sh"
+  git -C "$directory" merge-base --is-ancestor "$base" xrio 2>/dev/null ||
+    die "the xrio branch of $path is not based on the revision $version pins: run import.sh"
+}
+
+# Fails unless the checkout holds this directory's patches where a build
+# reads them, as import.sh leaves it: src on its xrio branch, each patched
+# dependency on its own, every other dependency at the revision src records,
+# and nothing uncommitted in src or a patched dependency.
+require_patched_checkout() {
+  local src=$1 version=$2 dependencies path
+  require_xrio_branch "$src" "$version"
+  dependencies=$(patched_dependencies) || exit
+  while IFS= read -r path; do
+    [[ -n $path ]] || continue
+    require_dependency_xrio_branch "$src" "$version" "$path"
+    require_no_am_in_progress "$src/$path" "$src"
+    require_clean "$src/$path"
+  done <<<"$dependencies"
+  # shellcheck disable=SC2086 # Dependency paths are single words.
+  require_clean "$src" $dependencies
+}
+
+# Where import.sh lists the repositories whose patches it has yet to apply:
+# inside src's git directory, which neither git nor a sync cleans.
+import_marker() {
+  echo "$(git -C "$1" rev-parse --absolute-git-dir)/xrio-import"
+}
+
+# The marker's first line while import.sh resets the branches, before the
+# first patch applies: a stop then leaves no branch to continue from. No path
+# in src starts with "#".
+import_resetting='#resetting'
+
+# Fails while an import that stopped is unfinished: some repository's patches
+# are not applied yet, so the checkout holds neither the patches it had nor
+# this directory's. Only an import stopped at a patch can go on.
+require_no_import_in_progress() {
+  local marker
+  marker=$(import_marker "$1")
+  [[ -e $marker ]] || return 0
+  [[ $(head -n 1 "$marker") != "$import_resetting" ]] ||
+    die "an import of the patches into $1 stopped while it reset the branches: start it again with import.sh"
+  die "an import of the patches into $1 is unfinished: finish it with import.sh --continue, or start it again with import.sh"
 }
 
 # Every file under a directory with its checksum, to tell whether anything in
@@ -128,7 +320,7 @@ copy_xrio() {
 # settings, but the release identity remains byte-for-byte compatible with CI.
 browser_input_hash() (
   set -o pipefail
-  local variant=${1:-release} patch file checksum checksums='' inventory series
+  local variant=${1:-release} patch file checksum checksums='' inventory series dependencies dependency
   cd "$browser_dir" || exit
   local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt)
   # read cannot distinguish an I/O error from EOF. Finish reading the series
@@ -137,6 +329,16 @@ browser_input_hash() (
   while IFS= read -r patch; do
     [[ $patch == "" || $patch == \#* ]] || files+=("patches/$patch")
   done <<<"$series"
+  # Each patched dependency's patches follow, in its own series' order, the
+  # dependencies sorted by path. With none, the identity stays as it was.
+  dependencies=$(patched_dependencies) || exit
+  while IFS= read -r dependency; do
+    [[ -n $dependency ]] || continue
+    series=$(cat "patches/$dependency/series") || exit
+    while IFS= read -r patch; do
+      [[ $patch == "" || $patch == \#* ]] || files+=("patches/$dependency/$patch")
+    done <<<"$series"
+  done <<<"$dependencies"
   [[ -d xrio && ! -L xrio ]] || die "browser/xrio is missing or is not a real directory"
   # Separate commands keep the failure statuses that process substitution
   # hides. Read the inventory only after discovery and sorting succeed.
@@ -153,15 +355,32 @@ browser_input_hash() (
   printf '%s' "$checksums" | sha256sum | cut -c1-16
 )
 
+# The revisions a build compiles, for its records: src's, then each patched
+# dependency's. Only a checkout with dependency patches has the second kind,
+# so that a record without them reads as it always did.
+source_revisions() {
+  local src=$1 dependencies path directory revision
+  revision=$(git -C "$src" rev-parse HEAD) || return
+  echo "source $revision"
+  dependencies=$(patched_dependencies) || return
+  while IFS= read -r path; do
+    [[ -n $path ]] || continue
+    directory=$(dependency_dir "$src" "$path") || return
+    revision=$(git -C "$directory" rev-parse HEAD) || return
+    echo "dependency $path $revision"
+  done <<<"$dependencies"
+}
+
 # Identifies the listed native test binaries. build.sh writes this record only
 # after every listed executable was requested and the inputs stayed unchanged.
 browser_native_tests_record() {
   local src=$1 out=$2 variant=$3 binary
-  local filter extra input_hash
+  local filter extra input_hash revisions
   input_hash=$(browser_input_hash "$variant") || return
+  revisions=$(source_revisions "$src") || return
   echo "inputs $input_hash"
   echo "variant $variant"
-  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "$revisions"
   # shellcheck disable=SC2034
   while read -r binary filter extra || [[ -n ${binary:-} ]]; do
     [[ -z $binary || $binary == \#* ]] && continue
@@ -176,21 +395,23 @@ browser_native_tests_record() {
 # writes this record; a partial target build removes an earlier record instead of
 # leaving a browser from different inputs.
 chrome_build_record() {
-  local src=$1 out=$2 variant=$3 input_hash
+  local src=$1 out=$2 variant=$3 input_hash revisions
   input_hash=$(browser_input_hash "$variant") || return
+  revisions=$(source_revisions "$src") || return
   echo "inputs $input_hash"
   echo "variant $variant"
-  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "$revisions"
   echo "chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)"
 }
 
 # Identifies the completed generated codec fixture. Only build.sh writes this
 # record, after the explicit target finishes with unchanged source inputs.
 persona_validator_build_record() {
-  local src=$1 out=$2 variant=$3 input_hash
+  local src=$1 out=$2 variant=$3 input_hash revisions
   input_hash=$(browser_input_hash "$variant") || return
+  revisions=$(source_revisions "$src") || return
   echo "inputs $input_hash"
   echo "variant $variant"
-  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "$revisions"
   echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture" | cut -d' ' -f1)"
 }

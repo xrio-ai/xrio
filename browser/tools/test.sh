@@ -7,10 +7,11 @@
 #
 # The tools run from a temporary copy of browser/, so this repository's
 # patches are never touched. The checkout must be on the xrio branch at the
-# release tag, with no patches applied, because the tests commit to it and
-# reset it; they leave it that way again, put its copy of our code back as it
-# was, and delete only the branches they create. Never run it while a build of
-# the same checkout is running: the tests change source files.
+# release tag, with no patches applied, and every dependency at the revision
+# the release pins, because the tests commit to src and to one dependency and
+# reset them; they leave them that way again, put the copy of our code back
+# as it was, and delete only the branches they create. Never run it while a
+# build of the same checkout is running: the tests change source files.
 set -uo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -19,6 +20,8 @@ source "$(dirname "$0")/common.sh"
 src=$(chromium_src "$1")
 version=$(pinned_version)
 tag=refs/tags/$version
+require_no_import_in_progress "$src"
+# Without patched dependencies named, any dependency off its revision fails.
 require_clean "$src"
 require_unchanged_xrio_copy "$src"
 require_xrio_branch "$src" "$version"
@@ -52,6 +55,16 @@ cp -R "$browser_dir" "$work/browser"
 copy=$work/browser
 tools=$copy/tools
 existing_branches=$(git -C "$src" branch --list 'xrio-*' --format='%(refname:short)')
+# The dependency the tests patch, and the branches it has.
+dependency_path=third_party/swiftshader
+dependency_directory=$(dependency_dir "$src" "$dependency_path") || exit
+dependency_pinned=$(dependency_base "$src" "$version" "$dependency_path") || exit
+dependency_branches=$(git -C "$dependency_directory" branch --list 'xrio*' --format='%(refname:short)')
+[[ -z $(git -C "$dependency_directory" branch --show-current) ]] ||
+  die "$dependency_directory is on a branch: test on a checkout whose dependencies sync.sh left detached"
+# The tests make its xrio branch, and would reset one that holds commits.
+! git -C "$dependency_directory" rev-parse --verify --quiet refs/heads/xrio >/dev/null ||
+  die "$dependency_directory has an xrio branch: test on a checkout without dependency patches, as an import of an empty series leaves it, or keep the branch under another name first (git branch -m xrio xrio-backup-<time>)"
 
 passed=0
 failed=0
@@ -83,21 +96,28 @@ empty_series() {
     "# Written by tools/export.sh from the commits of the xrio branch: change" \
     "# the commits, not this file." >"$copy/patches/series"
   rm -f "$copy"/patches/*.patch
+  # The dependencies' series too.
+  find "$copy/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
 }
 
 # The tests start from a series without patches, whatever the repository has.
 empty_series
-# Stand-ins for our code, so that the tests do not depend on what it holds.
+# Stand-ins for our code, so that the tests do not depend on what it holds,
+# but for the target args/common.gn names, without which gn gen fails, and the
+# DevTools domain export-protocol.sh converts.
 rm -rf "$copy/xrio"
-mkdir -p "$copy/xrio/browser"
+mkdir -p "$copy/xrio/browser" "$copy/xrio/common" "$copy/xrio/protocol"
+cp "$browser_dir/xrio/protocol/Xrio.pdl" "$copy/xrio/protocol/"
 echo "first" >"$copy/xrio/browser/kept.txt"
 echo "first" >"$copy/xrio/browser/removed.txt"
 echo "first" >"$copy/xrio/browser/untouched.txt"
+printf '%s\n' "# SPDX-License-Identifier: AGPL-3.0-only" 'group("persona_targets") {}' >"$copy/xrio/common/BUILD.gn"
 same_as_copy() { diff -r "$copy/xrio" "$src/xrio"; }
 ignored() { git -C "$src" check-ignore -q xrio/; }
 
 echo "== Import backup names"
 check "imports in one second keep every previous tip" "$tools/test-import-backups.sh"
+check "patches to dependencies, in stand-in repositories" "$tools/test-dependency-patches.sh"
 
 echo "== Build and ASan checks"
 check "default build targets and test-list inputs" "$tools/test-build-targets.sh"
@@ -207,6 +227,26 @@ printf '%s\n' "[format]" "suffix = .diff" "coverLetter = true" "thread = shallow
 check "export.sh under personal settings that change format-patch" env HOME="$work/home" "$tools/export.sh" "$src"
 check "the export is still byte-identical" diff -r "$work/first-export" "$copy/patches"
 
+echo "== A dependency's patches"
+git -C "$dependency_directory" switch -q -C xrio "$dependency_pinned"
+echo "A line added by browser/tools/test.sh." >>"$dependency_directory/README.md"
+git -C "$dependency_directory" commit -q -am "A change to a dependency" -m "A change made by browser/tools/test.sh." -m "$trailers"
+dependency_tree=$(git -C "$dependency_directory" rev-parse "HEAD^{tree}")
+check "export.sh writes the dependency's patch into its own directory" bash -c "
+  '$tools/export.sh' '$src' && test -f '$copy/patches/$dependency_path/A-change-to-a-dependency.patch'"
+cp -R "$copy/patches" "$work/dependency-export"
+check "import.sh applies it on the dependency's xrio branch" bash -c "
+  '$tools/import.sh' '$src' && [[ \$(git -C '$dependency_directory' rev-parse 'xrio^{tree}') == $dependency_tree ]]"
+check "export.sh again is byte-identical" bash -c "'$tools/export.sh' '$src' && diff -r '$work/dependency-export' '$copy/patches'"
+git -C "$dependency_directory" switch -q --detach
+check "build.sh refuses the dependency off its xrio branch" bash -c "
+  ! output=\$('$tools/build.sh' --gen-only '$src' release 2>&1) && [[ \$output == *'is not on its xrio branch'* ]]"
+git -C "$dependency_directory" switch -q xrio
+rm -r "$copy/patches/$dependency_path"
+check "import.sh puts the dependency back at its revision once the series drops it" bash -c "
+  '$tools/import.sh' '$src' && [[ -z \$(git -C '$dependency_directory' branch --show-current) && \$(git -C '$dependency_directory' rev-parse HEAD) == $dependency_pinned ]]"
+check "src reports no change" has_no_changes
+
 echo "== export.sh refusals"
 git -C "$src" switch -q -c xrio-test-merge "$tag"
 echo "A line added by browser/tools/test.sh." >"$src/xrio-test-merge.txt"
@@ -244,11 +284,17 @@ empty_series
 for branch in $(git -C "$src" branch --list 'xrio-backup-*' --format='%(refname:short)'); do
   grep -qxF "$branch" <<<"$existing_branches" || git -C "$src" branch -q -D "$branch"
 done
+for branch in $(git -C "$dependency_directory" branch --list 'xrio*' --format='%(refname:short)'); do
+  grep -qxF "$branch" <<<"$dependency_branches" || git -C "$dependency_directory" branch -q -D "$branch"
+done
 put_back
 check "the checkout's copy of our code is as it was" test "$(state_of_copy "$src/xrio")" = "$copy_before"
 check "the xrio branch is the tag again" head_is_tag
 check "no uncommitted changes" has_no_changes
 check "no branches left by the tests" bash -c "[[ \$(git -C '$src' branch --list 'xrio-*' --format='%(refname:short)') == '$existing_branches' ]]"
+check "the dependency is at its revision again" bash -c "
+  [[ -z \$(git -C '$dependency_directory' branch --show-current) && \$(git -C '$dependency_directory' rev-parse HEAD) == $dependency_pinned ]]"
+check "no branches left in it by the tests" bash -c "[[ \$(git -C '$dependency_directory' branch --list 'xrio*' --format='%(refname:short)') == '$dependency_branches' ]]"
 
 echo
 echo "$passed passed, $failed failed"

@@ -10,10 +10,11 @@
 # VARIANT names a file in browser/args, whose settings are added to
 # args/common.gn. With no TARGET, builds chrome, the Persona validator and
 # content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT.
-# The checkout must be on the xrio branch (import.sh). Our own code,
-# browser/xrio, is copied into the checkout first, so a build always
-# compiles the code next to these tools. A build of chrome or of the native
-# tests also installs the fonts Sessions present (fetch-fonts.sh).
+# The checkout must be on the xrio branch (import.sh), and each dependency
+# with patches on its own xrio branch. Our own code, browser/xrio, is copied
+# into the checkout first, so a build always compiles the code next to these
+# tools. A build of chrome or of the native tests also installs the fonts
+# Sessions present (fetch-fonts.sh).
 # --gen-only writes the settings and stops before compiling.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
 # Native test records cover executables, not locale packs. Use the plain
@@ -42,15 +43,28 @@ fi
 version=$(pinned_version)
 actual=$(source_version "$src")
 [[ $actual == "$version" ]] || die "the checkout's source is $actual, not the pinned $version: run sync.sh"
-# Right after sync.sh the checkout is plain Chromium; only the xrio branch has
-# our patches.
+# Right after sync.sh the checkout is plain Chromium; only the xrio branches
+# have our patches.
+require_no_import_in_progress "$src"
 require_xrio_branch "$src" "$version"
+dependencies=$(patched_dependencies)
+while IFS= read -r path; do
+  if [[ -n $path ]]; then require_dependency_xrio_branch "$src" "$version" "$path"; fi
+done <<<"$dependencies"
+# Checked before compiling: a dependency off its pinned revision that no
+# series patches would put changes in the build that the patches do not hold.
+moved=$(moved_dependencies "$src")
+while IFS= read -r path; do
+  [[ -n $path ]] || continue
+  grep -qxF "$path" <<<"$dependencies" ||
+    die "the dependency $path is not at the revision $version pins, and browser/patches has no patches for it: export its commits, or run import.sh"
+done <<<"$moved"
 for tool in gn autoninja; do
   command -v "$tool" >/dev/null || die "$tool not found: put depot_tools on PATH"
 done
 
 inputs_before=$(browser_input_hash "$variant")
-source_before=$(git -C "$src" rev-parse HEAD)
+source_before=$(source_revisions "$src")
 copy_xrio "$src"
 persona_requested=false
 chrome_requested=false
@@ -121,8 +135,8 @@ echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
 (cd "$src" && autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
 if $chrome_requested || $persona_requested || $native_requested; then
   [[ $inputs_before == "$(browser_input_hash "$variant")" ]] || die "browser inputs changed during the build: build again"
-  [[ $source_before == "$(git -C "$src" rev-parse HEAD)" ]] || die "Chromium revision changed during the build: build again"
-  require_clean "$src"
+  [[ $source_before == "$(source_revisions "$src")" ]] || die "the revision of src or of a patched dependency changed during the build: build again"
+  require_patched_checkout "$src" "$version"
   require_unchanged_xrio_copy "$src"
   diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "the copied source differs from the repository: build again"
 fi

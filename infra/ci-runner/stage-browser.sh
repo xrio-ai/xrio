@@ -13,28 +13,31 @@
 # runner mounts it read-only at /opt/xrio.
 #
 # The build must be of the checkout's xrio branch holding exactly the patches
-# of <repo-dir>/browser/patches, with nothing uncommitted, and newer than the
-# branch's last commit, with the native Persona fixture's record for the
-# variant, and the native test binaries' record when browser/unit_tests.txt
-# lists any. Every line of browser/unit_tests.txt, a test binary and its
-# GoogleTest filter, runs against the unstripped output directory, and a
-# failure, or a filter with no passing test, refuses the build. Runtime skips
-# are counted separately. It is staged in
-# <ci-dir>/builds/<hash>, the hash of what the variant is made from
+# of <repo-dir>/browser/patches, and of each patched dependency's xrio branch
+# holding exactly those of <repo-dir>/browser/patches/<path>, with every other
+# dependency's HEAD at the revision the release pins. src and the patched
+# dependencies must have nothing uncommitted; the other dependencies' work
+# trees are not read. The build must be newer than src's last commit, with
+# chrome's build record naming each patched dependency's revision, the native
+# Persona fixture's record for the variant, and the native test binaries'
+# record when browser/unit_tests.txt lists any. Every line of
+# browser/unit_tests.txt, a test binary and its GoogleTest filter, runs
+# against the unstripped output directory, and a failure, or a filter with no
+# passing test, refuses the build. Runtime skips are counted separately. It is
+# staged in <ci-dir>/builds/<hash>, the hash of what the variant is made from
 # (browser-inputs.sh), which CI looks for, with the variant and the native
-# tests' results in its STAGED.txt. Only the files
-# Chromium's own Linux installer ships are copied
-# (chrome/installer/linux/common/installer.py), with libffmpeg.so, which our
-# build keeps apart, the fonts Sessions present, checked against
-# browser/fonts/sources.txt and linked from one shared copy, and the
-# test-only native Persona fixture when the repository includes its source.
-# Binaries are stripped. A build goes under a new name, never over one a job
-# may be using. The newest hundred of each variant stay, about 100 GB in all:
-# more than twice the most staged so far while one browser pull request was
-# open, with up to four browser branches staging. Main's release build, which
-# record-main-inputs.sh names, stays however old it is. After retention, shared
-# font files that no stage links are removed, with linking and removal both
-# holding <ci-dir>/fonts.lock.
+# tests' results in its STAGED.txt. Only the files Chromium's own Linux
+# installer ships are copied (chrome/installer/linux/common/installer.py),
+# with libffmpeg.so, which our build keeps apart, the fonts Sessions present,
+# checked against browser/fonts/sources.txt and linked from one shared copy,
+# and the test-only native Persona fixture when the repository includes its
+# source. Binaries are stripped. A build goes under a new name, never over one
+# a job may be using. The newest hundred of each variant stay, about 100 GB in
+# all: more than twice the most staged so far while one browser pull request
+# was open, with up to four browser branches staging. Main's release build,
+# which record-main-inputs.sh names, stays however old it is. After retention,
+# shared font files that no stage links are removed, with linking and removal
+# both holding <ci-dir>/fonts.lock.
 set -euo pipefail
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
@@ -58,6 +61,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 src=$(chromium_src "$out/../..")
 version=$(pinned_version)
 inputs=$(bash "$here/browser-inputs.sh" "$repo" "$variant")
+dependencies=$(patched_dependencies)
 
 # The native test list's entries, a binary and its GoogleTest filter each,
 # without comments and blank lines. A last line without its newline counts
@@ -133,10 +137,15 @@ artifacts() {
 # meanwhile, or new inputs, would otherwise be staged under the hash checked
 # with the earlier tests' results.
 fingerprint() {
-  local file current_inputs
+  local file current_inputs path dependency
   current_inputs=$(bash "$here/browser-inputs.sh" "$repo" "$variant") || return
   echo "inputs $current_inputs"
   echo "source $(git -C "$src" rev-parse HEAD) xrio $(git -C "$src" rev-parse --verify --quiet refs/heads/xrio || true)"
+  while IFS= read -r path; do
+    [[ -n $path ]] || continue
+    dependency=$(dependency_dir "$src" "$path") || return
+    echo "dependency $path $(git -C "$dependency" rev-parse HEAD) xrio $(git -C "$dependency" rev-parse --verify --quiet refs/heads/xrio || true)"
+  done <<<"$dependencies"
   {
     artifacts
     echo XRIO_NATIVE_TESTS_BUILD.txt
@@ -160,21 +169,41 @@ verified=$(fingerprint)
 # after this check is caught when the fingerprint is taken again.
 if [[ -f $browser_dir/fonts/sources.txt ]]; then check_fonts; fi
 
-require_xrio_branch "$src" "$version"
-require_clean "$src"
+require_no_import_in_progress "$src"
+require_patched_checkout "$src" "$version"
 
-# The branch holds the repository's patches, no more and no fewer, compared
-# by content (git patch-id), and the build has our C++ code as it is here.
-branch_ids=$(git -C "$src" log --reverse --format=%H "refs/tags/$version..xrio" |
-  while read -r commit; do git -C "$src" show "$commit" | git patch-id --stable | cut -d' ' -f1; done)
-repo_ids=$(grep -v -e '^#' -e '^$' "$browser_dir/patches/series" |
-  while read -r patch; do git patch-id --stable <"$browser_dir/patches/$patch" | cut -d' ' -f1; done)
-[[ $branch_ids == "$repo_ids" ]] ||
-  die "the xrio branch of $src does not hold exactly the patches of $browser_dir/patches"
+# Each repository's branch holds its series' patches, no more and no fewer,
+# compared by content (git patch-id): src's from the release tag, each patched
+# dependency's from the revision the release pins it at. The build has our
+# C++ code as it is here, and is newer than src's last commit; a patched
+# dependency's revision is checked through chrome's build record below.
+repositories=(.)
+while IFS= read -r path; do
+  if [[ -n $path ]]; then repositories+=("$path"); fi
+done <<<"$dependencies"
+for repository in "${repositories[@]}"; do
+  directory=$(repository_dir "$src" "$repository")
+  base=$(repository_base "$src" "$version" "$repository")
+  patches=$(repository_patches "$repository")
+  branch_ids=$(git -C "$directory" log --reverse --format=%H "$base..xrio" |
+    while read -r commit; do git -C "$directory" show "$commit" | git patch-id --stable | cut -d' ' -f1; done)
+  repo_ids=$(grep -v -e '^#' -e '^$' "$patches/series" |
+    while read -r patch; do git patch-id --stable <"$patches/$patch" | cut -d' ' -f1; done)
+  [[ $branch_ids == "$repo_ids" ]] ||
+    die "the xrio branch of $directory does not hold exactly the patches of $patches"
+done
 diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "$src/xrio differs from $browser_dir/xrio: build again"
 [[ -x $out/chrome ]] || die "$out has no chrome"
 (($(stat -c %Y "$out/chrome") >= $(git -C "$src" log -1 --format=%ct refs/heads/xrio))) ||
   die "$out/chrome is older than the last commit of the xrio branch: build again"
+# A patched dependency builds into a library chrome loads, such as
+# libvk_swiftshader.so, so its later commits need not make chrome newer.
+# build.sh's record of a build of chrome, which builds those libraries too,
+# names each dependency's revision instead: it must name the ones checked out.
+if [[ -n $dependencies ]]; then
+  [[ -f $out/XRIO_CHROME_BUILD.txt && $(<"$out/XRIO_CHROME_BUILD.txt") == "$(chrome_build_record "$src" "$out" "$variant")" ]] ||
+    die "$out/XRIO_CHROME_BUILD.txt is missing or names other inputs or revisions than the checkout's: build chrome with build.sh"
+fi
 
 
 # The record that ties the listed test binaries to the browser inputs, as the
@@ -183,9 +212,11 @@ diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "$src/xrio differs 
 # revision and each listed binary's SHA-256, so a binary left from an earlier
 # build does not match.
 native_tests_build_record() {
+  local revisions
+  revisions=$(source_revisions "$src") || return
   echo "inputs $inputs"
   echo "variant $variant"
-  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "$revisions"
   while read -r binary _; do
     if [[ -n $binary ]]; then echo "$binary"; fi
   done <<<"$entries" | sort -u | while read -r binary; do
@@ -339,6 +370,9 @@ while read -r file; do copy "$file"; done < <(artifacts)
   echo "variant $variant"
   echo "inputs $inputs"
   echo "xrio branch at $(git -C "$src" rev-parse refs/heads/xrio), built $(date -u -d "@$(stat -c %Y "$out/chrome")" +%FT%TZ)"
+  while IFS= read -r path; do
+    if [[ -n $path ]]; then echo "xrio branch of $path at $(git -C "$src/$path" rev-parse refs/heads/xrio)"; fi
+  done <<<"$dependencies"
   echo "staged $(date -u +%FT%TZ) from $out"
   if [[ -s $tests ]]; then
     echo "native tests: runtime skips counted"

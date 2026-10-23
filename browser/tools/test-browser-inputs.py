@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Check browser input identities and record failures through their shell interfaces."""
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -124,6 +125,98 @@ class BrowserInputsTest(unittest.TestCase):
         (self.browser / "patches/series").write_text("first.patch\nlast.patch")
         (self.browser / "patches/last.patch").unlink()
         self.assert_refused(self.hash())
+
+    def add_dependency(self, path, patches):
+        """Gives the fixture a dependency's series, at browser/patches/<path>."""
+        directory = self.browser / "patches" / path
+        directory.mkdir(parents=True)
+        (directory / "series").write_text("# Fixture dependency\n" + "".join(patch + "\n" for patch in patches))
+        for patch in patches:
+            (directory / patch).write_text(f"{path} {patch}\n")
+
+    def expected_hash(self, variant="release"):
+        """The identity, computed apart from the shell: every input's checksum
+        and path, in the order the inputs apply."""
+        files = ["chromium_version.txt", "args/common.gn", f"args/{variant}.gn", "unit_tests.txt", "fonts/sources.txt"]
+        def series(directory):
+            lines = (self.browser / directory / "series").read_text().splitlines()
+            return [f"{directory}/{line}" for line in lines if line and not line.startswith("#")]
+        files += series("patches")
+        dependencies = sorted(str(series_file.parent.relative_to(self.browser / "patches"))
+                              for series_file in (self.browser / "patches").glob("*/**/series"))
+        for dependency in dependencies:
+            files += series(f"patches/{dependency}")
+        files += sorted((str(file.relative_to(self.browser)) for file in (self.browser / "xrio").rglob("*") if file.is_file()),
+                        key=lambda name: name.encode())
+        lines = "".join(hashlib.sha256((self.browser / file).read_bytes()).hexdigest() + f" {file}\n" for file in files)
+        return hashlib.sha256(lines.encode()).hexdigest()[:16] + "\n"
+
+    def test_reference_hash_matches_without_dependencies(self):
+        self.assertEqual(self.hash().stdout, self.expected_hash())
+
+    def test_dependency_patches_follow_src_patches_in_path_order(self):
+        before = self.hash().stdout
+        # Made out of order: the identity takes the dependencies sorted by path.
+        self.add_dependency("third_party/zeta", ["z.patch"])
+        self.add_dependency("third_party/alpha", ["second.patch", "first.patch"])
+        result = self.hash()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.stdout, before)
+        self.assertEqual(result.stdout, self.expected_hash())
+        dcheck = self.hash("dcheck")
+        self.assertEqual(dcheck.stdout, self.expected_hash("dcheck"))
+
+    def test_dependency_patch_contents_and_order_change_the_identity(self):
+        self.add_dependency("third_party/alpha", ["first.patch", "second.patch"])
+        before = self.hash().stdout
+        series = self.browser / "patches/third_party/alpha/series"
+        series.write_text("second.patch\nfirst.patch\n")
+        reordered = self.hash().stdout
+        self.assertNotEqual(reordered, before)
+        (self.browser / "patches/third_party/alpha/first.patch").write_text("changed\n")
+        self.assertNotIn(self.hash().stdout, (before, reordered))
+
+    def test_unreadable_dependency_series_emits_no_identity(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read files without read permission")
+        self.add_dependency("third_party/alpha", ["first.patch"])
+        series = self.browser / "patches/third_party/alpha/series"
+        series.chmod(0)
+        try:
+            self.assert_refused(self.hash())
+        finally:
+            series.chmod(0o644)
+
+    def test_missing_dependency_patch_emits_no_identity(self):
+        self.add_dependency("third_party/alpha", ["first.patch"])
+        (self.browser / "patches/third_party/alpha/first.patch").unlink()
+        self.assert_refused(self.hash())
+
+    def test_link_in_patches_emits_no_identity(self):
+        self.add_dependency("third_party/alpha", ["first.patch"])
+        (self.browser / "patches/third_party/linked").symlink_to("alpha", target_is_directory=True)
+        self.assert_refused(self.hash())
+
+    def test_dependency_path_outside_the_pattern_emits_no_identity(self):
+        self.add_dependency("third_party/a b", ["first.patch"])
+        self.assert_refused(self.hash())
+
+    def test_records_name_each_patched_dependency_revision(self):
+        dependency = self.root / "third_party/alpha"
+        subprocess.run(["git", "init", "-q", str(dependency)], check=True)
+        subprocess.run(["git", "-C", str(dependency), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "commit", "-q", "--allow-empty", "-m", "Dependency fixture"], check=True)
+        revision = subprocess.run(["git", "-C", str(dependency), "rev-parse", "HEAD"],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        source = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.add_dependency("third_party/alpha", ["first.patch"])
+        command = ["bash", "-c", 'source "$1"; chrome_build_record "$2" "$2" release',
+                   "fixture", str(self.browser / "tools/common.sh"), str(self.root)]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"\nsource {source}\ndependency third_party/alpha {revision}\nchrome ", result.stdout)
 
     def test_record_writers_propagate_hash_failure_without_errexit(self):
         for writer in ("browser_native_tests_record", "chrome_build_record", "persona_validator_build_record"):

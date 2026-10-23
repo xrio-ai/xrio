@@ -10,6 +10,9 @@ source "$(dirname "$0")/common.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -R "$browser_dir" "$work/browser"
+# The fixture checkout pins no dependency, so none of the repository's
+# patches to dependencies can apply to it.
+find "$work/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
 src=$work/src
 mkdir -p "$src/chrome" "$work/bin"
 : >"$work/.gclient"

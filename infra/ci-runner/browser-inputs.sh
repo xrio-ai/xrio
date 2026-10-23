@@ -3,10 +3,11 @@
 #
 # Prints a short hash of what a build of Xrio Browser is made from, as a copy
 # of this repository describes it: the pinned Chromium version, the settings
-# of the build's variant, the patches in the order they apply, our own C++
-# code, and the native test list, browser/unit_tests.txt, whose tests a staged
-# build has passed. The build server keeps each staged build under this hash,
-# and CI tests a commit against the build of its own hash.
+# of the build's variant, the patches in the order they apply, to src and
+# then to each patched dependency, our own C++ code, and the native test
+# list, browser/unit_tests.txt, whose tests a staged build has passed. The
+# build server keeps each staged build under this hash, and CI tests a commit
+# against the build of its own hash.
 #
 #   browser-inputs.sh <repo-dir> [<variant>]
 #

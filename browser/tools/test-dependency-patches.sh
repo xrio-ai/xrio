@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Exercises the patches to dependency repositories with real git repositories
+# standing in for a Chromium checkout: src, with its dependencies as gitlinks
+# as Chromium's are, and stand-ins for gclient, gn and autoninja. It needs no
+# Chromium checkout or depot_tools.
+#
+#   browser/tools/test-dependency-patches.sh
+set -uo pipefail
+# shellcheck source=common.sh
+source "$(dirname "$0")/common.sh"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp -R "$browser_dir" "$work/browser"
+copy=$work/browser
+tools=$copy/tools
+# The tests start from series without patches, whatever the repository has.
+find "$copy/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
+rm -f "$copy"/patches/*.patch
+printf '%s\n' "# The patches of Xrio Browser, applied in this order by tools/import.sh." \
+  "# Written by tools/export.sh from the commits of the xrio branch: change" \
+  "# the commits, not this file." >"$copy/patches/series"
+version=$(pinned_version)
+
+# The checkout: src, at a release tag whose tree pins two dependencies, dep,
+# which the tests patch, and other; a dependency that is not checked out,
+# absent; and a directory of src's own, plain.
+src=$work/chromium/src
+mkdir -p "$src/chrome" "$src/third_party/plain" "$src/third_party/absent"
+: >"$work/chromium/.gclient"
+IFS=. read -r major minor build patch <<<"$version"
+printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
+echo "A file of src's own." >"$src/third_party/plain/README.md"
+git -C "$src" init -q
+for repo in "$src" "$src/third_party/dep" "$src/third_party/other"; do
+  git init -q "$repo"
+  git -C "$repo" config user.name "Dependency test"
+  git -C "$repo" config user.email test@example.invalid
+  git -C "$repo" config commit.gpgsign false
+done
+# dep's file ends its lines with CRLF, as some files of Chromium's
+# dependencies do, so that every case below patches carriage returns.
+printf 'The first line of dep.\r\nIts second line.\r\n' >"$src/third_party/dep/README.md"
+printf 'The first line of other.\nIts second line.\n' >"$src/third_party/other/README.md"
+for name in dep other; do
+  git -C "$src/third_party/$name" add README.md
+  git -C "$src/third_party/$name" commit -q -m "The release's $name"
+  # Detached, as gclient leaves a dependency.
+  git -C "$src/third_party/$name" switch -q --detach
+done
+# Chromium's checkouts ignore what a dependency's own work tree holds; only a
+# dependency's HEAD shows in src's status.
+git -C "$src" config diff.ignoreSubmodules dirty
+git -C "$src" add chrome/VERSION third_party/plain third_party/dep third_party/other 2>/dev/null
+git -C "$src" update-index --add --cacheinfo "160000,$(git -C "$src/third_party/dep" rev-parse HEAD),third_party/absent"
+git -C "$src" commit -q -m "Release fixture"
+git -C "$src" tag "$version"
+git -C "$src" switch -q -c xrio
+# sync.sh fetches the tag from origin.
+git -C "$src" remote add origin "$src"
+dependency=$src/third_party/dep
+other=$src/third_party/other
+dependency_pinned=$(git -C "$dependency" rev-parse HEAD)
+other_pinned=$(git -C "$other" rev-parse HEAD)
+
+# Stand-ins for depot_tools. gclient checks what sync.sh promises it: src and
+# every dependency detached, so that no branch is rebased.
+mkdir "$work/bin"
+cat >"$work/bin/gclient" <<'SH'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+for repo in "$XRIO_TEST_SRC" "$XRIO_TEST_SRC"/third_party/dep "$XRIO_TEST_SRC"/third_party/other; do
+  [[ -z $(git -C "$repo" branch --show-current) ]] || { echo "gclient found $repo on a branch" >&2; exit 1; }
+done
+# Then, as gclient does, src goes to the release and each dependency to the
+# revision the release records for it.
+git -C "$XRIO_TEST_SRC" switch -q --detach "$XRIO_TEST_VERSION"
+for name in dep other; do
+  git -C "$XRIO_TEST_SRC/third_party/$name" switch -q --detach "$(git -C "$XRIO_TEST_SRC" rev-parse "$XRIO_TEST_VERSION:third_party/$name")"
+done
+SH
+for tool in gn autoninja; do
+  printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/bin/$tool"
+done
+chmod +x "$work/bin"/*
+export PATH="$work/bin:$PATH" XRIO_TEST_SRC=$src XRIO_TEST_VERSION=$version
+
+passed=0
+failed=0
+# Runs a command that must succeed, and reports it.
+check() {
+  local what=$1
+  shift
+  if "$@" >"$work/check.log" 2>&1; then
+    passed=$((passed + 1))
+    echo "PASS  $what"
+  else
+    failed=$((failed + 1))
+    echo "FAIL  $what"
+    tail -5 "$work/check.log" | sed 's/^/      /'
+  fi
+}
+# Runs a command that must fail with a message holding $1.
+refuses() {
+  local message=$1
+  shift
+  if "$@" >"$work/refusal.log" 2>&1; then
+    echo "it succeeded"
+    return 1
+  fi
+  grep -qF "$message" "$work/refusal.log" || { cat "$work/refusal.log"; return 1; }
+}
+on_branch() { [[ $(git -C "$1" branch --show-current) == "$2" ]]; }
+detached_at() { [[ -z $(git -C "$1" branch --show-current) && $(git -C "$1" rev-parse HEAD) == "$2" ]]; }
+marker_absent() { [[ ! -e $(import_marker "$src") ]]; }
+backups() { git -C "$1" branch --list 'xrio-backup-*' --format='%(refname:short)' | wc -l | tr -d ' '; }
+trailers=$'License: AGPL-3.0-only\nVerified-By: browser/tools/test-dependency-patches.sh'
+# Commits a line added to a repository's README.md with the given subject.
+commit_change() {
+  echo "$3" >>"$1/README.md"
+  git -C "$1" add README.md
+  git -C "$1" commit -q -m "$2" -m "A change made by browser/tools/test-dependency-patches.sh." -m "$trailers"
+}
+build_gen() { "$tools/build.sh" --gen-only "$src" release; }
+
+echo "== Exports and imports"
+check "export.sh writes no directory for dependencies without commits" bash -c "
+  '$tools/export.sh' '$src' && [[ -z \$(find '$copy/patches' -mindepth 1 -type d) ]]"
+commit_change "$src" "A change to src" "A line of src's patch."
+git -C "$dependency" switch -q -c xrio
+commit_change "$dependency" "A change to the dependency" "A line of the dependency's first patch."
+commit_change "$dependency" "Another change to it" "A line of its second patch."
+src_tree=$(git -C "$src" rev-parse "xrio^{tree}")
+dependency_tree=$(git -C "$dependency" rev-parse "xrio^{tree}")
+check "export.sh writes the dependency's commits into its own directory" bash -c "
+  '$tools/export.sh' '$src' &&
+  [[ \$(grep -cv '^#' '$copy/patches/series') == 1 ]] &&
+  [[ \$(grep -v '^#' '$copy/patches/third_party/dep/series') == \$'A-change-to-the-dependency.patch\nAnother-change-to-it.patch' ]] &&
+  test -f '$copy/patches/third_party/dep/A-change-to-the-dependency.patch'"
+check "its series says which repository it patches" grep -qF "to third_party/dep, applied in this order" \
+  "$copy/patches/third_party/dep/series"
+check "a dependency without commits gets no directory" test ! -e "$copy/patches/third_party/other"
+cp -R "$copy/patches" "$work/first-export"
+check "import.sh applies src's and the dependency's patches" "$tools/import.sh" "$src"
+check "src holds the same files as before" test "$(git -C "$src" rev-parse "xrio^{tree}")" = "$src_tree"
+check "the dependency holds the same files as before" test "$(git -C "$dependency" rev-parse "xrio^{tree}")" = "$dependency_tree"
+check "the dependency is on its xrio branch, based on its pinned revision" bash -c "
+  [[ \$(git -C '$dependency' branch --show-current) == xrio ]] && git -C '$dependency' merge-base --is-ancestor $dependency_pinned xrio"
+check "each repository kept its previous commits on a backup branch" bash -c "
+  [[ \$(git -C '$src' branch --list 'xrio-backup-*' | wc -l) -eq 1 && \$(git -C '$dependency' branch --list 'xrio-backup-*' | wc -l) -eq 1 ]]"
+check "the import finished" marker_absent
+check "the dependency left alone is at its pinned revision" detached_at "$other" "$other_pinned"
+check "export.sh again" "$tools/export.sh" "$src"
+check "the second export is byte-identical" diff -r "$work/first-export" "$copy/patches"
+check "build.sh accepts the patched checkout" build_gen
+
+echo "== Refusals"
+git -C "$dependency" switch -q --detach
+check "build.sh refuses a patched dependency off its xrio branch" refuses "is not on its xrio branch" build_gen
+check "export.sh refuses it too" refuses "third_party/dep is not at the revision" "$tools/export.sh" "$src"
+git -C "$dependency" switch -q xrio
+git -C "$other" commit -q --allow-empty -m "A commit on no branch" -m "$trailers"
+check "export.sh refuses a dependency moved off its revision, not onto an xrio branch" \
+  refuses "not on an xrio branch" "$tools/export.sh" "$src"
+check "import.sh refuses it too" refuses "not on an xrio branch" "$tools/import.sh" "$src"
+check "sync.sh refuses it too" refuses "not on an xrio branch" "$tools/sync.sh" "$src"
+git -C "$other" switch -q --detach "$other_pinned"
+mkdir -p "$copy/patches/third_party/plain"
+printf 'A.patch\n' >"$copy/patches/third_party/plain/series"
+touch "$copy/patches/third_party/plain/A.patch"
+check "import.sh refuses patches to a directory that is no dependency" refuses "no dependency of" "$tools/import.sh" "$src"
+check "export.sh refuses them too" refuses "no dependency of" "$tools/export.sh" "$src"
+rm -r "$copy/patches/third_party/plain"
+mkdir -p "$copy/patches/third_party/absent"
+cp "$copy/patches/third_party/dep/series" "$copy/patches/third_party/absent/series"
+check "import.sh refuses patches to a dependency that is not checked out" \
+  refuses "third_party/absent is not a repository" "$tools/import.sh" "$src"
+rm -r "$copy/patches/third_party/absent"
+ln -s dep "$copy/patches/third_party/linked"
+check "import.sh refuses a symbolic link in browser/patches" refuses "symbolic link" "$tools/import.sh" "$src"
+rm "$copy/patches/third_party/linked"
+git -C "$dependency" commit -q --allow-empty -m "A commit without trailers"
+check "export.sh refuses a dependency's commit without trailers" refuses "has no License: trailer" "$tools/export.sh" "$src"
+check "the refusal wrote nothing" diff -r "$work/first-export" "$copy/patches"
+git -C "$dependency" reset -q --hard HEAD~1
+echo "uncommitted" >>"$dependency/README.md"
+check "import.sh refuses a dependency with uncommitted changes" refuses "uncommitted changes" "$tools/import.sh" "$src"
+check "the refusal left src's branch as it was" test "$(git -C "$src" rev-parse "xrio^{tree}")" = "$src_tree"
+git -C "$dependency" checkout -q README.md
+# Only the configuration counts, as on a machine whose name gives git no
+# email: src has an identity of its own, the dependency none.
+git -C "$dependency" config --unset user.name
+git -C "$dependency" config --unset user.email
+src_xrio=$(git -C "$src" rev-parse xrio)
+check "import.sh refuses a dependency without a committer identity" refuses "no committer identity in $dependency" \
+  env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true "$tools/import.sh" "$src"
+check "the refusal reset no branch" bash -c "
+  [[ \$(git -C '$src' rev-parse xrio) == $src_xrio && \$(git -C '$src' branch --list 'xrio-backup-*' | wc -l) -eq 1 ]]"
+git -C "$dependency" config user.name "Dependency test"
+git -C "$dependency" config user.email test@example.invalid
+check "the repositories are as they were" bash -c "
+  [[ \$(git -C '$dependency' rev-parse 'xrio^{tree}') == $dependency_tree ]] && [[ -z \$(git -C '$src' status --porcelain=v2 --untracked-files=no | grep -v ' third_party/dep\$') ]]"
+
+echo "== A dependency's first patches, and dropping them"
+git -C "$other" switch -q -c xrio
+commit_change "$other" "A change to the other dependency" "A line of its patch."
+check "export.sh writes a dependency's first patches" bash -c "
+  '$tools/export.sh' '$src' && test -f '$copy/patches/third_party/other/A-change-to-the-other-dependency.patch'"
+check "build.sh accepts it" build_gen
+cp -R "$copy/patches" "$work/with-other"
+rm -r "$copy/patches/third_party/other"
+check "build.sh refuses a dependency on an xrio branch the series does not patch" \
+  refuses "browser/patches has no patches for it" build_gen
+check "export.sh writes it back" bash -c "'$tools/export.sh' '$src' && diff -r '$work/with-other' '$copy/patches'"
+rm -r "$copy/patches/third_party/other"
+check "import.sh puts it back at its pinned revision" "$tools/import.sh" "$src"
+check "it is detached there, without its xrio branch" bash -c "
+  [[ -z \$(git -C '$other' branch --show-current) && \$(git -C '$other' rev-parse HEAD) == $other_pinned ]] &&
+  ! git -C '$other' show-ref --verify --quiet refs/heads/xrio"
+check "its commits are on a backup branch" test "$(backups "$other")" = 1
+check "src reports only the patched dependency" bash -c "[[ \$(git -C '$src' status --porcelain=v2 --untracked-files=no | grep -c .) == 1 ]]"
+check "export.sh writes no directory for it" bash -c "'$tools/export.sh' '$src' && test ! -e '$copy/patches/third_party/other'"
+check "the other patches are as before" diff -r "$work/first-export" "$copy/patches"
+
+echo "== A dependency's commit recorded in src"
+git -C "$other" switch -q -c xrio
+commit_change "$other" "A change to the other dependency" "A line of its patch."
+git -C "$src" add third_party/other
+git -C "$src" commit -q -m "Record the other dependency's commit" -m "$trailers"
+check "export.sh refuses a commit of src that records a dependency's commit" \
+  refuses "records other revisions of third_party/other" "$tools/export.sh" "$src"
+check "build.sh refuses it too" refuses "records other revisions of third_party/other" build_gen
+git -C "$src" reset -q --hard HEAD~1
+git -C "$other" switch -q --detach "$other_pinned"
+git -C "$other" branch -q -D xrio
+check "src is back to its own patches" bash -c "'$tools/export.sh' '$src' && diff -r '$work/first-export' '$copy/patches'"
+
+echo "== An import stopped at a conflict"
+# A patch with no blob ids, so that git cannot merge it in three ways, to a
+# line src's README.md does not have.
+printf '%s\n' "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001" \
+  "From: Test <test@example.invalid>" "Subject: A patch that cannot apply" "" "$trailers" "---" \
+  "diff --git a/README.md b/README.md" "--- a/README.md" "+++ b/README.md" "@@ -1 +1 @@" \
+  "-A line that does not exist" "+Its replacement" >"$copy/patches/Cannot-apply.patch"
+echo "Cannot-apply.patch" >>"$copy/patches/series"
+check "import.sh stops at the conflict in src" refuses "import.sh --continue" "$tools/import.sh" "$src"
+check "the dependency's patches wait" bash -c "[[ \$(git -C '$dependency' rev-parse xrio) == $dependency_pinned ]]"
+check "export.sh refuses the unfinished import" refuses "is unfinished" "$tools/export.sh" "$src"
+check "build.sh refuses it" refuses "is unfinished" build_gen
+check "sync.sh refuses it" refuses "is unfinished" "$tools/sync.sh" "$src"
+check "import.sh --continue refuses while git am is stopped" refuses "git am --continue there" \
+  "$tools/import.sh" --continue "$src"
+echo "Its replacement" >"$src/README.md"
+git -C "$src" add README.md
+check "git am --continue finishes src's patches" git -C "$src" am --continue
+check "import.sh --continue applies the dependency's patches" "$tools/import.sh" --continue "$src"
+check "the import finished" marker_absent
+check "the dependency holds its patches" test "$(git -C "$dependency" rev-parse "xrio^{tree}")" = "$dependency_tree"
+check "import.sh --continue refuses with no import to continue" refuses "no import" "$tools/import.sh" --continue "$src"
+check "import.sh stops at the conflict again" refuses "import.sh --continue" "$tools/import.sh" "$src"
+git -C "$src" am --abort
+check "import.sh --continue refuses an import whose git am was cancelled" refuses "start the import again" \
+  "$tools/import.sh" --continue "$src"
+cp "$copy/patches/Cannot-apply.patch" "$work/cannot-apply.patch"
+sed -i.bak '/^Cannot-apply.patch$/d' "$copy/patches/series" && rm "$copy/patches/series.bak" "$copy/patches/Cannot-apply.patch"
+check "import.sh starts the import again" "$tools/import.sh" "$src"
+check "the import finished" marker_absent
+check "src holds its patch" test "$(git -C "$src" rev-parse "xrio^{tree}")" = "$src_tree"
+check "the dependency holds its patches" test "$(git -C "$dependency" rev-parse "xrio^{tree}")" = "$dependency_tree"
+
+echo "== An import stopped while it reset the branches"
+# A lock git left behind stops the dependency's reset, after src's.
+lock=$(git -C "$dependency" rev-parse --absolute-git-dir)/index.lock
+: >"$lock"
+check "import.sh stops when it cannot reset a branch" bash -c "! '$tools/import.sh' '$src'"
+check "export.sh refuses the checkout it left" refuses "stopped while it reset the branches" "$tools/export.sh" "$src"
+check "build.sh refuses it" refuses "stopped while it reset the branches" build_gen
+check "import.sh --continue asks for the import again" refuses "start it again with import.sh" \
+  "$tools/import.sh" --continue "$src"
+rm "$lock"
+check "import.sh starts the import again" "$tools/import.sh" "$src"
+check "the import finished" marker_absent
+check "the dependency holds its patches" test "$(git -C "$dependency" rev-parse "xrio^{tree}")" = "$dependency_tree"
+# src's own reset fails, its branch still holding as many commits as its series
+# has patches, from the import before: they are not this import's to continue.
+src_lock=$(git -C "$src" rev-parse --absolute-git-dir)/index.lock
+dependency_xrio=$(git -C "$dependency" rev-parse xrio)
+: >"$src_lock"
+check "import.sh stops when it cannot reset src" bash -c "! '$tools/import.sh' '$src'"
+check "export.sh says to start it again" refuses "stopped while it reset the branches" "$tools/export.sh" "$src"
+rm "$src_lock"
+check "import.sh --continue refuses src's old commits" refuses "start it again with import.sh" \
+  "$tools/import.sh" --continue "$src"
+check "the dependency's branch is as it was" test "$(git -C "$dependency" rev-parse xrio)" = "$dependency_xrio"
+check "import.sh starts it again" "$tools/import.sh" "$src"
+check "the import finished" marker_absent
+
+echo "== A git am of one's own"
+git -C "$src" am --3way "$work/cannot-apply.patch" >/dev/null 2>&1
+check "export.sh refuses it, naming no import to continue" bash -c "
+  ! output=\$('$tools/export.sh' '$src' 2>&1) &&
+  [[ \$output == *'git am --continue there,'* && \$output != *'import.sh --continue'* ]]"
+git -C "$src" am --abort
+
+echo "== sync.sh"
+dependency_xrio=$(git -C "$dependency" rev-parse xrio)
+check "sync.sh detaches src and the patched dependency before gclient" "$tools/sync.sh" "$src"
+check "the dependency's xrio branch is as it was" test "$(git -C "$dependency" rev-parse xrio)" = "$dependency_xrio"
+check "build.sh then refuses the unpatched checkout" refuses "is not on the xrio branch" build_gen
+check "the dependency is at its pinned revision" detached_at "$dependency" "$dependency_pinned"
+check "import.sh puts both branches back" bash -c "'$tools/import.sh' '$src' && [[ \$(git -C '$dependency' branch --show-current) == xrio ]]"
+
+echo
+echo "$passed passed, $failed failed"
+(( failed == 0 ))

@@ -9,6 +9,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo" "$work/chromium/src/chrome"
 cp -R "$repo/browser" "$work/repo/browser"
+# The fixture checkout pins one dependency of its own, below, and none of
+# those the repository patches.
+find "$work/repo/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
 # A native test list without entries, until the native test checks below.
 printf '# Fixture list: no entries\n' >"$work/repo/browser/unit_tests.txt"
 # One font, in place of the real list's, which the fixture build installs,
@@ -27,10 +30,23 @@ IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$fixture_src/chrome/VERSION"
 git -C "$fixture_src" init -q --initial-branch=xrio
 git -C "$fixture_src" add chrome/VERSION
+# commit [REPOSITORY] MESSAGE commits in src, or in the repository given.
 commit() {
-  GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
-    git -C "$fixture_src" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "$1"
+  local repo=$fixture_src
+  if (( $# == 2 )); then repo=$1; shift; fi
+  GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=${XRIO_FIXTURE_COMMIT_DATE:-2026-01-01T00:00:00Z} \
+    git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "$1"
 }
+# A dependency the release pins, as Chromium's are: a repository of its own,
+# detached at the revision src's tree records for it.
+fixture_dependency=$fixture_src/third_party/fixture
+git init -q "$fixture_dependency"
+printf 'Dependency fixture\n' >"$fixture_dependency/README.md"
+git -C "$fixture_dependency" add README.md
+commit "$fixture_dependency" "Dependency fixture base"
+git -C "$fixture_dependency" switch -q --detach
+git -C "$fixture_src" config diff.ignoreSubmodules dirty
+git -C "$fixture_src" add third_party/fixture 2>/dev/null
 commit "Fixture base"
 git -C "$fixture_src" tag "$version"
 printf 'External staging fixture\n' >"$fixture_src/fixture.txt"
@@ -57,6 +73,12 @@ stage() { bash "$here/stage-browser.sh" "$work/repo" "$fixture_out" "$work/ci"; 
 # once wrote, a directory so that nothing can write over it: each staging
 # must write a copy of its own.
 mkdir -p "$work/ci/fonts/$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1).part"
+chrome_record() (
+  # shellcheck source-path=SCRIPTDIR/../..
+  # shellcheck source=browser/tools/common.sh
+  source "$work/repo/browser/tools/common.sh"
+  chrome_build_record "$fixture_src" "$fixture_out" "${1:-release}"
+)
 persona_record() (
   # shellcheck source-path=SCRIPTDIR/../..
   # shellcheck source=browser/tools/common.sh
@@ -70,6 +92,45 @@ reject() {
   fi
   grep -qF "$2" "$work/rejection.log" || { cat "$work/rejection.log" >&2; exit 1; }
 }
+# Patches to the dependency: staged only from its xrio branch holding exactly
+# them, built after its last commit; and no other dependency off its revision.
+dependency_base=$(git -C "$fixture_dependency" rev-parse HEAD)
+dependency_patches=$work/repo/browser/patches/third_party/fixture
+# fixture_dependency_patch [MESSAGE] puts the dependency's xrio branch at its
+# base with one commit, of the series' patch or, given a message, another.
+fixture_dependency_patch() {
+  git -C "$fixture_dependency" reset -q --hard "$dependency_base"
+  printf '%s\n' "${1:-Dependency patch fixture}" >>"$fixture_dependency/README.md"
+  git -C "$fixture_dependency" add README.md
+  commit "$fixture_dependency" "${1:-Dependency patch fixture}"
+}
+git -C "$fixture_dependency" switch -q -c xrio
+fixture_dependency_patch
+mkdir -p "$dependency_patches"
+git -C "$fixture_dependency" format-patch --stdout -1 >"$dependency_patches/fixture.patch"
+printf 'fixture.patch\n' >"$dependency_patches/series"
+git -C "$fixture_dependency" switch -q --detach "$dependency_base"
+reject "a patched dependency off its xrio branch" "third_party/fixture is not on its xrio branch"
+git -C "$fixture_dependency" switch -q xrio
+fixture_dependency_patch "Another dependency patch"
+reject "a dependency branch without the series' patches" "does not hold exactly the patches of $dependency_patches"
+fixture_dependency_patch
+reject "a patched dependency without chrome's build record" "XRIO_CHROME_BUILD.txt is missing or names other"
+chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
+# The patch committed again, after chrome was built, as a dependency that
+# builds into a library chrome loads leaves it: only the record shows that the
+# build is stale, and a build that writes it again passes the dependency
+# checks.
+XRIO_FIXTURE_COMMIT_DATE=2099-01-01T00:00:00Z fixture_dependency_patch
+reject "a dependency commit after chrome's build record" "XRIO_CHROME_BUILD.txt is missing or names other"
+chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
+# Past the dependency's checks, though its last commit is newer than chrome,
+# staging stops at the first record.
+reject "a patched dependency's checks passed" "native Persona build record is missing or stale"
+rm -r "$work/repo/browser/patches/third_party"
+reject "a dependency on an xrio branch the series does not patch" "the dependency third_party/fixture of $fixture_src is not at the revision"
+git -C "$fixture_dependency" switch -q --detach "$dependency_base"
+git -C "$fixture_dependency" branch -q -D xrio
 # Fonts that differ from the list, are missing or are not listed.
 printf 'Changed\n' >>"$fixture_out/xrio_fonts/Fixture.ttf"
 reject "a changed font" "xrio_fonts/Fixture.ttf is missing or differs"
@@ -204,12 +265,15 @@ chmod +x "$fixture_out/content_unittests"
 fixture_list=$'# Fixture list\ncontent_unittests Fixture.*\n'
 # The native test binaries' record, as build.sh writes it for the variant $1
 # once it has built them.
-native_record() {
+native_record() (
+  # shellcheck source-path=SCRIPTDIR/../..
+  # shellcheck source=browser/tools/common.sh
+  source "$work/repo/browser/tools/common.sh"
   echo "inputs $(bash "$here/browser-inputs.sh" "$work/repo" "$1")"
   echo "variant $1"
-  echo "source $(git -C "$fixture_src" rev-parse HEAD)"
+  source_revisions "$fixture_src"
   echo "content_unittests $(sha256sum <"$fixture_out/content_unittests" | cut -d' ' -f1)"
-}
+)
 # Writes the native test list, and the records build.sh would write for the
 # variant record_variant with that list, which may be among the browser
 # inputs.
@@ -531,5 +595,23 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ -e $work/ci/builds/$main_release ]] || { echo "Retention removed main's release stage" >&2; exit 1; }
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
   { echo "Two stages hold their own copies of one font" >&2; exit 1; }
+# A build with a patched dependency, staged for real after one refusal: its
+# STAGED.txt names the dependency's branch.
+git -C "$fixture_dependency" switch -q -c xrio
+fixture_dependency_patch
+mkdir -p "$dependency_patches"
+git -C "$fixture_dependency" format-patch --stdout -1 >"$dependency_patches/fixture.patch"
+printf 'fixture.patch\n' >"$dependency_patches/series"
+use_list "$fixture_list"
+chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
+dependency_inputs=$(bash "$here/browser-inputs.sh" "$work/repo")
+[[ $dependency_inputs != "$release_inputs" ]] || { echo "A dependency's patch left the inputs as they were" >&2; exit 1; }
+echo "An uncommitted line" >>"$fixture_dependency/README.md"
+reject "a patched dependency with uncommitted changes" "$fixture_dependency has uncommitted changes"
+git -C "$fixture_dependency" checkout -q README.md
+PATH="$work/stand-ins:$PATH" stage >"$work/dependency.log"
+grep -qx "xrio branch of third_party/fixture at $(git -C "$fixture_dependency" rev-parse xrio)" \
+  "$work/ci/builds/$dependency_inputs/STAGED.txt" || { echo "STAGED.txt does not name the dependency's branch" >&2; exit 1; }
+echo "Dependency controls passed: a patched dependency off its branch, without its patches, without chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection"
 echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"

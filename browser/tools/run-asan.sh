@@ -21,8 +21,7 @@ out=$src/out/xrio-asan
 location=${XRIO_LOCATION_DATABASE:?set XRIO_LOCATION_DATABASE to the location database}
 [[ -s $location ]] || die 'the location database is missing or empty'
 location=$(realpath "$location")
-require_xrio_branch "$src" "$(pinned_version)"
-require_clean "$src"
+require_patched_checkout "$src" "$(pinned_version)"
 require_unchanged_xrio_copy "$src"
 diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die 'build this worktree before running ASan'
 [[ -x $out/chrome && -x $out/xrio_persona_validator_fixture ]] || die 'build the ASan default targets first'
@@ -30,7 +29,7 @@ expected_persona_record=$(persona_validator_build_record "$src" "$out" asan)
 [[ -f $out/XRIO_PERSONA_VALIDATOR_BUILD.txt && $(<"$out/XRIO_PERSONA_VALIDATOR_BUILD.txt") == "$expected_persona_record" ]] ||
   die 'the ASan build record is missing or stale'
 inputs=$(browser_input_hash asan)
-source_revision=$(git -C "$src" rev-parse HEAD)
+revisions=$(source_revisions "$src")
 native_record=$out/XRIO_NATIVE_TESTS_BUILD.txt
 expected_native_record=$(browser_native_tests_record "$src" "$out" asan)
 [[ -f $native_record && $(<"$native_record") == "$expected_native_record" ]] ||
@@ -44,7 +43,7 @@ results=$(mktemp -d "$(realpath "$2")/asan.XXXXXX")
 image=${XRIO_ASAN_IMAGE:-xrio-ci-runner}
 {
   printf 'inputs %s\n' "$inputs"
-  printf 'source %s\n' "$source_revision"
+  printf '%s\n' "$revisions"
   printf 'started %s\n' "$(date -u +%FT%TZ)"
   docker image inspect --format 'image {{.Id}}' "$image"
   printf 'limits %s\n' "${runner_limits[*]}"
