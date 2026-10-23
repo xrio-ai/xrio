@@ -209,6 +209,17 @@ const processTree = Effect.fn("Sockets.processTree")(function*(root: number) {
   return tree
 })
 
+/** The processes of `type`, as `processType` names it, among the process `root` and its descendants. */
+export const processesOfType = Effect.fn("Sockets.processesOfType")(function*(root: number, type: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const found: Array<number> = []
+  for (const pid of yield* processTree(root)) {
+    const cmdline = yield* unlessExited(pid, fileSystem.readFileString(`/proc/${pid}/cmdline`))
+    if (cmdline !== undefined && processType(cmdline) === type) found.push(pid)
+  }
+  return found
+})
+
 /** A socket of one of a browser's processes, as its network namespace's tables list it. */
 interface ProcessSocket extends Omit<TableRow, "inode"> {
   readonly process: string

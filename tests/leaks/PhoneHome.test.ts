@@ -15,6 +15,7 @@ import {
   addresses,
   counts,
   type EchoRequest,
+  evaluate,
   resolverQueries,
   resolversListen,
   searchDomains,
@@ -22,6 +23,7 @@ import {
   startAsTheEngine,
   type Started,
   typed,
+  until,
   withoutSearchDomains
 } from "./Fixtures.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
@@ -152,28 +154,6 @@ const Prompted = Schema.Literal("NotFoundError")
  * the Media Router off does, fails.
  */
 const Started = Schema.Literal("pending")
-
-const evaluate = Effect.fn("PhoneHome.evaluate")(function*(page: Page.Page, expression: string, userGesture = false) {
-  const evaluation = yield* page.send("Runtime.evaluate", {
-    expression,
-    awaitPromise: true,
-    returnByValue: true,
-    userGesture
-  })
-  assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
-  return evaluation.result.value
-})
-
-/** Waits until `ready` returns true, for at most ten seconds. */
-const until = Effect.fn("PhoneHome.until")(function*(ready: () => boolean, what: string) {
-  yield* Effect.sleep("100 millis").pipe(
-    Effect.repeat({ until: ready }),
-    Effect.timeoutOrElse({
-      duration: "10 seconds",
-      orElse: () => Effect.sync(() => assert.fail(`Not within 10 seconds: ${what}`))
-    })
-  )
-})
 
 /** Puts `text` into the field `selector` finds, as typed text. */
 const typeInto = Effect.fn("PhoneHome.typeInto")(

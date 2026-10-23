@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { question, refused } from "./resolver.ts"
+import { answered, question, refused } from "./resolver.ts"
 
 // The id 0x1234, recursion desired, one question and one additional record.
 const header = [0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1]
@@ -19,6 +19,7 @@ const Name = Schema.NonEmptyArray(Label).check(Schema.isMaxLength(4))
 const Type = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
 const Bytes = Schema.Array(Byte).check(Schema.isMaxLength(64))
+const Addresses = Schema.Array(Schema.Tuple([Byte, Byte, Byte, Byte])).check(Schema.isMaxLength(4))
 
 describe("question", () => {
   it.prop("reads back any query's name, lower-cased, and type", [Name, Type], ([labels, type]) => {
@@ -71,5 +72,32 @@ describe("refused", () => {
       type: 1
     })
     assert.strictEqual(answer.length, asked.length - 11)
+  })
+})
+
+describe("answered", () => {
+  it.prop("answers any A query with its addresses, and any other type with none", [Name, Type, Addresses], (
+    [labels, type, addresses]
+  ) => {
+    const asked = query(labels.join("."), type)
+    const answer = answered(asked, addresses.map((address) => address.join(".")))
+    assert.isDefined(answer)
+    const end = question(asked)?.end ?? 0
+    const records = type === 1 ? addresses : []
+    assert.deepStrictEqual([...answer.subarray(0, 2)], [0x12, 0x34])
+    // The response, recursion and recursion-available bits, no error, one question and the records.
+    assert.deepStrictEqual([...answer.subarray(2, 8)], [0x81, 0x80, 0, 1, records.length >> 8, records.length & 0xff])
+    assert.deepStrictEqual([...answer.subarray(12, end)], [...asked.subarray(12, end)])
+    // Each record: a pointer to the question's name, type A, class IN, a minute to live, and its address.
+    assert.strictEqual(answer.length, end + 16 * records.length)
+    records.forEach((address, index) => {
+      const at = end + 16 * index
+      assert.deepStrictEqual([...answer.subarray(at, at + 16)], [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...address])
+    })
+  })
+
+  it.prop("answers any bytes without throwing, with an answer or none", [Bytes, Addresses], ([bytes, addresses]) => {
+    const answer = answered(Uint8Array.from(bytes), addresses.map((address) => address.join(".")))
+    assert.isTrue(answer === undefined || answer.length >= 12)
   })
 })

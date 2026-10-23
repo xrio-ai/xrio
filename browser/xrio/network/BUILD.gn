@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Network service code: the names a frame's WebRTC asks for, resolved through
+# its network context's proxy.
+source_set("proxied_name_resolver") {
+  sources = [
+    "proxied_name_resolver.cc",
+    "proxied_name_resolver.h",
+  ]
+  public_deps = [
+    "//base",
+    "//net",
+    "//url",
+  ]
+}

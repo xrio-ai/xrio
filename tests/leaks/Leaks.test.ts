@@ -49,6 +49,17 @@ const controlName = "control.leak.test"
 const remoteCandidateNames = ["remote-candidate.leak.test", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0.local"]
 
 /**
+ * The TURN servers the leak page gives its peer connection, over TCP and TLS,
+ * by names that the exit's table leaves out: WebRTC looks such a name up
+ * through the machine's resolvers unless the browser stops it, and otherwise
+ * reaches the server by name through the Session's proxy.
+ */
+const turnServers = [
+  { name: "turn.leak.test", url: "turn:turn.leak.test:3478?transport=tcp", target: "turn.leak.test:3478" },
+  { name: "turns.leak.test", url: "turns:turns.leak.test:5349?transport=tcp", target: "turns.leak.test:5349" }
+]
+
+/**
  * The leak page for `session`, served by the echo server on `port`. With
  * `withNames`, it hints, prefetches and loads by name, which only the exit may
  * resolve; without, it uses addresses alone, for a route that resolves on the
@@ -59,7 +70,8 @@ const remoteCandidateNames = ["remote-candidate.leak.test", "0f1e2d3c-4b5a-6978-
  * local network, from the machine's own addresses. Once its peer connection
  * has gathered, a second one answers it, and the page gives the first its
  * peer's candidates by name, which WebRTC resolves through the machine's
- * resolvers rather than the Session's proxy unless the browser stops it.
+ * resolvers rather than the Session's proxy unless the browser stops it. Its
+ * peer connection also has TURN servers by name.
  */
 const leakPage = (port: number, session: string, withNames: boolean) => {
   const query = `session=${session}`
@@ -94,7 +106,10 @@ window.present = () => {
 window.leaks = async () => {
   const available = (await new PresentationRequest("/receiver").getAvailability()).value
   for (const url of ${JSON.stringify(echo)}) await fetch(url, { mode: "no-cors" }).catch(() => undefined)
-  const peer = new RTCPeerConnection({ iceServers: [{ urls: ${JSON.stringify(stun)} }] })
+  const peer = new RTCPeerConnection({ iceServers: [
+    { urls: ${JSON.stringify(stun)} },
+    { urls: ${JSON.stringify(turnServers.map((server) => server.url))}, username: "leak", credential: "leak" }
+  ] })
   peer.createDataChannel("leak")
   const candidates = []
   peer.onicecandidate = (event) => { if (event.candidate) candidates.push(event.candidate.candidate) }
@@ -284,7 +299,8 @@ layer(
 
         const echo = yield* serveEcho(leakPage)
         const stun = yield* serveStun()
-        const proxy = yield* serveProxy(() => undefined, {
+        const targets: Array<string> = []
+        const proxy = yield* serveProxy((request) => targets.push(request.target), {
           names: new Map([
             ...Object.values(names).filter((name) => name !== names.stun).map((name) =>
               [name, addresses.echo.v4] as const
@@ -296,6 +312,12 @@ layer(
         })
 
         const proxied = yield* visit("proxied", "ProxySource", echo, proxy.port)
+        // The TURN servers, given by name, reached by that name through the Session's proxy.
+        assert.includeMembers(
+          targets,
+          turnServers.map((server) => server.target),
+          "The Session's TURN servers did not reach its proxy by name"
+        )
         const proxiedRequests = echo.requests.filter((request) => request.session === "proxied")
         // Every request the page makes must have arrived, or no peer check means anything.
         const arrived = new Set(
@@ -368,8 +390,8 @@ layer(
         )
         assert.includeMembers(
           resolverQueries().slice(queriedBefore).map((query) => query.name),
-          remoteCandidateNames,
-          "The control without the WebRTC policy did not resolve the candidates' names"
+          [...remoteCandidateNames, ...turnServers.map((server) => server.name)],
+          "The control without the WebRTC policy did not resolve the candidates' and TURN servers' names"
         )
         assert.isAbove(stun.v4, 0, "The control without the WebRTC policy sent no IPv4 STUN packet")
         assert.isAbove(stun.v6, 0, "The control without the WebRTC policy sent no IPv6 STUN packet")

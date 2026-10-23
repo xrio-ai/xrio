@@ -67,12 +67,13 @@ source_set("webgpu_canvas_readback") {
   ]
 }
 
-# WebRTC resolvers that resolve no name, for peer connections whose remote
-# candidates' names must not reach the machine's resolvers.
-source_set("name_refusing_dns_resolver") {
+# A WebRTC packet socket factory that resolves no name, for the port
+# allocators of a policy without non-proxied UDP, which reach a TURN server by
+# name with no lookup.
+source_set("name_refusing_socket_factory") {
   sources = [
-    "name_refusing_dns_resolver.cc",
-    "name_refusing_dns_resolver.h",
+    "name_refusing_socket_factory.cc",
+    "name_refusing_socket_factory.h",
   ]
   public_deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
   deps = [ "//base" ]

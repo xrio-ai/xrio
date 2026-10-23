@@ -51,6 +51,27 @@ export const refused = (message: Uint8Array): Uint8Array | undefined => {
 }
 
 /**
+ * The answer to `message` that gives its name `addresses`, IPv4 ones, for an A
+ * query, and no record for any other type: its id and first question, the
+ * response and recursion-available bits set, no error. Undefined where
+ * `question` finds no question.
+ */
+export const answered = (message: Uint8Array, addresses: ReadonlyArray<string>): Uint8Array | undefined => {
+  const asked = question(message)
+  if (asked === undefined) return undefined
+  const records = asked.type === 1 ? addresses : []
+  const head = Uint8Array.from(message.subarray(0, asked.end))
+  head[2] = 0x80 | ((message[2] ?? 0) & 0x79)
+  head[3] = 0x80
+  head.set([0, 1, records.length >> 8, records.length & 0xff, 0, 0, 0, 0], 4)
+  // Each record points to the question's name, at offset 12, with a minute to live.
+  const answers = records.flatMap((address) =>
+    [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4].concat(address.split(".").map(Number))
+  )
+  return Uint8Array.from([...head, ...answers])
+}
+
+/**
  * Listens on port 53 of each address, over UDP and TCP, and appends each
  * query to `log` as a JSON line, after a first line saying it listens. Every
  * query is refused, so nothing is ever resolved.

@@ -63,5 +63,6 @@ Write-no-crash-dumps.patch
 Write-no-core-files.patch
 Write-no-dump-of-Crashpad-s-handler.patch
 Give-each-BrowserContext-its-own-program-budget.patch
-Resolve-no-remote-candidate-s-name-on-the-machine.patch
 Revalidate-a-Session-s-navigations-from-DevTools.patch
+Resolve-WebRTC-names-through-the-page-s-proxy.patch
+Reach-a-TURN-server-by-name-under-the-proxy-policy.patch

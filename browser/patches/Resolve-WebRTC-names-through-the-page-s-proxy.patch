@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 22 Oct 2026 19:00:46 +0000
+Subject: Resolve WebRTC names through the page's proxy
+
+A page's WebRTC asks the network service for the addresses of the names
+it is given, such as a remote ICE candidate's, and the network service
+resolved them on the machine, never through the page's proxy, so under a
+WebRTC IP handling policy that keeps a page's traffic inside the proxy,
+such as disable_non_proxied_udp, a page could still make the machine
+look up any name. The browser now tells the network service, as it
+creates a frame's P2P socket manager, whether the frame's policy is that
+one. If so, the manager asks the frame's network context's proxy for
+each name's addresses, keyed with the frame's network key, as a name
+request that the Engine's Relay answers by the Session's Route, and
+never falls back to the machine: a proxy that does not answer gives no
+addresses. A context with no proxy resolves on the machine, as before.
+With an address, WebRTC pairs a remote candidate, and a TCP candidate is
+connected to by its name through the proxy.
+
+License: AGPL-3.0-only
+Verified-By: tests/leaks/WebRtcNames.test.ts; tests/leaks/Leaks.test.ts; content_unittests --gtest_filter=ProxiedNameResolverTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../nearby/nearby_dependencies_provider.cc    |  3 ++-
+ .../p2p/socket_dispatcher_host.cc             | 17 ++++++++++++-
+ content/test/BUILD.gn                         |  2 ++
+ services/network/BUILD.gn                     |  1 +
+ services/network/network_context.cc           |  5 ++--
+ services/network/network_context.h            |  3 ++-
+ services/network/network_context_unittest.cc  |  6 +++--
+ services/network/p2p/socket_manager.cc        | 24 ++++++++++++++++++-
+ services/network/p2p/socket_manager.h         | 16 ++++++++++++-
+ .../public/mojom/network_context.mojom        |  8 +++++--
+ services/network/test/test_network_context.h  |  3 ++-
+ 11 files changed, 76 insertions(+), 12 deletions(-)
+
+diff --git a/chrome/browser/ash/nearby/nearby_dependencies_provider.cc b/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
+index b98148a9f0a627e6a0187cdba12f25c719cfbb21..ee9a997b6a3929d2f821493a8640f62c492e3160 100644
+--- a/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
++++ b/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
+@@ -252,7 +252,8 @@ NearbyDependenciesProvider::GetWebRtcDependencies() {
+       net::NetworkAnonymizationKey::CreateTransient(),
+       std::move(socket_manager_client.remote),
+       std::move(trusted_socket_manager.receiver),
+-      std::move(socket_manager.receiver));
++      std::move(socket_manager.receiver),
++      /*resolve_names_through_proxy=*/false);
+ 
+   MojoPipe<::sharing::mojom::MdnsResponderFactory> mdns_responder_factory_pipe;
+   mojo::MakeSelfOwnedReceiver(std::make_unique<MdnsResponderFactory>(profile_),
+diff --git a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc b/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
+index 39677fdd3c93da16bfe7eb373e54a9eafba8ea67..fcdefedcffb5efc8de8340d2bd258dd103f00823 100644
+--- a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
++++ b/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
+@@ -11,7 +11,10 @@
+ #include "base/containers/heap_array.h"
+ #include "base/functional/bind.h"
+ #include "content/browser/bad_message.h"
++#include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/renderer_host/render_process_host_impl.h"
++#include "content/browser/renderer_host/render_view_host_delegate.h"
++#include "content/browser/renderer_host/render_view_host_impl.h"
+ #include "content/browser/storage_partition_impl.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+@@ -20,6 +23,8 @@
+ #include "net/base/net_errors.h"
+ #include "services/network/public/cpp/p2p_param_traits.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
++#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
++#include "third_party/blink/public/mojom/peerconnection/webrtc_ip_handling_policy.mojom.h"
+ 
+ using content::BrowserThread;
+ 
+@@ -84,10 +89,20 @@ void P2PSocketDispatcherHost::BindReceiver(
+ 
+   mojo::PendingRemote<network::mojom::P2PTrustedSocketManager>
+       pending_trusted_socket_manager;
++  // A frame whose WebRTC policy keeps its traffic inside the proxy has the
++  // names its WebRTC needs resolved through that proxy, never on the
++  // machine. A frame that is already gone gets the safer of the two.
++  RenderFrameHostImpl* frame = RenderFrameHostImpl::FromID(render_frame_host_id);
++  const bool resolve_names_through_proxy =
++      !frame || frame->render_view_host()
++                        ->GetDelegate()
++                        ->GetRendererPrefs(frame->render_view_host())
++                        .webrtc_ip_handling_policy ==
++                    blink::mojom::WebRtcIpHandlingPolicy::kDisableNonProxiedUdp;
+   process.GetStoragePartition()->GetNetworkContext()->CreateP2PSocketManager(
+       anonymization_key, std::move(trusted_socket_manager_client),
+       pending_trusted_socket_manager.InitWithNewPipeAndPassReceiver(),
+-      std::move(receiver));
++      std::move(receiver), resolve_names_through_proxy);
+   mojo::Remote<network::mojom::P2PTrustedSocketManager> trusted_socket_manager(
+       std::move(pending_trusted_socket_manager));
+   if (dump_incoming_rtp_packet_ || dump_outgoing_rtp_packet_) {
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 78de338a38c31a88982b253126c512ff371d75f0..f6f00fa69b52098983db202be798eb1da3d196e0 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3053,6 +3053,7 @@ test("content_unittests") {
+     "//xrio/gpu/linux_gl_unittest.cc",
+     "//xrio/gpu/shader_cache_unittest.cc",
+     "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
++    "//xrio/network/proxied_name_resolver_unittest.cc",
+     "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
+     "//xrio/renderer/session_audio_tests.inc",
+     "navigation_simulator_unittest.cc",
+@@ -3402,6 +3403,7 @@ test("content_unittests") {
+     "//xrio/gpu:session_webgl",
+     "//xrio/gpu:shader_cache",
+     "//xrio/gpu:webgpu_on_software_gl",
++    "//xrio/network:proxied_name_resolver",
+     "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+   ]
+diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
+index dd91e7c38f4afc02875f8f7fda6970edf799f76f..70a9bc2bd8b2940c52e294797a26d0538b851eca 100644
+--- a/services/network/BUILD.gn
++++ b/services/network/BUILD.gn
+@@ -427,6 +427,7 @@ component("network_service") {
+     deps += [
+       "//services/network/public/cpp:cpp_p2p",
+       "//third_party/webrtc_overrides:webrtc_component",
++      "//xrio/network:proxied_name_resolver",
+     ]
+   }
+ 
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index d737d07d74ecd3c4922e63e6e128ac2d1f87c7c4..51c44320881259c0a67e1fa9980d08d395b69baa 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -2668,14 +2668,15 @@ void NetworkContext::CreateP2PSocketManager(
+     mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
+     mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
+         trusted_socket_manager,
+-    mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver) {
++    mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
++    bool resolve_names_through_proxy) {
+   std::unique_ptr<P2PSocketManager> socket_manager =
+       std::make_unique<P2PSocketManager>(
+           network_anonymization_key, std::move(client),
+           std::move(trusted_socket_manager), std::move(socket_manager_receiver),
+           base::BindRepeating(&NetworkContext::DestroySocketManager,
+                               base::Unretained(this)),
+-          url_request_context_);
++          url_request_context_, resolve_names_through_proxy);
+   socket_managers_[socket_manager.get()] = std::move(socket_manager);
+ }
+ #endif  // BUILDFLAG(IS_P2P_ENABLED)
+diff --git a/services/network/network_context.h b/services/network/network_context.h
+index 03e005550e3de471d13eaf36dd804764d55a8644..a7ca92414f28587c8f17ddf9b13ef7b89bb18589 100644
+--- a/services/network/network_context.h
++++ b/services/network/network_context.h
+@@ -525,7 +525,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+       mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
+       mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
+           trusted_socket_manager,
+-      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver)
++      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
++      bool resolve_names_through_proxy)
+       override;
+ #endif  // BUILDFLAG(IS_P2P_ENABLED)
+   void CreateMdnsResponder(
+diff --git a/services/network/network_context_unittest.cc b/services/network/network_context_unittest.cc
+index 8e3522b77dc82de0b5dbd1b1d2dec811d2e9b81b..d92810ca1ad8e277756e522f319dc432e91e31e3 100644
+--- a/services/network/network_context_unittest.cc
++++ b/services/network/network_context_unittest.cc
+@@ -2318,7 +2318,8 @@ TEST_F(NetworkContextTest, P2PHostResolution) {
+   network_context_remote_->CreateP2PSocketManager(
+       network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
+       trusted_socket_manager.BindNewPipeAndPassReceiver(),
+-      socket_manager.BindNewPipeAndPassReceiver());
++      socket_manager.BindNewPipeAndPassReceiver(),
++      /*resolve_names_through_proxy=*/false);
+ 
+   base::RunLoop run_loop;
+   std::vector<net::IPAddress> results;
+@@ -2390,7 +2391,8 @@ TEST_F(NetworkContextTest, P2PHostResolutionWithFamily) {
+   network_context_remote_->CreateP2PSocketManager(
+       network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
+       trusted_socket_manager.BindNewPipeAndPassReceiver(),
+-      socket_manager.BindNewPipeAndPassReceiver());
++      socket_manager.BindNewPipeAndPassReceiver(),
++      /*resolve_names_through_proxy=*/false);
+ 
+   const char kIPv4Hostname[] = "ipv4.test.";
+   net::MockHostResolverBase::RuleResolver::RuleKey ipv4_key;
+diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
+index 3a814c12d15be84f0424a8eb071d9acf2d0fb7a7..fdca7d011dc2bc00165e4354848f1a2740ad05b0 100644
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -36,6 +36,7 @@
+ #include "services/network/public/cpp/p2p_param_traits.h"
+ #include "third_party/webrtc/media/base/rtp_utils.h"
+ #include "third_party/webrtc/media/base/turn_utils.h"
++#include "xrio/network/proxied_name_resolver.h"
+ 
+ namespace network {
+ 
+@@ -172,7 +173,8 @@ P2PSocketManager::P2PSocketManager(
+         trusted_socket_manager_receiver,
+     mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
+     DeleteCallback delete_callback,
+-    net::URLRequestContext* url_request_context)
++    net::URLRequestContext* url_request_context,
++    bool resolve_names_through_proxy)
+     : delete_callback_(std::move(delete_callback)),
+       url_request_context_(url_request_context),
+       network_anonymization_key_(network_anonymization_key),
+@@ -187,6 +189,12 @@ P2PSocketManager::P2PSocketManager(
+       &P2PSocketManager::OnConnectionError, base::Unretained(this)));
+   socket_manager_receiver_.set_disconnect_handler(base::BindOnce(
+       &P2PSocketManager::OnConnectionError, base::Unretained(this)));
++  if (resolve_names_through_proxy) {
++    proxied_name_resolver_ = std::make_unique<xrio::ProxiedNameResolver>(
++        *url_request_context_, network_anonymization_key_,
++        base::BindRepeating(&P2PSocketManager::ResolveOnMachine,
++                            base::Unretained(this)));
++  }
+ }
+ 
+ P2PSocketManager::~P2PSocketManager() {
+@@ -392,6 +400,20 @@ void P2PSocketManager::GetHostAddress(
+     std::optional<net::AddressFamily> address_family,
+     bool enable_mdns,
+     mojom::P2PSocketManager::GetHostAddressCallback callback) {
++  if (proxied_name_resolver_) {
++    proxied_name_resolver_->Resolve(host_name, address_family, enable_mdns,
++                                    std::move(callback));
++    return;
++  }
++  ResolveOnMachine(host_name, address_family, enable_mdns,
++                   std::move(callback));
++}
++
++void P2PSocketManager::ResolveOnMachine(
++    const std::string& host_name,
++    std::optional<net::AddressFamily> address_family,
++    bool enable_mdns,
++    base::OnceCallback<void(const net::IPAddressList&)> callback) {
+   auto request = std::make_unique<DnsRequest>(
+       url_request_context_->host_resolver(), enable_mdns);
+   DnsRequest* request_ptr = request.get();
+diff --git a/services/network/p2p/socket_manager.h b/services/network/p2p/socket_manager.h
+index 5505f0bb01340cc78ecae6708a3e16d809234ba8..8e4efa7ba0a5691bfed286b77b1bf56a499f45d8 100644
+--- a/services/network/p2p/socket_manager.h
++++ b/services/network/p2p/socket_manager.h
+@@ -41,6 +41,10 @@ namespace net {
+ class URLRequestContext;
+ }
+ 
++namespace xrio {
++class ProxiedNameResolver;
++}
++
+ namespace network {
+ class ProxyResolvingClientSocketFactory;
+ }
+@@ -77,7 +81,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) P2PSocketManager
+           trusted_socket_manager_receiver,
+       mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
+       DeleteCallback delete_callback,
+-      net::URLRequestContext* url_request_context);
++      net::URLRequestContext* url_request_context,
++      bool resolve_names_through_proxy = false);
+ 
+   P2PSocketManager(const P2PSocketManager&) = delete;
+   P2PSocketManager& operator=(const P2PSocketManager&) = delete;
+@@ -148,6 +153,13 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) P2PSocketManager
+       mojom::P2PSocketManager::GetHostAddressCallback callback,
+       const net::IPAddressList& addresses);
+ 
++  // Resolves with the context's host resolver, on the machine.
++  void ResolveOnMachine(
++      const std::string& host_name,
++      std::optional<net::AddressFamily> address_family,
++      bool enable_mdns,
++      base::OnceCallback<void(const net::IPAddressList&)> callback);
++
+   void OnConnectionError();
+ 
+   DeleteCallback delete_callback_;
+@@ -161,6 +173,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) P2PSocketManager
+ 
+   std::set<std::unique_ptr<DnsRequest>, base::UniquePtrComparator>
+       dns_requests_;
++  // Set for a frame whose WebRTC policy keeps its traffic inside the proxy.
++  std::unique_ptr<xrio::ProxiedNameResolver> proxied_name_resolver_;
+   P2PMessageThrottler throttler_;
+ 
+   bool dump_incoming_rtp_packet_ = false;
+diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
+index 1a1a8d26a0f7a95361063d8f5a7dc20147a3b51d..4f9b5f9e5a71eeecc9d4621ad6d3590897a21c5b 100644
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -1656,13 +1656,17 @@ interface NetworkContext {
+   // Creates a P2PSocketManager instance, used for WebRTC.
+   // `network_anonymization_key` is the network cache shard to associate with
+   // the P2PSocketManager instance, and affects DNS cache shard used and proxy
+-  // connection sharing.
++  // connection sharing. With `resolve_names_through_proxy`, the manager asks
++  // the context's proxy for the addresses of every name its client asks it to
++  // resolve, and never the machine's resolver, unless the context has no
++  // proxy: for a frame whose WebRTC policy keeps its traffic inside the proxy.
+   [EnableIf=is_p2p_enabled]
+   CreateP2PSocketManager(
+       NetworkAnonymizationKey network_anonymization_key,
+       pending_remote<P2PTrustedSocketManagerClient> client,
+       pending_receiver<P2PTrustedSocketManager> trusted_socket_manager,
+-      pending_receiver<P2PSocketManager> socket_manager);
++      pending_receiver<P2PSocketManager> socket_manager,
++      bool resolve_names_through_proxy);
+ 
+   // Creates an MdnsResponder instance.
+   CreateMdnsResponder(pending_receiver<MdnsResponder> responder_receiver);
+diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
+index 623a9dac8631a1df85dcee54964f71e037448de0..8bed6f2c519676683c4b25ecf138396d61954143 100644
+--- a/services/network/test/test_network_context.h
++++ b/services/network/test/test_network_context.h
+@@ -326,7 +326,8 @@ class TestNetworkContext : public mojom::NetworkContext {
+       mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
+       mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
+           trusted_socket_manager,
+-      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver)
++      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
++      bool resolve_names_through_proxy)
+       override {}
+ #endif  // BUILDFLAG(IS_P2P_ENABLED)
+   void CreateMdnsResponder(

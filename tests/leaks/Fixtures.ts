@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Browser, type Connection } from "@xrio/driver"
+import { Browser, type Connection, type Page } from "@xrio/driver"
 import { Effect, FileSystem, type PlatformError, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, createPublicKey } from "node:crypto"
@@ -8,6 +8,7 @@ import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
 import { readFileSync } from "node:fs"
 import { createServer, type Server } from "node:https"
+import type { Server as NetServer, Socket } from "node:net"
 import { networkInterfaces } from "node:os"
 import { start } from "../reference/Browsers.ts"
 
@@ -116,6 +117,63 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
   return started
 })
 
+/**
+ * Listens with `server` on `address`, at a port the system picks, until the
+ * scope closes, then ends its connections and closes it. `name` names it in
+ * a failure. Any server of `node:net`, `node:tls` or `node:https` will do.
+ */
+export const listenOn = Effect.fn("Fixtures.listenOn")(function*(server: NetServer, address: string, name: string) {
+  const sockets = new Set<Socket>()
+  const track = (socket: Socket) => {
+    sockets.add(socket)
+    socket.on("close", () => sockets.delete(socket))
+  }
+  return yield* Effect.acquireRelease(
+    Effect.callback<number, LeakSetupError>((resume) => {
+      server.on("connection", track)
+      server.once("error", (error) => resume(Effect.fail(new LeakSetupError({ message: `${name}: ${error.message}` }))))
+      server.listen(0, address, () => {
+        const bound = server.address()
+        resume(
+          bound === null || typeof bound === "string"
+            ? Effect.fail(new LeakSetupError({ message: `${name} has no port` }))
+            : Effect.succeed(bound.port)
+        )
+      })
+    }),
+    () =>
+      Effect.callback<void>((resume) => {
+        for (const socket of sockets) socket.destroy()
+        server.close(() => resume(Effect.void))
+      })
+  )
+})
+
+/** Runs `expression` in `page`, awaiting it, and gives its value, failing with the page's exception if it threw. */
+export const evaluate = Effect.fn("Fixtures.evaluate")(
+  function*(page: Page.Page, expression: string, userGesture = false) {
+    const evaluation = yield* page.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture
+    })
+    assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
+    return evaluation.result.value
+  }
+)
+
+/** Waits until `ready` returns true, for at most ten seconds. */
+export const until = Effect.fn("Fixtures.until")(function*(ready: () => boolean, what: string) {
+  yield* Effect.sleep("100 millis").pipe(
+    Effect.repeat({ until: ready }),
+    Effect.timeoutOrElse({
+      duration: "10 seconds",
+      orElse: () => Effect.sync(() => assert.fail(`Not within 10 seconds: ${what}`))
+    })
+  )
+})
+
 const Query = Schema.Struct({ name: Schema.NullOr(Schema.String) })
 
 /** Every query the namespace's resolvers recorded, from the log `network.sh` names. */
@@ -192,7 +250,7 @@ export interface EchoRequest {
  * browsers trust it by through `--ignore-certificate-errors-spki-list`: no
  * trust store changes.
  */
-const makeCertificate = Effect.fn("Fixtures.makeCertificate")(function*() {
+export const makeCertificate = Effect.fn("Fixtures.makeCertificate")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-leaks-tls-" })

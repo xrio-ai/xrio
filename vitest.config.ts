@@ -102,6 +102,9 @@ export default defineConfig({
           name: "leaks",
           include: ["tests/leaks/**/*.test.ts"],
           exclude: ["tests/leaks/**/*.unit.test.ts", "tests/leaks/PhoneHome.test.ts", "**/node_modules/**"],
+          // One file at a time: each counts the queries and multicast groups
+          // of the whole namespace, which another file's browser would add to.
+          fileParallelism: false,
           testTimeout: 300_000,
           hookTimeout: 120_000
         }

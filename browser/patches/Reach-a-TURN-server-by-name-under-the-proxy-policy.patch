@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Wed, 21 Oct 2026 18:32:17 +0000
+Subject: Reach a TURN server by name under the proxy policy
+
+A page can give a peer connection a TURN server whose address is a
+name. WebRTC looks it up through its packet socket factory's resolver,
+which asks the network service, as for a remote candidate's name: under
+a WebRTC IP handling policy without non-proxied UDP, such as
+disable_non_proxied_udp, that is a name request to the page's proxy,
+which the Engine's Relay answers by the Session's Route, through a
+Proxy Source with the user's name resolver. A TURN server needs no
+address: under such a policy the only TURN servers left are those over
+TCP or TLS, and WebRTC reaches one of those by its name when its lookup
+fails, with a socket that the network service connects through the
+proxy, by the name even when it has an address. Under such a policy the
+port allocator now opens its sockets through a factory of our own whose
+resolvers resolve no name, so a TURN server's name is looked up
+nowhere, neither by the proxy nor by the user's name resolver, and the
+server is reached by name through the proxy. Under the other policies
+nothing changes.
+
+License: AGPL-3.0-only
+Verified-By: tests/leaks/WebRtcNames.test.ts; content_unittests --gtest_filter=NameRefusingSocketFactoryTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/test/BUILD.gn                                |  2 ++
+ .../blink/renderer/modules/peerconnection/BUILD.gn   |  1 +
+ .../peer_connection_dependency_factory.cc            | 12 +++++++++++-
+ .../peer_connection_dependency_factory.h             |  4 ++++
+ 4 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index f6f00fa69b52098983db202be798eb1da3d196e0..5435dcfa3bb0268e9fdd8f270201da22de976f41 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3054,6 +3054,7 @@ test("content_unittests") {
+     "//xrio/gpu/shader_cache_unittest.cc",
+     "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
+     "//xrio/network/proxied_name_resolver_unittest.cc",
++    "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
+     "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
+     "//xrio/renderer/session_audio_tests.inc",
+     "navigation_simulator_unittest.cc",
+@@ -3404,6 +3405,7 @@ test("content_unittests") {
+     "//xrio/gpu:shader_cache",
+     "//xrio/gpu:webgpu_on_software_gl",
+     "//xrio/network:proxied_name_resolver",
++    "//xrio/renderer:name_refusing_socket_factory",
+     "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+   ]
+diff --git a/third_party/blink/renderer/modules/peerconnection/BUILD.gn b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+index 626cedd0595705251dc1668557d5e5391ccc859b..3e23a3f8399d40ff939f4936dfb12d9510a3e2a4 100644
+--- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
++++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+@@ -188,6 +188,7 @@ blink_modules_sources("peerconnection") {
+     "//third_party/blink/renderer/modules/mediastream",
+     "//third_party/blink/renderer/modules/permissions",
+     "//third_party/blink/renderer/modules/webrtc",
++    "//xrio/renderer:name_refusing_socket_factory",
+   ]
+ 
+   allow_circular_includes_from =
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+index 929877a6cd4404370db0377249452eee1d6d8737..ad8aec4b1f0fda7771460eafdd9e2f3ca4927106 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -106,6 +106,7 @@
+ #include "third_party/webrtc_overrides/environment.h"
+ #include "third_party/webrtc_overrides/metronome_source.h"
+ #include "third_party/webrtc_overrides/timer_based_tick_provider.h"
++#include "xrio/renderer/name_refusing_socket_factory.h"
+ 
+ namespace blink {
+ 
+@@ -905,6 +906,8 @@ void PeerConnectionDependencyFactory::InitializeSignalingThread(
+           WrapCrossThreadWeakPersistent(this)),
+       p2p_socket_dispatcher_.Get(), traffic_annotation, /*batch_udp_packets=*/
+       false);
++  name_refusing_socket_factory_ =
++      xrio::CreateNameRefusingPacketSocketFactory(*socket_factory_);
+ 
+   gpu_factories_ = gpu_factories;
+   // WrapCrossThreadWeakPersistent is safe below, because
+@@ -1133,8 +1136,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+         std::make_unique<blink::EmptyNetworkManager>(network_manager_.get());
+   }
+ 
++  // Under a policy without non-proxied UDP, which keeps a page's traffic
++  // inside the proxy, a TURN server's name is not looked up: WebRTC then
++  // reaches a TCP or TLS TURN server by that name, through the proxy.
+   auto port_allocator = std::make_unique<P2PPortAllocator>(
+-      std::move(network_manager), socket_factory_.get(), port_config,
++      std::move(network_manager),
++      port_config.enable_nonproxied_udp ? socket_factory_.get()
++                                        : name_refusing_socket_factory_.get(),
++      port_config,
+       std::make_unique<LocalNetworkAccessPermissionFactory>(this));
+   if (IsValidPortRange(min_port, max_port))
+     port_allocator->SetPortRange(min_port, max_port);
+@@ -1224,6 +1233,7 @@ void PeerConnectionDependencyFactory::ContextDestroyed() {
+ void PeerConnectionDependencyFactory::CleanupPeerConnectionFactory() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   DVLOG(1) << "PeerConnectionDependencyFactory::CleanupPeerConnectionFactory()";
++  name_refusing_socket_factory_ = nullptr;
+   socket_factory_ = nullptr;
+   // Not obtaining `signaling_thread` using GetWebRtcSignalingTaskRunner()
+   // because that method triggers EnsureInitialized() and we're trying to
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
+index fdd4003869443683a022a429a20ae53d7a44c21e..292e8fd4ba521502159ec1554c69046baa1714bd 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
+@@ -42,6 +42,7 @@ class ColorSpace;
+ 
+ namespace webrtc {
+ class LocalNetworkAccessPermissionFactoryInterface;
++class PacketSocketFactory;
+ }
+ 
+ namespace blink {
+@@ -226,6 +227,9 @@ class MODULES_EXPORT PeerConnectionDependencyFactory
+   // uses |p2p_socket_dispatcher_|.
+   std::unique_ptr<IpcNetworkManager> network_manager_;
+   std::unique_ptr<IpcPacketSocketFactory> socket_factory_;
++  // Opens sockets with `socket_factory_` and resolves no name, for the port
++  // allocators of a policy without non-proxied UDP.
++  std::unique_ptr<webrtc::PacketSocketFactory> name_refusing_socket_factory_;
+ 
+   Member<WebrtcVideoPerfReporter> webrtc_video_perf_reporter_;
+ 
