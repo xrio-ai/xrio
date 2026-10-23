@@ -30,27 +30,106 @@ chromium_src() {
 }
 
 # Fails if a repository has uncommitted changes, which a sync or an import
-# would otherwise throw away, or an unfinished merge. For src, a dependency
-# whose HEAD is not the revision src records counts as a change too, as git
-# reports it, unless it is one of the patched dependencies named after src,
-# whose HEAD is their own xrio branch: their own checks cover them.
+# would otherwise throw away and a build would compile though no patch holds
+# them, or an unfinished merge. Every repository below it counts too: a
+# change inside one, or a HEAD that is not the revision its repository
+# records. The patched dependencies named after src are left out, with what
+# they hold, since their HEAD is their own xrio branch: their own checks
+# cover them.
 require_clean() {
+  local src=$1 unrecorded path
+  require_clean_status "$@"
+  unrecorded=$(unrecorded_repositories "$@") || die "the repositories in $src cannot be listed"
+  while IFS= read -r path; do
+    if [[ -n $path ]]; then require_clean_status "$src/$path"; fi
+  done <<<"$unrecorded"
+}
+
+# The part of require_clean that one git status reads: the repository, and
+# the dependencies that gitlinks lead to from it.
+require_clean_status() {
   local src=$1 status line path allowed
   shift
-  status=$(git -C "$src" status --porcelain=v2 --untracked-files=no) || die "git cannot read the status of $src"
+  # gclient sets diff.ignoreSubmodules to dirty in every repository of a
+  # checkout, which hides a dependency's uncommitted changes. The option shows
+  # them for src's own dependencies; the setting reaches the status git reads
+  # inside each of them, for the dependencies nested in it. Both leave out
+  # untracked files there, as in src: --untracked-files=no alone does not in
+  # every version of git.
+  status=$(git -c diff.ignoreSubmodules=untracked -C "$src" status --porcelain=v2 --untracked-files=no --ignore-submodules=untracked) ||
+    die "git cannot read the status of $src"
   while IFS= read -r line; do
     [[ -n $line ]] || continue
     # An ordinary entry: "1 XY SUB MODES... HASHES PATH". A dependency that
-    # moved to other commits, and nothing else, is ".M" with SUB "SC..".
-    if [[ $line == "1 .M SC"* ]]; then
+    # changed only inside its own repository is ".M" with SUB "SC.." when it
+    # moved to other commits, "S.M." when it has uncommitted changes, and
+    # "SCM." for both.
+    if [[ $line == "1 .M S"* ]]; then
       path=$(status_path "$line")
       for allowed in "$@"; do
         [[ $path != "$allowed" ]] || continue 2
       done
+      [[ $line != "1 .M S"?"M"* ]] ||
+        die "the dependency $path of $src, or one nested in it, has uncommitted changes; commit them (and run export.sh) or discard them first"
       die "the dependency $path of $src is not at the revision $src records for it: import.sh resets one on its xrio branch, sync.sh any other"
     fi
     die "$src has uncommitted changes; commit them (and run export.sh) or discard them first"
   done <<<"$status"
+}
+
+# The repositories below a repository that no gitlink leads to, one path
+# relative to it per line. gclient checks some of a dependency's own
+# dependencies out into a directory that the dependency's .gitignore leaves
+# out, where git status never looks. The paths given after the repository are
+# left out with what they hold, and so is out/, where Chromium's builds write
+# many files and no repository.
+unrecorded_repositories() (
+  set -o pipefail
+  local top=$1 skipped=(-path ./out) path found ancestor parent current='' children=() child
+  shift
+  for path in "$@"; do skipped+=(-o -path "./$path"); done
+  cd "$top" || exit
+  found=$(find . \( "${skipped[@]}" \) -prune -o -name .git -print -prune) || exit
+  # Each repository below top after the nearest one around it, "." for top,
+  # so that sorting puts the repositories each one holds together.
+  while IFS= read -r path; do
+    path=${path#./}
+    path=${path%/.git}
+    [[ $path != .git ]] || continue
+    parent=.
+    ancestor=$path
+    while [[ $ancestor == */* ]]; do
+      ancestor=${ancestor%/*}
+      if [[ -e $ancestor/.git ]]; then parent=$ancestor; break; fi
+    done
+    printf '%s\t%s\n' "$parent" "${path#"$parent"/}"
+  done <<<"$found" | LC_ALL=C sort | {
+    while IFS=$'\t' read -r parent child; do
+      if [[ $parent != "$current" ]]; then
+        unrecorded_among "$current" ${children[@]+"${children[@]}"} || exit
+        current=$parent
+        children=()
+      fi
+      children+=("$child")
+    done
+    unrecorded_among "$current" ${children[@]+"${children[@]}"}
+  }
+)
+
+# Those of the paths given after a repository at which it records no gitlink,
+# relative to the top of unrecorded_repositories. One ls-files reads all of
+# them, so that a large index, such as src's, is read once.
+unrecorded_among() {
+  local repository=$1 gitlinks path
+  shift
+  (($# > 0)) || return 0
+  gitlinks=$(git --literal-pathspecs -C "$repository" ls-files --stage -- "$@" |
+    awk -F '\t' '$1 ~ /^160000 / { print $2 }') || return
+  for path in "$@"; do
+    if [[ $'\n'$gitlinks$'\n' != *$'\n'"$path"$'\n'* ]]; then
+      if [[ $repository == . ]]; then echo "$path"; else echo "$repository/$path"; fi
+    fi
+  done
 }
 
 # The path of an ordinary entry of `git status --porcelain=v2`: "1 XY SUB
@@ -217,7 +296,7 @@ require_dependency_xrio_branch() {
 # Fails unless the checkout holds this directory's patches where a build
 # reads them, as import.sh leaves it: src on its xrio branch, each patched
 # dependency on its own, every other dependency at the revision src records,
-# and nothing uncommitted in src or a patched dependency.
+# and nothing uncommitted in src or any dependency.
 require_patched_checkout() {
   local src=$1 version=$2 dependencies path
   require_xrio_branch "$src" "$version"

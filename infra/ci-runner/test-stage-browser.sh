@@ -38,11 +38,27 @@ commit() {
     git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "$1"
 }
 # A dependency the release pins, as Chromium's are: a repository of its own,
-# detached at the revision src's tree records for it.
+# detached at the revision src's tree records for it. Two dependencies of its
+# own are nested in it: one it records, as ANGLE and Dawn record theirs, with
+# an untracked file, which is no change; and one its .gitignore leaves out,
+# which no gitlink leads to. gclient sets diff.ignoreSubmodules to dirty in
+# each repository.
 fixture_dependency=$fixture_src/third_party/fixture
+fixture_nested=$fixture_dependency/third_party/nested
+fixture_ignored=$fixture_dependency/third_party/ignored
+for nested in "$fixture_nested" "$fixture_ignored"; do
+  git init -q "$nested"
+  printf 'Nested dependency fixture\n' >"$nested/README.md"
+  git -C "$nested" add README.md
+  commit "$nested" "Nested dependency fixture base"
+  git -C "$nested" switch -q --detach
+done
+printf 'Untracked fixture\n' >"$fixture_nested/untracked.txt"
 git init -q "$fixture_dependency"
+git -C "$fixture_dependency" config diff.ignoreSubmodules dirty
 printf 'Dependency fixture\n' >"$fixture_dependency/README.md"
-git -C "$fixture_dependency" add README.md
+printf '/third_party/ignored/\n' >"$fixture_dependency/.gitignore"
+git -C "$fixture_dependency" add README.md .gitignore third_party/nested 2>/dev/null
 commit "$fixture_dependency" "Dependency fixture base"
 git -C "$fixture_dependency" switch -q --detach
 git -C "$fixture_src" config diff.ignoreSubmodules dirty
@@ -131,6 +147,19 @@ rm -r "$work/repo/browser/patches/third_party"
 reject "a dependency on an xrio branch the series does not patch" "the dependency third_party/fixture of $fixture_src is not at the revision"
 git -C "$fixture_dependency" switch -q --detach "$dependency_base"
 git -C "$fixture_dependency" branch -q -D xrio
+# An edit left uncommitted in a dependency no series patches, or in one
+# nested in it, would be built though no patch holds it.
+echo "An uncommitted line" >>"$fixture_dependency/README.md"
+reject "an unpatched dependency with uncommitted changes" \
+  "the dependency third_party/fixture of $fixture_src, or one nested in it, has uncommitted changes"
+git -C "$fixture_dependency" checkout -q README.md
+echo "An uncommitted line" >>"$fixture_nested/README.md"
+reject "a nested dependency with uncommitted changes" \
+  "the dependency third_party/fixture of $fixture_src, or one nested in it, has uncommitted changes"
+git -C "$fixture_nested" checkout -q README.md
+echo "An uncommitted line" >>"$fixture_ignored/README.md"
+reject "an ignored repository no gitlink leads to with uncommitted changes" "$fixture_ignored has uncommitted changes"
+git -C "$fixture_ignored" checkout -q README.md
 # Fonts that differ from the list, are missing or are not listed.
 printf 'Changed\n' >>"$fixture_out/xrio_fonts/Fixture.ttf"
 reject "a changed font" "xrio_fonts/Fixture.ttf is missing or differs"
@@ -609,9 +638,13 @@ dependency_inputs=$(bash "$here/browser-inputs.sh" "$work/repo")
 echo "An uncommitted line" >>"$fixture_dependency/README.md"
 reject "a patched dependency with uncommitted changes" "$fixture_dependency has uncommitted changes"
 git -C "$fixture_dependency" checkout -q README.md
+# src's own walk leaves the patched dependency to its own checks, which walk it.
+echo "An uncommitted line" >>"$fixture_ignored/README.md"
+reject "an ignored repository in a patched dependency with uncommitted changes" "$fixture_ignored has uncommitted changes"
+git -C "$fixture_ignored" checkout -q README.md
 PATH="$work/stand-ins:$PATH" stage >"$work/dependency.log"
 grep -qx "xrio branch of third_party/fixture at $(git -C "$fixture_dependency" rev-parse xrio)" \
   "$work/ci/builds/$dependency_inputs/STAGED.txt" || { echo "STAGED.txt does not name the dependency's branch" >&2; exit 1; }
-echo "Dependency controls passed: a patched dependency off its branch, without its patches, without chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded"
+echo "Dependency controls passed: a patched dependency off its branch, without its patches, without chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection"
 echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"

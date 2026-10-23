@@ -189,6 +189,14 @@ echo "uncommitted" >>"$dependency/README.md"
 check "import.sh refuses a dependency with uncommitted changes" refuses "uncommitted changes" "$tools/import.sh" "$src"
 check "the refusal left src's branch as it was" test "$(git -C "$src" rev-parse "xrio^{tree}")" = "$src_tree"
 git -C "$dependency" checkout -q README.md
+echo "uncommitted" >>"$other/README.md"
+unpatched_changes="the dependency third_party/other of $src, or one nested in it, has uncommitted changes"
+check "export.sh refuses a dependency it does not patch with uncommitted changes" \
+  refuses "$unpatched_changes" "$tools/export.sh" "$src"
+check "import.sh refuses it too" refuses "$unpatched_changes" "$tools/import.sh" "$src"
+check "sync.sh refuses it too, as gclient would throw the changes away" refuses "$unpatched_changes" "$tools/sync.sh" "$src"
+check "the refusals kept the changes" grep -qx "uncommitted" "$other/README.md"
+git -C "$other" checkout -q README.md
 # Only the configuration counts, as on a machine whose name gives git no
 # email: src has an identity of its own, the dependency none.
 git -C "$dependency" config --unset user.name

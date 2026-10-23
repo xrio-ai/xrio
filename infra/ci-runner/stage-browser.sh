@@ -15,9 +15,9 @@
 # The build must be of the checkout's xrio branch holding exactly the patches
 # of <repo-dir>/browser/patches, and of each patched dependency's xrio branch
 # holding exactly those of <repo-dir>/browser/patches/<path>, with every other
-# dependency's HEAD at the revision the release pins. src and the patched
-# dependencies must have nothing uncommitted; the other dependencies' work
-# trees are not read. The build must be newer than src's last commit, with
+# dependency's HEAD at the revision the release pins. Nothing may be
+# uncommitted in src or in any repository below it, whether a gitlink leads
+# to it or not. The build must be newer than src's last commit, with
 # chrome's build record naming each patched dependency's revision, the native
 # Persona fixture's record for the variant, and the native test binaries'
 # record when browser/unit_tests.txt lists any. Every line of
