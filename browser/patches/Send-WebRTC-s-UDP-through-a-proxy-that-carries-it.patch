@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 23 Oct 2026 14:01:48 +0000
+Subject: Send WebRTC's UDP through a proxy that carries it
+
+A frame whose WebRTC IP handling policy keeps its traffic inside the
+proxy, such as disable_non_proxied_udp, had its UDP sockets bound on the
+machine whenever its renderer asked for one. Such a frame's P2P socket
+manager, which already resolves its names through the proxy, now opens
+every UDP socket with xrio::ProxiedDatagramSocket: a UDP association
+through the frame's network context's proxy, as bound UDP proxying
+(RFC 9298's connect-udp over HTTP/1.1, with Connect-UDP-Bind), which
+carries each datagram with its peer's address. A context without a
+proxy, or a proxy that does not grant the association, fails the socket,
+so nothing is sent from the machine.
+
+License: AGPL-3.0-only
+Verified-By: tests/leaks/WebRtcUdp.test.ts; content_unittests --gtest_filter=ProxiedDatagramSocketTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/test/BUILD.gn                  |  4 ++++
+ services/network/BUILD.gn              |  1 +
+ services/network/p2p/socket_manager.cc | 32 ++++++++++++++++++++++----
+ 3 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 0557bb5f104bd37ab0a0a9e82a402dcd349d1ef3..5e00d46f019928547c930e3f1f134916543edfb6 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3054,6 +3054,7 @@ test("content_unittests") {
+     "//xrio/gpu/shader_cache_unittest.cc",
+     "//xrio/gpu/swiftshader/partition_registry_unittest.cc",
+     "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
++    "//xrio/network/proxied_datagram_socket_unittest.cc",
+     "//xrio/network/proxied_name_resolver_unittest.cc",
+     "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
+     "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
+@@ -3068,6 +3069,8 @@ test("content_unittests") {
+     "FirstPartySetFuzzer.ParsesSetsCorrectly",
+     "IndexedDbLevelDbCodingFuzzTest.CompareHandlesAnyInput",
+     "ClearSiteDataHandlerFuzzerTest.ParseHeader",
++    "AssociationReaderTest.ReadsAnyBytes",
++    "AssociationReaderTest.ReadsBackEveryDatagramInAnyChunks",
+   ]
+ 
+   if (is_mac) {
+@@ -3406,6 +3409,7 @@ test("content_unittests") {
+     "//xrio/gpu:session_webgl",
+     "//xrio/gpu:shader_cache",
+     "//xrio/gpu:webgpu_on_software_gl",
++    "//xrio/network:proxied_datagram_socket",
+     "//xrio/network:proxied_name_resolver",
+     "//xrio/renderer:name_refusing_socket_factory",
+     "//xrio/renderer:session_local_fonts",
+diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
+index 70a9bc2bd8b2940c52e294797a26d0538b851eca..fa449caaedeb46b3eb6b8b75b1835b339eb0ed1d 100644
+--- a/services/network/BUILD.gn
++++ b/services/network/BUILD.gn
+@@ -427,6 +427,7 @@ component("network_service") {
+     deps += [
+       "//services/network/public/cpp:cpp_p2p",
+       "//third_party/webrtc_overrides:webrtc_component",
++      "//xrio/network:proxied_datagram_socket",
+       "//xrio/network:proxied_name_resolver",
+     ]
+   }
+diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
+index fdca7d011dc2bc00165e4354848f1a2740ad05b0..c0d40e8becbe768962607951c4be155d81ead045 100644
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -32,10 +32,12 @@
+ #include "net/url_request/url_request_context.h"
+ #include "net/url_request/url_request_context_getter.h"
+ #include "services/network/p2p/socket.h"
++#include "services/network/p2p/socket_udp.h"
+ #include "services/network/proxy_resolving_client_socket_factory.h"
+ #include "services/network/public/cpp/p2p_param_traits.h"
+ #include "third_party/webrtc/media/base/rtp_utils.h"
+ #include "third_party/webrtc/media/base/turn_utils.h"
++#include "xrio/network/proxied_datagram_socket.h"
+ #include "xrio/network/proxied_name_resolver.h"
+ 
+ namespace network {
+@@ -462,11 +464,31 @@ void P2PSocketManager::CreateSocket(
+     LOG(ERROR) << "Too many sockets created";
+     return;
+   }
+-  std::unique_ptr<P2PSocket> socket = P2PSocket::Create(
+-      this, std::move(client), std::move(receiver), type,
+-      net::NetworkTrafficAnnotationTag(traffic_annotation),
+-      url_request_context_->net_log(), proxy_resolving_socket_factory_.get(),
+-      &throttler_, devtools_token);
++  // A frame whose WebRTC policy keeps its traffic inside the proxy, whose
++  // names the proxy resolves, sends its UDP through the proxy too, never
++  // from the machine, whatever the renderer asks.
++  std::unique_ptr<P2PSocket> socket =
++      type == P2P_SOCKET_UDP && proxied_name_resolver_
++          ? std::make_unique<P2PSocketUdp>(
++                this, std::move(client), std::move(receiver), &throttler_,
++                net::NetworkTrafficAnnotationTag(traffic_annotation),
++                url_request_context_->net_log(),
++                base::BindRepeating(
++                    [](net::URLRequestContext* context,
++                       const net::NetworkAnonymizationKey& key,
++                       net::NetLog* net_log)
++                        -> std::unique_ptr<net::DatagramServerSocket> {
++                      return std::make_unique<xrio::ProxiedDatagramSocket>(
++                          *context, key, net_log);
++                    },
++                    url_request_context_, network_anonymization_key_),
++                devtools_token)
++          : P2PSocket::Create(
++                this, std::move(client), std::move(receiver), type,
++                net::NetworkTrafficAnnotationTag(traffic_annotation),
++                url_request_context_->net_log(),
++                proxy_resolving_socket_factory_.get(), &throttler_,
++                devtools_token);
+ 
+   if (!socket)
+     return;

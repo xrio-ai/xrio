@@ -344,6 +344,16 @@ const personaLibrary = Effect.fn("SessionPool.personaLibrary")(
 )
 
 /**
+ * The host and port a Route is asked to carry UDP to: the IP echo endpoint's
+ * host, which the Session's check reaches anyway, on port 443, where it may
+ * serve HTTP/3.
+ */
+const probeOf = (endpoint: string) => {
+  const hostname = URL.parse(endpoint)?.hostname ?? ""
+  return { host: hostname.startsWith("[") ? hostname.slice(1, -1) : hostname, port: 443 }
+}
+
+/**
  * What a check of a route's Exit IP learned, or why it learned none, and
  * whether that is because the route could not reach the endpoint at all.
  */
@@ -522,14 +532,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           Scope.provide(scope)
         )
         const maxWait = Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis)))
-        const checked = yield* Effect.scoped(
+        const endpoint = options.echoEndpoint ?? ExitIp.defaultEndpoint
+        const check = Effect.scoped(
           Effect.flatMap(
             BrowserContext.make(connection, { proxyServer: relayPort.proxyServer }),
-            (context) =>
-              ExitIp.check(context, {
-                ...(options.echoEndpoint === undefined ? {} : { endpoint: options.echoEndpoint }),
-                maxWait
-              })
+            (context) => ExitIp.check(context, { endpoint, maxWait })
           )
         ).pipe(
           Effect.provideService(Content.Content, content),
@@ -548,7 +555,20 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
             PageCrashed: () => Effect.succeed(failed("the check's page crashed", false))
           })
         )
-        return { id, scope, relayPort, ...checked }
+        // Whether the route carries UDP, asked of its source beside the
+        // check, about the check's own host, which the Session reaches
+        // anyway, and within the check's time: a source that has not
+        // answered by then is taken to carry none.
+        const [checked, carriesUdp] = yield* Effect.all(
+          [
+            check,
+            relayPort.carriesUdp(probeOf(endpoint)).pipe(
+              Effect.timeoutOrElse({ duration: maxWait, orElse: () => Effect.succeed(false) })
+            )
+          ],
+          { concurrency: 2 }
+        )
+        return { id, scope, relayPort, carriesUdp, ...checked }
       })
 
       // Another exit only through a Proxy Source: a Direct Session has the
@@ -566,7 +586,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         yield* Scope.close(route.scope, Exit.void)
         route = yield* checkedRoute()
       }
-      const { id, relayPort, exitIp, failure } = route
+      const { id, relayPort, exitIp, failure, carriesUdp } = route
       const { proxyServer } = relayPort
       const warn = warnOf(id)
       if (failure !== undefined) {
@@ -597,7 +617,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         : yield* sessionSettings(library, presented.os, exitCountry, location.timezone)
       const browserContext = settings === undefined
         ? yield* BrowserContext.make(connection, { proxyServer })
-        : yield* makeSessionContext(connection, proxyServer, settings, warn)
+        : yield* makeSessionContext(
+          connection,
+          proxyServer,
+          carriesUdp ? { ...settings, proxyCarriesUdp: true } : settings,
+          warn
+        )
       if (settings === undefined && location.timezone !== undefined) {
         // The browser may not know a name that this machine's newer ICU does.
         yield* timezones.give(

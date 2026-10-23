@@ -25,6 +25,7 @@
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_features_internal.h"
+#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "ui/base/ui_base_paths.h"
 #include "ui/gfx/switches.h"
 #include "url/gurl.h"
@@ -376,6 +377,63 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
         "Target.disposeBrowserContext",
         base::DictValue().Set("browserContextId", owned_id)));
   }
+}
+
+// Whether a Session's proxy carries UDP reaches its renderers' preferences,
+// and only a context with a proxy may say it does: the machine never carries
+// a Session's UDP.
+TEST_F(SessionContextTest, TellsTheRendererWhetherTheProxyCarriesUdp) {
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  base::test::ScopedFeatureList unload_deprecation;
+  unload_deprecation.InitWithFeatures(
+      {network::features::kDeprecateUnload,
+       network::features::kDeprecateUnloadByBucket},
+      {});
+  auto persona =
+      base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(persona);
+  persona->Set("browserVersion", version_info::GetVersionNumber());
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
+
+  for (const bool carries : {true, false}) {
+    const auto* result = client.SendCommandSync(
+        "Xrio.createSessionContext",
+        base::DictValue()
+            .Set("persona", persona->Clone())
+            .Set("proxyServer", "http://127.0.0.1:9")
+            .Set("proxyCarriesUdp", carries));
+    ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                           : "Missing protocol response");
+    const std::string id = *result->FindString("browserContextId");
+    auto* context = delegate->GetBrowserContext(id);
+    ASSERT_TRUE(context);
+    const auto* settings = xrio::SessionSettings::Get(*context);
+    ASSERT_TRUE(settings);
+    EXPECT_EQ(settings->proxy_carries_udp, carries);
+    blink::RendererPreferences preferences;
+    preferences.webrtc_proxy_carries_udp = !carries;
+    xrio::SessionSettings::ApplyRendererPreferences(*context, preferences);
+    EXPECT_EQ(preferences.webrtc_proxy_carries_udp, carries);
+    EXPECT_TRUE(client.SendCommandSync(
+        "Target.disposeBrowserContext",
+        base::DictValue().Set("browserContextId", id)));
+  }
+
+  EXPECT_FALSE(client.SendCommandSync(
+      "Xrio.createSessionContext", base::DictValue()
+                                       .Set("persona", persona->Clone())
+                                       .Set("proxyCarriesUdp", true)));
+  const auto* message =
+      client.error() ? client.error()->FindString("message") : nullptr;
+  ASSERT_TRUE(message);
+  EXPECT_EQ(*message, "proxyCarriesUdp: requires proxyServer");
+  EXPECT_TRUE(delegate->GetBrowserContexts().empty());
 }
 
 TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {

@@ -51,13 +51,14 @@ class SessionFonts;
 class CONTENT_EXPORT SessionSettings final
     : public base::SupportsUserData::Data {
  public:
-  // Takes the decoded Persona, the window admission laid out from it, and the
-  // Session's optional locale settings.
+  // Takes the decoded Persona, the window admission laid out from it, the
+  // Session's optional locale settings, and whether its proxy carries UDP.
   SessionSettings(Persona persona,
                   SessionWindowGeometry window,
                   std::optional<std::string> timezone,
                   std::optional<std::vector<std::string>> languages,
-                  base::File locale_pack = base::File());
+                  base::File locale_pack = base::File(),
+                  bool proxy_carries_udp = false);
   ~SessionSettings() override;
 
   // Returns null for contexts created without Session settings.
@@ -126,7 +127,8 @@ class CONTENT_EXPORT SessionSettings final
                                   blink::web_pref::WebPreferences& preferences);
 
   // Replaces the host's system font and text layout with the Persona's, and,
-  // for a Linux Persona, the selection colors with its desktop theme's.
+  // for a Linux Persona, the selection colors with its desktop theme's. Tells
+  // the renderer whether the Session's proxy carries UDP.
   static void ApplyRendererPreferences(const content::BrowserContext& context,
                                        blink::RendererPreferences& preferences);
 
@@ -196,6 +198,10 @@ class CONTENT_EXPORT SessionSettings final
   const std::optional<std::string> timezone;
   const std::optional<std::vector<std::string>> languages;
   const SessionWindowGeometry window;
+  // Whether the context's proxy carries UDP, answering bound UDP proxying on
+  // its own address: under a WebRTC IP handling policy without non-proxied
+  // UDP, the Session's pages then send WebRTC's UDP through it.
+  const bool proxy_carries_udp;
 
  private:
   const base::ScopedPlatformFile locale_pack_;

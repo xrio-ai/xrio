@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 23 Oct 2026 14:01:48 +0000
+Subject: Gather WebRTC's UDP through a proxy that carries it
+
+Under a WebRTC IP handling policy without non-proxied UDP, a page's
+peer connection gathered no UDP, STUN or UDP TURN candidate, whatever
+its proxy could carry. The renderer preferences now say whether a
+frame's proxy carries UDP, as the browser's Session settings set them.
+In such a frame, a peer connection gathers UDP as Chrome without the
+policy does for a page without camera or microphone permission: on the
+IPv4 any-address network alone, its sockets carried by the proxy, and
+its host candidate's address the loopback one, named by
+xrio::NameOnlyMdnsResponder with a <uuid>.local name, one for each
+address in a window, as Chrome's mDNS responder names it, registered
+nowhere. A page reads that host candidate and the server-reflexive one
+STUN gives through the proxy, with no address of the machine.
+
+License: AGPL-3.0-only
+Verified-By: tests/leaks/WebRtcUdp.test.ts; content_unittests --gtest_filter=ProxiedUdpNetworkTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/test/BUILD.gn                         |  2 ++
+ .../renderer_preferences_mojom_traits.cc      |  1 +
+ .../renderer_preferences.h                    |  2 ++
+ .../renderer_preferences_mojom_traits.h       |  5 +++++
+ .../public/mojom/renderer_preferences.mojom   |  5 +++++
+ .../renderer/modules/peerconnection/BUILD.gn  |  1 +
+ .../peer_connection_dependency_factory.cc     | 20 +++++++++++++++++--
+ .../peer_connection_dependency_factory.h      |  4 ++++
+ 8 files changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 5e00d46f019928547c930e3f1f134916543edfb6..20d2c5770c6f4f970353c26de2640f2ac0cf111b 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3057,6 +3057,7 @@ test("content_unittests") {
+     "//xrio/network/proxied_datagram_socket_unittest.cc",
+     "//xrio/network/proxied_name_resolver_unittest.cc",
+     "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
++    "//xrio/renderer/proxied_udp_network_unittest.cc",
+     "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
+     "//xrio/renderer/session_audio_tests.inc",
+     "navigation_simulator_unittest.cc",
+@@ -3412,6 +3413,7 @@ test("content_unittests") {
+     "//xrio/network:proxied_datagram_socket",
+     "//xrio/network:proxied_name_resolver",
+     "//xrio/renderer:name_refusing_socket_factory",
++    "//xrio/renderer:proxied_udp_network",
+     "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+   ]
+diff --git a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
+index 1401e99cb9e66f19e1ef8df3380816605b289fec..6016213e0176cd0c89cd5143e2dc6c6f268b7fef 100644
+--- a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
++++ b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
+@@ -70,6 +70,7 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
+ 
+   if (!data.ReadWebrtcLocalIpsAllowedUrls(&out->webrtc_local_ips_allowed_urls))
+     return false;
++  out->webrtc_proxy_carries_udp = data.webrtc_proxy_carries_udp();
+ 
+   if (!data.ReadUserAgentOverride(&out->user_agent_override))
+     return false;
+diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
+index 336c8061e4251dc355f9480527d03d46506b61c2..b49146d26c304da171151b4113567475cabb69e1 100644
+--- a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
++++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
+@@ -65,6 +65,8 @@ struct BLINK_COMMON_EXPORT RendererPreferences {
+   uint16_t webrtc_udp_min_port{0};
+   uint16_t webrtc_udp_max_port{0};
+   std::vector<std::string> webrtc_local_ips_allowed_urls;
++  // Whether the frame's proxy carries UDP (xrio).
++  bool webrtc_proxy_carries_udp{false};
+   UserAgentOverride user_agent_override;
+   std::string accept_languages;
+   bool send_subresource_notification{false};
+diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
+index d0279aa1ca30864326c0f20b11dee24730595c36..a3137e033122a3870d388c71e45d5008c6573393 100644
+--- a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
++++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
+@@ -168,6 +168,11 @@ struct BLINK_COMMON_EXPORT
+     return data.webrtc_local_ips_allowed_urls;
+   }
+ 
++  static bool webrtc_proxy_carries_udp(
++      const ::blink::RendererPreferences& data) {
++    return data.webrtc_proxy_carries_udp;
++  }
++
+   static const ::blink::UserAgentOverride& user_agent_override(
+       const ::blink::RendererPreferences& data) {
+     return data.user_agent_override;
+diff --git a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_party/blink/public/mojom/renderer_preferences.mojom
+index 026d009b9d7280f9e4bd59dee978c4777ffe1f4e..9d399382f4d8ca5b3fe69f9c4021f0f6c5010047 100644
+--- a/third_party/blink/public/mojom/renderer_preferences.mojom
++++ b/third_party/blink/public/mojom/renderer_preferences.mojom
+@@ -118,6 +118,11 @@ struct RendererPreferences {
+   // of using mDNS hostnames for ICE candidates.
+   array<string> webrtc_local_ips_allowed_urls;
+ 
++  // Whether the frame's proxy carries UDP, answering bound UDP proxying on its
++  // own address: under a policy without non-proxied UDP, WebRTC's UDP then
++  // goes through it.
++  bool webrtc_proxy_carries_udp = false;
++
+   // The user agent given to WebKit when it requests one and the user agent is
+   // being overridden for the current navigation.
+   UserAgentOverride user_agent_override;
+diff --git a/third_party/blink/renderer/modules/peerconnection/BUILD.gn b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+index 3e23a3f8399d40ff939f4936dfb12d9510a3e2a4..56833d1c0ee706498e8413be0c7ceb957ca0c9b6 100644
+--- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
++++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+@@ -189,6 +189,7 @@ blink_modules_sources("peerconnection") {
+     "//third_party/blink/renderer/modules/permissions",
+     "//third_party/blink/renderer/modules/webrtc",
+     "//xrio/renderer:name_refusing_socket_factory",
++    "//xrio/renderer:proxied_udp_network",
+   ]
+ 
+   allow_circular_includes_from =
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+index ad8aec4b1f0fda7771460eafdd9e2f3ca4927106..eb5122ea4c83fde68ce60f25c578232b1fb6f80a 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -1074,6 +1074,7 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+   // detached, it is impossible for RTCPeerConnectionHandler to outlive the
+   // frame. Therefore using a raw pointer of |media_permission| is safe here.
+   media::MediaPermission* media_permission = nullptr;
++  bool proxy_carries_udp = false;
+   if (!Platform::Current()->ShouldEnforceWebRTCRoutingPreferences()) {
+     port_config.enable_multiple_routes = true;
+     port_config.enable_nonproxied_udp = true;
+@@ -1105,7 +1106,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+           break;
+         case mojom::blink::WebRtcIpHandlingPolicy::kDisableNonProxiedUdp:
+           port_config.enable_multiple_routes = false;
+-          port_config.enable_nonproxied_udp = false;
++          // UDP through a proxy that carries it, which the network service
++          // sends every UDP socket of such a frame through: as Chrome without
++          // the policy and without camera or microphone permission, with
++          // its host candidate's address named.
++          proxy_carries_udp =
++              web_frame->View()->GetRendererPreferences().webrtc_proxy_carries_udp;
++          port_config.enable_nonproxied_udp = proxy_carries_udp;
++          port_config.enable_default_local_candidate = proxy_carries_udp;
+           break;
+         case mojom::blink::WebRtcIpHandlingPolicy::kDefault:
+           port_config.enable_multiple_routes = true;
+@@ -1128,7 +1136,15 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+   }
+ 
+   std::unique_ptr<webrtc::NetworkManager> network_manager;
+-  if (port_config.enable_multiple_routes) {
++  if (proxy_carries_udp) {
++    if (!name_only_mdns_responder_) {
++      name_only_mdns_responder_ =
++          base::MakeRefCounted<xrio::NameOnlyMdnsResponder>();
++    }
++    network_manager = xrio::CreateProxiedUdpNetworkManager(
++        std::make_unique<blink::EmptyNetworkManager>(network_manager_.get()),
++        name_only_mdns_responder_);
++  } else if (port_config.enable_multiple_routes) {
+     network_manager = std::make_unique<FilteringNetworkManager>(
+         network_manager_.get(), media_permission, allow_mdns_obfuscation);
+   } else {
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
+index 292e8fd4ba521502159ec1554c69046baa1714bd..07fa9d4f4cff02771d46d67414ffe7471927b302 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
+@@ -25,6 +25,7 @@
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/webrtc/api/async_dns_resolver.h"
+ #include "third_party/webrtc/api/peer_connection_interface.h"
++#include "xrio/renderer/proxied_udp_network.h"
+ #include "third_party/webrtc_overrides/metronome_source.h"
+ 
+ namespace base {
+@@ -230,6 +231,9 @@ class MODULES_EXPORT PeerConnectionDependencyFactory
+   // Opens sockets with `socket_factory_` and resolves no name, for the port
+   // allocators of a policy without non-proxied UDP.
+   std::unique_ptr<webrtc::PacketSocketFactory> name_refusing_socket_factory_;
++  // Names the host candidates of the peer connections whose context's proxy
++  // carries UDP, as Chrome's mDNS responder would, registering none.
++  scoped_refptr<xrio::NameOnlyMdnsResponder> name_only_mdns_responder_;
+ 
+   Member<WebrtcVideoPerfReporter> webrtc_video_perf_reporter_;
+ 

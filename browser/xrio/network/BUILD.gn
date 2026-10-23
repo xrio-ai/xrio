@@ -13,3 +13,18 @@ source_set("proxied_name_resolver") {
     "//url",
   ]
 }
+
+# The UDP sockets of a frame's WebRTC, for a frame whose WebRTC policy keeps
+# its traffic inside the proxy: each is a UDP association through the
+# network context's proxy.
+source_set("proxied_datagram_socket") {
+  sources = [
+    "proxied_datagram_socket.cc",
+    "proxied_datagram_socket.h",
+  ]
+  public_deps = [
+    "//base",
+    "//net",
+  ]
+  deps = [ "//url" ]
+}

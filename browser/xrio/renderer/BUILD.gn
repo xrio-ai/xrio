@@ -70,6 +70,19 @@ source_set("webgpu_canvas_readback") {
 # A WebRTC packet socket factory that resolves no name, for the port
 # allocators of a policy without non-proxied UDP, which reach a TURN server by
 # name with no lookup.
+# The network manager and host-candidate names of a peer connection whose
+# context's proxy carries its UDP.
+source_set("proxied_udp_network") {
+  sources = [
+    "proxied_udp_network.cc",
+    "proxied_udp_network.h",
+  ]
+  public_deps = [
+    "//base",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+}
+
 source_set("name_refusing_socket_factory") {
   sources = [
     "name_refusing_socket_factory.cc",

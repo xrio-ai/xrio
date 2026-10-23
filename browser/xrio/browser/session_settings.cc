@@ -180,11 +180,13 @@ SessionSettings::SessionSettings(
     SessionWindowGeometry window,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
-    base::File locale_pack)
+    base::File locale_pack,
+    bool proxy_carries_udp)
     : persona(std::move(persona)),
       timezone(std::move(timezone)),
       languages(std::move(languages)),
       window(std::move(window)),
+      proxy_carries_udp(proxy_carries_udp),
       locale_pack_(locale_pack.TakePlatformFile()),
       navigator_platform_(NavigatorPlatform(this->persona.operating_system)),
       graphics_(Graphics(this->persona)),
@@ -411,6 +413,7 @@ void SessionSettings::ApplyRendererPreferences(
     blink::RendererPreferences& preferences) {
   if (const auto* settings = Get(context)) {
     settings->fonts_->ApplyRendererPreferences(preferences);
+    preferences.webrtc_proxy_carries_udp = settings->proxy_carries_udp;
     if (settings->persona.linux_desktop) {
       ApplyLinuxSelectionColors(settings->persona.linux_desktop->selection,
                                 preferences);

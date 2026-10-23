@@ -43,9 +43,11 @@ export interface SessionSettings {
    */
   readonly languages?: ReadonlyArray<string>
   /**
-   * Whether the context's proxy carries UDP: whether it answers bound UDP
-   * proxying on its own address. The browser accepts it and does not act on
-   * it yet. See `Xrio.CreateSessionContextParams.proxyCarriesUdp`.
+   * Whether the context's proxy, which must be given, carries UDP: whether it
+   * answers bound UDP proxying on its own address, as the Engine's Relay does
+   * where the Session's Route carries UDP. Under a WebRTC IP handling policy
+   * without non-proxied UDP, the context's pages then send WebRTC's UDP
+   * through it. See `Xrio.CreateSessionContextParams.proxyCarriesUdp`.
    */
   readonly proxyCarriesUdp?: boolean
 }

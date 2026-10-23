@@ -6,7 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Duration, Effect, Exit, FileSystem, Layer, Path, Schedule, Schema, Scope } from "effect"
+import { Clock, Duration, Effect, Exit, FileSystem, Layer, Path, Schedule, Schema, Scope } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
@@ -178,7 +178,10 @@ const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">, brow
       ...options
     }).pipe(
       Effect.provide(Layer.mergeAll(
-        Relay.layer().pipe(Layer.provide(Guard.layer({ allow: ["127.0.0.1", "localhost"] }))),
+        // Its own UDP sockets on the loopback, so that nothing listens on the machine's network.
+        Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
+          Layer.provide(Guard.layer({ allow: ["127.0.0.1", "localhost"] }))
+        ),
         LocationDatabase.layer(path),
         Content.layer
       ))
@@ -539,6 +542,42 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
       })
   )
 
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+    "lets a Direct Session's WebRTC gather UDP through the Relay, its host candidate behind a .local name",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const session = yield* pool.fresh()
+        if (!(yield* isXrioBrowser(session.browserContext.connection))) return
+        const page = yield* session.openPage
+        const { result } = yield* page.send("Runtime.evaluate", {
+          expression: `(async () => {
+            const peer = new RTCPeerConnection()
+            peer.createDataChannel("udp")
+            const candidates = []
+            peer.onicecandidate = (event) => { if (event.candidate) candidates.push(event.candidate.candidate) }
+            const gathered = new Promise((resolve) => peer.addEventListener("icegatheringstatechange", () => {
+              if (peer.iceGatheringState === "complete") resolve()
+            }))
+            await peer.setLocalDescription(await peer.createOffer())
+            await Promise.race([gathered, new Promise((resolve) => setTimeout(resolve, 5000))])
+            peer.close()
+            return candidates
+          })()`,
+          awaitPromise: true,
+          returnByValue: true
+        })
+        // The Route carries UDP, so the Engine said so: without it, the policy leaves no candidate.
+        const candidates = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.String))(result.value)
+        assert.lengthOf(candidates, 1, JSON.stringify(candidates))
+        assert.match(
+          candidates[0] ?? "",
+          / udp \d+ [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local \d+ typ host /
+        )
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined)(
     "bounds the whole check of its Exit IP by its time, reading the answer included",
     () =>
@@ -548,6 +587,48 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         // The answer loads within the second, and can be read only after it.
         const session = yield* pool.fresh({ checkMaxWait: "1 second" })
         assert.isUndefined(session.exitIp)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "asks a route about UDP within its check's time, and takes a source that has not answered to carry none",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        // It answers nothing: neither the check nor the question about UDP.
+        const proxy = yield* makeFakeProxy("silent")
+        const pool = yield* makePool({
+          echoEndpoint: `${origin}/trace`,
+          proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+        })
+        const started = yield* Clock.currentTimeMillis
+        const session = yield* pool.fresh({ checkMaxWait: "1 second" })
+        // Well within the 30 seconds the Relay gives a source to answer, the
+        // browser's launch included.
+        assert.isBelow((yield* Clock.currentTimeMillis) - started, 20_000)
+        assert.isUndefined(session.exitIp)
+        assert.isTrue(
+          proxy.received.some((received) => received.line.startsWith("GET /.well-known/masque/udp/127.0.0.1/443/ ")),
+          "The source was not asked whether it carries UDP"
+        )
+        if (!(yield* isXrioBrowser(session.browserContext.connection))) return
+        const page = yield* session.openPage
+        const { result } = yield* page.send("Runtime.evaluate", {
+          expression: `(async () => {
+            const peer = new RTCPeerConnection()
+            peer.createDataChannel("udp")
+            const candidates = []
+            peer.onicecandidate = (event) => { if (event.candidate) candidates.push(event.candidate.candidate) }
+            await peer.setLocalDescription(await peer.createOffer())
+            await new Promise((resolve) => setTimeout(resolve, 2000))
+            peer.close()
+            return candidates
+          })()`,
+          awaitPromise: true,
+          returnByValue: true
+        })
+        // The policy as it is: no candidate.
+        assert.deepStrictEqual(result.value, [])
       })
   )
 

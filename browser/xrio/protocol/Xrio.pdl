@@ -43,9 +43,15 @@ experimental domain Xrio
       optional array of string languages
       # Whether the context's proxy carries UDP: whether it answers bound UDP
       # proxying on its own address, RFC 9298's connect-udp over HTTP/1.1 with
-      # Connect-UDP-Bind. The browser accepts it and does not act on it yet;
-      # it is to let the context's pages send WebRTC's UDP through such a
-      # proxy, under a WebRTC IP handling policy without non-proxied UDP.
+      # Connect-UDP-Bind, the proxy given by its address. Under a WebRTC IP
+      # handling policy without non-proxied UDP, the context's pages then send
+      # WebRTC's UDP through it, as Chrome without the policy sends it for a
+      # page without camera or microphone permission: they gather a host
+      # candidate on IPv4 alone, behind a .local name that nothing resolves,
+      # and server-reflexive candidates from STUN through the proxy. Without
+      # it, or false, their WebRTC sends no UDP, as the policy has it. Under
+      # that policy the browser sends no UDP from the machine for any context.
+      # Requires proxyServer.
       optional boolean proxyCarriesUdp
     returns
       # The id of the context created.

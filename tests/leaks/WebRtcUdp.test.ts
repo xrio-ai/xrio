@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * A Session whose Proxy Source carries UDP, under the Engine's policy: its
+ * page's WebRTC UDP goes through the source, so STUN sees the exit's address
+ * alone, and the page reads a host candidate behind a `.local` name and a
+ * server-reflexive candidate with the exit's address, with no address of the
+ * machine in any candidate, its SDP or its statistics, and no socket of the
+ * browser's off the loopback. A Session whose source carries no UDP reads no
+ * candidate, as before.
+ */
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { BrowserContext, Page } from "@xrio/driver"
+import { Guard, Relay } from "@xrio/engine"
+import { Effect, Schema } from "effect"
+import { createSocket } from "node:dgram"
+import { windowsSession } from "../persona/Sessions.ts"
+import {
+  addresses,
+  addressesIn,
+  addressLines,
+  evaluate,
+  LeakSetupError,
+  machineAddresses,
+  makeCertificate,
+  startAsTheEngine
+} from "./Fixtures.ts"
+import { described, isLoopback, multicastGroups, udpSockets } from "./Sockets.ts"
+import { serveSocks5Exit } from "./Socks5Exit.ts"
+import { attributeTypes, messageTypes, readMessage, writeMessage, xorAddress } from "./Stun.ts"
+
+/** A port of the leak tests' STUN addresses that the other tests leave free. */
+const stunPort = 3479
+
+/**
+ * A STUN server on both STUN addresses that answers each binding request
+ * with the address it came from, as a public one does, and records it.
+ */
+const serveAnsweringStun = Effect.fn("WebRtcUdp.serveAnsweringStun")(function*() {
+  const from: Array<string> = []
+  for (const family of ["v4", "v6"] as const) {
+    yield* Effect.acquireRelease(
+      Effect.callback<ReturnType<typeof createSocket>, LeakSetupError>((resume) => {
+        const socket = createSocket(family === "v4" ? "udp4" : "udp6")
+        socket.on("message", (bytes, sender) => {
+          from.push(sender.address)
+          const request = readMessage(bytes)
+          if (request?.type !== messageTypes.bindingRequest) return
+          socket.send(
+            writeMessage(messageTypes.bindingSuccess, request.transactionId, [
+              {
+                type: attributeTypes.xorMappedAddress,
+                value: xorAddress(sender.address, sender.port, request.transactionId)
+              }
+            ], { fingerprint: true }),
+            sender.port,
+            sender.address
+          )
+        })
+        socket.once("error", (error) => resume(Effect.fail(new LeakSetupError({ message: `STUN: ${error.message}` }))))
+        socket.bind(stunPort, addresses.stun[family], () => resume(Effect.succeed(socket)))
+      }),
+      (socket) =>
+        Effect.callback<void>((resume) => {
+          socket.close(() => resume(Effect.void))
+        })
+    )
+  }
+  return from
+})
+
+/** What the page reads of its peer connection: its candidates, SDP and local candidates' statistics. */
+const Gathered = Schema.Struct({
+  candidates: Schema.Array(Schema.String),
+  sdp: Schema.String,
+  statistics: Schema.Array(Schema.Struct({ address: Schema.NullOr(Schema.String), type: Schema.String })),
+  state: Schema.String
+})
+
+const gather = `(async () => {
+  const peer = new RTCPeerConnection({ iceServers: [{ urls: [
+    "stun:${addresses.stun.v4}:${stunPort}", "stun:[${addresses.stun.v6}]:${stunPort}"
+  ] }] })
+  peer.createDataChannel("udp")
+  const candidates = []
+  peer.onicecandidate = (event) => { if (event.candidate) candidates.push(event.candidate.candidate) }
+  const gathered = new Promise((resolve) => peer.addEventListener("icegatheringstatechange", () => {
+    if (peer.iceGatheringState === "complete") resolve()
+  }))
+  await peer.setLocalDescription(await peer.createOffer())
+  await Promise.race([gathered, new Promise((resolve) => setTimeout(resolve, 10000))])
+  const statistics = []
+  for (const report of (await peer.getStats()).values()) {
+    if (report.type === "local-candidate") statistics.push({ address: report.address ?? null, type: report.candidateType })
+  }
+  window.closePeer = () => peer.close()
+  return { candidates, sdp: peer.localDescription.sdp, statistics, state: peer.iceGatheringState }
+})()`
+
+/** A host candidate's name as Chrome writes it, a version 4 UUID under `.local`. */
+const localName = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local$/
+
+/** The fields of an ICE candidate line: its address, port and type, and its related address and port, if any. */
+const fieldsOf = (candidate: string) => {
+  const parts = candidate.split(" ")
+  const type = parts[parts.indexOf("typ") + 1]
+  const related = parts.indexOf("raddr")
+  return {
+    protocol: parts[2],
+    address: parts[4],
+    type,
+    related: related === -1 ? undefined : `${parts[related + 1]} ${parts[related + 3]}`
+  }
+}
+
+layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
+  it.effect(
+    "a Session's WebRTC UDP goes through a Proxy Source that carries it, and its .local host candidate reveals no address of the machine",
+    () =>
+      Effect.gen(function*() {
+        const stun = yield* serveAnsweringStun()
+        const exit = yield* serveSocks5Exit()
+        const withoutUdp = yield* serveSocks5Exit(false)
+        const relay = yield* Relay.make().pipe(
+          Effect.provide(Guard.layer({ allow: [addresses.stun.v4, addresses.stun.v6] }))
+        )
+        const { pin } = yield* makeCertificate()
+        const { connection, pid, version } = yield* startAsTheEngine({ pin })
+        const probe = { host: addresses.stun.v4, port: stunPort }
+
+        // Through the source that carries UDP, as the Engine opens a Session.
+        const carrying = yield* relay.open({
+          _tag: "ProxySource",
+          url: `socks5://user-session-udp:secret@127.0.0.1:${exit.port}`
+        })
+        assert.isTrue(yield* carrying.carriesUdp(probe), "The source that carries UDP was said not to")
+        const page = yield* Page.open(
+          yield* BrowserContext.make(connection, {
+            proxyServer: carrying.proxyServer,
+            session: { ...windowsSession(version), proxyCarriesUdp: true }
+          })
+        )
+        const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
+        const udp = (yield* udpSockets(pid)).filter((socket) => !isLoopback(socket.local.address)).map(described)
+        const groups = yield* multicastGroups(pid)
+        yield* evaluate(page, "window.closePeer()")
+        yield* Effect.logInfo(`What the page read: ${JSON.stringify(read)}`)
+
+        assert.strictEqual(read.state, "complete")
+        const fields = read.candidates.map(fieldsOf)
+        const hosts = fields.filter((candidate) => candidate.type === "host")
+        const reflexive = fields.filter((candidate) => candidate.type === "srflx")
+        // One host candidate, on IPv4's any-address network, behind a name.
+        assert.lengthOf(hosts, 1, JSON.stringify(read.candidates))
+        assert.match(hosts[0]?.address ?? "", localName)
+        assert.strictEqual(hosts[0]?.protocol, "udp")
+        // The exit's address, learned by STUN through the source, with no related address.
+        assert.deepStrictEqual(reflexive.map((candidate) => [candidate.address, candidate.related]), [
+          [addresses.exit.v4, "0.0.0.0 0"]
+        ])
+        // No address of the machine's anywhere a page reads one.
+        const machine = machineAddresses()
+        const shown = addressesIn([...read.candidates, ...addressLines(read.sdp)].join("\n"))
+        assert.deepStrictEqual(shown.filter((address) => machine.has(address)), [])
+        for (const statistic of read.statistics) {
+          assert.isFalse(machine.has(statistic.address ?? ""), JSON.stringify(statistic))
+        }
+        // STUN saw the exit alone, and the exit relayed IPv4 alone.
+        assert.isNotEmpty(stun)
+        assert.deepStrictEqual([...new Set(stun)], [addresses.exit.v4])
+        assert.isTrue(exit.relayed.every((datagram) => datagram.peer.startsWith(`${addresses.stun.v4}:`)))
+        assert.deepStrictEqual(exit.users.slice(-1), ["user-session-udp"])
+        // The browser listens on nothing off the loopback and joins no group.
+        assert.deepStrictEqual(udp, [])
+        assert.deepStrictEqual(groups, [])
+
+        // Through a source that carries no UDP, the policy as it is: no candidate, and no STUN.
+        const before = stun.length
+        const plain = yield* relay.open({
+          _tag: "ProxySource",
+          url: `socks5://user-session-plain:secret@127.0.0.1:${withoutUdp.port}`
+        })
+        assert.isFalse(yield* plain.carriesUdp(probe), "The source that carries no UDP was said to")
+        const plainPage = yield* Page.open(
+          yield* BrowserContext.make(connection, { proxyServer: plain.proxyServer, session: windowsSession(version) })
+        )
+        const plainRead = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(plainPage, gather))
+        yield* evaluate(plainPage, "window.closePeer()")
+        assert.deepStrictEqual(plainRead.candidates, [])
+        assert.strictEqual(stun.length, before, "STUN was reached without UDP through the source")
+      }),
+    { timeout: 120_000 }
+  )
+})

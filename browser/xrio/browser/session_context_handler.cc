@@ -331,7 +331,8 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
     Persona persona,
     SessionWindowGeometry window,
     std::optional<std::string> timezone,
-    std::optional<std::vector<std::string>> languages) {
+    std::optional<std::vector<std::string>> languages,
+    bool proxy_carries_udp) {
   const auto resolved = l10n_util::CheckAndResolveLocale(languages->front());
   if (!resolved) {
     return nullptr;
@@ -347,7 +348,7 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
   }
   return std::make_unique<SessionSettings>(
       std::move(persona), std::move(window), std::move(timezone),
-      std::move(languages), std::move(locale_pack));
+      std::move(languages), std::move(locale_pack), proxy_carries_udp);
 }
 #endif
 
@@ -358,12 +359,14 @@ base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
     Persona persona,
     SessionWindowGeometry window,
     std::optional<std::string> timezone,
-    std::optional<std::vector<std::string>> languages) {
+    std::optional<std::vector<std::string>> languages,
+    bool proxy_carries_udp) {
   std::unique_ptr<SessionSettings> settings;
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   if (languages) {
     settings = LoadLanguageSettings(std::move(persona), std::move(window),
-                                    std::move(timezone), std::move(languages));
+                                    std::move(timezone), std::move(languages),
+                                    proxy_carries_udp);
     if (!settings) {
       return base::unexpected(
           "languages: first language requires a readable native locale pack");
@@ -371,9 +374,9 @@ base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
   }
 #endif
   if (!settings) {
-    settings =
-        std::make_unique<SessionSettings>(std::move(persona), std::move(window),
-                                          std::move(timezone), std::nullopt);
+    settings = std::make_unique<SessionSettings>(
+        std::move(persona), std::move(window), std::move(timezone),
+        std::nullopt, base::File(), proxy_carries_udp);
   }
   // A Linux Session's font set is checked as it loads, in CreateContext.
   const base::FilePath directory = SessionFonts::Directory();
@@ -440,6 +443,12 @@ void SessionContextHandler::CreateSessionContext(
     std::unique_ptr<content::protocol::Array<std::string>> languages,
     std::optional<bool> proxy_carries_udp,
     std::unique_ptr<CreateSessionContextCallback> callback) {
+  // Only a proxy can carry the context's UDP: the machine never does.
+  if (proxy_carries_udp.value_or(false) && !proxy_server) {
+    callback->sendFailure(
+        Response::InvalidParams("proxyCarriesUdp: requires proxyServer"));
+    return;
+  }
   auto decoded = DecodePersona(base::Value(std::move(*persona)));
   if (!decoded.has_value()) {
     callback->sendFailure(Response::InvalidParams(
@@ -561,7 +570,8 @@ void SessionContextHandler::CreateSessionContext(
       FROM_HERE,
       {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
       base::BindOnce(&LoadSettings, std::move(*decoded), std::move(*window),
-                     std::move(timezone), std::move(language_list)),
+                     std::move(timezone), std::move(language_list),
+                     proxy_carries_udp.value_or(false)),
       base::BindOnce(&SessionContextHandler::CreateContext,
                      weak_factory_.GetWeakPtr(), std::move(proxy_server),
                      std::move(proxy_bypass_list), std::move(callback)));
