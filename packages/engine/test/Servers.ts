@@ -2,20 +2,22 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { type Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { createSocket as createUdpSocket } from "node:dgram"
 import { createServer as createHttpServer, type IncomingMessage, request } from "node:http"
 import { connect, createServer, isIP, type Server, type Socket } from "node:net"
 import { createServer as createTlsServer } from "node:tls"
+import * as ConnectUdp from "../src/ConnectUdp.ts"
 import { addressBytes, answer as dnsAnswer, questionOf } from "./DnsAnswers.ts"
 
-/** Listens on a free loopback port until the scope closes. */
-export const listen = (server: Server, connections: Set<Socket>) =>
+/** Listens on a free port of `host`, a loopback address, until the scope closes. */
+export const listen = (server: Server, connections: Set<Socket>, host = "127.0.0.1") =>
   Effect.acquireRelease(
     Effect.callback<number>((resume) => {
       server.on("connection", (socket: Socket) => {
         connections.add(socket)
         socket.on("close", () => connections.delete(socket))
       })
-      server.listen(0, "127.0.0.1", () => {
+      server.listen(0, host, () => {
         const address = server.address()
         resume(
           address === null || typeof address === "string" ? Effect.die("no port") : Effect.succeed(address.port)
@@ -280,15 +282,72 @@ const socksTarget = (
 }
 
 /**
+ * Where a fake SOCKS5 proxy listens, on the loopback address of `host`, and
+ * how it names the UDP relay it binds where an association's connection
+ * arrived: by the wildcard address, as many proxies do, for the client to use
+ * the proxy's own; by `name`; or by its address with `port` in place of the
+ * relay's.
+ */
+export interface Socks5Setup {
+  readonly host?: "127.0.0.1" | "::1"
+  readonly relayNamed?: "wildcard" | { readonly name: string } | { readonly port: number }
+}
+
+/**
  * A stand-in for a SOCKS5 proxy (RFC 1928, with RFC 1929's credentials): it
  * takes a user name and password when offered them, takes any, records each
  * request, and answers as `answer` says.
  */
-export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel") =>
+export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel", setup: Socks5Setup = {}) =>
   Effect.gen(function*() {
     const received: Array<Socks5Received> = []
     const connections = new Set<Socket>()
     let accepted = 0
+    // What its UDP relays carried, each datagram by its peer.
+    const relayed: Array<{ readonly peer: string; readonly payload: string }> = []
+    // A UDP relay for an association, where `control` arrived, for as long
+    // as it stays open, named as `setup` says. The client is the first
+    // address that sends to it.
+    const relayUdp = (control: Socket) => {
+      const local = control.localAddress ?? "127.0.0.1"
+      const relay = createUdpSocket(isIP(local) === 6 ? "udp6" : "udp4")
+      relay.on("error", () => relay.close())
+      let client: { readonly address: string; readonly port: number } | undefined
+      relay.on("message", (bytes, from) => {
+        if (client === undefined) client = { address: from.address, port: from.port }
+        if (from.address === client.address && from.port === client.port) {
+          const peer = socksTarget(bytes.subarray(3))
+          if (bytes[2] !== 0 || peer === undefined) return
+          const payload = bytes.subarray(3 + peer.length)
+          relayed.push({ peer: `${peer.target.host}:${peer.target.port}`, payload: payload.toString() })
+          relay.send(payload, peer.target.port, peer.target.host)
+        } else {
+          const header = Buffer.from([
+            0,
+            0,
+            0,
+            isIP(from.address) === 6 ? 4 : 1,
+            ...addressBytes(from.address),
+            from.port >> 8,
+            from.port & 0xff
+          ])
+          relay.send(Buffer.concat([header, bytes]), client.port, client.address)
+        }
+      })
+      relay.bind(0, local, () => {
+        const named = setup.relayNamed ?? "wildcard"
+        const port = typeof named === "object" && "port" in named ? named.port : relay.address().port
+        const address = named === "wildcard"
+          ? [1, 0, 0, 0, 0]
+          : "name" in named
+          ? [3, named.name.length, ...Buffer.from(named.name)]
+          : isIP(local) === 6
+          ? [4, ...Array<number>(15).fill(0), 1]
+          : [1, 127, 0, 0, 1]
+        control.write(Buffer.from([5, 0, 0, ...address, port >> 8, port & 0xff]))
+      })
+      control.on("close", () => relay.close())
+    }
     const server = createServer((socket) => {
       accepted += 1
       let buffered = Buffer.alloc(0)
@@ -339,6 +398,8 @@ export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel") =>
           socket.resetAndDestroy()
         } else if (typeof answer === "object" && "reply" in answer) {
           socket.end(replyWith(answer.reply))
+        } else if (command === 3) {
+          relayUdp(socket)
         } else if (typeof answer === "object") {
           const authority = parsed.target.type === 4
             ? `[${parsed.target.host}]:${parsed.target.port}`
@@ -369,9 +430,92 @@ export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel") =>
       socket.on("data", onData)
       socket.on("error", () => socket.destroy())
     })
-    const port = yield* listen(server, connections)
-    return { port, received, accepted: () => accepted, open: () => connections.size }
+    const port = yield* listen(server, connections, setup.host)
+    return { port, received, relayed, accepted: () => accepted, open: () => connections.size }
   })
+
+/**
+ * A stand-in for a UDP peer on `host`, a loopback address: it records each
+ * datagram, with the address it came from, and answers it with `echo:` and
+ * its payload.
+ */
+export const makeUdpEcho = (host: "127.0.0.1" | "::1" = "127.0.0.1") =>
+  Effect.gen(function*() {
+    const received: Array<{ readonly from: string; readonly payload: string }> = []
+    const socket = createUdpSocket(host === "::1" ? "udp6" : "udp4")
+    socket.on("message", (payload, from) => {
+      received.push({ from: `${from.address}:${from.port}`, payload: payload.toString() })
+      socket.send(Buffer.concat([Buffer.from("echo:"), payload]), from.port, from.address)
+    })
+    const port = yield* Effect.acquireRelease(
+      Effect.callback<number>((resume) => {
+        socket.bind(0, host, () => resume(Effect.succeed(socket.address().port)))
+      }),
+      () => Effect.sync(() => socket.close())
+    )
+    return { port, received }
+  })
+
+/**
+ * A stand-in for an HTTP proxy that offers UDP proxying (RFC 9298): each
+ * request for a target on `127.0.0.1` gets a UDP socket connected to it, and
+ * the tunnel carries its datagrams in context 0. It records each request's
+ * head; any other request gets 400.
+ */
+export const makeFakeConnectUdpProxy = Effect.gen(function*() {
+  const received: Array<Received> = []
+  const connections = new Set<Socket>()
+  const server = createServer((socket) => {
+    let buffered = Buffer.alloc(0)
+    const onData = (chunk: Buffer) => {
+      buffered = Buffer.concat([buffered, chunk])
+      const end = buffered.indexOf("\r\n\r\n")
+      if (end === -1) return
+      socket.off("data", onData)
+      const head = parseHead(buffered.subarray(0, end).toString("latin1"))
+      received.push(head)
+      const target = /^GET \/\.well-known\/masque\/udp\/([^/]+)\/(\d+)\/ HTTP\/1\.1$/.exec(head.line)
+      const upgrade = head.headers.some((line) => /^upgrade:\s*connect-udp$/i.test(line))
+      if (target === null || !upgrade) {
+        socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+        return
+      }
+      const udp = createUdpSocket("udp4")
+      udp.on("error", () => socket.destroy())
+      // Bound to the loopback before it connects, which would bind the wildcard address.
+      udp.bind(0, "127.0.0.1", () =>
+        udp.connect(Number(target[2]), decodeURIComponent(target[1] ?? ""), () => {
+          socket.write(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n"
+          )
+          let capsules = buffered.subarray(end + 4)
+          const drain = () => {
+            for (;;) {
+              // A DATAGRAM capsule of context 0, each length below 64 here: type, length, context, payload.
+              const length = capsules[1]
+              if (length === undefined || capsules.length < 2 + length) return
+              if (capsules[0] === 0 && capsules[2] === 0) udp.send(capsules.subarray(3, 2 + length))
+              capsules = capsules.subarray(2 + length)
+            }
+          }
+          drain()
+          socket.on("data", (more: Buffer) => {
+            capsules = Buffer.concat([capsules, more])
+            drain()
+          })
+          udp.on(
+            "message",
+            (payload) => socket.write(Buffer.concat([Buffer.from([0, payload.length + 1, 0]), payload]))
+          )
+        }))
+      socket.on("close", () => udp.close())
+    }
+    socket.on("data", onData)
+    socket.on("error", () => socket.destroy())
+  })
+  const port = yield* listen(server, connections)
+  return { port, received, open: () => connections.size }
+})
 
 /** A stand-in for a site behind a tunnel: echoes whatever it receives. */
 export const makeEchoServer = Effect.gen(function*() {
@@ -476,6 +620,80 @@ export const makeForgetfulSite = Effect.gen(function*() {
 })
 
 /** What a client saw after asking a proxy to open a tunnel. */
+/** A UDP association opened on a Relay port, as the browser opens one. */
+export interface Association {
+  /** The status of the Relay's answer. */
+  readonly status: number
+  /** Sends a datagram to `peer` in the association's uncompressed context. */
+  readonly send: (peer: { readonly host: string; readonly port: number }, payload: string) => void
+  /** Sends bytes as they are, such as capsules the bound form forbids. */
+  readonly write: (bytes: Uint8Array) => void
+  /** The datagrams received so far, with their peers. */
+  readonly received: ReadonlyArray<{ readonly peer: string; readonly payload: string }>
+  /** The capsules received so far, by type. */
+  readonly capsules: ReadonlyArray<number>
+  /** Whether the Relay has closed the connection. */
+  readonly closed: () => boolean
+  readonly close: () => void
+}
+
+/**
+ * Asks the Relay at `port` for a UDP association, with `head` as the
+ * request's head, the bound form's by default, and once the Relay accepts,
+ * assigns context 2 as uncompressed. Returns as soon as the Relay answers.
+ */
+export const openAssociation = (port: number, head = ConnectUdp.requestHead("any", `127.0.0.1:${port}`)) =>
+  Effect.callback<Association>((resume) => {
+    const received: Array<{ readonly peer: string; readonly payload: string }> = []
+    const capsules: Array<number> = []
+    let closed = false
+    let buffered = Buffer.alloc(0)
+    let status: number | undefined
+    const socket = connect(port, "127.0.0.1", () => socket.write(head))
+    const association = (code: number): Association => ({
+      status: code,
+      send: (peer, payload) => {
+        const capsule = ConnectUdp.uncompressedDatagram(2, { peer, payload: Buffer.from(payload) })
+        if (capsule !== undefined) socket.write(capsule)
+      },
+      write: (bytes) => socket.write(bytes),
+      received,
+      capsules,
+      closed: () => closed,
+      close: () => socket.destroy()
+    })
+    socket.on("data", (chunk: Buffer) => {
+      buffered = Buffer.concat([buffered, chunk])
+      if (status === undefined) {
+        const end = buffered.indexOf("\r\n\r\n")
+        if (end === -1) return
+        status = statusOf(buffered.subarray(0, end).toString("latin1"))
+        buffered = buffered.subarray(end + 4)
+        if (status === 101) socket.write(ConnectUdp.assignUncompressed(2))
+        resume(Effect.succeed(association(status)))
+      }
+      for (;;) {
+        const parsed = ConnectUdp.readCapsule(buffered, 70_000)
+        if (parsed._tag !== "Read") return
+        capsules.push(parsed.value.type)
+        const datagram = ConnectUdp.readHttpDatagram(parsed.value.value)
+        const read = parsed.value.type === 0 && datagram !== undefined
+          ? ConnectUdp.readUncompressed(datagram.rest)
+          : undefined
+        if (read !== undefined) {
+          received.push({ peer: `${read.peer.host}:${read.peer.port}`, payload: Buffer.from(read.payload).toString() })
+        }
+        buffered = buffered.subarray(parsed.length)
+      }
+    })
+    socket.on("close", () => {
+      closed = true
+      resume(Effect.succeed(association(status ?? 0)))
+    })
+    socket.on("error", () => socket.destroy())
+    return Effect.sync(() => socket.destroy())
+  })
+
 export interface TunnelResult {
   readonly status: number
   /** What came back through the tunnel after sending `payload`, when it opened. */

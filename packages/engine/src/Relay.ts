@@ -13,9 +13,12 @@ import {
 } from "node:http"
 import { connect, isIP, type LookupFunction, Socket } from "node:net"
 import { type Duplex, pipeline } from "node:stream"
+import type { Endpoint } from "./Address.ts"
+import * as ConnectUdp from "./ConnectUdp.ts"
 import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { ForbiddenDestination, Guard } from "./Guard.ts"
 import * as Socks5 from "./Socks5.ts"
+import * as UdpAssociation from "./UdpAssociation.ts"
 
 /** How one Session's traffic leaves the machine. */
 export type Route =
@@ -49,13 +52,22 @@ export interface RelayPort {
    * included. The browser's own connections to the Relay do not count.
    */
   readonly transferred: Effect.Effect<number>
+  /**
+   * Whether the Session's Route carries UDP, so that its UDP associations
+   * reach their peers: Direct always does. A SOCKS5 source does when it
+   * grants an association; an HTTP source when it opens a CONNECT-UDP tunnel
+   * to `probe`, which should be a host the Session reaches anyway, such as
+   * its IP echo endpoint's. Either is closed at once, and no datagram is
+   * sent.
+   */
+  readonly carriesUdp: (probe: Endpoint) => Effect.Effect<boolean>
 }
 
 /** How to build the Relay. */
 export interface RelayOptions {
   /**
-   * Resolves a name to its addresses for Direct Sessions. Defaults to the
-   * system's resolver.
+   * Resolves a name to its addresses for Direct Sessions, and a SOCKS5
+   * source's UDP relay given by a name. Defaults to the system's resolver.
    */
   readonly resolve?: (host: string) => Effect.Effect<ReadonlyArray<string>>
   /**
@@ -75,6 +87,14 @@ export interface RelayOptions {
    * for a resolver with a certificate of its own, such as a test's.
    */
   readonly nameResolverCertificates?: string
+  /**
+   * The addresses the Relay's own UDP sockets bind, which carry a Direct
+   * Session's datagrams and reach a SOCKS5 source's UDP relay. The wildcard
+   * addresses by default, so that the system picks each datagram's route; a
+   * test binds the loopback ones, so that nothing listens on the machine's
+   * network.
+   */
+  readonly udpAddresses?: UdpAssociation.LocalAddresses
 }
 
 /**
@@ -266,34 +286,37 @@ const isRepeatable = (req: IncomingMessage): boolean =>
 
 /** Reads a response head (status line and headers) from a socket, keeping what follows it. */
 const readResponseHead = (socket: Socket) =>
-  Effect.callback<{ readonly status: number; readonly rest: Buffer }, ForwardFailed>((resume) => {
-    let buffered = Buffer.alloc(0)
-    const cleanup = () => {
-      socket.off("data", onData)
-      socket.off("close", onClose)
-    }
-    const onData = (chunk: Buffer) => {
-      buffered = Buffer.concat([buffered, chunk])
-      const end = buffered.indexOf("\r\n\r\n")
-      if (end === -1) {
-        if (buffered.length > maxHeaderSize) {
-          cleanup()
-          resume(Effect.fail(new ForwardFailed({ reason: "the proxy's answer is too long" })))
-        }
-        return
+  Effect.callback<{ readonly status: number; readonly head: string; readonly rest: Buffer }, ForwardFailed>(
+    (resume) => {
+      let buffered = Buffer.alloc(0)
+      const cleanup = () => {
+        socket.off("data", onData)
+        socket.off("close", onClose)
       }
-      cleanup()
-      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(buffered.subarray(0, end).toString("latin1"))?.[1] ?? 0)
-      resume(Effect.succeed({ status, rest: buffered.subarray(end + 4) }))
+      const onData = (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk])
+        const end = buffered.indexOf("\r\n\r\n")
+        if (end === -1) {
+          if (buffered.length > maxHeaderSize) {
+            cleanup()
+            resume(Effect.fail(new ForwardFailed({ reason: "the proxy's answer is too long" })))
+          }
+          return
+        }
+        cleanup()
+        const head = buffered.subarray(0, end).toString("latin1")
+        const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1] ?? 0)
+        resume(Effect.succeed({ status, head, rest: buffered.subarray(end + 4) }))
+      }
+      const onClose = () => {
+        cleanup()
+        resume(Effect.fail(new ForwardFailed({ reason: "the proxy closed the connection without answering" })))
+      }
+      socket.on("data", onData)
+      socket.on("close", onClose)
+      return Effect.sync(cleanup)
     }
-    const onClose = () => {
-      cleanup()
-      resume(Effect.fail(new ForwardFailed({ reason: "the proxy closed the connection without answering" })))
-    }
-    socket.on("data", onData)
-    socket.on("close", onClose)
-    return Effect.sync(cleanup)
-  })
+  )
 
 /**
  * The request option that gives a {@link TunnelAgent} the signal on which to
@@ -351,6 +374,17 @@ class TunnelAgent extends Agent {
     return undefined
   }
 }
+
+/**
+ * Whether a request asks for a UDP association: bound UDP proxying, to any
+ * peer, as RFC 9298 and the draft for the bound form ask for it.
+ */
+const isUdpAssociation = (req: IncomingMessage): boolean =>
+  req.method === "GET"
+  && req.url?.toLowerCase() === ConnectUdp.boundPath.toLowerCase()
+  && req.headers.upgrade?.toLowerCase() === ConnectUdp.upgradeToken
+  && ConnectUdp.isTrue(req.headers["capsule-protocol"])
+  && ConnectUdp.isTrue(req.headers["connect-udp-bind"])
 
 /** Fails once the browser has closed its connection, which ends whatever it was waiting for. */
 const closedBy = (client: Duplex) =>
@@ -438,6 +472,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   const guard = yield* Guard
   const resolve = options.resolve ?? systemResolve
   const setupTimeout = options.setupTimeout ?? "30 seconds"
+  const udpAddresses = options.udpAddresses ?? UdpAssociation.wildcard
   const nameResolver = options.nameResolver === undefined
     ? undefined
     : DnsOverHttps.nameResolverAt(options.nameResolver, options.nameResolverCertificates)
@@ -472,8 +507,12 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       }
       return track(socket)
     }
+    // The UDP associations' ways out, and what the closed ones carried over UDP.
+    const ways = new Set<UdpAssociation.Way>()
+    let carriedByClosedWays = 0
     const transferred = Effect.sync(() =>
       [...outward].reduce((total, socket) => total + carried(socket), carriedByClosed)
+      + [...ways].reduce((total, way) => total + way.carried(), carriedByClosedWays)
     )
 
     /**
@@ -834,6 +873,146 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       // network error rather than an HTTP status it could read.
       Effect.catch(effect, () => Effect.sync(() => req.socket.destroy())))
 
+    // Asks the HTTP source for a CONNECT-UDP tunnel to `target` (RFC 9298),
+    // and returns it once the source has switched to it, with what followed
+    // its answer.
+    const connectUdpThrough = Effect.fn("Relay.connectUdpThrough")(
+      function*(source: Upstream & { readonly _tag: "Http" }, target: Endpoint, opened: Set<Socket>) {
+        const socket = yield* connectTo(source, opened)
+        socket.write(ConnectUdp.requestHead(target, authorityOf(source), source.authorization))
+        const answer = yield* readResponseHead(socket)
+        const upgrade = /^upgrade:[ \t]*(\S+)[ \t]*$/im.exec(answer.head)?.[1]?.toLowerCase()
+        if (answer.status !== 101 || upgrade !== ConnectUdp.upgradeToken) {
+          return yield* new ForwardFailed({ reason: `the proxy answered ${answer.status} to CONNECT-UDP` })
+        }
+        return { socket, rest: answer.rest }
+      }
+    )
+
+    // Asks the SOCKS5 source for a UDP relay, which lasts as long as the
+    // connection asking, and returns that connection with the relay's address.
+    const associateThrough = Effect.fn("Relay.associateThrough")(
+      function*(source: Upstream & { readonly _tag: "Socks5" }, opened: Set<Socket>) {
+        const control = yield* connectTo(source, opened)
+        // The address the Relay sends from is not known before it sends.
+        const { bound } = yield* Socks5.negotiate(control, source.credentials, "udpAssociate", {
+          host: "0.0.0.0",
+          port: 0
+        }).pipe(Effect.mapError((error) => new ForwardFailed({ reason: error.reason })))
+        if (bound.port === 0) return yield* new ForwardFailed({ reason: "the proxy named no port for its UDP relay" })
+        return { control, relay: { host: yield* relayAddress(bound.host, control), port: bound.port } }
+      }
+    )
+
+    // The address of a SOCKS5 source's UDP relay, as the source named it,
+    // a name resolved on the machine, as the source's own name is.
+    const relayAddress = Effect.fn("Relay.relayAddress")(function*(host: string, control: Socket) {
+      const relay = Socks5.relayAddress(host, control.remoteAddress)
+      if (relay === undefined) return yield* new ForwardFailed({ reason: "the proxy's address is unknown" })
+      if (relay._tag === "Address") return relay.address
+      const [first] = yield* resolve(relay.name)
+      if (first === undefined) {
+        return yield* new ForwardFailed({ reason: `the proxy's UDP relay, ${relay.name}, does not resolve` })
+      }
+      return first
+    })
+
+    // The way an association's datagrams leave by the Session's Route.
+    const openWay = Effect.fn("Relay.openWay")(function*(opened: Set<Socket>) {
+      if (upstream === undefined) return yield* UdpAssociation.fromMachine(udpAddresses)
+      if (upstream._tag === "Socks5") {
+        const { control, relay } = yield* associateThrough(upstream, opened)
+        return yield* UdpAssociation.throughSocks5(control, relay, udpAddresses)
+      }
+      const source = upstream
+      return yield* UdpAssociation.throughTunnels((peer) => {
+        // The sockets this tunnel is opened with, closed again unless it opens.
+        const tunnelOpened = new Set<Socket>()
+        return connectUdpThrough(source, peer, tunnelOpened).pipe(
+          Effect.timeoutOrElse({
+            duration: setupTimeout,
+            orElse: () => Effect.fail(new ForwardFailed({ reason: "the tunnel took too long to open" }))
+          }),
+          Effect.onError(() =>
+            Effect.sync(() => {
+              for (const socket of tunnelOpened) socket.destroy()
+            })
+          )
+        )
+      })
+    })
+
+    // The Guard's verdict on each peer an association names, kept, since a
+    // peer's datagrams come many times a second. A page naming ever more
+    // peers starts the list afresh.
+    const verdicts = new Map<string, boolean>()
+    const allowedPeer = (address: string) => {
+      const known = verdicts.get(address)
+      if (known !== undefined) return Effect.succeed(known)
+      return guard.checkAddress(address).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+        Effect.tap((allowed) =>
+          Effect.sync(() => {
+            if (verdicts.size >= 4096) verdicts.clear()
+            verdicts.set(address, allowed)
+          })
+        )
+      )
+    }
+
+    const associate = Effect.fn("Relay.associate")(function*(client: Duplex, head: Buffer) {
+      // The sockets the way is opened with, closed with the association.
+      const opened = new Set<Socket>()
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const socket of opened) socket.destroy()
+        })
+      )
+      const way = yield* openWay(opened).pipe(
+        Effect.timeoutOrElse({
+          duration: setupTimeout,
+          orElse: () => Effect.fail(new ForwardFailed({ reason: "the way out took too long to open" }))
+        }),
+        // A browser that gives up closes its connection, which ends the setup.
+        Effect.raceFirst(closedBy(client)),
+        Effect.tapError((error) =>
+          Effect.logInfo("A UDP association could not be opened").pipe(Effect.annotateLogs({ reason: error.reason }))
+        )
+      )
+      ways.add(way)
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          ways.delete(way)
+          carriedByClosedWays += way.carried()
+        })
+      )
+      yield* UdpAssociation.serve(client, head, way, allowedPeer)
+    }, (effect, client) =>
+      effect.pipe(
+        // The browser's socket reads any answer but 101 as a failed association.
+        Effect.catch(() => Effect.sync(() => client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"))),
+        Effect.ensuring(Effect.sync(() => client.destroy())),
+        Effect.scoped
+      ))
+
+    const carriesUdp = Effect.fn("Relay.carriesUdp")(function*(probe: Endpoint) {
+      if (upstream === undefined) return true
+      // The sockets of the question, closed once it is answered, however.
+      const opened = new Set<Socket>()
+      const asked: Effect.Effect<unknown, ForbiddenDestination | ForwardFailed> = upstream._tag === "Socks5"
+        ? associateThrough(upstream, opened)
+        : Effect.andThen(guard.checkHost(probe.host), connectUdpThrough(upstream, probe, opened))
+      return yield* asked.pipe(
+        Effect.as(true),
+        Effect.timeoutOrElse({ duration: setupTimeout, orElse: () => Effect.succeed(false) }),
+        Effect.orElseSucceed(() => false),
+        Effect.ensuring(Effect.sync(() => {
+          for (const socket of opened) socket.destroy()
+        }))
+      )
+    })
+
     const server = createServer({ maxHeaderSize })
     server.on("connection", track)
     server.on("connect", (req: IncomingMessage, client: Duplex, head: Buffer) => {
@@ -842,8 +1021,13 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     server.on("request", (req: IncomingMessage, res: ServerResponse) => {
       run(forward(req, res))
     })
-    // Upgrade requests outside a tunnel and malformed requests are not served.
-    server.on("upgrade", (_req: IncomingMessage, socket: Duplex) => socket.destroy())
+    // A UDP association, from the browser itself: no page can send an
+    // origin-form request on this port. Other upgrade requests outside a
+    // tunnel, and malformed requests, are not served.
+    server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (isUdpAssociation(req)) run(associate(socket, head))
+      else socket.destroy()
+    })
     server.on("clientError", (_error: Error, socket: Duplex) => socket.destroy())
 
     const port = yield* Effect.acquireRelease(
@@ -865,7 +1049,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           for (const socket of sockets) socket.destroy()
         })
     )
-    const relayPort: RelayPort = { port, proxyServer: `http://127.0.0.1:${port}`, transferred }
+    const relayPort: RelayPort = { port, proxyServer: `http://127.0.0.1:${port}`, transferred, carriesUdp }
     return relayPort
   })
 

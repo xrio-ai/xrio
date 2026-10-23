@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { connect } from "node:net"
+import * as ConnectUdp from "../src/ConnectUdp.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
 import {
@@ -11,12 +12,15 @@ import {
   isListening,
   leaveMidAnswer,
   makeEchoServer,
+  makeFakeConnectUdpProxy,
   makeFakeProxy,
   makeFakeSocks5Proxy,
   makeForgetfulSite,
   makeHttpSite,
   makeNameResolver,
   makeStreamingSite,
+  makeUdpEcho,
+  openAssociation,
   openTunnel
 } from "./Servers.ts"
 
@@ -34,13 +38,16 @@ const socks5Source = (port: number): Relay.Route => ({
 })
 const direct: Relay.Route = { _tag: "Direct" }
 
-/** A Relay with the given allow-list, which resolves names only from `names`. */
+/** The Relay's own UDP sockets bind these in tests, so that nothing listens on the machine's network. */
+const loopback = { v4: "127.0.0.1", v6: "::1" }
+
+/** A Relay with the given allow-list, which resolves names only from `names`, and UDP sockets on the loopback. */
 const makeRelay = (
   allow: ReadonlyArray<string> = [],
   names: Readonly<Record<string, ReadonlyArray<string>>> = {},
   options: Relay.RelayOptions = {}
 ) =>
-  Relay.make({ resolve: (host) => Effect.succeed(names[host] ?? []), ...options }).pipe(
+  Relay.make({ resolve: (host) => Effect.succeed(names[host] ?? []), udpAddresses: loopback, ...options }).pipe(
     Effect.provide(Guard.layer({ allow }))
   )
 
@@ -726,6 +733,208 @@ describe("Relay.NameResolverUrl", () => {
       assert.isTrue(Exit.isFailure(decode(url)), url)
     }
   })
+})
+
+/** Where a Session's IP echo endpoint is, the host its Route is asked to carry UDP to. */
+const probe = { host: "echo.example", port: 443 }
+
+describe("Relay UDP associations", () => {
+  it.live("carries a Direct Session's datagrams from the machine, and their answers back", () =>
+    Effect.gen(function*() {
+      const peer = yield* makeUdpEcho()
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port, carriesUdp, transferred } = yield* relay.open(direct)
+      assert.isTrue(yield* carriesUdp(probe))
+      const association = yield* openAssociation(port)
+      assert.strictEqual(association.status, 101)
+      association.send({ host: "127.0.0.1", port: peer.port }, "ping")
+      yield* eventually(() => association.received.length === 1)
+      assert.deepStrictEqual(association.received, [{ peer: `127.0.0.1:${peer.port}`, payload: "echo:ping" }])
+      // The context the browser assigned was acknowledged.
+      assert.strictEqual(association.capsules[0], ConnectUdp.capsuleTypes.compressionAck)
+      // From a socket of the Relay's own, not the browser's connection.
+      assert.strictEqual(peer.received.length, 1)
+      assert.isAbove(yield* transferred, "ping".length)
+      association.close()
+    }))
+
+  it.live("sends nothing to a peer the Guard forbids", () =>
+    Effect.gen(function*() {
+      const peer = yield* makeUdpEcho()
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open(direct)
+      const association = yield* openAssociation(port)
+      association.send({ host: "127.0.0.1", port: peer.port }, "ping")
+      association.send({ host: "169.254.169.254", port: 53 }, "ping")
+      yield* Effect.sleep("200 millis")
+      assert.deepStrictEqual(peer.received, [])
+      assert.isFalse(association.closed())
+      association.close()
+    }))
+
+  it.live("carries datagrams through a SOCKS5 source's UDP relay, which lasts as long as the association", () =>
+    Effect.gen(function*() {
+      const peer = yield* makeUdpEcho()
+      const proxy = yield* makeFakeSocks5Proxy()
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port, carriesUdp } = yield* relay.open(socks5Source(proxy.port))
+      assert.isTrue(yield* carriesUdp(probe))
+      const association = yield* openAssociation(port)
+      assert.strictEqual(association.status, 101)
+      association.send({ host: "127.0.0.1", port: peer.port }, "ping")
+      yield* eventually(() => association.received.length === 1)
+      assert.deepStrictEqual(association.received, [{ peer: `127.0.0.1:${peer.port}`, payload: "echo:ping" }])
+      assert.deepStrictEqual(proxy.relayed, [{ peer: `127.0.0.1:${peer.port}`, payload: "ping" }])
+      // The probe's association and this one, each with the credentials; the probe's closed at once.
+      assert.deepStrictEqual(proxy.received.map((received) => received.command), [3, 3])
+      for (const received of proxy.received) assert.deepStrictEqual(received.credentials, { user: username, password })
+      assert.strictEqual(proxy.open(), 1)
+      association.close()
+      yield* eventually(() => proxy.open() === 0)
+    }))
+
+  it.live("sends to a SOCKS5 relay named by the wildcard at the address the association reached, over IPv6", () =>
+    Effect.gen(function*() {
+      const peer = yield* makeUdpEcho("::1")
+      const proxy = yield* makeFakeSocks5Proxy("tunnel", { host: "::1" })
+      const relay = yield* makeRelay(["::1"])
+      const { port } = yield* relay.open({
+        _tag: "ProxySource",
+        url: `socks5://${username}:${encodeURIComponent(password)}@[::1]:${proxy.port}`
+      })
+      const association = yield* openAssociation(port)
+      association.send({ host: "::1", port: peer.port }, "ping")
+      yield* eventually(() => association.received.length === 1)
+      assert.deepStrictEqual(association.received, [{ peer: `::1:${peer.port}`, payload: "echo:ping" }])
+      association.close()
+    }))
+
+  it.live("resolves a SOCKS5 relay given by a name before choosing its socket", () =>
+    Effect.gen(function*() {
+      const peer = yield* makeUdpEcho("::1")
+      const proxy = yield* makeFakeSocks5Proxy("tunnel", { host: "::1", relayNamed: { name: "relay.test" } })
+      const relay = yield* makeRelay(["::1"], { "relay.test": ["::1"] })
+      const { port } = yield* relay.open({
+        _tag: "ProxySource",
+        url: `socks5://${username}:${encodeURIComponent(password)}@[::1]:${proxy.port}`
+      })
+      const association = yield* openAssociation(port)
+      association.send({ host: "::1", port: peer.port }, "ping")
+      yield* eventually(() => association.received.length === 1)
+      assert.deepStrictEqual(association.received, [{ peer: `::1:${peer.port}`, payload: "echo:ping" }])
+      association.close()
+    }))
+
+  it.live("says a SOCKS5 source whose relay has no port carries no UDP, and refuses its associations", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeSocks5Proxy("tunnel", { relayNamed: { port: 0 } })
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port, carriesUdp } = yield* relay.open(socks5Source(proxy.port))
+      assert.isFalse(yield* carriesUdp(probe))
+      assert.strictEqual((yield* openAssociation(port)).status, 502)
+    }))
+
+  it.live("drops a datagram for port 0 and carries the next", () =>
+    Effect.gen(function*() {
+      const peer = yield* makeUdpEcho()
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port } = yield* relay.open(direct)
+      const association = yield* openAssociation(port)
+      association.send({ host: "127.0.0.1", port: 0 }, "nowhere")
+      association.send({ host: "127.0.0.1", port: peer.port }, "ping")
+      yield* eventually(() => association.received.length === 1)
+      assert.deepStrictEqual(peer.received.map((received) => received.payload), ["ping"])
+      association.close()
+    }))
+
+  it.live("says a SOCKS5 source that refuses UDP carries none, and refuses its associations", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeSocks5Proxy({ reply: 7 })
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port, carriesUdp } = yield* relay.open(socks5Source(proxy.port))
+      assert.isFalse(yield* carriesUdp(probe))
+      assert.strictEqual((yield* openAssociation(port)).status, 502)
+    }))
+
+  it.live("carries datagrams through an HTTP source's CONNECT-UDP tunnels, one for each peer", () =>
+    Effect.gen(function*() {
+      const first = yield* makeUdpEcho()
+      const second = yield* makeUdpEcho()
+      const proxy = yield* makeFakeConnectUdpProxy
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port } = yield* relay.open(proxySource(proxy.port))
+      const association = yield* openAssociation(port)
+      assert.strictEqual(association.status, 101)
+      association.send({ host: "127.0.0.1", port: first.port }, "one")
+      association.send({ host: "127.0.0.1", port: first.port }, "two")
+      association.send({ host: "127.0.0.1", port: second.port }, "three")
+      yield* eventually(() => association.received.length === 3)
+      assert.sameDeepMembers([...association.received], [
+        { peer: `127.0.0.1:${first.port}`, payload: "echo:one" },
+        { peer: `127.0.0.1:${first.port}`, payload: "echo:two" },
+        { peer: `127.0.0.1:${second.port}`, payload: "echo:three" }
+      ])
+      assert.deepStrictEqual(proxy.received.map((received) => received.line), [
+        `GET /.well-known/masque/udp/127.0.0.1/${first.port}/ HTTP/1.1`,
+        `GET /.well-known/masque/udp/127.0.0.1/${second.port}/ HTTP/1.1`
+      ])
+      for (const received of proxy.received) {
+        assert.include(received.headers, credentials)
+        assert.include(received.headers, "Capsule-Protocol: ?1")
+      }
+      association.close()
+      yield* eventually(() => proxy.open() === 0)
+    }))
+
+  it.live("says whether an HTTP source opens a CONNECT-UDP tunnel to the probe's host", () =>
+    Effect.gen(function*() {
+      const masque = yield* makeFakeConnectUdpProxy
+      const plain = yield* makeFakeProxy()
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const carrying = yield* relay.open(proxySource(masque.port))
+      assert.isTrue(yield* carrying.carriesUdp({ host: "127.0.0.1", port: 443 }))
+      assert.strictEqual(masque.received[0]?.line, "GET /.well-known/masque/udp/127.0.0.1/443/ HTTP/1.1")
+      yield* eventually(() => masque.open() === 0)
+      const notCarrying = yield* relay.open(proxySource(plain.port))
+      assert.isFalse(yield* notCarrying.carriesUdp(probe))
+      // A probe's host the Guard forbids is not asked about.
+      assert.isFalse(yield* notCarrying.carriesUdp({ host: "10.0.0.1", port: 443 }))
+      assert.strictEqual(plain.received.length, 1)
+    }))
+
+  it.live("closes an association that breaks the bound form's rules, and refuses other upgrade requests", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port } = yield* relay.open(direct)
+      // Context 0, which has no meaning when bound to any peer.
+      const zero = yield* openAssociation(port)
+      zero.write(ConnectUdp.contextDatagram(0, Buffer.from("ping")))
+      yield* eventually(() => zero.closed())
+      // A second uncompressed context.
+      const twice = yield* openAssociation(port)
+      twice.write(ConnectUdp.assignUncompressed(4))
+      yield* eventually(() => twice.closed())
+      // An odd context, which only the Relay could assign.
+      const odd = yield* openAssociation(port)
+      odd.write(ConnectUdp.assignUncompressed(3))
+      yield* eventually(() => odd.closed())
+      // Without asking for the bound form, or to one target.
+      const unbound = ConnectUdp.requestHead("any", `127.0.0.1:${port}`).replace("Connect-UDP-Bind: ?1\r\n", "")
+      assert.strictEqual((yield* openAssociation(port, unbound)).status, 0)
+      const connected = ConnectUdp.requestHead({ host: "127.0.0.1", port: 9 }, `127.0.0.1:${port}`)
+      assert.strictEqual((yield* openAssociation(port, connected)).status, 0)
+    }))
+
+  it.live("closes its associations with the Session's port", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const scope = yield* Scope.make()
+      const { port } = yield* relay.open(direct).pipe(Scope.provide(scope))
+      const association = yield* openAssociation(port)
+      assert.strictEqual(association.status, 101)
+      yield* Scope.close(scope, Exit.void)
+      yield* eventually(() => association.closed())
+    }))
 })
 
 describe("Relay ports", () => {

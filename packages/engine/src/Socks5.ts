@@ -7,7 +7,8 @@
 import { Effect, Schema } from "effect"
 import { isIP } from "node:net"
 import type { Socket } from "node:net"
-import { canonicalAddress } from "./Address.ts"
+import { addressBytes, addressOfBytes, canonicalAddress, type Endpoint } from "./Address.ts"
+import { incomplete, malformed, type Parsed, read } from "./Parsed.ts"
 
 /** A user name and password for the proxy, each 1 to 255 bytes. */
 export interface Credentials {
@@ -15,14 +16,11 @@ export interface Credentials {
   readonly password: string
 }
 
-/** A host and port: the host a name, or an address, an IPv6 one without brackets. */
-export interface Endpoint {
-  readonly host: string
-  readonly port: number
-}
-
-/** What a request asks the proxy for: a connection to a host. */
-export type Command = "connect"
+/**
+ * What a request asks the proxy for: a connection to a host, or a UDP relay
+ * that lasts as long as the request's connection.
+ */
+export type Command = "connect" | "udpAssociate"
 
 /** A SOCKS5 exchange failed: the proxy refused, closed, or answered what SOCKS5 does not. */
 export class Socks5Failed extends Schema.TaggedError<Socks5Failed>()("Socks5Failed", {
@@ -34,7 +32,7 @@ const authenticationVersion = 1
 const noAuthentication = 0
 const userAndPassword = 2
 const noAcceptableMethod = 0xff
-const commandCodes: Readonly<Record<Command, number>> = { connect: 1 }
+const commandCodes: Readonly<Record<Command, number>> = { connect: 1, udpAssociate: 3 }
 const addressTypes = { v4: 1, name: 3, v6: 4 } as const
 
 // RFC 1928, section 6.
@@ -75,27 +73,6 @@ export const authentication = (credentials: Credentials): Uint8Array => {
   return Uint8Array.from([authenticationVersion, user.length, ...user, password.length, ...password])
 }
 
-/** The numbers of an IPv6 address's groups, written in hex and separated by colons. */
-const hexGroups = (part: string | undefined): Array<number> =>
-  part === undefined || part === "" ? [] : part.split(":").map((group) => Number.parseInt(group, 16))
-
-/**
- * The sixteen bytes of an IPv6 address, or undefined for one with a zone,
- * which no proxy can reach. The URL parser writes an IPv4 tail in hex and
- * lower case, so only hex groups and at most one `::` remain.
- */
-const ipv6Bytes = (address: string): Array<number> | undefined => {
-  const url = URL.parse(`http://[${address}]`)
-  if (url === null) return undefined
-  const [head = "", tail] = url.hostname.slice(1, -1).split("::")
-  const before = hexGroups(head)
-  const after = hexGroups(tail)
-  const all = tail === undefined
-    ? before
-    : [...before, ...Array<number>(8 - before.length - after.length).fill(0), ...after]
-  return all.flatMap((word) => [word >> 8, word & 0xff])
-}
-
 /**
  * The address and port of `endpoint`, as a request names them: an IPv4 or
  * IPv6 address as such, and anything else as a name, which the proxy
@@ -105,10 +82,9 @@ const ipv6Bytes = (address: string): Array<number> | undefined => {
 const encodeEndpoint = (endpoint: Endpoint): Array<number> | undefined => {
   const port = [endpoint.port >> 8, endpoint.port & 0xff]
   const family = isIP(endpoint.host)
-  if (family === 4) return [addressTypes.v4, ...endpoint.host.split(".").map(Number), ...port]
-  if (family === 6) {
-    const bytes = ipv6Bytes(endpoint.host)
-    return bytes === undefined ? undefined : [addressTypes.v6, ...bytes, ...port]
+  if (family !== 0) {
+    const bytes = addressBytes(endpoint.host)
+    return bytes === undefined ? undefined : [family === 4 ? addressTypes.v4 : addressTypes.v6, ...bytes, ...port]
   }
   const name = Buffer.from(endpoint.host, "utf8")
   if (name.length === 0 || name.length > 255) return undefined
@@ -120,20 +96,6 @@ export const request = (command: Command, target: Endpoint): Uint8Array | undefi
   const endpoint = encodeEndpoint(target)
   return endpoint === undefined ? undefined : Uint8Array.from([version, commandCodes[command], 0, ...endpoint])
 }
-
-/**
- * What a parser read from the start of a buffer: the value and how many
- * bytes it took, or that the buffer holds too little yet, or that it holds
- * what SOCKS5 does not send.
- */
-export type Parsed<A> =
-  | { readonly _tag: "Read"; readonly value: A; readonly length: number }
-  | { readonly _tag: "Incomplete" }
-  | { readonly _tag: "Malformed"; readonly reason: string }
-
-const read = <A>(value: A, length: number): Parsed<A> => ({ _tag: "Read", value, length })
-const incomplete: Parsed<never> = { _tag: "Incomplete" }
-const malformed = (reason: string): Parsed<never> => ({ _tag: "Malformed", reason })
 
 /** The method the proxy chose, from its answer to the greeting. */
 export const methodChoice = (bytes: Uint8Array): Parsed<number> => {
@@ -162,18 +124,10 @@ const endpointAt = (bytes: Uint8Array, at: number): Parsed<Endpoint> => {
   const start = at + 1
   let host: string
   let end: number
-  if (type === addressTypes.v4) {
-    end = start + 4
+  if (type === addressTypes.v4 || type === addressTypes.v6) {
+    end = start + (type === addressTypes.v4 ? 4 : 16)
     if (bytes.length < end) return incomplete
-    host = Array.from(bytes.subarray(start, end)).join(".")
-  } else if (type === addressTypes.v6) {
-    end = start + 16
-    if (bytes.length < end) return incomplete
-    const words = Array.from(
-      { length: 8 },
-      (_, index) => (((bytes[start + 2 * index] ?? 0) << 8) | (bytes[start + 2 * index + 1] ?? 0)).toString(16)
-    )
-    host = canonicalAddress(words.join(":")) ?? words.join(":")
+    host = addressOfBytes(bytes.subarray(start, end))
   } else if (type === addressTypes.name) {
     const length = bytes[start]
     if (length === undefined) return incomplete
@@ -195,6 +149,52 @@ export const reply = (bytes: Uint8Array): Parsed<Reply> => {
   const bound = endpointAt(bytes, 3)
   if (bound._tag !== "Read") return bound
   return read({ code: bytes[1] ?? 0, bound: bound.value }, 3 + bound.length)
+}
+
+/**
+ * A datagram for the proxy's UDP relay to send to `peer`, behind RFC 1928's
+ * header (section 7), whole: the Relay fragments none. Undefined for a peer
+ * SOCKS5 cannot name.
+ */
+export const udpDatagram = (peer: Endpoint, payload: Uint8Array): Uint8Array | undefined => {
+  const endpoint = encodeEndpoint(peer)
+  return endpoint === undefined ? undefined : Buffer.concat([Uint8Array.from([0, 0, 0, ...endpoint]), payload])
+}
+
+/**
+ * A datagram the proxy's UDP relay received from its peer, or undefined for
+ * a fragment, which the Relay reassembles none of, or what is not one.
+ */
+export const readUdpDatagram = (
+  bytes: Uint8Array
+): { readonly peer: Endpoint; readonly payload: Uint8Array } | undefined => {
+  if (bytes[0] !== 0 || bytes[1] !== 0 || bytes[2] !== 0) return undefined
+  const peer = endpointAt(bytes, 3)
+  return peer._tag === "Read" ? { peer: peer.value, payload: bytes.subarray(3 + peer.length) } : undefined
+}
+
+/**
+ * Where to send to the UDP relay that a reply to UDP ASSOCIATE names as
+ * `bound`. The wildcard address names the proxy's own (RFC 1928, section 6):
+ * `reached`, the address the association's connection reached, rather than
+ * the proxy's name, which could resolve to another. An address names itself,
+ * and a name is for the caller to resolve. Undefined for the wildcard address
+ * when the connection's is unknown.
+ */
+export const relayAddress = (
+  bound: string,
+  reached: string | undefined
+):
+  | { readonly _tag: "Address"; readonly address: string }
+  | { readonly _tag: "Name"; readonly name: string }
+  | undefined =>
+{
+  const named = canonicalAddress(bound)
+  if (named === "0.0.0.0" || named === "::") {
+    const address = canonicalAddress(reached ?? "")
+    return address === undefined ? undefined : { _tag: "Address", address }
+  }
+  return named === undefined ? { _tag: "Name", name: bound } : { _tag: "Address", address: named }
 }
 
 /** Why the proxy refused a request, by the reply's code. */
