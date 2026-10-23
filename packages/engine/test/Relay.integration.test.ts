@@ -7,7 +7,7 @@ import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
-import { makeFakeProxy, makeHttpSite } from "./Servers.ts"
+import { makeFakeProxy, makeFakeSocks5Proxy, makeHttpSite } from "./Servers.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -43,6 +43,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Relay with a browser",
           request?.headers ?? [],
           `Proxy-Authorization: Basic ${Buffer.from("user:secret").toString("base64")}`
         )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "sends a Session through a SOCKS5 Proxy Source, which resolves the page's name",
+    () =>
+      Effect.gen(function*() {
+        const site = yield* makeHttpSite()
+        const proxy = yield* makeFakeSocks5Proxy({ tunnels: { [`xrio.test:${site.port}`]: site.port } })
+        const page = yield* openPage({ _tag: "ProxySource", url: `socks5://user:secret@127.0.0.1:${proxy.port}` })
+        const navigation = yield* Page.navigate(page, `http://xrio.test:${site.port}/page`, { maxWait })
+        assert.strictEqual(navigation.response?.status, 200)
+        assert.include(yield* Page.content(page), "from the site")
+        assert.deepStrictEqual(proxy.received[0]?.target, { type: 3, host: "xrio.test", port: site.port })
+        assert.deepStrictEqual(proxy.received[0]?.credentials, { user: "user", password: "secret" })
+        assert.strictEqual(site.received[0]?.line, "GET /page HTTP/1.1")
       })
   )
 

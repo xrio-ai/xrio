@@ -146,6 +146,12 @@ describe("routeFor", () => {
         _tag: "ProxySource",
         url: "http://user-session-c3-country-GB:secret@proxy.example:8000/"
       })
+      // A SOCKS5 source's user name too, which carries the session as an HTTP source's does.
+      const socks = { url: "socks5://user-country-us-session-abc:secret@proxy.example:1080" }
+      assert.deepStrictEqual(yield* SessionPool.routeFor(socks, "d4", countryCode("DE")), {
+        _tag: "ProxySource",
+        url: "socks5://user-country-de-session-d4:secret@proxy.example:1080"
+      })
     }))
 
   it.effect("reads the last of each flag, after the account name, and keeps everything else as written", () =>
@@ -221,7 +227,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
         const url of [
           "http://user-country-us:secret@proxy.example:8000",
           "proxy.example:8000",
-          "socks5://user-session-abc:secret@proxy.example:1080"
+          "https://user-session-abc:secret@proxy.example:8443"
         ]
       ) {
         const error = yield* Effect.flip(makePool({ url }))
@@ -230,8 +236,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       // Each with its own reason: the Relay reads the address before -session- is looked for.
       assert.deepStrictEqual(reasons, [
         "its user name has no -session-, with which each Session gets an Exit IP of its own",
-        "proxy.example: proxies are not supported, only http:",
-        "socks5: proxies are not supported, only http:"
+        "proxy.example: proxies are not supported, only http: and socks5:",
+        "https: proxies are not supported, only http: and socks5:"
       ])
       // A usable one gets as far as starting the browser.
       assert.strictEqual((yield* Effect.flip(makePool({ url: proxy })))._tag, "BrowserLaunchError")

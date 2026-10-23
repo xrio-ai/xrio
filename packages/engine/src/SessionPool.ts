@@ -31,7 +31,10 @@ import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
  * proxy's own.
  */
 export interface ProxySource {
-  /** Such as `http://user-country-us-session-a1b2c3:password@proxy.example:8000`. */
+  /**
+   * Such as `http://user-country-us-session-a1b2c3:password@proxy.example:8000`,
+   * or a `socks5:` URL of the same form.
+   */
   readonly url: string
 }
 

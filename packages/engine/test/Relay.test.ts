@@ -12,6 +12,7 @@ import {
   leaveMidAnswer,
   makeEchoServer,
   makeFakeProxy,
+  makeFakeSocks5Proxy,
   makeForgetfulSite,
   makeHttpSite,
   makeNameResolver,
@@ -27,6 +28,10 @@ const proxySource = (port: number): Relay.Route => ({
   url: `http://${username}:${encodeURIComponent(password)}@127.0.0.1:${port}`
 })
 const credentials = `Proxy-Authorization: Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
+const socks5Source = (port: number): Relay.Route => ({
+  _tag: "ProxySource",
+  url: `socks5://${username}:${encodeURIComponent(password)}@127.0.0.1:${port}`
+})
 const direct: Relay.Route = { _tag: "Direct" }
 
 /** A Relay with the given allow-list, which resolves names only from `names`. */
@@ -38,6 +43,17 @@ const makeRelay = (
   Relay.make({ resolve: (host) => Effect.succeed(names[host] ?? []), ...options }).pipe(
     Effect.provide(Guard.layer({ allow }))
   )
+
+/** Sends the Relay at `port` the request `head`, as the browser does, and returns a way to leave without its answer. */
+const sendAndLeave = (port: number, head: string) =>
+  Effect.callback<{ readonly leave: () => void }>((resume) => {
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.write(head)
+      resume(Effect.succeed({ leave: () => socket.destroy() }))
+    })
+    socket.on("error", () => socket.destroy())
+    return Effect.sync(() => socket.destroy())
+  })
 
 describe("Relay through a Proxy Source", () => {
   it.live("opens tunnels through the proxy with the source's credentials", () =>
@@ -205,6 +221,127 @@ describe("Relay through a Proxy Source", () => {
     }))
 })
 
+describe("Relay through a SOCKS5 Proxy Source", () => {
+  it.live("opens tunnels through the proxy with the source's credentials, leaving names to it", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeSocks5Proxy()
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open(socks5Source(proxy.port))
+      for (const authority of ["example.com:443", "93.184.215.14:443", "[2606:2800:21f:cb07::6801]:8443"]) {
+        assert.deepStrictEqual(yield* openTunnel(port, authority, "hello"), { status: 200, echoed: "hello" }, authority)
+      }
+      assert.deepStrictEqual(proxy.received.map((received) => received.target), [
+        { type: 3, host: "example.com", port: 443 },
+        { type: 1, host: "93.184.215.14", port: 443 },
+        { type: 4, host: "2606:2800:21f:cb07:0:0:0:6801", port: 8443 }
+      ])
+      for (const received of proxy.received) {
+        // Only the user name and password, which carries the session, then CONNECT.
+        assert.deepStrictEqual(received.methods, [2])
+        assert.deepStrictEqual(received.credentials, { user: username, password })
+        assert.strictEqual(received.command, 1)
+      }
+    }))
+
+  it.live("offers no authentication for a source without credentials", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeSocks5Proxy()
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open({ _tag: "ProxySource", url: `socks5://127.0.0.1:${proxy.port}` })
+      assert.deepStrictEqual(yield* openTunnel(port, "example.com:443", "hello"), { status: 200, echoed: "hello" })
+      assert.deepStrictEqual(proxy.received[0]?.methods, [0])
+      assert.isUndefined(proxy.received[0]?.credentials)
+    }))
+
+  it.live("refuses private destinations without contacting the proxy", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeSocks5Proxy()
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open(socks5Source(proxy.port))
+      for (
+        const authority of ["127.0.0.1:22", "[::1]:443", "localhost:80", "printer.local:631", "169.254.169.254:80"]
+      ) {
+        assert.strictEqual((yield* openTunnel(port, authority)).status, 403, authority)
+      }
+      assert.deepStrictEqual(yield* getThrough(port, "http://10.0.0.1/", ["Host", "10.0.0.1"]), { _tag: "Closed" })
+      assert.strictEqual(proxy.accepted(), 0)
+    }))
+
+  it.live("reports each way the proxy refuses or fails as a failed tunnel", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay()
+      for (const answer of [{ reply: 5 }, { reply: 2 }, "refuse credentials", "no method", "reset"] as const) {
+        const proxy = yield* makeFakeSocks5Proxy(answer)
+        const { port } = yield* relay.open(socks5Source(proxy.port))
+        assert.strictEqual((yield* openTunnel(port, "example.com:443")).status, 502, JSON.stringify(answer))
+        assert.deepStrictEqual(
+          yield* getThrough(port, "http://example.com/", ["Host", "example.com"]),
+          { _tag: "Closed" },
+          JSON.stringify(answer)
+        )
+      }
+    }))
+
+  it.live("gives up on a tunnel or a plain-HTTP request whose tunnel does not open in time", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeSocks5Proxy("silent")
+      const relay = yield* makeRelay([], {}, { setupTimeout: "200 millis" })
+      const { port } = yield* relay.open(socks5Source(proxy.port))
+      assert.strictEqual((yield* openTunnel(port, "example.com:443")).status, 502)
+      assert.deepStrictEqual(yield* getThrough(port, "http://example.com/", ["Host", "example.com"]), {
+        _tag: "Closed"
+      })
+      yield* eventually(() => proxy.open() === 0)
+    }))
+
+  it.live("stops opening a plain-HTTP request's tunnel once the browser has given up on it", () =>
+    Effect.gen(function*() {
+      // It takes the credentials, then never answers CONNECT.
+      const proxy = yield* makeFakeSocks5Proxy("silent")
+      const relay = yield* makeRelay()
+      const { port } = yield* relay.open(socks5Source(proxy.port))
+      const asked = yield* sendAndLeave(port, "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+      yield* eventually(() => proxy.received.length === 1)
+      asked.leave()
+      // Well within the 30 seconds a tunnel may take to open.
+      yield* eventually(() => proxy.open() === 0)
+    }))
+
+  it.live("never goes direct when the proxy cannot be reached", () =>
+    Effect.gen(function*() {
+      const site = yield* makeEchoServer
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port } = yield* relay.open({ _tag: "ProxySource", url: "socks5://user-session-1:pass@127.0.0.1:1" })
+      assert.strictEqual((yield* openTunnel(port, `127.0.0.1:${site.port}`)).status, 502)
+    }))
+
+  it.live("sends plain HTTP to the site as a browser without a proxy would, over one tunnel kept alive", () =>
+    Effect.gen(function*() {
+      const site = yield* makeHttpSite()
+      const proxy = yield* makeFakeSocks5Proxy({ tunnels: { [`site.example:${site.port}`]: site.port } })
+      const relay = yield* makeRelay()
+      const { port, transferred } = yield* relay.open(socks5Source(proxy.port))
+      const host = `site.example:${site.port}`
+      const headers = ["Host", host, "Proxy-Connection", "keep-alive", "User-Agent", "Test", "Accept", "*/*"]
+      for (const path of ["/page?x=1", "/again"]) {
+        const result = yield* getThrough(port, `http://${host}${path}`, headers)
+        assert.deepStrictEqual(result, { _tag: "Response", status: 200, body: "from the site" }, path)
+      }
+      assert.deepStrictEqual(site.received, [
+        {
+          line: "GET /page?x=1 HTTP/1.1",
+          headers: [`Host: ${host}`, "Connection: keep-alive", "User-Agent: Test", "Accept: */*"]
+        },
+        {
+          line: "GET /again HTTP/1.1",
+          headers: [`Host: ${host}`, "Connection: keep-alive", "User-Agent: Test", "Accept: */*"]
+        }
+      ])
+      assert.strictEqual(proxy.received.length, 1, "The second request opened a tunnel of its own")
+      assert.isAbove(yield* transferred, "from the site".length * 2)
+    }))
+})
+
 describe("Relay on a Direct route", () => {
   it.live("tunnels to the address it checked", () =>
     Effect.gen(function*() {
@@ -353,17 +490,11 @@ const askForName = (port: number, name: string) =>
 
 /** Sends the Relay at `port` a name request for `name`, as the browser does, and returns a way to leave without its answer. */
 const askForNameAndLeave = (port: number, name: string) =>
-  Effect.callback<{ readonly leave: () => void }>((resume) => {
-    const socket = connect(port, "127.0.0.1", () => {
-      socket.write(
-        `GET http://${Relay.nameRequestHost}/?name=${encodeURIComponent(name)} HTTP/1.1\r\n`
-          + `Host: ${Relay.nameRequestHost}\r\nProxy-Name-Request: 1\r\n\r\n`
-      )
-      resume(Effect.succeed({ leave: () => socket.destroy() }))
-    })
-    socket.on("error", () => socket.destroy())
-    return Effect.sync(() => socket.destroy())
-  })
+  sendAndLeave(
+    port,
+    `GET http://${Relay.nameRequestHost}/?name=${encodeURIComponent(name)} HTTP/1.1\r\n`
+      + `Host: ${Relay.nameRequestHost}\r\nProxy-Name-Request: 1\r\n\r\n`
+  )
 
 /** A name resolver's address, as the Relay's options take it. */
 const resolverAt = (url: string) => Schema.decodeUnknownSync(Relay.NameResolverUrl)(url)
@@ -453,6 +584,30 @@ describe("Relay name requests", () => {
         body: { addresses: ["93.184.215.14"] }
       })
       assert.strictEqual(resolver.queries.length, queried, "The resolver was asked for an address")
+      assert.deepStrictEqual(asked, [], "The machine's resolver was asked")
+    }))
+
+  it.live("resolves a name through a SOCKS5 source with the name resolver, never on the machine", () =>
+    Effect.gen(function*() {
+      const resolver = yield* makeNameResolver("resolver.test", {
+        "peer.example": { A: ["93.184.215.14"], AAAA: ["2606:2800:21f:cb07::6801"] }
+      })
+      const proxy = yield* makeFakeSocks5Proxy({ tunnels: { "resolver.test:443": resolver.port } })
+      const { relay, asked } = yield* makeRecordingRelay({
+        nameResolver: resolverAt("https://resolver.test/dns-query"),
+        nameResolverCertificates: resolver.certificates
+      })
+      const { port } = yield* relay.open(socks5Source(proxy.port))
+      assert.deepStrictEqual(yield* askForName(port, "peer.example"), {
+        status: 200,
+        body: { addresses: ["93.184.215.14", "2606:2800:21f:cb07::6801"] }
+      })
+      // One tunnel per query, to the resolver by its name, with the source's credentials.
+      assert.deepStrictEqual(proxy.received.map((received) => received.target), [
+        { type: 3, host: "resolver.test", port: 443 },
+        { type: 3, host: "resolver.test", port: 443 }
+      ])
+      for (const received of proxy.received) assert.deepStrictEqual(received.credentials, { user: username, password })
       assert.deepStrictEqual(asked, [], "The machine's resolver was asked")
     }))
 
@@ -604,9 +759,13 @@ describe("Relay ports", () => {
       const relay = yield* makeRelay()
       for (
         const url of [
-          "socks5://user:secret@proxy.example:1080",
+          "https://user:secret@proxy.example:8443",
           "not a url",
-          "http://user:secret%zz@proxy.example:8080"
+          "http://user:secret%zz@proxy.example:8080",
+          "socks5:user:secret",
+          `socks5://user:${"s".repeat(256)}secret@proxy.example:1080`,
+          "socks5://user@proxy.example:1080",
+          "socks5://:secret@proxy.example:1080"
         ]
       ) {
         const error = yield* Effect.flip(relay.open({ _tag: "ProxySource", url }))
@@ -618,7 +777,15 @@ describe("Relay ports", () => {
   it.effect("accepts a Proxy Source address without a port or with the default one", () =>
     Effect.gen(function*() {
       const relay = yield* makeRelay()
-      for (const url of ["http://user:pass@proxy.example", "http://user:pass@proxy.example:80"]) {
+      for (
+        const url of [
+          "http://user:pass@proxy.example",
+          "http://user:pass@proxy.example:80",
+          "socks5://user:pass@proxy.example",
+          "socks5://user:pass@[2001:db8::1]:1080",
+          "socks5://proxy.example:1080"
+        ]
+      ) {
         assert.isTrue(Exit.isSuccess(yield* Effect.exit(relay.open({ _tag: "ProxySource", url }))), url)
       }
     }))

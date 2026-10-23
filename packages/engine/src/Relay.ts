@@ -1,18 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, type Duration, Effect, FiberSet, Layer, Result, Schema, type Scope } from "effect"
+import { Context, type Duration, Effect, FiberSet, identity, Layer, Result, Schema, type Scope } from "effect"
 import * as Arr from "effect/Array"
 import { lookup } from "node:dns/promises"
-import { Agent, type ClientRequest, createServer, type IncomingMessage, request, type ServerResponse } from "node:http"
-import { connect, isIP, type LookupFunction, type Socket } from "node:net"
+import {
+  Agent,
+  type ClientRequest,
+  type ClientRequestArgs,
+  createServer,
+  type IncomingMessage,
+  request,
+  type ServerResponse
+} from "node:http"
+import { connect, isIP, type LookupFunction, Socket } from "node:net"
 import { type Duplex, pipeline } from "node:stream"
 import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { ForbiddenDestination, Guard } from "./Guard.ts"
+import * as Socks5 from "./Socks5.ts"
 
 /** How one Session's traffic leaves the machine. */
 export type Route =
   /** Straight out, from the machine's own address. */
   | { readonly _tag: "Direct" }
-  /** Through a Proxy Source, given as `http://user:password@host:port`. */
+  /**
+   * Through a Proxy Source, given as `http://user:password@host:port` for an
+   * HTTP proxy or `socks5://user:password@host:port` for a SOCKS5 one, which
+   * resolves names itself, as an HTTP proxy does.
+   */
   | { readonly _tag: "ProxySource"; readonly url: string }
 
 /** A Proxy Source address the Relay cannot use. Never carries the password. */
@@ -111,12 +124,21 @@ class ForwardFailed extends Schema.TaggedError<ForwardFailed>()("ForwardFailed",
 // that work in a browser, so the Relay accepts as much in both directions.
 const maxHeaderSize = 256 * 1024
 
-interface Upstream {
-  readonly host: string
-  readonly port: number
-  /** The Proxy-Authorization header value, if the source has credentials. */
-  readonly authorization: string | undefined
-}
+/** A Proxy Source, as the Relay reaches it. */
+type Upstream =
+  | {
+    readonly _tag: "Http"
+    readonly host: string
+    readonly port: number
+    /** The Proxy-Authorization header value, if the source has credentials. */
+    readonly authorization: string | undefined
+  }
+  | {
+    readonly _tag: "Socks5"
+    readonly host: string
+    readonly port: number
+    readonly credentials: Socks5.Credentials | undefined
+  }
 
 const unbracket = (host: string): string => host.startsWith("[") ? host.slice(1, -1) : host
 
@@ -131,18 +153,33 @@ const parseProxySource = (url: string) =>
     // URL.parse returns null rather than throwing on a malformed address.
     const parsed = URL.parse(url)
     if (parsed === null) return yield* new InvalidProxySource({ reason: "not a URL" })
-    if (parsed.protocol !== "http:") {
-      return yield* new InvalidProxySource({ reason: `${parsed.protocol} proxies are not supported, only http:` })
+    if (parsed.protocol !== "http:" && parsed.protocol !== "socks5:") {
+      return yield* new InvalidProxySource({
+        reason: `${parsed.protocol} proxies are not supported, only http: and socks5:`
+      })
     }
+    // A URL of a scheme the parser does not know, such as socks5:, may lack a host.
+    if (parsed.hostname === "") return yield* new InvalidProxySource({ reason: "the address names no host" })
     const user = yield* decodeCredential(parsed.username)
     const password = yield* decodeCredential(parsed.password)
-    const upstream: Upstream = {
-      host: unbracket(parsed.hostname),
-      // A URL leaves out its scheme's default port, so `:80` reads as none.
-      port: parsed.port === "" ? 80 : Number(parsed.port),
-      authorization: user === "" ? undefined : `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`
+    const host = unbracket(parsed.hostname)
+    if (parsed.protocol === "http:") {
+      const http: Upstream = {
+        _tag: "Http",
+        host,
+        // A URL leaves out its scheme's default port, so `:80` reads as none.
+        port: parsed.port === "" ? 80 : Number(parsed.port),
+        authorization: user === "" ? undefined : `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`
+      }
+      return http
     }
-    return upstream
+    const credentials = user === "" && password === "" ? undefined : { user, password }
+    if (credentials !== undefined && !Socks5.canCarry(credentials)) {
+      return yield* new InvalidProxySource({ reason: "a SOCKS5 user name and password are each 1 to 255 bytes" })
+    }
+    // 1080 is SOCKS's port (RFC 1928), which the URL parser does not know.
+    const socks: Upstream = { _tag: "Socks5", host, port: parsed.port === "" ? 1080 : Number(parsed.port), credentials }
+    return socks
   })
 
 /** Checks, without opening anything, that the Relay can use `route`: it fails as `open` would for it. */
@@ -153,6 +190,10 @@ interface Authority {
   readonly host: string
   readonly port: number
 }
+
+/** `host:port`, with an IPv6 host in brackets, as CONNECT names its target. */
+const authorityOf = (target: Authority): string =>
+  isIP(target.host) === 6 ? `[${target.host}]:${target.port}` : `${target.host}:${target.port}`
 
 /** Splits `host:port`, with an IPv6 host in brackets, as CONNECT names its target. */
 const parseAuthority = (authority: string): Authority | undefined => {
@@ -202,6 +243,17 @@ const mapHeaders = (
 const isProxyAuthorization = (name: string) => name.toLowerCase() === "proxy-authorization"
 
 /**
+ * A proxy request's headers as a browser without a proxy sends them, to the
+ * site itself: Connection where it would send Proxy-Connection to a proxy, in
+ * the same place, and no Proxy-Authorization.
+ */
+const withoutProxy = (headers: RawHeaders): Array<string> =>
+  mapHeaders(headers, (name, value) => {
+    if (isProxyAuthorization(name)) return undefined
+    return name.toLowerCase() === "proxy-connection" ? ["Connection", value] : [name, value]
+  })
+
+/**
  * Whether a request can be sent a second time when the kept-alive connection
  * it went out on turns out to have been closed by the other end, as browsers
  * do (RFC 9112, section 9.3.1): a safe request without a body, since a body
@@ -242,6 +294,63 @@ const readResponseHead = (socket: Socket) =>
     socket.on("close", onClose)
     return Effect.sync(cleanup)
   })
+
+/**
+ * The request option that gives a {@link TunnelAgent} the signal on which to
+ * stop opening a request's tunnel. Node passes a request's options on to its
+ * agent's `createConnection`, all but `signal`, which it keeps for itself.
+ */
+const abandonedBy = (signal: AbortSignal) => ({ tunnelAbandoned: signal })
+
+/** Fails once `signal` aborts. */
+const abortedBy = (signal: AbortSignal) =>
+  Effect.callback<never, ForwardFailed>((resume) => {
+    const onAbort = () => resume(Effect.fail(new ForwardFailed({ reason: "the request is over" })))
+    if (signal.aborted) onAbort()
+    signal.addEventListener("abort", onAbort, { once: true })
+    return Effect.sync(() => signal.removeEventListener("abort", onAbort))
+  })
+
+/**
+ * An agent for plain HTTP whose connections are tunnels that `openTunnel`
+ * opens, each run by `run`, and kept alive as a browser keeps its
+ * connections. A tunnel stops opening once its request's option
+ * {@link abandonedBy} aborts.
+ */
+class TunnelAgent extends Agent {
+  readonly #openTunnel: (target: Authority) => Effect.Effect<Socket, ForwardFailed>
+  readonly #run: (effect: Effect.Effect<void>) => unknown
+
+  constructor(
+    openTunnel: (target: Authority) => Effect.Effect<Socket, ForwardFailed>,
+    run: (effect: Effect.Effect<void>) => unknown
+  ) {
+    super({ keepAlive: true })
+    this.#openTunnel = openTunnel
+    this.#run = run
+  }
+
+  override createConnection(
+    options: ClientRequestArgs,
+    callback?: (error: Error | null, stream: Duplex) => void
+  ): undefined {
+    const target = { host: options.host ?? "", port: Number(options.port) }
+    const abandoned = "tunnelAbandoned" in options && options.tunnelAbandoned instanceof AbortSignal
+      ? options.tunnelAbandoned
+      : undefined
+    this.#run(
+      this.#openTunnel(target).pipe(
+        abandoned === undefined ? identity : Effect.raceFirst(abortedBy(abandoned)),
+        Effect.match({
+          onSuccess: (socket) => callback?.(null, socket),
+          // Node's agent reads no stream beside an error, though its type asks for one.
+          onFailure: (error) => callback?.(new Error(error.reason), new Socket())
+        })
+      )
+    )
+    return undefined
+  }
+}
 
 /** Fails once the browser has closed its connection, which ends whatever it was waiting for. */
 const closedBy = (client: Duplex) =>
@@ -366,9 +475,6 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     const transferred = Effect.sync(() =>
       [...outward].reduce((total, socket) => total + carried(socket), carriedByClosed)
     )
-    // Reused connections for plain HTTP, as a browser keeps them, each opened
-    // as a browser opens one: trying a name's addresses in turn (RFC 8305).
-    const agent = new Agent({ keepAlive: true, autoSelectFamily: true })
 
     /**
      * Connects to `target`, through the checked `addresses` when they are
@@ -414,11 +520,21 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       return yield* resolvedAddresses(host)
     })
 
-    // Asks the Proxy Source for a tunnel to `authority`, with `headers` and
-    // the source's credentials, and returns it with what followed the answer.
+    // Asks the Proxy Source for a tunnel to `authority`, as CONNECT names it:
+    // an HTTP source with `headers` and its credentials, a SOCKS5 source with
+    // its credentials alone. Returns the tunnel with what followed the answer.
     const tunnelThrough = Effect.fn("Relay.tunnelThrough")(
       function*(source: Upstream, authority: string, headers: RawHeaders, opened: Set<Socket>) {
         const socket = yield* connectTo(source, opened)
+        if (source._tag === "Socks5") {
+          const target = parseAuthority(authority)
+          if (target === undefined) return yield* new ForwardFailed({ reason: `${authority} is not a host and port` })
+          const { rest } = yield* Socks5.negotiate(socket, source.credentials, "connect", {
+            host: unbracket(target.host),
+            port: target.port
+          }).pipe(Effect.mapError((error) => new ForwardFailed({ reason: error.reason })))
+          return { socket, rest }
+        }
         const lines = [`CONNECT ${authority} HTTP/1.1`]
         for (let index = 0; index + 1 < headers.length; index += 2) {
           lines.push(`${headers[index]}: ${headers[index + 1]}`)
@@ -499,6 +615,31 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       return addresses
     })
 
+    // Reused connections for plain HTTP, as a browser keeps them, each opened
+    // as a browser opens one: trying a name's addresses in turn (RFC 8305),
+    // or through a SOCKS5 source, as a tunnel to the site.
+    const agent = upstream?._tag === "Socks5"
+      ? new TunnelAgent((target) => {
+        // The sockets this tunnel is opened with, closed again unless it opens.
+        const opened = new Set<Socket>()
+        return tunnelThrough(upstream, authorityOf(target), [], opened).pipe(
+          Effect.timeoutOrElse({
+            duration: setupTimeout,
+            orElse: () => Effect.fail(new ForwardFailed({ reason: "the tunnel took too long to open" }))
+          }),
+          Effect.map(({ socket, rest }) => {
+            if (rest.length > 0) socket.unshift(rest)
+            return socket
+          }),
+          Effect.onError(() =>
+            Effect.sync(() => {
+              for (const socket of opened) socket.destroy()
+            })
+          )
+        )
+      }, run)
+      : new Agent({ keepAlive: true, autoSelectFamily: true })
+
     const answerNameRequest = Effect.fn("Relay.answerNameRequest")(
       function*(req: IncomingMessage, url: URL, res: ServerResponse) {
         const name = url.searchParams.get("name") ?? ""
@@ -573,6 +714,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       Effect.callback<void, ForwardFailed>((resume) => {
         let over = false
         let current: ClientRequest | undefined
+        // Stops a tunnel still opening for this exchange once it is over, as
+        // a connection still opening closes with a request that is destroyed.
+        const abandoned = new AbortController()
         const finish = (result: Effect.Effect<void, ForwardFailed>) => {
           over = true
           resume(result)
@@ -588,7 +732,8 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             lookup: outgoing.lookup,
             maxHeaderSize,
             setHost: false,
-            agent
+            agent,
+            ...abandonedBy(abandoned.signal)
           })
           // Only the headers the browser sent, and the Proxy Source's credentials.
           if (ordered !== undefined) outbound.removeHeader("connection")
@@ -598,7 +743,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             // A 407 comes from the Proxy Source, refusing its credentials, not
             // from the site. Passed on, it would read as the Relay asking the
             // browser for credentials.
-            if (upstream !== undefined && response.statusCode === 407) {
+            if (upstream?._tag === "Http" && response.statusCode === 407) {
               outbound.destroy()
               finish(Effect.fail(new ForwardFailed({ reason: "the proxy refused the credentials" })))
               return
@@ -627,11 +772,13 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
         send(isRepeatable(req))
         res.once("close", () => {
           if (!res.writableFinished) current?.destroy()
+          abandoned.abort()
           finish(Effect.void)
         })
         return Effect.sync(() => {
           over = true
           current?.destroy()
+          abandoned.abort()
         })
       })
 
@@ -646,22 +793,27 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       const outgoing = yield* Effect.gen(function*() {
         if (upstream === undefined) {
           const addresses = yield* checkedAddresses(url.hostname)
-          // A browser without a proxy sends Connection where it would send
-          // Proxy-Connection to a proxy, in the same place.
-          const headers = mapHeaders(req.rawHeaders, (name, value) => {
-            if (isProxyAuthorization(name)) return undefined
-            return name.toLowerCase() === "proxy-connection" ? ["Connection", value] : [name, value]
-          })
           const direct: Outgoing = {
             host: unbracket(url.hostname),
             port,
             path: originForm(target),
-            headers,
+            headers: withoutProxy(req.rawHeaders),
             lookup: checkedLookup(addresses)
           }
           return direct
         }
         yield* guard.checkHost(url.hostname)
+        if (upstream._tag === "Socks5") {
+          // To the site itself, as for Direct, over the agent's tunnel to it.
+          const socks: Outgoing = {
+            host: unbracket(url.hostname),
+            port,
+            path: originForm(target),
+            headers: withoutProxy(req.rawHeaders),
+            lookup: undefined
+          }
+          return socks
+        }
         const headers = mapHeaders(
           req.rawHeaders,
           (name, value) => isProxyAuthorization(name) ? undefined : [name, value]

@@ -234,6 +234,145 @@ export const makeNameResolver = (host: string, answers: ResolverAnswers) =>
     return { port, certificates: certificate.cert, queries }
   })
 
+/** A request a fake SOCKS5 proxy received: the methods offered, the credentials, the command and its target. */
+export interface Socks5Received {
+  readonly methods: ReadonlyArray<number>
+  readonly credentials: { readonly user: string; readonly password: string } | undefined
+  readonly command: number
+  /** The target's address type (1 IPv4, 3 a name, 4 IPv6), host and port. */
+  readonly target: { readonly type: number; readonly host: string; readonly port: number }
+}
+
+/**
+ * How a fake SOCKS5 proxy answers a request: with a tunnel that echoes, or
+ * with `tunnels`, connects each target it names, as `host:port`, to that
+ * loopback port and refuses any other with code 4; with a reply code that
+ * refuses it; or by refusing the credentials, offering no acceptable
+ * method, never answering, or resetting the connection.
+ */
+export type Socks5Answer =
+  | "tunnel"
+  | { readonly tunnels: Readonly<Record<string, number>> }
+  | { readonly reply: number }
+  | "refuse credentials"
+  | "no method"
+  | "silent"
+  | "reset"
+
+/** Reads a SOCKS5 request's target from `bytes`, which start at its address type, or undefined while incomplete. */
+const socksTarget = (
+  bytes: Buffer
+): { readonly target: Socks5Received["target"]; readonly length: number } | undefined => {
+  const type = bytes[0]
+  const lengths: Record<number, number> = { 1: 4, 4: 16 }
+  const addressLength = type === 3 ? (bytes[1] ?? 0) + 1 : lengths[type ?? 0]
+  if (addressLength === undefined || bytes.length < 1 + addressLength + 2) return undefined
+  const address = bytes.subarray(1, 1 + addressLength)
+  const host = type === 1
+    ? Array.from(address).join(".")
+    : type === 3
+    ? address.subarray(1).toString("utf8")
+    : Array.from({ length: 8 }, (_, index) => address.readUInt16BE(2 * index).toString(16)).join(":")
+  return {
+    target: { type: type ?? 0, host, port: bytes.readUInt16BE(1 + addressLength) },
+    length: 1 + addressLength + 2
+  }
+}
+
+/**
+ * A stand-in for a SOCKS5 proxy (RFC 1928, with RFC 1929's credentials): it
+ * takes a user name and password when offered them, takes any, records each
+ * request, and answers as `answer` says.
+ */
+export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel") =>
+  Effect.gen(function*() {
+    const received: Array<Socks5Received> = []
+    const connections = new Set<Socket>()
+    let accepted = 0
+    const server = createServer((socket) => {
+      accepted += 1
+      let buffered = Buffer.alloc(0)
+      let methods: ReadonlyArray<number> | undefined
+      let credentials: Socks5Received["credentials"]
+      let authenticated = false
+      const step = () => {
+        if (methods === undefined) {
+          if (buffered.length < 2 || buffered.length < 2 + (buffered[1] ?? 0)) return
+          methods = Array.from(buffered.subarray(2, 2 + (buffered[1] ?? 0)))
+          buffered = buffered.subarray(2 + methods.length)
+          if (answer === "no method") {
+            socket.end(Buffer.from([5, 0xff]))
+            return
+          }
+          const chosen = methods.includes(2) ? 2 : 0
+          authenticated = chosen === 0
+          socket.write(Buffer.from([5, chosen]))
+        }
+        if (!authenticated) {
+          const userLength = buffered[1]
+          if (userLength === undefined) return
+          const passwordLength = buffered[2 + userLength]
+          if (passwordLength === undefined || buffered.length < 3 + userLength + passwordLength) return
+          credentials = {
+            user: buffered.subarray(2, 2 + userLength).toString("utf8"),
+            password: buffered.subarray(3 + userLength, 3 + userLength + passwordLength).toString("utf8")
+          }
+          buffered = buffered.subarray(3 + userLength + passwordLength)
+          if (answer === "refuse credentials") {
+            socket.end(Buffer.from([1, 1]))
+            return
+          }
+          authenticated = true
+          socket.write(Buffer.from([1, 0]))
+        }
+        if (buffered.length < 4) return
+        const parsed = socksTarget(buffered.subarray(3))
+        if (parsed === undefined) return
+        const command = buffered[1] ?? 0
+        const rest = buffered.subarray(3 + parsed.length)
+        socket.off("data", onData)
+        received.push({ methods, credentials, command, target: parsed.target })
+        const bound = Buffer.from([1, 127, 0, 0, 1, 0, 0])
+        const replyWith = (code: number) => Buffer.concat([Buffer.from([5, code, 0]), bound])
+        if (answer === "silent") return
+        if (answer === "reset") {
+          socket.resetAndDestroy()
+        } else if (typeof answer === "object" && "reply" in answer) {
+          socket.end(replyWith(answer.reply))
+        } else if (typeof answer === "object") {
+          const authority = parsed.target.type === 4
+            ? `[${parsed.target.host}]:${parsed.target.port}`
+            : `${parsed.target.host}:${parsed.target.port}`
+          const port = answer.tunnels[authority]
+          if (port === undefined) {
+            socket.end(replyWith(4))
+            return
+          }
+          const target = connect(port, "127.0.0.1", () => {
+            socket.write(replyWith(0))
+            target.write(rest)
+            socket.pipe(target).pipe(socket)
+          })
+          target.on("error", () => socket.destroy())
+          target.on("close", () => socket.destroy())
+          socket.on("close", () => target.destroy())
+        } else {
+          socket.write(replyWith(0))
+          if (rest.length > 0) socket.write(rest)
+          socket.pipe(socket)
+        }
+      }
+      const onData = (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk])
+        step()
+      }
+      socket.on("data", onData)
+      socket.on("error", () => socket.destroy())
+    })
+    const port = yield* listen(server, connections)
+    return { port, received, accepted: () => accepted, open: () => connections.size }
+  })
+
 /** A stand-in for a site behind a tunnel: echoes whatever it receives. */
 export const makeEchoServer = Effect.gen(function*() {
   const connections = new Set<Socket>()

@@ -65,8 +65,8 @@ class SettingProblem extends Schema.TaggedError<SettingProblem>()("SettingProble
 }) {}
 
 /**
- * The Proxy Source, `XRIO_PROXY`: a proxy URL whose user name holds
- * `-session-`, and `-country-` to choose countries. It is read
+ * The Proxy Source, `XRIO_PROXY`: an `http:` or `socks5:` proxy URL whose
+ * user name holds `-session-`, and `-country-` to choose countries. It is read
  * from the environment only, since a command line, with the password in it,
  * is visible to every user of the machine. Without it, or with it empty,
  * Sessions go Direct.
