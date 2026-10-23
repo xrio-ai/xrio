@@ -41,6 +41,8 @@ jobs:
           persist-credentials: false
       - name: End browsers left by earlier jobs
         run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - name: Check TypeScript project membership
@@ -50,6 +52,7 @@ jobs:
       - run: bash infra/ci-runner/test-check-main-inputs.sh
       - run: bash infra/ci-runner/test-deploy.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
+      - run: bash infra/ci-runner/test-cleanup-tmp.sh
       # These regressions end every browser in the container, so they stay
       # before any suite that starts browsers.
       - run: bash infra/ci-runner/test-cleanup-browsers.sh
@@ -151,6 +154,8 @@ jobs:
           fetch-depth: 2
       - name: End browsers left by earlier jobs
         run: bash infra/ci-runner/cleanup-browsers.sh
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
       # Whether this pull request changes what the DCHECK build is made from,
       # compared by the hash of the inputs here and on the base the merge
       # commit was made on, its first parent.
