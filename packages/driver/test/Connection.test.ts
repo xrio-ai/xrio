@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Stream } from "effect"
+import { Effect, Exit, Fiber, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
 import { makeFakeBrowser } from "./FakeBrowser.ts"
@@ -181,6 +181,20 @@ describe("Connection", () => {
       yield* browser.reply({ method: "Page.loadEventFired", params: { timestamp: 1 } })
       yield* browser.close
       assert.deepStrictEqual((yield* Fiber.join(collected)).map((event) => event.timestamp), [1])
+    }))
+
+  it.effect("ends a subscription's stream, after the events that came before, when its scope closes", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const events = yield* connection.listen("Page.loadEventFired").pipe(Scope.provide(scope))
+      yield* browser.emit("Page.loadEventFired", { timestamp: 1 })
+      // Answered after the event, so that the event has arrived once the answer has.
+      yield* connection.send("Page.enable")
+      yield* Scope.close(scope, Exit.void)
+      yield* browser.emit("Page.loadEventFired", { timestamp: 2 })
+      assert.deepStrictEqual((yield* Stream.runCollect(events)).map((event) => event.timestamp), [1])
     }))
 
   it.effect("ends at once a listener that subscribes after the connection closed", () =>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Duration, Effect, Option, Ref, Schema, Stream } from "effect"
+import { Clock, Duration, Effect, Exit, Option, Ref, Schema, Scope, Stream } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
@@ -18,7 +18,14 @@ export class NavigationError extends Schema.TaggedError<NavigationError>()("Navi
   /** The browser's network error, such as `net::ERR_NAME_NOT_RESOLVED`, or why the URL was refused. */
   reason: Schema.String,
   /** Whether the response was a file to download rather than a page. */
-  download: Schema.Boolean
+  download: Schema.Boolean,
+  /**
+   * Whether a server may have read a request of the navigation before it
+   * failed: the browser reported sending one, which it does only on a
+   * connection whose TLS handshake has completed, or a redirect led the
+   * navigation on, the browser's own included, such as an upgrade to HTTPS.
+   */
+  requestSent: Schema.Boolean
 }) {}
 
 /** The page's renderer process crashed while it loaded. */
@@ -177,22 +184,48 @@ const emptyHttpError = "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
  */
 export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: string, options: NavigateOptions) {
   if (!isWebUrl(url)) {
-    return yield* new NavigationError({ url, reason: "Only http and https URLs can be loaded", download: false })
+    return yield* new NavigationError({
+      url,
+      reason: "Only http and https URLs can be loaded",
+      download: false,
+      requestSent: false
+    })
   }
   // Scoped, so that the subscription ends when the navigation does.
   return yield* Effect.scoped(Effect.gen(function*() {
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
+    // The page's requests, and its reports of those it sent, up to the
+    // browser's answer to the navigation, by which it has reported each of the
+    // navigation's own: whether a failed navigation's request reached a server.
+    const requestsScope = yield* Scope.fork(yield* Scope.Scope)
+    const requests = yield* page.listenAll(["Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo"]).pipe(
+      Scope.provide(requestsScope)
+    )
     const until = options.until ?? "networkQuiet"
     const progress = yield* Ref.make(Option.none<Progress>())
 
     const finished = yield* Effect.gen(function*() {
       // Bounded by `maxWait` below, not by a timeout of its own.
       const started = yield* page.send("Page.navigate", { url }, { timeout: Duration.infinity })
+      yield* Scope.close(requestsScope, Exit.void)
       const failure = started.errorText ?? ""
       if (failure !== "" && failure !== emptyHttpError) {
-        return yield* new NavigationError({ url, reason: failure, download: started.isDownload === true })
+        // The navigation's own request has the loader's id.
+        const sent = requests.pipe(
+          Stream.filter((event) =>
+            event.method === "Network.requestWillBeSentExtraInfo"
+              ? event.params.requestId === started.loaderId
+              : event.params.loaderId === started.loaderId && event.params.redirectResponse !== undefined
+          )
+        )
+        return yield* new NavigationError({
+          url,
+          reason: failure,
+          download: started.isDownload === true,
+          requestSent: Option.isSome(yield* Stream.runHead(sent))
+        })
       }
       // Without a loader, the navigation stayed within the document, such as to an anchor.
       if (started.loaderId === undefined) {

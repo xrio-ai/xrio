@@ -12,6 +12,7 @@ import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
+import { browserWith } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
@@ -189,30 +190,19 @@ const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">, brow
   })
 
 /**
- * The browser under test behind a script that adds `switches` to every
- * launch, in a directory removed with the scope. Not for Windows.
- */
-const browserWith = (switches: ReadonlyArray<string>) =>
-  Effect.gen(function*() {
-    const fileSystem = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const wrapper = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
-    const quoted = [executablePath ?? "", ...switches].map((word) => `'${word.replaceAll("'", "'\\''")}'`)
-    yield* fileSystem.writeFileString(wrapper, `#!/bin/sh\nexec ${quoted.join(" ")} "$@"\n`)
-    yield* fileSystem.chmod(wrapper, 0o755)
-    return wrapper
-  })
-
-/**
- * A Session Pool whose Proxy Source is a stand-in proxy with `brokenExits`,
- * through which an IP echo endpoint over HTTPS answers with 93.184.216.34,
- * the browser trusting the endpoint's certificate.
+ * A Session Pool whose Proxy Source is a stand-in proxy whose first
+ * `brokenExits` exits are broken, through which an IP echo endpoint over
+ * HTTPS answers with 93.184.216.34, the browser trusting the endpoint's
+ * certificate.
  */
 const poolWithBrokenExits = (brokenExits: number) =>
   Effect.gen(function*() {
     const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
-    const proxy = yield* makeFakeProxy({ tunnels: { [`127.0.0.1:${echo.port}`]: echo.port }, brokenExits })
-    const browser = yield* browserWith([`--ignore-certificate-errors-spki-list=${echo.pin}`])
+    const proxy = yield* makeFakeProxy({
+      tunnels: { [`127.0.0.1:${echo.port}`]: echo.port },
+      failingExits: Array.from({ length: brokenExits }, () => "broken" as const)
+    })
+    const browser = yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${echo.pin}`])
     const pool = yield* makePool({
       echoEndpoint: `${echo.origin}/trace`,
       proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }

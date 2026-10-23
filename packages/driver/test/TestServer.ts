@@ -134,6 +134,11 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
     proxied.push(target)
     return send(response, 200, `<p id="marker">Via the proxy: ${target}</p>`)
   }
+  // Redirects to the URL the rest of the path names, encoded as a component.
+  if (target.startsWith("/redirect-to/")) {
+    response.writeHead(302, { location: decodeURIComponent(target.slice("/redirect-to/".length)) })
+    return response.end()
+  }
   switch (target) {
     case "/":
       return send(response, 200, "<p id=\"marker\">Home</p>")

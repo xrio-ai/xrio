@@ -91,6 +91,46 @@ const summary = (navigation: Page.Navigation) => ({
 
 const maxWait = "30 seconds"
 
+/**
+ * The browser's report of a request of the page for `loaderId`'s document,
+ * answered with a redirect when `redirectedFrom` names the URL redirected.
+ */
+const documentRequest = (loaderId: string, url: string, redirectedFrom?: string) => ({
+  method: "Network.requestWillBeSent",
+  params: {
+    requestId: loaderId,
+    loaderId,
+    documentURL: url,
+    request: { url },
+    type: "Document",
+    frameId: "F1",
+    redirectHasExtraInfo: false,
+    ...(redirectedFrom === undefined ? {} : { redirectResponse: { url: redirectedFrom, status: 302 } })
+  }
+})
+
+/** The browser's report that it sent the request `requestId` on the wire. */
+const sentOnTheWire = (requestId: string) => ({
+  method: "Network.requestWillBeSentExtraInfo",
+  params: { requestId, associatedCookies: [], headers: {}, connectTiming: { requestTime: 1 } }
+})
+
+/** Whether a navigation that fails after the browser sent `reports` says a server may have read its request. */
+const requestSentAfter = (reports: ReadonlyArray<{ readonly method: string; readonly params: object }>) =>
+  Effect.gen(function*() {
+    const { browser, page } = yield* openPage({})
+    const fiber = yield* Effect.forkChild(Effect.flip(Page.navigate(page, "https://a.test/", { maxWait })))
+    const command = yield* browser.waitFor("Page.navigate")
+    for (const { method, params } of reports) yield* browser.emit(method, params, "S1")
+    yield* browser.reply({
+      id: command.id,
+      result: { frameId: "F1", loaderId: "L1", errorText: "net::ERR_SSL_PROTOCOL_ERROR" },
+      sessionId: "S1"
+    })
+    const error = yield* Fiber.join(fiber)
+    return error._tag === "NavigationError" ? error.requestSent : undefined
+  })
+
 describe("Page.navigate", () => {
   it.effect("waits for the document to load and the network to go quiet", () =>
     Effect.gen(function*() {
@@ -251,8 +291,30 @@ describe("Page.navigate", () => {
         new Page.NavigationError({
           url: "https://nowhere.test/",
           reason: "net::ERR_NAME_NOT_RESOLVED",
-          download: false
+          download: false,
+          requestSent: false
         })
+      )
+    }))
+
+  it.effect("says whether a failed navigation's request was sent or redirected", () =>
+    Effect.gen(function*() {
+      // Asked for, as before a TLS handshake that fails, and never sent.
+      assert.isFalse(yield* requestSentAfter([documentRequest("L1", "https://a.test/")]))
+      // Another document's, such as an earlier navigation's, are not this one's.
+      assert.isFalse(
+        yield* requestSentAfter([
+          documentRequest("L0", "https://b.test/", "http://b.test/"),
+          sentOnTheWire("L0"),
+          documentRequest("L1", "https://a.test/")
+        ])
+      )
+      assert.isTrue(yield* requestSentAfter([documentRequest("L1", "https://a.test/"), sentOnTheWire("L1")]))
+      assert.isTrue(
+        yield* requestSentAfter([
+          documentRequest("L1", "https://a.test/"),
+          documentRequest("L1", "https://www.a.test/", "https://a.test/")
+        ])
       )
     }))
 

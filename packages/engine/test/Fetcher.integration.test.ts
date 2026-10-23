@@ -5,14 +5,25 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
+import { Clock, Context, Duration, Effect, FileSystem, Layer, Logger, Schema, type Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import type { ProxySource } from "../src/SessionPool.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
+import { browserWith } from "./Browsers.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { eventually, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
+import {
+  eventually,
+  type FailingExit,
+  makeFakeProxy,
+  makeStalledSite,
+  makeTextSite,
+  makeTlsRefusingSite,
+  makeTlsTextSite,
+  unusedPort
+} from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -118,33 +129,98 @@ class DiagnosticFixtureError extends Schema.TaggedError<DiagnosticFixtureError>(
 }) {}
 
 /**
- * The Engine on the browser under test, with the local site beside it. Its
- * Guard opens loopback, where the site stands in for the web, and its
- * location database places 93.184.216.0/24 in Berlin. `echo` gives the IP
- * echo endpoint.
+ * The Engine on `browser`, the browser under test unless given, with the IP
+ * echo endpoint `echoEndpoint`, through `proxySource` or else Direct. Its
+ * Guard opens loopback, where local sites stand in for the web, and its
+ * location database places 93.184.216.0/24 in Berlin.
  */
-const fetcherLayer = (echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>) =>
+const engineLayer = (options: {
+  readonly echoEndpoint: string
+  readonly browser?: string
+  readonly proxySource?: ProxySource
+}) =>
   Layer.unwrap(Effect.gen(function*() {
-    const { origin } = yield* site
     const berlin = {
       city: { names: { en: "Berlin" } },
       country: { iso_code: "DE" },
       location: { latitude: 52.5244, longitude: 13.4105 }
     }
-    const path = yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]]))
-    const engine = Engine.layer({
+    return Engine.layer({
       browser: {
-        executablePath: executablePath ?? "",
+        executablePath: options.browser ?? executablePath ?? "",
         headless: true,
         screen: { width: 1920, height: 1080 },
         environment: Browser.environmentFrom(process.env)
       },
-      locationDatabase: path,
-      echoEndpoint: yield* echo(origin),
+      locationDatabase: yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]])),
+      echoEndpoint: options.echoEndpoint,
+      ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
       allow: ["127.0.0.1", "localhost"]
     })
-    return Layer.mergeAll(engine, Layer.succeed(Site)(Site.of({ origin })))
+  }))
+
+/**
+ * The Engine with the local site beside it, which stands in for the web.
+ * `echo` gives the IP echo endpoint.
+ */
+const fetcherLayer = (echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>) =>
+  Layer.unwrap(Effect.gen(function*() {
+    const { origin } = yield* site
+    return Layer.mergeAll(
+      engineLayer({ echoEndpoint: yield* echo(origin) }),
+      Layer.succeed(Site)(Site.of({ origin }))
+    )
   })).pipe(Layer.provideMerge(NodeServices.layer))
+
+/**
+ * The Fetcher of an Engine whose Proxy Source is a stand-in proxy, whose
+ * first exits fail as `failingExits` says, in front of an IP echo endpoint
+ * and a site, each over HTTPS on a port of its own, which the browser trusts
+ * by their certificates. The endpoint answers with 93.184.216.34. `nowhere`
+ * is a URL the proxy opens no tunnel to, where the site's `/away` redirects.
+ */
+const throughProxy = (failingExits: ReadonlyArray<FailingExit> = []) =>
+  Effect.gen(function*() {
+    const nowhere = `https://127.0.0.1:${yield* unusedPort}/`
+    const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+    const httpsSite = yield* makeTlsTextSite({
+      "/article": html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)),
+      "/away": { status: 302, body: "", headers: { location: nowhere } }
+    })
+    const refusingSite = yield* makeTlsRefusingSite
+    const proxy = yield* makeFakeProxy({
+      tunnels: {
+        [`127.0.0.1:${echo.port}`]: echo.port,
+        [`127.0.0.1:${httpsSite.port}`]: httpsSite.port,
+        [`127.0.0.1:${refusingSite.port}`]: refusingSite.port
+      },
+      failingExits
+    })
+    const engine = yield* Layer.build(engineLayer({
+      browser: yield* browserWith(executablePath ?? "", [
+        `--ignore-certificate-errors-spki-list=${echo.pin},${httpsSite.pin},${refusingSite.pin}`
+      ]),
+      echoEndpoint: `${echo.origin}/trace`,
+      proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+    }))
+    return { fetcher: Context.get(engine, Fetcher.Fetcher), proxy, httpsSite, refusingSite, nowhere }
+  })
+
+/** The header with which the Relay passes `user` and the password on to the Proxy Source. */
+const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(`${user}:secret`).toString("base64")}`
+
+const retryWarning = "The page failed on the Session's exit, so it loads again in a new Session"
+
+/** What `effect` gives, with the messages it logged. */
+const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const messages: Array<string> = []
+    const logger = Logger.make((options) => {
+      messages.push(String(options.message))
+    })
+    const value = yield* effect.pipe(Effect.provide(Logger.layer([logger])))
+    return { value, messages }
+  })
 
 const request = Schema.decodeUnknownEffect(FetchRequest)
 
@@ -599,6 +675,20 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
         }))
 
+      it.effect("does not load a page again in a new Session when Sessions go Direct, from one exit", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* Site
+          // The plain-HTTP site answers a TLS handshake as a broken exit does.
+          const url = `${origin.replace("http:", "https:")}/article`
+          const { value: error, messages } = yield* logging(Effect.flip(fetcher.fetch(yield* request({ url }))))
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : ""],
+            ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR"]
+          )
+          assert.notInclude(messages, retryWarning)
+        }))
+
       it.effect(
         "refuses a private address, a file to download, a Mode not available yet, a country the route cannot choose and an operating system no Session can present",
         () =>
@@ -638,5 +728,99 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([meta.status, meta.session.exitCountry], [200, undefined])
         assert.isBelow(meta.timingsMs.total, timeoutMs)
       }))
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a Proxy Source", (it) => {
+    it.effect.skipIf(process.platform === "win32")(
+      "loads the page again in a new Session when its exit breaks after the Session's check, and counts both",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite, proxy } = yield* throughProxy(["breaking"])
+          const { value: { data, meta }, messages } = yield* logging(
+            fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article` }))
+          )
+          assert.match(data.markdown ?? "", /^# Rivers of Europe/)
+          assert.include(messages, retryWarning)
+          // The new Session's own exit, the second, with its Exit IP checked.
+          const [, second, ...others] = proxy.exits()
+          assert.deepStrictEqual(
+            [second, others.length, meta.session.exitCountry],
+            [credentials(`user-session-${meta.session.id}`), 0, "DE"]
+          )
+          // Once every connection has closed, what each exit carried is known:
+          // the cost holds the first exit's bytes beside the second's.
+          yield* eventually(() => proxy.open() === 0)
+          assert.isAbove(meta.cost.bytes, proxy.exchanged(second))
+          assert.isAtMost(meta.cost.bytes, proxy.exchanged())
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "loads a page whose tunnel did not open once more, on another exit, and fails with the last error",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, nowhere, proxy } = yield* throughProxy()
+          const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: nowhere })))
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
+            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 2]
+          )
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "does not load a page again when its TLS failed after the site read the request",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, proxy, refusingSite } = yield* throughProxy()
+          const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${refusingSite.origin}/` })))
+          assert.deepStrictEqual(
+            [
+              error._tag,
+              error._tag === "NavigationFailed" ? error.reason : "",
+              refusingSite.requests(),
+              proxy.exits().length
+            ],
+            ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 1, 1]
+          )
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "does not load a page again after a redirect, whose server read the first request",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite, proxy } = yield* throughProxy()
+          const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${httpsSite.origin}/away` })))
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
+            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 1]
+          )
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "diagnoses the page from a new Session when its exit breaks after the Session's check, and notes it",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite, proxy } = yield* throughProxy(["breaking"])
+          const result = yield* fetcher.diagnose(
+            yield* request({ url: `${httpsSite.origin}/article` }),
+            yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
+              loadTimeoutMs: 5_000,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: 0
+            })
+          )
+          assert.deepStrictEqual(
+            [result.status, result.error, result.session.exitCountry, proxy.exits()[1]],
+            [200, undefined, "DE", credentials(`user-session-${result.session.id}`)]
+          )
+          assert.include(
+            result.notes,
+            "the first Session's exit failed the page with ERR_SSL_PROTOCOL_ERROR; loaded again in a new Session"
+          )
+        })
+    )
   })
 })

@@ -108,6 +108,12 @@ export class SessionPool extends Context.Service<SessionPool, {
   /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
   readonly presentsPersonas: boolean
   /**
+   * Whether Sessions go Direct, from this machine's own address, so that
+   * every Session leaves from the same exit; otherwise each leaves through
+   * the Proxy Source from an exit of its own.
+   */
+  readonly direct: boolean
+  /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
    * from where the Exit IP is. A Session with a Persona shows it in every
@@ -429,6 +435,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const locations = yield* LocationDatabase
   const content = yield* Content.Content
   const { proxySource } = options
+  const direct = proxySource === undefined
 
   if (proxySource !== undefined) {
     // Now, so that a mistake shows before the browser starts, not with the first Session.
@@ -573,7 +580,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
       // Another exit only through a Proxy Source: a Direct Session has the
       // machine's alone. What a closed route carried still counts.
-      const exitsToTry = proxySource === undefined ? 1 : exitsPerSession
+      const exitsToTry = direct ? 1 : exitsPerSession
       let route = yield* checkedRoute()
       let carriedByClosed = 0
       for (let tried = 1; route.failure !== undefined && route.failure.unreachable && tried < exitsToTry; tried += 1) {
@@ -665,7 +672,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     (effect) => Scopes.releaseOnFailure(effect)
   )
 
-  return SessionPool.of({ presentsPersonas, fresh })
+  return SessionPool.of({ presentsPersonas, direct, fresh })
 })
 
 /** The Session Pool as a Layer, for the Engine to provide. */

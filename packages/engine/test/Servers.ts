@@ -7,7 +7,7 @@ import { createSocket as createUdpSocket } from "node:dgram"
 import { createServer as createHttpServer, type IncomingMessage, request, type RequestListener } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, createServer, isIP, type Server, type Socket } from "node:net"
-import { createServer as createTlsServer } from "node:tls"
+import { createServer as createTlsServer, TLSSocket } from "node:tls"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import { addressBytes, answer as dnsAnswer, questionOf } from "./DnsAnswers.ts"
 
@@ -54,21 +54,31 @@ const parseHead = (head: string): Received => {
 }
 
 /**
+ * How an exit of a fake proxy fails. A `broken` exit opens each tunnel and
+ * then answers whatever comes through it as a CDN's plain-HTTP port answers
+ * a TLS handshake, as some exits of a residential pool were seen to do for
+ * every site. A `breaking` one does so for every target but the first it
+ * tunnels to, as others did right after a Session's Exit IP check.
+ */
+export type FailingExit = "broken" | "breaking"
+
+/**
  * How a fake proxy answers: opens tunnels (echoing what is sent through them)
  * and serves plain HTTP, answers every request with a status, never answers,
  * or resets the connection; or with `tunnels`, connects each CONNECT target
  * it names, as `host:port`, to that loopback port, and refuses any other
- * with 502. With `brokenExits` as well, the first that many exits, told
- * apart by their credentials, open each tunnel and then answer whatever comes
- * through it as a CDN's plain-HTTP port answers a TLS handshake, as some
- * exits of a residential pool were seen to do for every site.
+ * with 502. With `failingExits` as well, the first exits, told apart by
+ * their credentials, fail as it lists them.
  */
 export type ProxyAnswer =
   | "tunnel"
   | "silent"
   | "reset"
   | number
-  | { readonly tunnels: Readonly<Record<string, number>>; readonly brokenExits?: number }
+  | {
+    readonly tunnels: Readonly<Record<string, number>>
+    readonly failingExits?: ReadonlyArray<FailingExit>
+  }
 
 /** What a CDN's plain-HTTP port answered a TLS handshake with, through such an exit. */
 const plainHttpRefusal = "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nContent-Type: text/html\r\n"
@@ -79,18 +89,23 @@ const plainHttpRefusal = "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nCont
  * answers as `answer` says. Absolute-form HTTP requests get a short response
  * when it opens tunnels. `exits` lists the credentials it was asked with, an
  * exit's own, in the order it first saw them; `exchanged` counts the bytes
- * it has sent and received on every connection, closed ones included.
+ * it has sent and received on every connection, closed ones included, or on
+ * those of the exit with these credentials alone.
  */
 export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
   Effect.gen(function*() {
     const received: Array<Received> = []
     const connections = new Set<Socket>()
-    const sockets: Array<Socket> = []
+    // Each connection, with the exit it asked for once its head is read.
+    const sockets: Array<{ readonly socket: Socket; exit: string | undefined }> = []
     const exits: Array<string> = []
+    // The target each exit first tunneled to, by its credentials.
+    const firstTargets = new Map<string, string>()
     let accepted = 0
     const server = createServer((socket) => {
       accepted += 1
-      sockets.push(socket)
+      const connection: { readonly socket: Socket; exit: string | undefined } = { socket, exit: undefined }
+      sockets.push(connection)
       let buffered = Buffer.alloc(0)
       const onData = (chunk: Buffer) => {
         buffered = Buffer.concat([buffered, chunk])
@@ -102,18 +117,22 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
         const rest = buffered.subarray(end + 4)
         const credentials = head.headers.find((header) => header.toLowerCase().startsWith("proxy-authorization:"))
         if (credentials !== undefined && !exits.includes(credentials)) exits.push(credentials)
+        connection.exit = credentials
         if (answer === "silent") return
         if (answer === "reset") {
           socket.resetAndDestroy()
         } else if (typeof answer === "number") {
           socket.end(`HTTP/1.1 ${answer} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
         } else if (typeof answer === "object") {
-          const port = answer.tunnels[/^CONNECT (\S+) /.exec(head.line)?.[1] ?? ""]
+          const authority = /^CONNECT (\S+) /.exec(head.line)?.[1] ?? ""
+          const port = answer.tunnels[authority]
           if (port === undefined) {
             socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
             return
           }
-          if (credentials !== undefined && exits.indexOf(credentials) < (answer.brokenExits ?? 0)) {
+          const failing = credentials === undefined ? undefined : answer.failingExits?.[exits.indexOf(credentials)]
+          if (credentials !== undefined && !firstTargets.has(credentials)) firstTargets.set(credentials, authority)
+          if (failing === "broken" || (failing === "breaking" && firstTargets.get(credentials ?? "") !== authority)) {
             socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
             socket.once("data", () => socket.end(plainHttpRefusal))
             return
@@ -145,7 +164,12 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
       accepted: () => accepted,
       open: () => connections.size,
       exits: () => [...exits],
-      exchanged: () => sockets.reduce((total, socket) => total + socket.bytesRead + socket.bytesWritten, 0)
+      exchanged: (exit?: string) =>
+        sockets.reduce(
+          (total, { socket, exit: its }) =>
+            exit === undefined || its === exit ? total + socket.bytesRead + socket.bytesWritten : total,
+          0
+        )
     }
   })
 
@@ -617,6 +641,33 @@ export const makeTlsTextSite = (answers: Readonly<Record<string, TextAnswer>>) =
     const port = yield* listen(createHttpsServer({ key, cert }, textAnswers(answers, received)), connections)
     return { origin: `https://127.0.0.1:${port}`, port, pin, received }
   })
+
+/**
+ * A site over HTTPS, at 127.0.0.1, with a certificate made for this run, which
+ * a browser trusts by its `pin`. It completes each TLS handshake, reads the
+ * request, and then breaks the connection with a fatal `decode_error` alert
+ * in the clear, as a server may that refuses a request it has read.
+ * `requests` counts the requests it read.
+ */
+export const makeTlsRefusingSite = Effect.gen(function*() {
+  const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
+  const connections = new Set<Socket>()
+  let requests = 0
+  const server = createServer((socket) => {
+    const secure = new TLSSocket(socket, { isServer: true, key, cert })
+    let buffered = ""
+    secure.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("latin1")
+      if (!buffered.includes("\r\n\r\n")) return
+      requests += 1
+      socket.end(Buffer.from([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x32]))
+    })
+    secure.on("error", () => socket.destroy())
+    socket.on("error", () => socket.destroy())
+  })
+  const port = yield* listen(server, connections)
+  return { origin: `https://127.0.0.1:${port}`, port, pin, requests: () => requests }
+})
 
 /** A site that sends the start of a plain-text answer, `start`, and then nothing more. */
 export const makeStalledSite = (start: string) =>

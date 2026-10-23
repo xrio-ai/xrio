@@ -140,6 +140,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
     }))
 
   it.effect.skipIf(executablePath === undefined)(
+    "says whether a failed navigation's request was sent or redirected",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const nowhere = `http://127.0.0.1:${yield* unusedPort}/`
+        const page = yield* openPage()
+        const failures = [
+          yield* Effect.flip(Page.navigate(page, nowhere, { maxWait })),
+          yield* Effect.flip(
+            Page.navigate(page, `${server.origin}/redirect-to/${encodeURIComponent(nowhere)}`, { maxWait })
+          )
+        ]
+        assert.deepStrictEqual(
+          failures.map((error) => error._tag === "NavigationError" ? [error.reason, error.requestSent] : error._tag),
+          [["net::ERR_CONNECTION_REFUSED", false], ["net::ERR_CONNECTION_REFUSED", true]]
+        )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "sends every request of a proxied BrowserContext through the proxy",
     () =>
       Effect.gen(function*() {

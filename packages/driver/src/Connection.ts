@@ -64,7 +64,8 @@ export interface Channel {
    * Subscribes to an event. The subscription starts when this effect runs, so
    * subscribe before sending the command that triggers the event. Events are
    * queued until the stream reads them; the stream ends after the last event
-   * that arrived before the connection closed.
+   * that arrived before the connection closed, or before the subscription's
+   * scope closed.
    */
   readonly listen: <E extends EventName>(event: E) => Effect.Effect<Stream.Stream<EventParams<E>>, never, Scope.Scope>
   /** Subscribes to several events at once, delivered in the order they arrived, as `listen` does. */
@@ -252,9 +253,12 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
           }
           for (const event of events) listeners.set(event, (listeners.get(event) ?? new Set()).add(listener))
         }),
+        // Ended as well as removed, so that a stream still read once its
+        // scope closes ends after the events that came before.
         () =>
           Effect.sync(() => {
             for (const event of events) listeners.get(event)?.delete(listener)
+            Queue.endUnsafe(listener.queue)
           })
       )
       return Stream.fromQueue(listener.queue)
