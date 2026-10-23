@@ -3,12 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Schedule, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Logger, References, Schedule, Scope, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
+import { browserScript } from "./StandInBrowser.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -62,6 +63,34 @@ const processesOf = Effect.fn("Browser.processesOf")(function*(userDataDir: stri
     ))
   return found.flat()
 })
+
+/**
+ * What a launch of the browser at `path` logs of its network service's
+ * sandbox, at every level: each entry's level, message and annotations. The
+ * browser's own stderr lines, which the launch logs too, are left out.
+ */
+const networkServiceLogs = Effect.fn("Browser.networkServiceLogs")(function*(path: string) {
+  const entries: Array<{ level: string; message: unknown; annotations: Readonly<Record<string, unknown>> }> = []
+  const logger = Logger.make((entry) => {
+    const annotations = entry.fiber.getRef(References.CurrentLogAnnotations)
+    if (annotations["source"] === undefined && String(entry.message).includes("network service")) {
+      entries.push({ level: entry.logLevel, message: entry.message, annotations })
+    }
+  })
+  yield* Effect.scoped(Browser.launch(options(path))).pipe(
+    Effect.provide(Logger.layer([logger])),
+    Effect.provideService(References.MinimumLogLevel, "All")
+  )
+  return entries
+})
+
+/**
+ * The browser at `path`, started by a script with `--no-sandbox` added,
+ * which leaves every process of the browser without Chromium's filter: its
+ * network service as a host's managed policy setting
+ * `NetworkServiceSandboxEnabled` to false does.
+ */
+const unsandboxed = (path: string) => browserScript(`exec '${path.replaceAll("'", "'\\''")}' "$@" --no-sandbox`)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   it.effect.skipIf(executablePath === undefined)(
@@ -220,6 +249,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
           ["browser", "crashpad-handler", "zygote", "gpu-process", "utility", "renderer"]
         )
         assert.deepStrictEqual(processes.filter(({ core }) => core !== "1 1"), [])
+      })
+  )
+
+  // On Linux, where the driver turns the network service's sandbox on.
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+    "warns when the network service runs without its sandbox",
+    () =>
+      Effect.gen(function*() {
+        const [entry, ...others] = yield* networkServiceLogs(yield* unsandboxed(executablePath ?? ""))
+        assert.deepStrictEqual(others, [])
+        assert.strictEqual(entry?.level, "Warn")
+        assert.deepStrictEqual(entry?.message, ["The network service runs without its sandbox"])
+        assert.match(String(entry?.annotations["threads"]), /^(\d+) of \1 outside its system call filter$/)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+    "notes at debug level alone that the network service runs in its sandbox",
+    () =>
+      Effect.gen(function*() {
+        const [entry, ...others] = yield* networkServiceLogs(executablePath ?? "")
+        assert.deepStrictEqual(others, [])
+        assert.strictEqual(entry?.level, "Debug")
+        assert.deepStrictEqual(entry?.message, ["The network service runs in its sandbox"])
+        assert.match(String(entry?.annotations["threads"]), /^(\d+) of \1 under its system call filter$/)
       })
   )
 

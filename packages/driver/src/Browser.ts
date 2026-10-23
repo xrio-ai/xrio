@@ -8,6 +8,7 @@ import * as Connection from "./Connection.ts"
 import type { Browser as BrowserDomain } from "./generated/protocol.ts"
 import * as PipeTransport from "./PipeTransport.ts"
 import { releaseOnFailure } from "./Scopes.ts"
+import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
 
 /**
@@ -620,7 +621,7 @@ export interface RequestSettings {
  *   for browsers without its patches, such as Google Chrome.
  * - On Linux, `NetworkServiceSandbox` on: the network service, which makes
  *   every request of the browser and its pages, runs in its sandbox, as it
- *   always does on macOS; Chromium leaves it out on Linux. With
+ *   does by default on macOS; Chromium leaves it out on Linux. With
  *   `NetworkServiceSyscallFilter` and `NetworkServiceFileAllowlist` on, as
  *   they are by default, a seccomp filter limits its system calls, socket
  *   types and socket options, and it opens files only through its broker:
@@ -630,7 +631,8 @@ export interface RequestSettings {
  *   The parity test, which counts filters, cannot tell either from the fine
  *   policy, so both are named here rather than left to their defaults. It
  *   shares the browser's namespaces, and stays in its sandbox only with
- *   `writeLocalState`'s settings.
+ *   `writeLocalState`'s settings. A host can still keep it out, which
+ *   `launch` warns of: see `checkNetworkServiceSandbox`.
  * - On Linux and macOS, `RestartNetworkServiceUnsandboxedForFailedLaunch`
  *   off: with it on, once a sandboxed network service fails to start, as
  *   when the browser cannot fork it at its process limit, Chrome silently
@@ -756,6 +758,65 @@ export const prepareUserDataDir = Effect.fn("Browser.prepareUserDataDir")(functi
   yield* writePreferences(userDataDir)
 })
 
+/** What `SystemInfo.getProcessInfo` calls the network service's process. */
+const networkService = "network.mojom.NetworkService"
+
+/**
+ * Warns when a thread of the browser's network service, which makes every
+ * request of the browser and its pages, runs outside its seccomp filter, by
+ * `Seccomp.filtered`. On Linux, where `requestSettingsFor` turns its sandbox
+ * on, a host can still keep it out, and Chromium says nothing: a managed
+ * policy setting `NetworkServiceSandboxEnabled` to false starts it
+ * unsandboxed, and a host without seccomp-BPF starts it without a filter.
+ * Either is the host administrator's choice, so the browser keeps running.
+ * A network service in its sandbox, and what the check cannot judge, as
+ * threads on a kernel before 5.9 inside a container, or cannot read or
+ * parse, it logs at debug level only.
+ *
+ * It reads the network service once the service has answered the browser,
+ * as it does when the browser reads the regular profile's cookies: Chromium
+ * starts the sandbox before the service's other threads and its connection
+ * to the browser. Read as soon as the browser answered, a network service
+ * was still starting in one launch of twenty, with one thread and no filter.
+ *
+ * It sees only the network service the browser starts with: a managed
+ * `AuthSchemes` that lists `negotiate` keeps that one sandboxed, and makes
+ * Chromium restart it unsandboxed once a server asks for Negotiate.
+ */
+const checkNetworkServiceSandbox = Effect.fn("Browser.checkNetworkServiceSandbox")(
+  function*(connection: Connection.Connection, timeout: Duration.Input) {
+    yield* connection.send("Storage.getCookies", {}, { timeout })
+    const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {}, { timeout })
+    const browserProcess = processInfo.find((info) => info.type === "browser")
+    const threads = yield* Effect.forEach(
+      processInfo.filter((info) => info.type === networkService),
+      (service) => Seccomp.threads(service.id)
+    )
+    const baseline = browserProcess === undefined ? undefined : yield* Seccomp.ofProcess(browserProcess.id)
+    const judged = baseline === undefined ? [] : threads.flat().map((thread) => Seccomp.filtered(baseline, thread))
+    const unfiltered = judged.filter((verdict) => verdict === false).length
+    const unjudged = judged.filter((verdict) => verdict === undefined).length
+    if (unfiltered > 0) {
+      yield* Effect.logWarning("The network service runs without its sandbox").pipe(
+        Effect.annotateLogs({
+          threads: `${unfiltered} of ${judged.length} outside its system call filter`,
+          reason:
+            "the host keeps it out, as a managed policy setting NetworkServiceSandboxEnabled to false or a host without seccomp-BPF does"
+        })
+      )
+    } else if (judged.length === 0 || unjudged > 0) {
+      yield* Effect.logDebug("Could not tell whether the network service runs in its sandbox").pipe(
+        Effect.annotateLogs({ threads: `${unjudged} of ${judged.length} unjudged` })
+      )
+    } else {
+      yield* Effect.logDebug("The network service runs in its sandbox").pipe(
+        Effect.annotateLogs({ threads: `${judged.length} of ${judged.length} under its system call filter` })
+      )
+    }
+  },
+  Effect.catch((error) => Effect.logDebug("Could not check whether the network service runs in its sandbox", error))
+)
+
 /** Connects over the browser's pipes and waits for it to answer. */
 const connect = Effect.fn("Browser.connect")(function*(
   handle: ChildProcessSpawner.ChildProcessHandle,
@@ -821,7 +882,8 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     ? { ...yield* keepStderr(handle.stderr, "browser"), finish: Effect.void }
     : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
-  const connected = yield* connect(handle, options.startTimeout ?? "30 seconds").pipe(
+  const startTimeout = options.startTimeout ?? "30 seconds"
+  const connected = yield* connect(handle, startTimeout).pipe(
     Effect.catch((cause) =>
       Effect.flatMap(
         lastWords,
@@ -845,6 +907,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     )
   )
 
+  if (process.platform === "linux") yield* checkNetworkServiceSandbox(browser.connection, startTimeout)
   return browser
 })
 
@@ -859,7 +922,9 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
  * without waiting for their browsers to close: a profile whose browser is
  * still closing in this PID namespace goes once it has, while this browser
  * runs, and one whose browser runs in another goes at once, behind an empty
- * file. See `UserDataDir.removeAbandoned`.
+ * file. See `UserDataDir.removeAbandoned`. On Linux, once the browser
+ * answers, it warns if the network service runs without its sandbox: see
+ * `checkNetworkServiceSandbox`.
  */
 export const launch = Effect.fn("Browser.launch")(function*(options: LaunchOptions) {
   return yield* releaseOnFailure(start(options))
