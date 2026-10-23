@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Logger, Schema } from "effect"
+import { delimiter } from "node:path"
 import * as CoreSizeLimit from "../src/CoreSizeLimit.ts"
 import * as Engine from "../src/Engine.ts"
 import { ownLimit, prlimit, run, shown } from "./CoreSizeLimitProcess.ts"
@@ -143,6 +144,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("CoreSizeLimit.lower", 
         )
       }).pipe(Effect.scoped)
   )
+
+  // The Engine's environment holds credentials, which a record of prlimit's
+  // crash would keep with its environment.
+  it.effect.skipIf(unable)("starts prlimit with no variable but the Engine's PATH", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      // A stand-in prlimit, found first on the PATH, that saves the environment it started with.
+      yield* fileSystem.writeFileString(
+        `${directory}/prlimit`,
+        `#!/bin/sh\ncat /proc/$$/environ > "${directory}/environ"\n`
+      )
+      yield* fileSystem.chmod(`${directory}/prlimit`, 0o755)
+      const path = `${directory}${delimiter}${pathOnly.PATH}`
+      yield* run("0:", { PATH: path, XRIO_PROXY: "http://user:secret@proxy.invalid:1" })
+      const environment = yield* fileSystem.readFileString(`${directory}/environ`)
+      assert.deepStrictEqual(environment.split("\0").filter((variable) => variable !== ""), [`PATH=${path}`])
+    }).pipe(Effect.scoped))
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Engine.layer", (it) => {

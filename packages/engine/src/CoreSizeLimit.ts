@@ -18,6 +18,19 @@ const hardZeroReason =
   "it started with a hard limit of 0, which only a privileged process may raise: start it with 1 byte, or lower the soft limit alone"
 
 /**
+ * The environment `prlimit` starts with: of the Engine's, only `PATH`, by
+ * which it is found. `prlimit` needs no other variable, and the Engine's
+ * environment holds credentials, the proxy's among them, which a record of
+ * `prlimit`'s crash would keep: on Linux, a crash collector such as
+ * systemd-coredump records the crashing process's environment, where its
+ * user can read it.
+ */
+const prlimitEnvironment = (environment: NodeJS.ProcessEnv): Record<string, string> => {
+  const path = environment["PATH"]
+  return path === undefined ? {} : { PATH: path }
+}
+
+/**
  * Lowers the core size limit of this process, the Engine's, to 1 byte, soft
  * and hard, on Linux, and does nothing elsewhere.
  *
@@ -44,6 +57,11 @@ const hardZeroReason =
  * keeps the limit it inherits and warns: when `prlimit` is not installed, or
  * when the hard limit is 0, which only a privileged process may raise. So
  * whoever turns core files off for the Engine gives it 1 byte, never 0.
+ *
+ * `prlimit` is found by the Engine's `PATH`, and starts with that variable
+ * alone (`prlimitEnvironment`); with no `PATH`, it is looked for only in the
+ * C library's default directories, `/usr/bin` and `/bin` with glibc, and
+ * starts with none.
  */
 export const lower = Effect.fn("CoreSizeLimit.lower")(function*(platform: NodeJS.Platform = process.platform) {
   if (platform !== "linux") return
@@ -56,7 +74,12 @@ export const lower = Effect.fn("CoreSizeLimit.lower")(function*(platform: NodeJS
   if (inherited?.soft === "1" && inherited.hard === "1") return
   const failure = yield* Effect.scoped(Effect.gen(function*() {
     const handle = yield* spawner.spawn(
-      ChildProcess.make("prlimit", ["--pid", String(process.pid), "--core=1:1"], { stdin: "ignore", stdout: "ignore" })
+      ChildProcess.make("prlimit", ["--pid", String(process.pid), "--core=1:1"], {
+        env: prlimitEnvironment(process.env),
+        extendEnv: false,
+        stdin: "ignore",
+        stdout: "ignore"
+      })
     )
     const [stderr, exitCode] = yield* Effect.all(
       [handle.stderr.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
