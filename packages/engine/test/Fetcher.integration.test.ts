@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Context, Duration, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
+import { Clock, Context, Duration, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
@@ -25,6 +25,10 @@ const challenge = page(
   `<h1>Checking</h1>${checkInAFrame("/diagnostic-check", "location.replace('/diagnostic-final')")}`
 )
 const selfReplace = "<script>setTimeout(() => location.replace('/diagnostic-final'), 2500)</script>"
+// A paragraph the page adds after its load event, before its network has
+// been quiet for long enough to count as settled.
+const afterLoad =
+  "<script>addEventListener('load', () => setTimeout(() => { const p = document.createElement('p'); p.textContent = 'Text added after load'; document.body.append(p) }, 250))</script>"
 
 const html = (status: number, body: string, headers: Readonly<Record<string, string>> = {}) => ({
   status,
@@ -59,6 +63,18 @@ const site = makeTextSite({
   "/diagnostic-challenge": html(403, challenge),
   "/diagnostic-challenge-429": html(429, challenge),
   "/diagnostic-check": html(200, passingCheckPage(1_500)),
+  // A refusal that replaces itself with a page that settles only after its
+  // text has come, and one that replaces itself with a page the browser
+  // cannot load.
+  "/settling-challenge": html(
+    403,
+    page(`<h1>Checking</h1>${checkInAFrame("/diagnostic-check", "location.replace('/settling-final')")}`)
+  ),
+  "/settling-final": html(200, page(`<h1>Finished article</h1>${afterLoad}`)),
+  "/refusal-failed-replacement": html(
+    403,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('http://127.0.0.1:1/unreachable'), 1500)</script>")
+  ),
   // Pages that replace themselves but are no block: an article, and a site's
   // own long page for a refusal.
   "/diagnostic-self-replace": html(200, page(`<h1>First article</h1><p>${paragraph}</p>${selfReplace}`)),
@@ -287,7 +303,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isAbove(result.timingsMs.session, 0)
           assert.isAtLeast(result.timingsMs.page, 500)
           assert.isAtLeast(result.timingsMs.total, result.timingsMs.session + result.timingsMs.page)
-          const error = yield* Effect.flip(fetchPath("/diagnostic-refusal"))
+          const error = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs: 3_000 * timeScale }))
           assert.strictEqual(error._tag, "Blocked")
         }))
 
@@ -434,26 +450,31 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const fetcher = yield* Fetcher.Fetcher
           const { origin, served } = yield* makeBlockSite
           // Every page is fetched, four at a time, before any is compared, so
-          // that a failure shows every page that differs.
+          // that a failure shows every page that differs. A block is waited
+          // for until its time is up, so each page has less than the default.
+          const timeoutMs = 10_000 * timeScale
           const outcomes = yield* Effect.forEach(
             blockPages,
             ({ path }) =>
-              Effect.flatMap(request({ url: `${origin}${path}` }), (fetchRequest) =>
-                fetcher.fetch(fetchRequest).pipe(
-                  Effect.map((response): Readonly<Record<string, unknown>> => ({
-                    path,
-                    _tag: "Result",
-                    status: response.meta.status,
-                    verdict: response.meta.verdict
-                  })),
-                  Effect.catch((error) =>
-                    Effect.succeed<Readonly<Record<string, unknown>>>(
-                      error._tag === "Blocked"
-                        ? { path, _tag: "Blocked", verdict: error.verdict, attempts: error.attempts }
-                        : { path, _tag: error._tag, message: error.message }
+              Effect.flatMap(
+                request({ url: `${origin}${path}`, timeoutMs }),
+                (fetchRequest) =>
+                  fetcher.fetch(fetchRequest).pipe(
+                    Effect.map((response): Readonly<Record<string, unknown>> => ({
+                      path,
+                      _tag: "Result",
+                      status: response.meta.status,
+                      verdict: response.meta.verdict
+                    })),
+                    Effect.catch((error) =>
+                      Effect.succeed<Readonly<Record<string, unknown>>>(
+                        error._tag === "Blocked"
+                          ? { path, _tag: "Blocked", verdict: error.verdict, attempts: error.attempts }
+                          : { path, _tag: error._tag, message: error.message }
+                      )
                     )
                   )
-                )),
+              ),
             { concurrency: 4 }
           )
           assert.deepStrictEqual(
@@ -464,11 +485,82 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 : { path, _tag: "Result", status: expected.status, verdict: expected.verdict }
             )
           )
-          // The check a browser passes was served, and then the article.
+          // Each check a browser passes was served, and then the article.
+          for (const path of ["/passed-in-a-browser", "/passed-in-a-frame"]) {
+            assert.deepStrictEqual(
+              served.filter((entry) => entry.path === path).map((entry) => entry.status),
+              [403, 200],
+              path
+            )
+          }
+        }))
+
+      it.effect("fetches the page a refused page replaces itself with once its check in a frame of another site passes", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* Site
+          for (
+            const [path, final, status, text] of [
+              ["/diagnostic-challenge", "/diagnostic-final", 201, "Visible destination content"],
+              ["/diagnostic-challenge-429", "/diagnostic-final", 201, "Visible destination content"],
+              // Its text comes after its load event: the Fetch waits for its network to go quiet too.
+              ["/settling-challenge", "/settling-final", 200, "Text added after load"]
+            ] as const
+          ) {
+            const { data, meta } = yield* fetchPath(path)
+            assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}${final}`, status, "ok"], path)
+            assert.include(data.markdown ?? "", text, path)
+          }
+        }))
+
+      it.effect("fails a Fetch with NavigationFailed when a refused page replaces itself with one the browser cannot load", () =>
+        Effect.gen(function*() {
+          const timeoutMs = 10_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(fetchPath("/refusal-failed-replacement", { timeoutMs }))
           assert.deepStrictEqual(
-            served.filter((entry) => entry.path === "/passed-in-a-browser").map((entry) => entry.status),
-            [403, 200]
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : ""],
+            ["NavigationFailed", "ERR_UNSAFE_PORT"]
           )
+          // Once the browser has failed the navigation, nothing is left to wait for.
+          assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs * 0.9)
+        }))
+
+      it.effect("fetches a page that replaces itself as itself unless the Verdict reads it as a block", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* Site
+          for (
+            const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-long-refusal", 403]] as const
+          ) {
+            // It navigates within its time, so only a wait after it would read the page it brings.
+            const { data, meta } = yield* fetchPath(path)
+            assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}${path}`, status, "ok"], path)
+          }
+        }))
+
+      it.effect("fails a Fetch of a refusal that never replaces itself with Blocked once its time is up, within the request's", () =>
+        Effect.gen(function*() {
+          const timeoutMs = 5_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          // Blocked rather than Timeout: the Fetch ended within `timeoutMs`.
+          const refused = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs }))
+          assert.deepStrictEqual(
+            [refused._tag, refused._tag === "Blocked" ? refused.verdict : undefined],
+            ["Blocked", "blocked"]
+          )
+          // It waited until the time the request gives the page ran out: all
+          // of it but the tenth kept for reading and rendering.
+          assert.isAtLeast((yield* Clock.currentTimeMillis) - startedAt, timeoutMs * 0.9)
+          // Chrome's own error page for a refusal without a body is not waited for.
+          const fetcher = yield* Fetcher.Fetcher
+          const blockSite = yield* makeBlockSite
+          const bodilessRequest = yield* request({
+            url: `${blockSite.origin}/refused-without-body`,
+            timeoutMs: 30_000 * timeScale
+          })
+          const bodilessStartedAt = yield* Clock.currentTimeMillis
+          const bodiless = yield* Effect.flip(fetcher.fetch(bodilessRequest))
+          assert.strictEqual(bodiless._tag, "Blocked")
+          assert.isBelow((yield* Clock.currentTimeMillis) - bodilessStartedAt, 10_000 * timeScale)
         }))
 
       it.effect("returns a site's own error page and an empty page as results, with their status and Verdict", () =>

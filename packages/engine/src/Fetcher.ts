@@ -42,6 +42,15 @@ export class Fetcher extends Context.Service<Fetcher, {
    * the error `Blocked`, never a result; the site's own error pages, such as
    * a 404 with content, are results with their status.
    *
+   * A site may refuse a page with one that runs a check in the browser and,
+   * once the check passes, replaces itself with the page asked for. So after
+   * a document the Verdict reads as a block, the Fetch waits for the page to
+   * navigate itself, and judges the document it brings, until the time the
+   * request gives the page runs out: `timeoutMs`, less a tenth kept for
+   * reading and rendering. A refusal that never replaces itself is `Blocked`
+   * once that time is up, within `timeoutMs`; Chrome's own error page for a
+   * refusal without a body runs nothing of the site's, and is not waited for.
+   *
    * For now there is one attempt, in `headless` Mode, which `auto` means.
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
@@ -111,6 +120,46 @@ export const osRefused = (error: OsUnavailable) =>
 /** The browser's error name without its `net::` prefix, as the contract writes it. */
 const errorName = (reason: string) => reason.replace(/^net::/, "")
 
+/** Reads which document the page holds, as `Page.observeDocument` returns it. */
+type DocumentSnapshot = Effect.Success<ReturnType<typeof Page.observeDocument>>
+
+/**
+ * The page's current document and its HTML, both of the same document: a
+ * page that navigates while it is read is read again. For an HTTP error
+ * without a body, the document is Chrome's own error page: nothing of it is
+ * the site's.
+ */
+const readDocument = Effect.fn("Fetcher.readDocument")(function*(page: Page.Page, snapshot: DocumentSnapshot) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = yield* snapshot()
+    const html = before.errorPage ? "" : yield* Page.content(page)
+    const after = yield* snapshot()
+    if (before.loaderId === after.loaderId) return { navigation: after, html }
+  }
+  return yield* new Internal({ message: "The document kept changing while it was read" })
+})
+
+/**
+ * Waits for the page to replace the document `from` with one of its own, a
+ * navigation the page starts itself, until that document reaches `until` as
+ * `Page.navigate` counts it, or until `deadline`; checked at least once. The
+ * page's document when the wait ends.
+ */
+const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
+  snapshot: DocumentSnapshot,
+  from: Protocol.Network.LoaderId | undefined,
+  until: "load" | "networkQuiet",
+  deadline: number
+) {
+  while (true) {
+    const current = yield* snapshot()
+    if (current.loaderId !== from && current.loaded && (until === "load" || current.networkQuiet)) return current
+    const left = deadline - (yield* Clock.currentTimeMillis)
+    if (left <= 0) return current
+    yield* Effect.sleep(Duration.millis(Math.min(100, left)))
+  }
+})
+
 const failures = () => ({
   CountryUnavailable: (error: CountryUnavailable) => Effect.fail(countryRefused(error)),
   OsUnavailable: (error: OsUnavailable) => Effect.fail(osRefused(error)),
@@ -155,13 +204,42 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     })
   })
 
-  /** Loads the page in the Session and judges it, within `maxWait`; a block is the error `Blocked`. */
-  const attempt = Effect.fn("Fetcher.attempt")(function*(request: FetchRequest, session: Session, maxWait: number) {
+  /**
+   * Reads the page's current document and judges it. A document the browser
+   * could not load, as when a page replaces itself with an unreachable one,
+   * fails with the browser's reason.
+   */
+  const judged = Effect.fn("Fetcher.judged")(
+    function*(request: FetchRequest, page: Page.Page, snapshot: DocumentSnapshot) {
+      const { navigation, html } = yield* readDocument(page, snapshot)
+      const { networkError, response } = navigation
+      if (networkError !== undefined) {
+        return yield* new NavigationFailed({
+          message: `${withoutQuery(navigation.url)} could not be loaded: ${errorName(networkError)}`,
+          reason: errorName(networkError)
+        })
+      }
+      if (response === undefined) {
+        return yield* new Internal({
+          message: `${withoutQuery(request.url)} went on to a document without an HTTP response, such as a blank page`
+        })
+      }
+      const source = { html, url: navigation.url }
+      return { navigation, response, source, verdict: yield* inspect(source, response) }
+    }
+  )
+
+  /** Loads the page in the Session and judges it, by `deadline`; a block is the error `Blocked`. */
+  const attempt = Effect.fn("Fetcher.attempt")(function*(request: FetchRequest, session: Session, deadline: number) {
     const { url } = request
     const page = yield* session.openPage
-    const navigation = yield* Page.navigate(page, url, { maxWait: Duration.millis(maxWait) })
-    const { response } = navigation
-    if (response === undefined) {
+    // From before the navigation, so that the documents the page goes on to
+    // after it settles are seen too.
+    const snapshot = yield* Page.observeDocument(page)
+    const navigation = yield* Page.navigate(page, url, {
+      maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis))
+    })
+    if (navigation.response === undefined) {
       return navigation.loaded
         ? yield* new Internal({
           message: `${withoutQuery(url)} went on to a document without an HTTP response, such as a blank page`
@@ -169,20 +247,27 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         : yield* new Timeout({ message: `${withoutQuery(url)} did not answer in time`, timeoutMs: request.timeoutMs })
     }
 
-    // For an HTTP error without a body, the document is Chrome's own error
-    // page: nothing of it is the site's.
-    const html = navigation.errorPage ? "" : yield* Page.content(page)
-    const source = { html, url: navigation.url }
-    const verdict = yield* inspect(source, response)
+    let read = yield* judged(request, page, snapshot)
+    // A check in a frame of another site can pass after the page's own
+    // network has gone quiet, where the navigation ends; the page then
+    // replaces itself. Each document the Verdict reads as a block waits for
+    // that, as long as the page has time. Chrome's own error page runs
+    // nothing of the site's, so it never replaces itself.
+    while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < deadline) {
+      const reached = yield* awaitOwnNavigation(snapshot, read.navigation.loaderId, "networkQuiet", deadline)
+      if (reached.loaderId === read.navigation.loaderId) break
+      read = yield* judged(request, page, snapshot)
+    }
+    const { response, verdict } = read
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
     if (isBlock(verdict)) {
       return yield* new Blocked({
-        message: `The site refused ${withoutQuery(navigation.url)} (HTTP ${response.status})`,
+        message: `The site refused ${withoutQuery(read.navigation.url)} (HTTP ${response.status})`,
         verdict,
         attempts: 1
       })
     }
-    return { navigation, response, source, verdict }
+    return read
   })
 
   const run = Effect.fn("Fetcher.fetch")(function*(request: FetchRequest, requestId: string) {
@@ -198,14 +283,14 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
         checkMaxWait: Duration.millis(timeoutMs * checkShare)
       })
-      const maxWait = timeoutMs * (1 - renderShare) - ((yield* Clock.currentTimeMillis) - startedAt)
-      if (maxWait <= 0) {
+      const deadline = startedAt + timeoutMs * (1 - renderShare)
+      if (deadline <= (yield* Clock.currentTimeMillis)) {
         return yield* new Timeout({
           message: `No time was left to load ${withoutQuery(url)} after preparing its Session`,
           timeoutMs
         })
       }
-      const { navigation, response, source, verdict } = yield* attempt(request, session, maxWait)
+      const { navigation, response, source, verdict } = yield* attempt(request, session, deadline)
       const rendered = yield* content.render(source, { formats, fullPage })
       const meta: Meta = {
         requestId,
@@ -322,41 +407,31 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       // Retain an initial document before optional waits. Later failures can
       // then return that evidence with an error and an explicit stale note.
       const capture = Effect.fn("Fetcher.captureDiagnostic")(function*() {
-        return yield* Effect.gen(function*() {
-          for (let captureAttempt = 0; captureAttempt < 3; captureAttempt++) {
-            const before = yield* snapshot()
-            const html = before.errorPage ? "" : yield* Page.content(page)
-            const after = yield* snapshot()
-            if (before.loaderId === after.loaderId) {
-              retained = { navigation: after, html }
-              return true
-            }
-          }
-          return yield* new Internal({ message: "The document kept changing during diagnostic capture" })
-        }).pipe(Effect.catch((error) => {
-          operationError ??= diagnosticError(error)
-          notes.push("final capture failed; retained the last observed document")
-          return Effect.succeed(false)
-        }))
+        return yield* readDocument(page, snapshot).pipe(
+          Effect.map((read) => {
+            retained = read
+            return true
+          }),
+          Effect.catch((error) => {
+            operationError ??= diagnosticError(error)
+            notes.push("final capture failed; retained the last observed document")
+            return Effect.succeed(false)
+          })
+        )
       })
       // Whether the page commits and loads a document other than `from` by
-      // `deadline`, a navigation it starts itself; checked at least once.
-      const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
+      // `deadline`, a navigation it starts itself.
+      const navigatedItself = Effect.fn("Fetcher.navigatedItself")(function*(
         from: Protocol.Network.LoaderId | undefined,
         deadline: number
       ) {
-        return yield* Effect.gen(function*() {
-          while (true) {
-            const current = yield* snapshot()
-            if (current.loaderId !== from && current.loaded) return true
-            const left = deadline - (yield* Clock.currentTimeMillis)
-            if (left <= 0) return false
-            yield* Effect.sleep(Duration.millis(Math.min(100, left)))
-          }
-        }).pipe(Effect.catch((error) => {
-          operationError = diagnosticError(error)
-          return Effect.succeed(false)
-        }))
+        return yield* awaitOwnNavigation(snapshot, from, "load", deadline).pipe(
+          Effect.map((reached) => reached.loaderId !== from && reached.loaded),
+          Effect.catch((error) => {
+            operationError = diagnosticError(error)
+            return Effect.succeed(false)
+          })
+        )
       })
       // Whether the retained document is one the Verdict reads as a block: a
       // thin page the site refused, which may still run a check. Only a
@@ -384,7 +459,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         // page it brings.
         const status = retained.navigation.response?.status
         if (
-          (yield* retainedIsBlock()) && (yield* awaitOwnNavigation(retained.navigation.loaderId, deadline))
+          (yield* retainedIsBlock()) && (yield* navigatedItself(retained.navigation.loaderId, deadline))
         ) {
           notes.push(`the page navigated itself after its ${status}`)
           quiet = yield* waitForNetwork(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))

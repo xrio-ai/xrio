@@ -97,7 +97,8 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
   it.effect("exits with the code of a block when the site refuses the page, and says so", () =>
     Effect.gen(function*() {
       const { origin } = yield* site
-      const ran = yield* xrio(["fetch", `${origin}/refused`, ...settings(origin)])
+      // A block is waited for until its time is up, so the Fetch has less than the default.
+      const ran = yield* xrio(["fetch", `${origin}/refused`, "--timeout", "3", ...settings(origin)])
       assert.strictEqual(ran.code, exitCodes.blocked)
       assert.strictEqual(ran.stdout, "")
       assert.match(ran.stderr, /^xrio: blocked: The site refused .* \(trying again may work\)\n$/m)

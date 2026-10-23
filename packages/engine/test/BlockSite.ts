@@ -126,8 +126,8 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   {
     path: "/passed-in-a-frame",
     about:
-      "a check a browser passes in a frame of another site, after the page has gone quiet: the page then sets a cookie and loads itself again, which the site serves; a Fetch reads the page before the check ends",
-    expected: { _tag: "Blocked", verdict: "blocked" },
+      "a check a browser passes in a frame of another site, after the page has gone quiet: the page then sets a cookie and loads itself again, which the site serves",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response, cookie) =>
       cookie.includes(checked)
         ? send(response, 200, article)
