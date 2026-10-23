@@ -14,7 +14,7 @@ import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { makeFakeProxy, makeTextSite } from "./Servers.ts"
+import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -99,6 +99,14 @@ const script = (body: string) => ({ status: 200, body: `${reading}${body}`, type
 const site = makeTextSite({
   "/trace": { status: 200, body: "h=127.0.0.1\nip=93.184.216.34\nloc=de\n" },
   "/broken": { status: 500, body: "failed" },
+  // An answer that loads at once, then keeps its page busy for four seconds, so that reading it waits.
+  "/trace-busy": {
+    status: 200,
+    body: `<!DOCTYPE html><p>ip=93.184.216.34</p><script>
+addEventListener("load", () => setTimeout(() => { const end = Date.now() + 4000; while (Date.now() < end); }))
+</script>`,
+    type: "text/html"
+  },
   "/trace-with-cookie": { status: 200, body: "ip=93.184.216.34\n", headers: { "set-cookie": "seen=1; Max-Age=3600" } },
   "/timezone": { status: 200, body: timezonePage, type: "text/html" },
   "/hardware": { status: 200, body: hardwarePage, type: "text/html" },
@@ -175,6 +183,38 @@ const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">, brow
         Content.layer
       ))
     )
+  })
+
+/**
+ * The browser under test behind a script that adds `switches` to every
+ * launch, in a directory removed with the scope. Not for Windows.
+ */
+const browserWith = (switches: ReadonlyArray<string>) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const wrapper = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+    const quoted = [executablePath ?? "", ...switches].map((word) => `'${word.replaceAll("'", "'\\''")}'`)
+    yield* fileSystem.writeFileString(wrapper, `#!/bin/sh\nexec ${quoted.join(" ")} "$@"\n`)
+    yield* fileSystem.chmod(wrapper, 0o755)
+    return wrapper
+  })
+
+/**
+ * A Session Pool whose Proxy Source is a stand-in proxy with `brokenExits`,
+ * through which an IP echo endpoint over HTTPS answers with 93.184.216.34,
+ * the browser trusting the endpoint's certificate.
+ */
+const poolWithBrokenExits = (brokenExits: number) =>
+  Effect.gen(function*() {
+    const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+    const proxy = yield* makeFakeProxy({ tunnels: { [`127.0.0.1:${echo.port}`]: echo.port }, brokenExits })
+    const browser = yield* browserWith([`--ignore-certificate-errors-spki-list=${echo.pin}`])
+    const pool = yield* makePool({
+      echoEndpoint: `${echo.origin}/trace`,
+      proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+    }, browser)
+    return { pool, proxy }
   })
 
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
@@ -500,6 +540,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "bounds the whole check of its Exit IP by its time, reading the answer included",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace-busy` })
+        // The answer loads within the second, and can be read only after it.
+        const session = yield* pool.fresh({ checkMaxWait: "1 second" })
+        assert.isUndefined(session.exitIp)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "starts a Session without what the check of its Exit IP left behind",
     () =>
       Effect.gen(function*() {
@@ -544,6 +596,37 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.include(sent, credentials(`user-country-us-session-${unasked.id}`))
         // The stand-in proxy answers every request with the same text, which holds no address.
         assert.isUndefined(asked.exitIp)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "takes another exit when the check's TLS cannot get through the first, counting what the first carried",
+    () =>
+      Effect.gen(function*() {
+        const { pool, proxy } = yield* poolWithBrokenExits(1)
+        const session = yield* pool.fresh()
+        assert.strictEqual(session.exitIp?.address, "93.184.216.34")
+        const exits = proxy.exits()
+        assert.strictEqual(exits.length, 2)
+        assert.strictEqual(exits[1], credentials(`user-session-${session.id}`))
+        // Every byte the proxy exchanged, the closed route's too, once none is in flight.
+        yield* session.transferred.pipe(
+          Effect.filterOrFail((bytes) => bytes === proxy.exchanged(), (bytes) => `${bytes} of ${proxy.exchanged()}`),
+          Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 40 })
+        )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "hands out a Session without an Exit IP on the last exit it may try",
+    () =>
+      Effect.gen(function*() {
+        const { pool, proxy } = yield* poolWithBrokenExits(SessionPool.exitsPerSession + 1)
+        const session = yield* pool.fresh()
+        assert.isUndefined(session.exitIp)
+        const exits = proxy.exits()
+        assert.strictEqual(exits.length, SessionPool.exitsPerSession)
+        assert.strictEqual(exits.at(-1), credentials(`user-session-${session.id}`))
       })
   )
 })

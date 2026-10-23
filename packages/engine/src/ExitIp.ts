@@ -23,11 +23,14 @@ export class ExitIpUnknown extends Schema.TaggedError<ExitIpUnknown>()("ExitIpUn
 /** The IP echo endpoint asked by default; it answers in `key=value` lines. */
 export const defaultEndpoint = "https://cloudflare.com/cdn-cgi/trace"
 
+/** How long the endpoint may take by default, through a proxy that may be slow to open. */
+export const defaultMaxWait: Duration.Input = "20 seconds"
+
 /** Where to ask, and how long to wait for the answer. */
 export interface CheckOptions {
   /** The IP echo endpoint; the default one if not given. */
   readonly endpoint?: string
-  /** How long the endpoint may take, through a proxy that may be slow to open. 20 seconds if not given. */
+  /** How long the endpoint may take; {@link defaultMaxWait} if not given. */
   readonly maxWait?: Duration.Input
 }
 
@@ -68,7 +71,7 @@ export const check = Effect.fn("ExitIp.check")(
     const page = yield* Page.open(browserContext)
     // The answer is the document itself, so its load event is enough.
     const navigation = yield* Page.navigate(page, options.endpoint ?? defaultEndpoint, {
-      maxWait: options.maxWait ?? "20 seconds",
+      maxWait: options.maxWait ?? defaultMaxWait,
       until: "load"
     })
     const status = navigation.response?.status

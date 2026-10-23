@@ -2,8 +2,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { type Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { createHash, createPublicKey } from "node:crypto"
 import { createSocket as createUdpSocket } from "node:dgram"
-import { createServer as createHttpServer, type IncomingMessage, request } from "node:http"
+import { createServer as createHttpServer, type IncomingMessage, request, type RequestListener } from "node:http"
+import { createServer as createHttpsServer } from "node:https"
 import { connect, createServer, isIP, type Server, type Socket } from "node:net"
 import { createServer as createTlsServer } from "node:tls"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
@@ -56,27 +58,39 @@ const parseHead = (head: string): Received => {
  * and serves plain HTTP, answers every request with a status, never answers,
  * or resets the connection; or with `tunnels`, connects each CONNECT target
  * it names, as `host:port`, to that loopback port, and refuses any other
- * with 502.
+ * with 502. With `brokenExits` as well, the first that many exits, told
+ * apart by their credentials, open each tunnel and then answer whatever comes
+ * through it as a CDN's plain-HTTP port answers a TLS handshake, as some
+ * exits of a residential pool were seen to do for every site.
  */
 export type ProxyAnswer =
   | "tunnel"
   | "silent"
   | "reset"
   | number
-  | { readonly tunnels: Readonly<Record<string, number>> }
+  | { readonly tunnels: Readonly<Record<string, number>>; readonly brokenExits?: number }
+
+/** What a CDN's plain-HTTP port answered a TLS handshake with, through such an exit. */
+const plainHttpRefusal = "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nContent-Type: text/html\r\n"
+  + "Content-Length: 31\r\nConnection: close\r\n\r\n<html>400 Bad Request</html>\r\n"
 
 /**
  * A stand-in for a residential proxy. It records every request's head and
  * answers as `answer` says. Absolute-form HTTP requests get a short response
- * when it opens tunnels.
+ * when it opens tunnels. `exits` lists the credentials it was asked with, an
+ * exit's own, in the order it first saw them; `exchanged` counts the bytes
+ * it has sent and received on every connection, closed ones included.
  */
 export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
   Effect.gen(function*() {
     const received: Array<Received> = []
     const connections = new Set<Socket>()
+    const sockets: Array<Socket> = []
+    const exits: Array<string> = []
     let accepted = 0
     const server = createServer((socket) => {
       accepted += 1
+      sockets.push(socket)
       let buffered = Buffer.alloc(0)
       const onData = (chunk: Buffer) => {
         buffered = Buffer.concat([buffered, chunk])
@@ -86,6 +100,8 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
         const head = parseHead(buffered.subarray(0, end).toString("latin1"))
         received.push(head)
         const rest = buffered.subarray(end + 4)
+        const credentials = head.headers.find((header) => header.toLowerCase().startsWith("proxy-authorization:"))
+        if (credentials !== undefined && !exits.includes(credentials)) exits.push(credentials)
         if (answer === "silent") return
         if (answer === "reset") {
           socket.resetAndDestroy()
@@ -95,6 +111,11 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
           const port = answer.tunnels[/^CONNECT (\S+) /.exec(head.line)?.[1] ?? ""]
           if (port === undefined) {
             socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            return
+          }
+          if (credentials !== undefined && exits.indexOf(credentials) < (answer.brokenExits ?? 0)) {
+            socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
+            socket.once("data", () => socket.end(plainHttpRefusal))
             return
           }
           const target = connect(port, "127.0.0.1", () => {
@@ -118,7 +139,14 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
       socket.on("error", () => socket.destroy())
     })
     const port = yield* listen(server, connections)
-    return { port, received, accepted: () => accepted, open: () => connections.size }
+    return {
+      port,
+      received,
+      accepted: () => accepted,
+      open: () => connections.size,
+      exits: () => [...exits],
+      exchanged: () => sockets.reduce((total, socket) => total + socket.bytesRead + socket.bytesWritten, 0)
+    }
   })
 
 /** A test server could not be set up. */
@@ -161,9 +189,14 @@ const makeCertificate = Effect.fn("Servers.makeCertificate")(
         message: `openssl could not make a certificate: it exited with ${exitCode}`
       })
     }
+    const cert = yield* fileSystem.readFileString(`${directory}/cert.pem`)
+    const spki = createPublicKey(cert).export({ type: "spki", format: "der" })
     return {
       key: yield* fileSystem.readFileString(`${directory}/key.pem`),
-      cert: yield* fileSystem.readFileString(`${directory}/cert.pem`)
+      cert,
+      // The base64 SHA-256 of its SubjectPublicKeyInfo, by which a browser
+      // trusts it through `--ignore-certificate-errors-spki-list`.
+      pin: createHash("sha256").update(spki).digest("base64")
     }
   },
   Effect.scoped,
@@ -554,19 +587,35 @@ export interface TextAnswer {
   readonly headers?: Readonly<Record<string, string>>
 }
 
+/** Answers each path with its text, and 404 for any other, recording each request in `received`. */
+const textAnswers =
+  (answers: Readonly<Record<string, TextAnswer>>, received: Array<Received>): RequestListener => (req, res) => {
+    received.push(receivedOf(req))
+    const answer = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
+    res.writeHead(answer.status, { "content-type": answer.type ?? "text/plain", ...answer.headers })
+    res.end(answer.body)
+  }
+
 /** A site answering each path with its text, and 404 for any other, which records each request it receives. */
 export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>) =>
   Effect.gen(function*() {
     const received: Array<Received> = []
     const connections = new Set<Socket>()
-    const server = createHttpServer((req, res) => {
-      received.push(receivedOf(req))
-      const answer = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
-      res.writeHead(answer.status, { "content-type": answer.type ?? "text/plain", ...answer.headers })
-      res.end(answer.body)
-    })
-    const port = yield* listen(server, connections)
+    const port = yield* listen(createHttpServer(textAnswers(answers, received)), connections)
     return { origin: `http://127.0.0.1:${port}`, received }
+  })
+
+/**
+ * The same over HTTPS, at 127.0.0.1, with a certificate made for this run,
+ * which a browser trusts by its `pin`.
+ */
+export const makeTlsTextSite = (answers: Readonly<Record<string, TextAnswer>>) =>
+  Effect.gen(function*() {
+    const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
+    const received: Array<Received> = []
+    const connections = new Set<Socket>()
+    const port = yield* listen(createHttpsServer({ key, cert }, textAnswers(answers, received)), connections)
+    return { origin: `https://127.0.0.1:${port}`, port, pin, received }
   })
 
 /** A site that sends the start of a plain-text answer, `start`, and then nothing more. */
