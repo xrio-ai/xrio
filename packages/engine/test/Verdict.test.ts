@@ -9,22 +9,24 @@ const full = 800
 const loaded = (
   status: number,
   signals: Partial<Content.PageSignals> = {},
-  refreshHeaderAfter?: number
+  refreshHeaderAfter?: number,
+  asksForAuthentication = false
 ) =>
   judge({
     _tag: "Loaded",
     status,
-    signals: { words: full, captcha: false, refreshAfter: undefined, ...signals },
-    refreshHeaderAfter
+    signals: { words: full, captcha: false, refreshAfter: undefined, passwordField: false, ...signals },
+    refreshHeaderAfter,
+    asksForAuthentication
   })
 
 describe("refuses", () => {
   it("is true only for the statuses a thin page is a block with", () => {
-    for (const status of [403, 429]) {
+    for (const status of [401, 403, 429]) {
       assert.isTrue(refuses(status), String(status))
       assert.notStrictEqual(loaded(status, { words: thin }), "ok", String(status))
     }
-    for (const status of [200, 401, 404, 503]) {
+    for (const status of [200, 404, 503]) {
       assert.isFalse(refuses(status), String(status))
       assert.strictEqual(loaded(status, { words: thin }), "ok", String(status))
     }
@@ -38,7 +40,19 @@ describe("judge", () => {
   })
 
   it("calls a thin page the site refused blocked", () => {
-    for (const status of [403, 429]) assert.strictEqual(loaded(status, { words: thin }), "blocked", String(status))
+    for (const status of [401, 403, 429]) {
+      assert.strictEqual(loaded(status, { words: thin }), "blocked", String(status))
+    }
+  })
+
+  it("returns a 401 that only asks for credentials as the site's own page, however thin", () => {
+    // A sign-in page, and a page that asks for HTTP authentication.
+    assert.strictEqual(loaded(401, { words: thin, passwordField: true }), "ok")
+    assert.strictEqual(loaded(401, { words: thin }, undefined, true), "ok")
+    assert.strictEqual(loaded(401, { words: 0 }, undefined, true), "empty")
+    // Neither sign keeps any other refusal from being a block.
+    assert.strictEqual(loaded(403, { words: thin, passwordField: true }), "blocked")
+    assert.strictEqual(loaded(429, { words: thin }, undefined, true), "blocked")
   })
 
   it("tells a CAPTCHA and a challenge apart among refusals", () => {

@@ -18,6 +18,8 @@ export interface PageSignals {
    * leaves it, when the page has one.
    */
   readonly refreshAfter: number | undefined
+  /** Whether the page has a password field, as a sign-in form has. */
+  readonly passwordField: boolean
 }
 
 // Words as the language of the text marks them: languages such as Chinese,
@@ -79,5 +81,10 @@ export const signalsOf = (document: Document): PageSignals => ({
   // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
   words: wordsIn(document.querySelector("body") ?? document.documentElement),
   captcha: namesCaptcha(document),
-  refreshAfter: refreshAfterOf(document)
+  refreshAfter: refreshAfterOf(document),
+  // An input's type is matched in any case, but with nothing around it: a
+  // browser makes `type=" password "` a text field.
+  passwordField: [...document.querySelectorAll("input[type]")].some((input) =>
+    input.getAttribute("type")?.toLowerCase() === "password"
+  )
 })

@@ -200,7 +200,8 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       _tag: "Loaded",
       status: response.status,
       signals: yield* content.inspect(source),
-      refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader)
+      refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader),
+      asksForAuthentication: headerOf(response.headers, "www-authenticate") !== undefined
     })
   })
 

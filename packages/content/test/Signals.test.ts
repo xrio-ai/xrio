@@ -21,7 +21,12 @@ describe("Content.inspect", () => {
       const page = `<head><style>p { color: red }</style></head><body><p>One two three.</p>
 <script>var hidden = "four five"</script><noscript>Enable JavaScript</noscript><div hidden>six</div></body>`
       // Hidden content counts: it is on the page, and may be opened.
-      assert.deepStrictEqual(yield* inspect(page), { words: 4, captcha: false, refreshAfter: undefined })
+      assert.deepStrictEqual(yield* inspect(page), {
+        words: 4,
+        captcha: false,
+        refreshAfter: undefined,
+        passwordField: false
+      })
     }))
 
   it.effect("counts words in languages that put no spaces between them", () =>
@@ -81,6 +86,28 @@ describe("Content.inspect", () => {
         (yield* inspect(`<body><meta http-equiv="refresh" content="8">Wait.</body>`)).refreshAfter,
         8
       )
+    }))
+
+  it.effect("finds a password field, as a sign-in form has, in the page or a shadow root", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<form><input name="user"><input type="password" name="secret"></form>`,
+          `<input type="PassWord">`,
+          `<x-sign-in><template shadowrootmode="open"><input type="password"></template></x-sign-in>`
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).passwordField, page)
+      }
+      for (
+        const page of [
+          `<form><input name="password"><input type="text"></form>`,
+          `<input type=" password ">`,
+          `<p>Your password</p>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).passwordField, page)
+      }
     }))
 })
 

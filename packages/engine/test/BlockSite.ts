@@ -142,6 +142,34 @@ export const blockPages: ReadonlyArray<BlockPage> = [
         )
   },
   {
+    path: "/unauthorized",
+    about: "a short refusal answered with 401, as a check in the browser can be",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 401, page("<p>Checking your browser.</p>"))
+  },
+  {
+    path: "/sign-in-unauthorized",
+    about: "an ordinary sign-in page answered with 401, which only asks for credentials",
+    expected: { _tag: "Result", status: 401, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        401,
+        page(
+          "<h1>Sign in</h1><form><input name=\"user\"><input name=\"password\" type=\"password\"><button>Sign in</button></form>"
+        )
+      )
+  },
+  {
+    path: "/authentication-required",
+    // In a scheme the browser does not answer itself: for Basic, it fails the
+    // navigation with ERR_INVALID_AUTH_CREDENTIALS before any page is judged.
+    about: "a page that asks for HTTP authentication, which only asks for credentials",
+    expected: { _tag: "Result", status: 401, verdict: "ok" },
+    answer: (response) =>
+      send(response, 401, page("<h1>Authorization required</h1>"), { "www-authenticate": "Bearer realm=\"Members\"" })
+  },
+  {
     path: "/refused-with-content",
     about: "the site's own long page for a refusal, which is content",
     expected: { _tag: "Result", status: 403, verdict: "ok" },
