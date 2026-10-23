@@ -109,6 +109,25 @@ describe("BrowserContext", () => {
       assert.strictEqual(context.id, "c1")
     }).pipe(Effect.scoped))
 
+  it.effect("says whether a Session's proxy carries UDP, either way", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      for (const proxyCarriesUdp of [true, false]) {
+        yield* BrowserContext.make(connection, {
+          proxyServer: "http://127.0.0.1:8080",
+          session: { persona, proxyCarriesUdp }
+        })
+        const sent = yield* browser.nextSent
+        assert.deepStrictEqual(sent.params, {
+          persona,
+          proxyServer: "http://127.0.0.1:8080",
+          proxyBypassList: "<-loopback>",
+          proxyCarriesUdp
+        })
+      }
+    }).pipe(Effect.scoped))
+
   it.effect("sends only the Session settings it has", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser(answerContexts)

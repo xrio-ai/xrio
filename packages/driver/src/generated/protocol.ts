@@ -25074,6 +25074,14 @@ export declare namespace Xrio {
        * context is created.
        */
       readonly languages?: ReadonlyArray<string>
+      /**
+       * Whether the context's proxy carries UDP: whether it answers bound UDP
+       * proxying on its own address, RFC 9298's connect-udp over HTTP/1.1 with
+       * Connect-UDP-Bind. The browser accepts it and does not act on it yet;
+       * it is to let the context's pages send WebRTC's UDP through such a
+       * proxy, under a WebRTC IP handling policy without non-proxied UDP.
+       */
+      readonly proxyCarriesUdp?: boolean
     }
 
     export interface CreateSessionContextResult {

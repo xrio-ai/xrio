@@ -438,6 +438,7 @@ void SessionContextHandler::CreateSessionContext(
     std::optional<std::string> proxy_bypass_list,
     std::optional<std::string> timezone,
     std::unique_ptr<content::protocol::Array<std::string>> languages,
+    std::optional<bool> proxy_carries_udp,
     std::unique_ptr<CreateSessionContextCallback> callback) {
   auto decoded = DecodePersona(base::Value(std::move(*persona)));
   if (!decoded.has_value()) {

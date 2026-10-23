@@ -31,7 +31,7 @@ export interface BrowserContextOptions {
   readonly session?: SessionSettings
 }
 
-/** A Session's Persona, and the timezone and languages of its Exit IP. */
+/** A Session's Persona, the timezone and languages of its Exit IP, and whether its proxy carries UDP. */
 export interface SessionSettings {
   readonly persona: Persona
   /** IANA time zone, such as `Europe/Berlin`. Without one, the host's stays. */
@@ -42,6 +42,12 @@ export interface SessionSettings {
    * `Xrio.CreateSessionContextParams.languages` for native admission refusals.
    */
   readonly languages?: ReadonlyArray<string>
+  /**
+   * Whether the context's proxy carries UDP: whether it answers bound UDP
+   * proxying on its own address. The browser accepts it and does not act on
+   * it yet. See `Xrio.CreateSessionContextParams.proxyCarriesUdp`.
+   */
+  readonly proxyCarriesUdp?: boolean
 }
 
 /**
@@ -69,7 +75,8 @@ export const make = Effect.fn("BrowserContext.make")(function*(
         persona: session.persona,
         ...proxy,
         ...(session.timezone === undefined ? {} : { timezone: session.timezone }),
-        ...(session.languages === undefined ? {} : { languages: session.languages })
+        ...(session.languages === undefined ? {} : { languages: session.languages }),
+        ...(session.proxyCarriesUdp === undefined ? {} : { proxyCarriesUdp: session.proxyCarriesUdp })
       }),
     ({ browserContextId }) => Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId }))
   )
