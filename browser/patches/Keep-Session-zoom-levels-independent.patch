@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 23 Oct 2026 09:45:30 +0000
+Subject: Keep Session zoom levels independent
+
+An off-the-record profile copies its regular profile's zoom levels when
+it starts, the zoom chosen for each host and the default zoom, and then
+follows their changes. A Session's page on a zoomed host, or on any
+host once the default zoom changed, read the device pixel ratio and the
+viewport width of that zoom, where a fresh profile's page reads the
+unzoomed ones.
+
+A Session now starts at the default zoom, with no zoom level of its
+own, and no longer follows the regular profile's.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionZoom.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/profiles/off_the_record_profile_impl.cc | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
+index 574be54e9b45969fde8c5402fc5762ee562cdcd7..31b7390ed857acf8048f3cb3bbd3a3ece8e0b91d 100644
+--- a/chrome/browser/profiles/off_the_record_profile_impl.cc
++++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
+@@ -215,7 +215,13 @@ void OffTheRecordProfileImpl::Init() {
+         IncognitoModePrefs::GetAvailability(profile_->GetPrefs()) !=
+             policy::IncognitoModeAvailability::kDisabled);
+ 
+-  TrackZoomLevelsFromParent();
++  // A Session's zoom starts at the default and stays its own, as a fresh
++  // profile's does: the regular profile's zoom levels, for the hosts a person
++  // zoomed and through its default zoom for every other, would change the
++  // pixel ratio and the viewport that a Session's pages measure.
++  if (!xrio::IsSessionContext(*this)) {
++    TrackZoomLevelsFromParent();
++  }
+ 
+ #if BUILDFLAG(ENABLE_PLUGINS)
+   ChromePluginServiceFilter::GetInstance()->RegisterProfile(this);

@@ -67,3 +67,4 @@ Revalidate-a-Session-s-navigations-from-DevTools.patch
 Resolve-WebRTC-names-through-the-page-s-proxy.patch
 Reach-a-TURN-server-by-name-under-the-proxy-policy.patch
 Name-each-WebGL-context-s-cache-partition.patch
+Keep-Session-zoom-levels-independent.patch
