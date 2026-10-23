@@ -5,7 +5,28 @@ source_set("shader_cache") {
     "shader_cache.h",
   ]
   public_deps = [ "//base" ]
-  deps = [ "//ui/gl" ]
+  deps = [
+    ":cache_partition",
+    "//third_party/vulkan-headers/src:vulkan_headers",
+    "//ui/gl",
+  ]
+}
+
+# How the GPU process, ANGLE and SwiftShader name a BrowserContext's cache
+# partition, and the registry SwiftShader keeps partitions in. The Vulkan
+# header's includers bring their own Vulkan headers.
+source_set("cache_partition") {
+  sources = [
+    "cache_partition.h",
+    "cache_partition_vulkan.h",
+    "swiftshader/partition_registry.h",
+  ]
+  public_configs = [ ":cache_partition_includes" ]
+}
+
+# ANGLE builds without the source root among its include directories.
+config("cache_partition_includes") {
+  include_dirs = [ "//" ]
 }
 
 # The rule both presentations follow for images the host cannot hold.

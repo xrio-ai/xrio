@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 22 Oct 2026 22:09:56 +0000
+Subject: Name each context's cache partition to Vulkan
+
+The device under ANGLE keeps the work it compiles for the work that
+follows, whichever context submitted it. A context created with
+EGL_CONTEXT_CACHE_PARTITION_XRIO now names that partition in every
+queue submission and pipeline creation made for it, so that a device
+that keeps compiled work per partition gives the context only its own
+partition's. Contexts that name none submit as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/GpuRoutines.test.ts
+---
+ BUILD.gn                                        |  1 +
+ src/libANGLE/renderer/vulkan/BUILD.gn           |  1 +
+ src/libANGLE/renderer/vulkan/CommandQueue.cpp   |  7 ++++++-
+ src/libANGLE/renderer/vulkan/DisplayVk.cpp      |  6 +++++-
+ src/libANGLE/renderer/vulkan/vk_cache_utils.cpp | 14 ++++++++++++--
+ src/libANGLE/renderer/vulkan/vk_utils.h         |  6 ++++++
+ src/libANGLE/validationEGL.cpp                  |  7 +++++++
+ 7 files changed, 38 insertions(+), 4 deletions(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 0b6b06dcbb00694726a03816207bc2b26dd3dd15..5233cacbc7283a2e79cbaeaa84d11c5eecd55810 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -1131,6 +1131,7 @@ angle_source_set("libANGLE_no_vulkan") {
+   deps = [
+     ":angle_compression",
+     ":includes",
++    "//xrio/gpu:cache_partition",
+   ]
+ 
+   if (is_win && !angle_is_winuwp) {
+diff --git a/src/libANGLE/renderer/vulkan/BUILD.gn b/src/libANGLE/renderer/vulkan/BUILD.gn
+index 4eef7114f6a1031089359ce93443e8a61ffd85b0..81edeb392f76e2da649883368dcb071e9116829f 100644
+--- a/src/libANGLE/renderer/vulkan/BUILD.gn
++++ b/src/libANGLE/renderer/vulkan/BUILD.gn
+@@ -141,6 +141,7 @@ template("angle_vulkan_backend_template") {
+       "$angle_root/src/common/spirv:angle_spirv_headers",
+       "$angle_root/src/common/spirv:angle_spirv_parser",
+       "$angle_spirv_headers_dir:spv_headers",
++      "//xrio/gpu:cache_partition",
+     ]
+ 
+     if (angle_enable_cl || is_android) {
+diff --git a/src/libANGLE/renderer/vulkan/CommandQueue.cpp b/src/libANGLE/renderer/vulkan/CommandQueue.cpp
+index 6175f004629c27ae430774a731fdca66ae58c1f9..7cdb246a74cdae71f09ffccf859a2e2f3fa0f8ef 100644
+--- a/src/libANGLE/renderer/vulkan/CommandQueue.cpp
++++ b/src/libANGLE/renderer/vulkan/CommandQueue.cpp
+@@ -13,6 +13,7 @@
+ #include "libANGLE/renderer/vulkan/SyncVk.h"
+ #include "libANGLE/renderer/vulkan/vk_renderer.h"
+ #include "vulkan/vulkan_core.h"
++#include "xrio/gpu/cache_partition_vulkan.h"
+ 
+ namespace rx
+ {
+@@ -952,12 +953,16 @@ angle::Result CommandQueue::queueSubmitOneOff(ErrorContext *context,
+ 
+ angle::Result CommandQueue::queueSubmitLocked(ErrorContext *context,
+                                               egl::ContextPriority contextPriority,
+-                                              const VkSubmitInfo &submitInfo,
++                                              const VkSubmitInfo &unpartitionedSubmitInfo,
+                                               DeviceScoped<CommandBatch> &commandBatch,
+                                               const QueueSerial &submitQueueSerial)
+ {
+     ANGLE_TRACE_EVENT0("gpu.angle", "CommandQueue::queueSubmitLocked");
+     Renderer *renderer = context->getRenderer();
++    // The work runs with the compiled work of the context's cache partition only.
++    VkCachePartitionInfoXRIO cachePartitionInfo;
++    const VkSubmitInfo submitInfo = xrio::WithCachePartition(
++        unpartitionedSubmitInfo, context->getCachePartition(), &cachePartitionInfo);
+ 
+     // CPU should be throttled to avoid mInFlightCommands from growing too fast. Important for
+     // off-screen scenarios.
+diff --git a/src/libANGLE/renderer/vulkan/DisplayVk.cpp b/src/libANGLE/renderer/vulkan/DisplayVk.cpp
+index e9d44433955afee8c6fc2ba19fece8840c759569..1284bb884e3db88ef8753a606f0721aa53090025 100644
+--- a/src/libANGLE/renderer/vulkan/DisplayVk.cpp
++++ b/src/libANGLE/renderer/vulkan/DisplayVk.cpp
+@@ -25,6 +25,7 @@
+ #include "libANGLE/renderer/vulkan/VkImageImageSiblingVk.h"
+ #include "libANGLE/renderer/vulkan/vk_helpers.h"
+ #include "libANGLE/renderer/vulkan/vk_renderer.h"
++#include "xrio/gpu/cache_partition.h"
+ 
+ namespace rx
+ {
+@@ -417,7 +418,10 @@ ContextImpl *DisplayVk::createContext(const gl::State &state,
+                                       const gl::Context *shareContext,
+                                       const egl::AttributeMap &attribs)
+ {
+-    return new ContextVk(state, errorSet, mRenderer);
++    ContextVk *context = new ContextVk(state, errorSet, mRenderer);
++    context->setCachePartition(
++        static_cast<uint32_t>(attribs.getAsInt(EGL_CONTEXT_CACHE_PARTITION_XRIO, 0)));
++    return context;
+ }
+ 
+ StreamProducerImpl *DisplayVk::createStreamProducerD3DTexture(
+diff --git a/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp b/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp
+index 0b21490619571a8d8168c1e2b94971c4df4f6741..e95212d4f82e59d0a5fe8ff703e3a400d89b5798 100644
+--- a/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_cache_utils.cpp
+@@ -27,6 +27,7 @@
+ #include "libANGLE/renderer/vulkan/vk_format_utils.h"
+ #include "libANGLE/renderer/vulkan/vk_helpers.h"
+ #include "libANGLE/renderer/vulkan/vk_renderer.h"
++#include "xrio/gpu/cache_partition_vulkan.h"
+ 
+ #include <type_traits>
+ 
+@@ -7213,7 +7214,12 @@ VkResult PipelineCacheAccess::createGraphicsPipeline(vk::ErrorContext *context,
+ {
+     std::unique_lock<angle::SimpleMutex> lock = getLock();
+ 
+-    return pipelineOut->initGraphics(context->getDevice(), createInfo, *mPipelineCache);
++    // A pipeline made for a context of a cache partition compiles in the partition's cache.
++    VkCachePartitionInfoXRIO cachePartitionInfo;
++    return pipelineOut->initGraphics(
++        context->getDevice(),
++        xrio::WithCachePartition(createInfo, context->getCachePartition(), &cachePartitionInfo),
++        *mPipelineCache);
+ }
+ 
+ VkResult PipelineCacheAccess::createComputePipeline(vk::ErrorContext *context,
+@@ -7222,7 +7228,11 @@ VkResult PipelineCacheAccess::createComputePipeline(vk::ErrorContext *context,
+ {
+     std::unique_lock<angle::SimpleMutex> lock = getLock();
+ 
+-    return pipelineOut->initCompute(context->getDevice(), createInfo, *mPipelineCache);
++    VkCachePartitionInfoXRIO cachePartitionInfo;
++    return pipelineOut->initCompute(
++        context->getDevice(),
++        xrio::WithCachePartition(createInfo, context->getCachePartition(), &cachePartitionInfo),
++        *mPipelineCache);
+ }
+ 
+ VkResult PipelineCacheAccess::getCacheData(vk::ErrorContext *context,
+diff --git a/src/libANGLE/renderer/vulkan/vk_utils.h b/src/libANGLE/renderer/vulkan/vk_utils.h
+index ff6268dacf9f8583ebcc5bf68086b037ccd17789..a727aac481950fb0e2f740c1ca3e1e5697f9f590 100644
+--- a/src/libANGLE/renderer/vulkan/vk_utils.h
++++ b/src/libANGLE/renderer/vulkan/vk_utils.h
+@@ -367,10 +367,16 @@ class ErrorContext : angle::NonCopyable
+     angle::VulkanPerfCounters &getPerfCounters() { return mPerfCounters; }
+     const DeviceQueueIndex &getDeviceQueueIndex() const { return mDeviceQueueIndex; }
+ 
++    // The cache partition whose compiled work the context's submissions and pipelines use, or 0
++    // for the device's own (xrio/gpu/cache_partition.h).
++    uint32_t getCachePartition() const { return mCachePartition; }
++    void setCachePartition(uint32_t partition) { mCachePartition = partition; }
++
+   protected:
+     Renderer *const mRenderer;
+     DeviceQueueIndex mDeviceQueueIndex;
+     angle::VulkanPerfCounters mPerfCounters;
++    uint32_t mCachePartition = 0;
+ };
+ 
+ // Abstract global operations that are handled differently between EGL and OpenCL.
+diff --git a/src/libANGLE/validationEGL.cpp b/src/libANGLE/validationEGL.cpp
+index dd0a706c7d814d4de0d8e1647db107ca71702910..997bcf4bb1b80dbd68a7722a876623613a5230cf 100644
+--- a/src/libANGLE/validationEGL.cpp
++++ b/src/libANGLE/validationEGL.cpp
+@@ -27,6 +27,8 @@
+ 
+ #include <EGL/eglext.h>
+ 
++#include "xrio/gpu/cache_partition.h"
++
+ namespace egl
+ {
+ namespace
+@@ -2067,6 +2069,10 @@ bool ValidateCreateContextAttribute(const ValidationContext *val,
+             }
+             break;
+ 
++        // Backends without partitioned caches ignore it.
++        case EGL_CONTEXT_CACHE_PARTITION_XRIO:
++            break;
++
+         default:
+             val->setError(EGL_BAD_ATTRIBUTE, "Unknown attribute: 0x%04" PRIxPTR "X", attribute);
+             return false;
+@@ -2088,6 +2094,7 @@ bool ValidateCreateContextAttributeValue(const ValidationContext *val,
+         case EGL_CONTEXT_OPENGL_DEBUG:
+         case EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE:
+         case EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR:
++        case EGL_CONTEXT_CACHE_PARTITION_XRIO:
+             break;
+ 
+         case EGL_CONTEXT_FLAGS_KHR:

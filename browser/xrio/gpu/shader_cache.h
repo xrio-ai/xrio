@@ -29,11 +29,17 @@ namespace xrio {
 // shader and program lookup path. Other clients retain their feature setting.
 bool UseContextBlobCache(bool webgl, bool enabled);
 
+// Releases a cache partition of the device under ANGLE
+// (xrio/gpu/cache_partition.h).
+using ReleaseCachePartition = base::RepeatingCallback<void(uint32_t)>;
+
 // The WebGL shaders and programs of each BrowserContext, which the GPU
-// process keeps apart from its program cache. Every renderer of a
-// BrowserContext finds the entries the others made, as every renderer of
-// Chrome finds Chrome's, and no other BrowserContext does. Each BrowserContext
-// has the whole program cache budget, so that only its own work evicts its
+// process keeps apart from its program cache, and the cache partition in
+// which the device under ANGLE keeps what it compiles for the
+// BrowserContext's WebGL. Every renderer of a BrowserContext finds the
+// entries and compiled work the others made, as every renderer of Chrome
+// finds Chrome's, and no other BrowserContext does. Each BrowserContext has
+// the whole program cache budget, so that only its own work evicts its
 // entries, as only Chrome's work evicts Chrome's: in one shared budget, a page
 // could tell how much another BrowserContext had compiled by its own entries'
 // eviction. The browser names the BrowserContext when it establishes the GPU
@@ -46,7 +52,11 @@ class BrowserContextShaders {
   // The GPU process's entries.
   static BrowserContextShaders& Get();
 
+  // Releases cache partitions on the Vulkan device under the GPU process's
+  // ANGLE.
   BrowserContextShaders();
+  // Releases them through `release_cache_partition`.
+  explicit BrowserContextShaders(ReleaseCachePartition release_cache_partition);
   BrowserContextShaders(const BrowserContextShaders&) = delete;
   BrowserContextShaders& operator=(const BrowserContextShaders&) = delete;
   ~BrowserContextShaders();
@@ -71,12 +81,18 @@ class BrowserContextShaders {
   // pressure that trims Chromium's program cache to it.
   void Trim(size_t limit);
 
-  // A BrowserContext's entries go once the browser has ended it and no channel
-  // of its renderers remains, whichever comes last. An ended BrowserContext's
-  // renderers can still be ending, and a BrowserContext can outlive all of its
-  // renderers, as a Session between two pages does, so its entries last as
-  // long as one of its pages can use them, and no ended BrowserContext keeps
-  // memory. `channel_remains` says whether a channel of it remains.
+  // The BrowserContext's cache partition, numbered when first asked for. It
+  // goes with the BrowserContext's entries, and no number is given twice, so
+  // a released partition's compiled work is never found again.
+  uint32_t CachePartition(const base::UnguessableToken& browser_context);
+
+  // A BrowserContext's entries and cache partition go once the browser has
+  // ended it and no channel of its renderers remains, whichever comes last. An
+  // ended BrowserContext's renderers can still be ending, and a BrowserContext
+  // can outlive all of its renderers, as a Session between two pages does, so
+  // its entries last as long as one of its pages can use them, and no ended
+  // BrowserContext keeps memory. `channel_remains` says whether a channel of it
+  // remains.
 
   // The browser has ended the BrowserContext.
   void EndBrowserContext(const base::UnguessableToken& browser_context,
@@ -98,17 +114,28 @@ class BrowserContextShaders {
   // Evicts the least recently used of `entries` until they hold `limit` bytes.
   static void TrimEntries(Entries& entries, size_t limit);
 
-  // Drops an ended BrowserContext's entries once no channel of it remains.
-  // `ended_by` names the end that came last, for the release's trace event.
-  void ReleaseLocked(const base::UnguessableToken& browser_context,
-                     bool channel_remains,
-                     const char* ended_by) EXCLUSIVE_LOCKS_REQUIRED(lock_);
+  // Drops an ended BrowserContext's entries once no channel of it remains, and
+  // returns its cache partition, which the caller releases outside the lock,
+  // or 0. `ended_by` names the end that came last, for the release's trace
+  // event.
+  uint32_t ReleaseLocked(const base::UnguessableToken& browser_context,
+                         bool channel_remains,
+                         const char* ended_by) EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
+  const ReleaseCachePartition release_cache_partition_;
   base::Lock lock_;
   std::map<base::UnguessableToken, Entries> entries_ GUARDED_BY(lock_);
+  std::map<base::UnguessableToken, uint32_t> cache_partitions_
+      GUARDED_BY(lock_);
+  uint32_t last_cache_partition_ GUARDED_BY(lock_) = 0;
   // BrowserContexts the browser has ended, whose renderers' channels remain.
   std::set<base::UnguessableToken> ended_ GUARDED_BY(lock_);
 };
+
+// The cache partition a WebGL context of `browser_context` names when it is
+// created, or 0 where the device under ANGLE keeps no partitions: SwiftShader
+// alone does, under ANGLE's Vulkan backend.
+uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context);
 
 // Whether one of `channels` belongs to `browser_context`.
 template <typename Channels>

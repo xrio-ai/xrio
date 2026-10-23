@@ -1,0 +1,855 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 22 Oct 2026 22:06:34 +0000
+Subject: Keep compiled work per cache partition
+
+A device kept one set of caches of compiled work for all of its work:
+the sampling, setup, vertex and pixel routines draws run, the routines
+blits run, and the optimized SPIR-V and compute programs a pipeline
+cache keeps. So work found what other work had compiled and evicted
+it: its cost told whether other work had used the same states.
+
+Keep a set of these caches for each cache partition a client names,
+in xrio::CachePartition, as large as the device's own was. A
+submission that chains VkCachePartitionInfoXRIO runs its blits, draws
+and dispatches with its partition's routines: the queue binds the
+partition while it executes the submission, and each draw holds it
+until its work ends. A pipeline that chains it compiles in the
+partition's pipeline cache instead of the one it was created with.
+Work that names no partition keeps the device's own caches. The
+client releases a partition with vkReleaseCachePartitionXRIO.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/GpuRoutines.test.ts
+---
+ src/Device/PixelProcessor.cpp        | 17 ++++-------------
+ src/Device/PixelProcessor.hpp        | 10 ++--------
+ src/Device/Renderer.cpp              | 20 ++++++++++++++------
+ src/Device/Renderer.hpp              | 11 +++++++++++
+ src/Device/SetupProcessor.cpp        | 16 +++-------------
+ src/Device/SetupProcessor.hpp        | 11 ++---------
+ src/Device/VertexProcessor.cpp       | 17 ++++-------------
+ src/Device/VertexProcessor.hpp       | 11 ++---------
+ src/Pipeline/ComputeProgram.cpp      |  3 +++
+ src/Pipeline/ComputeProgram.hpp      |  3 +++
+ src/Pipeline/PixelProgram.cpp        |  1 +
+ src/Pipeline/SpirvShader.hpp         |  7 ++++++-
+ src/Pipeline/SpirvShaderImage.cpp    |  2 +-
+ src/Pipeline/SpirvShaderSampling.cpp |  6 +++---
+ src/Pipeline/VertexProgram.cpp       |  1 +
+ src/Vulkan/BUILD.gn                  |  7 +++++++
+ src/Vulkan/VkDevice.cpp              | 10 +++++-----
+ src/Vulkan/VkDevice.hpp              | 14 ++++++++++----
+ src/Vulkan/VkGetProcAddress.cpp      |  3 +++
+ src/Vulkan/VkQueue.cpp               |  9 +++++++++
+ src/Vulkan/VkQueue.hpp               |  8 ++++++++
+ src/Vulkan/VkStructConversion.hpp    | 22 ++++++++++++++++++++++
+ src/Vulkan/libVulkan.cpp             | 13 +++++++++++--
+ 23 files changed, 135 insertions(+), 87 deletions(-)
+
+diff --git a/src/Device/PixelProcessor.cpp b/src/Device/PixelProcessor.cpp
+index b87aad3aab4915b4253ea2d42f8be581f30de8bf..1f7a89f94bedbd9a004f12b5480f8e62b0f43bf6 100644
+--- a/src/Device/PixelProcessor.cpp
++++ b/src/Device/PixelProcessor.cpp
+@@ -48,11 +48,6 @@ bool PixelProcessor::State::operator==(const State &state) const
+ 	return *static_cast<const States *>(this) == static_cast<const States &>(state);
+ }
+ 
+-PixelProcessor::PixelProcessor()
+-{
+-	setRoutineCacheSize(1024);
+-}
+-
+ void PixelProcessor::setBlendConstant(const float4 &blendConstant)
+ {
+ 	for(int i = 0; i < 4; i++)
+@@ -66,11 +61,6 @@ void PixelProcessor::setBlendConstant(const float4 &blendConstant)
+ 	}
+ }
+ 
+-void PixelProcessor::setRoutineCacheSize(int cacheSize)
+-{
+-	routineCache = std::make_unique<RoutineCacheType>(clamp(cacheSize, 1, 65536));
+-}
+-
+ const PixelProcessor::State PixelProcessor::update(const vk::GraphicsState &pipelineState, const sw::SpirvShader *fragmentShader, const sw::SpirvShader *vertexShader, const vk::Attachments &attachments, bool occlusionEnabled) const
+ {
+ 	const vk::VertexInputInterfaceState &vertexInputInterfaceState = pipelineState.getVertexInputInterfaceState();
+@@ -186,13 +176,14 @@ const PixelProcessor::State PixelProcessor::update(const vk::GraphicsState &pipe
+ 	return state;
+ }
+ 
+-PixelProcessor::RoutineType PixelProcessor::routine(const State &state,
++PixelProcessor::RoutineType PixelProcessor::routine(RoutineCacheType &routineCache,
++                                                    const State &state,
+                                                     const vk::PipelineLayout *pipelineLayout,
+                                                     const SpirvShader *pixelShader,
+                                                     const vk::Attachments &attachments,
+                                                     const vk::DescriptorSet::Bindings &descriptorSets)
+ {
+-	auto routine = routineCache->lookup(state);
++	auto routine = routineCache.lookup(state);
+ 
+ 	if(!routine)
+ 	{
+@@ -201,7 +192,7 @@ PixelProcessor::RoutineType PixelProcessor::routine(const State &state,
+ 		routine = (*generator)("PixelRoutine_%0.8X", state.shaderID);
+ 		delete generator;
+ 
+-		routineCache->add(state, routine);
++		routineCache.add(state, routine);
+ 	}
+ 
+ 	return routine;
+diff --git a/src/Device/PixelProcessor.hpp b/src/Device/PixelProcessor.hpp
+index dd12fde3a49b8f8ac52feb423b7699315e3cbe3a..b352ee13cfb1220db28d3e14dbe06fd77cb0ac34 100644
+--- a/src/Device/PixelProcessor.hpp
++++ b/src/Device/PixelProcessor.hpp
+@@ -158,22 +158,16 @@ public:
+ 
+ public:
+ 	using RoutineType = RasterizerFunction::RoutineType;
+-
+-	PixelProcessor();
++	using RoutineCacheType = RoutineCache<State, RasterizerFunction::CFunctionType>;
+ 
+ 	void setBlendConstant(const float4 &blendConstant);
+ 
+ 	const State update(const vk::GraphicsState &pipelineState, const sw::SpirvShader *fragmentShader, const sw::SpirvShader *vertexShader, const vk::Attachments &attachments, bool occlusionEnabled) const;
+-	RoutineType routine(const State &state, const vk::PipelineLayout *pipelineLayout,
++	RoutineType routine(RoutineCacheType &routineCache, const State &state, const vk::PipelineLayout *pipelineLayout,
+ 	                    const SpirvShader *pixelShader, const vk::Attachments &attachments, const vk::DescriptorSet::Bindings &descriptorSets);
+-	void setRoutineCacheSize(int routineCacheSize);
+ 
+ 	// Other semi-constants
+ 	Factor factor;
+-
+-private:
+-	using RoutineCacheType = RoutineCache<State, RasterizerFunction::CFunctionType>;
+-	std::unique_ptr<RoutineCacheType> routineCache;
+ };
+ 
+ }  // namespace sw
+diff --git a/src/Device/Renderer.cpp b/src/Device/Renderer.cpp
+index 4d072b039765638e237e72436a1e5d0a32594d86..70971c4ba986bd3c9b069edea1f0d4a84d636e39 100644
+--- a/src/Device/Renderer.cpp
++++ b/src/Device/Renderer.cpp
+@@ -33,6 +33,7 @@
+ #include "Vulkan/VkImageView.hpp"
+ #include "Vulkan/VkPipelineLayout.hpp"
+ #include "Vulkan/VkQueryPool.hpp"
++#include "xrio/gpu/swiftshader/cache_partition.h"
+ 
+ #include "marl/containers.h"
+ #include "marl/defer.h"
+@@ -158,9 +159,6 @@ DrawCall::~DrawCall()
+ Renderer::Renderer(vk::Device *device)
+     : device(device)
+ {
+-	vertexProcessor.setRoutineCacheSize(1024);
+-	pixelProcessor.setRoutineCacheSize(1024);
+-	setupProcessor.setRoutineCacheSize(1024);
+ }
+ 
+ Renderer::~Renderer()
+@@ -196,6 +194,11 @@ void Renderer::draw(const vk::GraphicsPipeline *pipeline, const vk::DynamicState
+ 	}
+ 	draw->id = id;
+ 
++	// The draw's routines, and those it samples with, are the cache partition's
++	// that the queue's submission names.
++	xrio::CachePartition &partition = device->getCachePartitions().Current();
++	draw->cachePartition = partition.shared_from_this();
++
+ 	const vk::GraphicsState &pipelineState = pipeline->getCombinedState(dynamicState);
+ 
+ 	// A graphics pipeline must always be "complete" before it can be used for drawing.  A
+@@ -226,21 +229,24 @@ void Renderer::draw(const vk::GraphicsPipeline *pipeline, const vk::DynamicState
+ 	{
+ 		MARL_SCOPED_EVENT("update");
+ 
++		xrio::CachePartition::DrawRoutines &routines = partition.draw_routines();
++		marl::lock lock(routines.mutex);
++
+ 		const sw::SpirvShader *fragmentShader = pipeline->getShader(VK_SHADER_STAGE_FRAGMENT_BIT).get();
+ 		const sw::SpirvShader *vertexShader = pipeline->getShader(VK_SHADER_STAGE_VERTEX_BIT).get();
+ 
+ 		const vk::Attachments attachments = pipeline->getAttachments();
+ 
+ 		vertexState = vertexProcessor.update(pipelineState, vertexShader, inputs);
+-		vertexRoutine = vertexProcessor.routine(vertexState, preRasterizationState.getPipelineLayout(), vertexShader, inputs.getDescriptorSets());
++		vertexRoutine = vertexProcessor.routine(routines.vertex, vertexState, preRasterizationState.getPipelineLayout(), vertexShader, inputs.getDescriptorSets());
+ 
+ 		if(!hasRasterizerDiscard)
+ 		{
+ 			setupState = setupProcessor.update(pipelineState, fragmentShader, vertexShader, attachments);
+-			setupRoutine = setupProcessor.routine(setupState);
++			setupRoutine = setupProcessor.routine(routines.setup, setupState);
+ 
+ 			pixelState = pixelProcessor.update(pipelineState, fragmentShader, vertexShader, attachments, hasOcclusionQuery());
+-			pixelRoutine = pixelProcessor.routine(pixelState, fragmentState->getPipelineLayout(), fragmentShader, attachments, inputs.getDescriptorSets());
++			pixelRoutine = pixelProcessor.routine(routines.pixel, pixelState, fragmentState->getPipelineLayout(), fragmentShader, attachments, inputs.getDescriptorSets());
+ 		}
+ 	}
+ 
+@@ -261,6 +267,7 @@ void Renderer::draw(const vk::GraphicsPipeline *pipeline, const vk::DynamicState
+ 	}
+ 
+ 	DrawData *data = draw->data;
++	data->cachePartition = &partition;
+ 	draw->occlusionQuery = occlusionQuery;
+ 	draw->batchDataPool = &batchDataPool;
+ 	draw->numPrimitives = count;
+@@ -513,6 +520,7 @@ void DrawCall::teardown(vk::Device *device)
+ 	vertexRoutine = {};
+ 	setupRoutine = {};
+ 	pixelRoutine = {};
++	cachePartition = nullptr;
+ 
+ 	if(preRasterizationContainsImageWrite)
+ 	{
+diff --git a/src/Device/Renderer.hpp b/src/Device/Renderer.hpp
+index 284a6e9d0bd6a26c618f6590f365fe5302b96106..65cf87bd97eb78b534fa4c3fa84a798bec4c1aa7 100644
+--- a/src/Device/Renderer.hpp
++++ b/src/Device/Renderer.hpp
+@@ -27,6 +27,11 @@
+ #include "marl/ticket.h"
+ 
+ #include <atomic>
++#include <memory>
++
++namespace xrio {
++class CachePartition;
++}  // namespace xrio
+ 
+ namespace vk {
+ 
+@@ -109,6 +114,10 @@ struct DrawData
+ 
+ 	vk::Pipeline::PushConstantStorage pushConstants;
+ 
++	// The cache partition the draw's routines sample with, which the draw call
++	// holds.
++	xrio::CachePartition *cachePartition;
++
+ 	bool rasterizerDiscard;
+ };
+ 
+@@ -172,6 +181,8 @@ struct DrawCall
+ 	const vk::PipelineLayout *preRasterizationPipelineLayout;
+ 	const vk::PipelineLayout *fragmentPipelineLayout;
+ 	sw::CountedEvent *events;
++	// The cache partition of the submission that drew, held until the draw ends.
++	std::shared_ptr<xrio::CachePartition> cachePartition;
+ 
+ 	vk::Query *occlusionQuery;
+ 
+diff --git a/src/Device/SetupProcessor.cpp b/src/Device/SetupProcessor.cpp
+index 3a42290380648ae21d1311bb56fec471227a2f48..2a98f931481d1f20e751767ececcc62ac755b834 100644
+--- a/src/Device/SetupProcessor.cpp
++++ b/src/Device/SetupProcessor.cpp
+@@ -50,11 +50,6 @@ bool SetupProcessor::State::operator==(const State &state) const
+ 	return *static_cast<const States *>(this) == static_cast<const States &>(state);
+ }
+ 
+-SetupProcessor::SetupProcessor()
+-{
+-	setRoutineCacheSize(1024);
+-}
+-
+ SetupProcessor::State SetupProcessor::update(const vk::GraphicsState &pipelineState, const sw::SpirvShader *fragmentShader, const sw::SpirvShader *vertexShader, const vk::Attachments &attachments) const
+ {
+ 	const vk::VertexInputInterfaceState &vertexInputInterfaceState = pipelineState.getVertexInputInterfaceState();
+@@ -102,9 +97,9 @@ SetupProcessor::State SetupProcessor::update(const vk::GraphicsState &pipelineSt
+ 	return state;
+ }
+ 
+-SetupProcessor::RoutineType SetupProcessor::routine(const State &state)
++SetupProcessor::RoutineType SetupProcessor::routine(RoutineCacheType &routineCache, const State &state)
+ {
+-	auto routine = routineCache->lookup(state);
++	auto routine = routineCache.lookup(state);
+ 
+ 	if(!routine)
+ 	{
+@@ -113,15 +108,10 @@ SetupProcessor::RoutineType SetupProcessor::routine(const State &state)
+ 		routine = generator->getRoutine();
+ 		delete generator;
+ 
+-		routineCache->add(state, routine);
++		routineCache.add(state, routine);
+ 	}
+ 
+ 	return routine;
+ }
+ 
+-void SetupProcessor::setRoutineCacheSize(int cacheSize)
+-{
+-	routineCache = std::make_unique<RoutineCacheType>(clamp(cacheSize, 1, 65536));
+-}
+-
+ }  // namespace sw
+diff --git a/src/Device/SetupProcessor.hpp b/src/Device/SetupProcessor.hpp
+index 95a075f7767c43f8cd0c394cac5825d4f34f574f..688c2d8641ea1bc34f325484eb807fef75d7dc48 100644
+--- a/src/Device/SetupProcessor.hpp
++++ b/src/Device/SetupProcessor.hpp
+@@ -70,17 +70,10 @@ public:
+ 	};
+ 
+ 	using RoutineType = SetupFunction::RoutineType;
+-
+-	SetupProcessor();
++	using RoutineCacheType = RoutineCache<State, SetupFunction::CFunctionType>;
+ 
+ 	State update(const vk::GraphicsState &pipelineState, const sw::SpirvShader *fragmentShader, const sw::SpirvShader *vertexShader, const vk::Attachments &attachments) const;
+-	RoutineType routine(const State &state);
+-
+-	void setRoutineCacheSize(int cacheSize);
+-
+-private:
+-	using RoutineCacheType = RoutineCache<State, SetupFunction::CFunctionType>;
+-	std::unique_ptr<RoutineCacheType> routineCache;
++	RoutineType routine(RoutineCacheType &routineCache, const State &state);
+ };
+ 
+ }  // namespace sw
+diff --git a/src/Device/VertexProcessor.cpp b/src/Device/VertexProcessor.cpp
+index 5122780385b78f57898a280d92c3e40a2b352c3f..f3c2aad29226241b388f0c0af31e0d5ca0058e18 100644
+--- a/src/Device/VertexProcessor.cpp
++++ b/src/Device/VertexProcessor.cpp
+@@ -55,16 +55,6 @@ bool VertexProcessor::State::operator==(const State &state) const
+ 	return *static_cast<const States *>(this) == static_cast<const States &>(state);
+ }
+ 
+-VertexProcessor::VertexProcessor()
+-{
+-	setRoutineCacheSize(1024);
+-}
+-
+-void VertexProcessor::setRoutineCacheSize(int cacheSize)
+-{
+-	routineCache = std::make_unique<RoutineCacheType>(clamp(cacheSize, 1, 65536));
+-}
+-
+ const VertexProcessor::State VertexProcessor::update(const vk::GraphicsState &pipelineState, const sw::SpirvShader *vertexShader, const vk::Inputs &inputs)
+ {
+ 	const vk::VertexInputInterfaceState &vertexInputInterfaceState = pipelineState.getVertexInputInterfaceState();
+@@ -92,12 +82,13 @@ const VertexProcessor::State VertexProcessor::update(const vk::GraphicsState &pi
+ 	return state;
+ }
+ 
+-VertexProcessor::RoutineType VertexProcessor::routine(const State &state,
++VertexProcessor::RoutineType VertexProcessor::routine(RoutineCacheType &routineCache,
++                                                      const State &state,
+                                                       const vk::PipelineLayout *pipelineLayout,
+                                                       const SpirvShader *vertexShader,
+                                                       const vk::DescriptorSet::Bindings &descriptorSets)
+ {
+-	auto routine = routineCache->lookup(state);
++	auto routine = routineCache.lookup(state);
+ 
+ 	if(!routine)  // Create one
+ 	{
+@@ -106,7 +97,7 @@ VertexProcessor::RoutineType VertexProcessor::routine(const State &state,
+ 		routine = (*generator)("VertexRoutine_%0.8X", state.shaderID);
+ 		delete generator;
+ 
+-		routineCache->add(state, routine);
++		routineCache.add(state, routine);
+ 	}
+ 
+ 	return routine;
+diff --git a/src/Device/VertexProcessor.hpp b/src/Device/VertexProcessor.hpp
+index 2b9ed7d9a1f2a81b24bd7b9a6a09259cfca6f884..b8d9298179ee817dce7f8d1bf6f2c4006c0e9351 100644
+--- a/src/Device/VertexProcessor.hpp
++++ b/src/Device/VertexProcessor.hpp
+@@ -93,18 +93,11 @@ public:
+ 	};
+ 
+ 	using RoutineType = VertexRoutineFunction::RoutineType;
+-
+-	VertexProcessor();
++	using RoutineCacheType = RoutineCache<State, VertexRoutineFunction::CFunctionType>;
+ 
+ 	const State update(const vk::GraphicsState &pipelineState, const sw::SpirvShader *vertexShader, const vk::Inputs &inputs);
+-	RoutineType routine(const State &state, const vk::PipelineLayout *pipelineLayout,
++	RoutineType routine(RoutineCacheType &routineCache, const State &state, const vk::PipelineLayout *pipelineLayout,
+ 	                    const SpirvShader *vertexShader, const vk::DescriptorSet::Bindings &descriptorSets);
+-
+-	void setRoutineCacheSize(int cacheSize);
+-
+-private:
+-	using RoutineCacheType = RoutineCache<State, VertexRoutineFunction::CFunctionType>;
+-	std::unique_ptr<RoutineCacheType> routineCache;
+ };
+ 
+ }  // namespace sw
+diff --git a/src/Pipeline/ComputeProgram.cpp b/src/Pipeline/ComputeProgram.cpp
+index a26f3f40cc4b27cbacb0b2e8e825bab59c423bcf..a3d88ba9e5f42acc3814f641674d4124717b2d9f 100644
+--- a/src/Pipeline/ComputeProgram.cpp
++++ b/src/Pipeline/ComputeProgram.cpp
+@@ -18,6 +18,7 @@
+ #include "System/Debug.hpp"
+ #include "Vulkan/VkDevice.hpp"
+ #include "Vulkan/VkPipelineLayout.hpp"
++#include "xrio/gpu/swiftshader/cache_partition.h"
+ 
+ #include "marl/defer.h"
+ #include "marl/trace.h"
+@@ -160,6 +161,7 @@ void ComputeProgram::emit(SpirvRoutine *routine)
+ 	Int subgroupCount = Arg<7>();
+ 
+ 	routine->device = device;
++	routine->cachePartition = *Pointer<Pointer<Byte>>(data + OFFSET(Data, cachePartition));
+ 	routine->descriptorSets = data + OFFSET(Data, descriptorSets);
+ 	routine->descriptorDynamicOffsets = data + OFFSET(Data, descriptorDynamicOffsets);
+ 	routine->pushConstants = data + OFFSET(Data, pushConstants);
+@@ -216,6 +218,7 @@ void ComputeProgram::run(
+ 	data.invocationsPerWorkgroup = invocationsPerWorkgroup;
+ 	data.subgroupsPerWorkgroup = subgroupsPerWorkgroup;
+ 	data.pushConstants = pushConstants;
++	data.cachePartition = &device->getCachePartitions().Current();
+ 
+ 	marl::WaitGroup wg;
+ 	constexpr uint32_t batchCount = 16;
+diff --git a/src/Pipeline/ComputeProgram.hpp b/src/Pipeline/ComputeProgram.hpp
+index 2dee95a1542b28ae9d1fab4719ef2f15ee05a060..f75016c4dce027f5479137ba2ccd11609038828e 100644
+--- a/src/Pipeline/ComputeProgram.hpp
++++ b/src/Pipeline/ComputeProgram.hpp
+@@ -78,6 +78,9 @@ protected:
+ 		uint32_t subgroupsPerWorkgroup;    // SPIR-V: "NumSubgroups"
+ 		uint32_t invocationsPerWorkgroup;  // Total number of invocations per workgroup.
+ 		vk::Pipeline::PushConstantStorage pushConstants;
++		// Whose sampling routines the dispatch uses: the cache partition the
++		// queue's submission names, which the submission holds while it runs.
++		xrio::CachePartition *cachePartition;
+ 	};
+ 
+ 	vk::Device *const device;
+diff --git a/src/Pipeline/PixelProgram.cpp b/src/Pipeline/PixelProgram.cpp
+index 9ed1d5369ffb86a88b5ed3cdc9e4278a328086a4..c6a4245e9e44b3c5a67c4cb3357f8b50a51c04d4 100644
+--- a/src/Pipeline/PixelProgram.cpp
++++ b/src/Pipeline/PixelProgram.cpp
+@@ -138,6 +138,7 @@ void PixelProgram::setBuiltins(Int &x, Int &y, SIMD::Float (&z)[4], SIMD::Float
+ void PixelProgram::executeShader(Int cMask[4], Int sMask[4], Int zMask[4], const SampleSet &samples)
+ {
+ 	routine.device = device;
++	routine.cachePartition = *Pointer<Pointer<Byte>>(data + OFFSET(DrawData, cachePartition));
+ 	routine.descriptorSets = data + OFFSET(DrawData, descriptorSets);
+ 	routine.descriptorDynamicOffsets = data + OFFSET(DrawData, descriptorDynamicOffsets);
+ 	routine.pushConstants = data + OFFSET(DrawData, pushConstants);
+diff --git a/src/Pipeline/SpirvShader.hpp b/src/Pipeline/SpirvShader.hpp
+index 63c6f420838777078d122943c4e06ab464963fe6..251cc172069491251cbdb4e52af7f0936e966f12 100644
+--- a/src/Pipeline/SpirvShader.hpp
++++ b/src/Pipeline/SpirvShader.hpp
+@@ -58,6 +58,10 @@ struct SamplerState;
+ 
+ }  // namespace vk
+ 
++namespace xrio {
++class CachePartition;
++}  // namespace xrio
++
+ namespace sw {
+ 
+ // Forward declarations.
+@@ -1555,7 +1559,7 @@ private:
+ 	static SIMD::UInt AddSat(RValue<SIMD::UInt> a, RValue<SIMD::UInt> b);
+ 
+ 	using ImageSampler = void(void *texture, void *uvsIn, void *texelOut, void *constants);
+-	static ImageSampler *getImageSampler(const vk::Device *device, uint32_t signature, uint32_t samplerId, uint32_t imageViewId);
++	static ImageSampler *getImageSampler(const vk::Device *device, xrio::CachePartition *cachePartition, uint32_t signature, uint32_t samplerId, uint32_t imageViewId);
+ 	static std::shared_ptr<rr::Routine> emitSamplerRoutine(ImageInstructionSignature instruction, const Sampler &samplerState);
+ 	static std::shared_ptr<rr::Routine> emitWriteRoutine(ImageInstructionSignature instruction, const Sampler &samplerState);
+ 
+@@ -1631,6 +1635,7 @@ public:
+ 	InterpolationData interpolationData;
+ 
+ 	Pointer<Byte> device;
++	Pointer<Byte> cachePartition;  // Whose sampling routines the routine uses.
+ 	Pointer<Byte> workgroupMemory;
+ 	Pointer<Pointer<Byte>> descriptorSets;
+ 	Pointer<Int> descriptorDynamicOffsets;
+diff --git a/src/Pipeline/SpirvShaderImage.cpp b/src/Pipeline/SpirvShaderImage.cpp
+index 5f90061203646b75b710146c1c88c9fa600e9695..116421f67280333a964ff31dbcef55c59b5888fb 100644
+--- a/src/Pipeline/SpirvShaderImage.cpp
++++ b/src/Pipeline/SpirvShaderImage.cpp
+@@ -405,7 +405,7 @@ Pointer<Byte> SpirvEmitter::lookupSamplerFunction(Pointer<Byte> imageDescriptor,
+ 	If(!cacheHit)
+ 	{
+ 		rr::Int imageViewId = *Pointer<rr::Int>(imageDescriptor + OFFSET(vk::ImageDescriptor, imageViewId));
+-		cache.function = Call(getImageSampler, routine->device, instruction.signature, samplerId, imageViewId);
++		cache.function = Call(getImageSampler, routine->device, routine->cachePartition, instruction.signature, samplerId, imageViewId);
+ 		cache.imageDescriptor = imageDescriptor;
+ 		cache.samplerId = samplerId;
+ 	}
+diff --git a/src/Pipeline/SpirvShaderSampling.cpp b/src/Pipeline/SpirvShaderSampling.cpp
+index 7d4dd681175198a7288c74759216a046015fdf98..b01685364018267a33a8f798c9096f7d599dc9a3 100644
+--- a/src/Pipeline/SpirvShaderSampling.cpp
++++ b/src/Pipeline/SpirvShaderSampling.cpp
+@@ -22,6 +22,7 @@
+ #include "Vulkan/VkDevice.hpp"
+ #include "Vulkan/VkImageView.hpp"
+ #include "Vulkan/VkSampler.hpp"
++#include "xrio/gpu/swiftshader/cache_partition.h"
+ 
+ #include <spirv/unified1/spirv.hpp>
+ 
+@@ -30,7 +31,7 @@
+ 
+ namespace sw {
+ 
+-SpirvEmitter::ImageSampler *SpirvEmitter::getImageSampler(const vk::Device *device, uint32_t signature, uint32_t samplerId, uint32_t imageViewId)
++SpirvEmitter::ImageSampler *SpirvEmitter::getImageSampler(const vk::Device *device, xrio::CachePartition *cachePartition, uint32_t signature, uint32_t samplerId, uint32_t imageViewId)
+ {
+ 	ImageInstructionSignature instruction(signature);
+ 	ASSERT(imageViewId != 0 && (samplerId != 0 || instruction.samplerMethod == Fetch || instruction.samplerMethod == Write));
+@@ -128,8 +129,7 @@ SpirvEmitter::ImageSampler *SpirvEmitter::getImageSampler(const vk::Device *devi
+ 		return emitSamplerRoutine(instruction, samplerState);
+ 	};
+ 
+-	vk::Device::SamplingRoutineCache *cache = device->getSamplingRoutineCache();
+-	auto routine = cache->getOrCreate(key, createSamplingRoutine);
++	auto routine = cachePartition->sampling_routines().getOrCreate(key, createSamplingRoutine);
+ 
+ 	return (ImageSampler *)(routine->getEntry());
+ }
+diff --git a/src/Pipeline/VertexProgram.cpp b/src/Pipeline/VertexProgram.cpp
+index 23d40c7ed39926cd159f3985a412af257d844fcb..3b98f0893a3911a6548886ff5be0a9c650ca6855 100644
+--- a/src/Pipeline/VertexProgram.cpp
++++ b/src/Pipeline/VertexProgram.cpp
+@@ -56,6 +56,7 @@ VertexProgram::VertexProgram(
+ 	});
+ 
+ 	routine.device = device;
++	routine.cachePartition = *Pointer<Pointer<Byte>>(data + OFFSET(DrawData, cachePartition));
+ 	routine.descriptorSets = data + OFFSET(DrawData, descriptorSets);
+ 	routine.descriptorDynamicOffsets = data + OFFSET(DrawData, descriptorDynamicOffsets);
+ 	routine.pushConstants = data + OFFSET(DrawData, pushConstants);
+diff --git a/src/Vulkan/BUILD.gn b/src/Vulkan/BUILD.gn
+index 852068cade0a9d3f400bd18cce29e909193fc8d6..051c81b5072d0e465e25730a7899499de9d7e372 100644
+--- a/src/Vulkan/BUILD.gn
++++ b/src/Vulkan/BUILD.gn
+@@ -113,7 +113,11 @@ swiftshader_source_set("swiftshader_libvulkan_headers") {
+     "VkStructConversion.hpp",
+     "VkTimelineSemaphore.hpp",
+     "VulkanPlatform.hpp",
++
++    # Xrio Browser's cache partitions, in its own code.
++    "//xrio/gpu/swiftshader/cache_partition.h",
+   ]
++  public_deps = [ "//xrio/gpu:cache_partition" ]
+   if (is_linux || is_chromeos || is_android) {
+     sources += [
+       "VkDeviceMemoryExternalLinux.hpp",
+@@ -164,6 +168,9 @@ swiftshader_source_set("_swiftshader_libvulkan") {
+     "libVulkan.cpp",
+     "main.cpp",
+     "resource.h",
++
++    # Xrio Browser's cache partitions, in its own code.
++    "//xrio/gpu/swiftshader/cache_partition.cc",
+   ]
+ 
+   configs = [ ":swiftshader_libvulkan_private_config" ]
+diff --git a/src/Vulkan/VkDevice.cpp b/src/Vulkan/VkDevice.cpp
+index cc58b08f3feca86d65f67b1ebc41f2bbbded1fc7..f2bde6a56323949104320995165c64ba52b13a10 100644
+--- a/src/Vulkan/VkDevice.cpp
++++ b/src/Vulkan/VkDevice.cpp
+@@ -25,6 +25,7 @@
+ #include "Debug/Server.hpp"
+ #include "Device/Blitter.hpp"
+ #include "System/Debug.hpp"
++#include "xrio/gpu/swiftshader/cache_partition.h"
+ 
+ #include <chrono>
+ #include <climits>
+@@ -153,8 +154,7 @@ Device::Device(const VkDeviceCreateInfo *pCreateInfo, void *mem, PhysicalDevice
+ 	}
+ 
+ 	// TODO(b/119409619): use an allocator here so we can control all memory allocations
+-	blitter.reset(new sw::Blitter());
+-	samplingRoutineCache.reset(new SamplingRoutineCache());
++	cachePartitions.reset(new xrio::CachePartitions());
+ 	samplerIndexer.reset(new SamplerIndexer());
+ 
+ #ifdef SWIFTSHADER_DEVICE_MEMORY_REPORT
+@@ -396,14 +396,14 @@ void Device::getRequirements(VkMemoryDedicatedRequirements *requirements) const
+ 	requirements->requiresDedicatedAllocation = VK_FALSE;
+ }
+ 
+-Device::SamplingRoutineCache *Device::getSamplingRoutineCache() const
++sw::Blitter *Device::getBlitter() const
+ {
+-	return samplingRoutineCache.get();
++	return &cachePartitions->Current().blitter();
+ }
+ 
+ void Device::updateSamplingRoutineSnapshotCache()
+ {
+-	samplingRoutineCache->updateSnapshot();
++	cachePartitions->UpdateSamplingRoutineSnapshots();
+ }
+ 
+ uint32_t Device::indexSampler(const SamplerState &samplerState)
+diff --git a/src/Vulkan/VkDevice.hpp b/src/Vulkan/VkDevice.hpp
+index f6ff70f4c8da9ea0c0648ec04add5b3499165deb..084f9ea892ab88560713eeeb23296ef2c959f6da 100644
+--- a/src/Vulkan/VkDevice.hpp
++++ b/src/Vulkan/VkDevice.hpp
+@@ -34,6 +34,10 @@ namespace marl {
+ class Scheduler;
+ }
+ 
++namespace xrio {
++class CachePartitions;
++}  // namespace xrio
++
+ namespace vk {
+ 
+ class PhysicalDevice;
+@@ -62,7 +66,8 @@ public:
+ 	                          uint32_t descriptorCopyCount, const VkCopyDescriptorSet *pDescriptorCopies);
+ 	void getRequirements(VkMemoryDedicatedRequirements *requirements) const;
+ 	const VkPhysicalDeviceFeatures &getEnabledFeatures() const { return enabledFeatures; }
+-	sw::Blitter *getBlitter() const { return blitter.get(); }
++	// The blitter of the cache partition the calling thread's work uses.
++	sw::Blitter *getBlitter() const;
+ 
+ 	void registerImageView(ImageView *imageView);
+ 	void unregisterImageView(ImageView *imageView);
+@@ -130,8 +135,10 @@ public:
+ 		sw::LRUCache<Key, std::shared_ptr<rr::Routine>, Key::Hash> cache GUARDED_BY(mutex);
+ 	};
+ 
+-	SamplingRoutineCache *getSamplingRoutineCache() const;
+ 	void updateSamplingRoutineSnapshotCache();
++	// The caches of compiled work, one set for each partition the client names
++	// (xrio/gpu/cache_partition.h).
++	xrio::CachePartitions &getCachePartitions() const { return *cachePartitions; }
+ 
+ 	class SamplerIndexer
+ 	{
+@@ -172,14 +179,13 @@ private:
+ 	PhysicalDevice *const physicalDevice = nullptr;
+ 	Queue *const queues = nullptr;
+ 	uint32_t queueCount = 0;
+-	std::unique_ptr<sw::Blitter> blitter;
+ 	uint32_t enabledExtensionCount = 0;
+ 	typedef char ExtensionName[VK_MAX_EXTENSION_NAME_SIZE];
+ 	ExtensionName *extensions = nullptr;
+ 	const VkPhysicalDeviceFeatures enabledFeatures = {};
+ 
+ 	std::shared_ptr<marl::Scheduler> scheduler;
+-	std::unique_ptr<SamplingRoutineCache> samplingRoutineCache;
++	std::unique_ptr<xrio::CachePartitions> cachePartitions;
+ 	std::unique_ptr<SamplerIndexer> samplerIndexer;
+ 
+ 	marl::mutex imageViewSetMutex;
+diff --git a/src/Vulkan/VkGetProcAddress.cpp b/src/Vulkan/VkGetProcAddress.cpp
+index 0d6615cac478d0e15bcde8473ab6ac6f8da9eb6c..26fc7d25bd678420b0953d29f11628d825794f43 100644
+--- a/src/Vulkan/VkGetProcAddress.cpp
++++ b/src/Vulkan/VkGetProcAddress.cpp
+@@ -14,6 +14,7 @@
+ 
+ #include "VkGetProcAddress.hpp"
+ #include "VkDevice.hpp"
++#include "xrio/gpu/swiftshader/cache_partition.h"
+ 
+ #include <string>
+ #include <tuple>
+@@ -416,6 +417,8 @@ static const std::unordered_map<std::string, PFN_vkVoidFunction> deviceFunctionP
+ 	MAKE_VULKAN_DEVICE_ENTRY(vkDestroyPrivateDataSlot),
+ 	MAKE_VULKAN_DEVICE_ENTRY(vkSetPrivateData),
+ 	MAKE_VULKAN_DEVICE_ENTRY(vkGetPrivateData),
++	// Cache partitions (xrio/gpu/cache_partition.h)
++	MAKE_VULKAN_DEVICE_ENTRY(vkReleaseCachePartitionXRIO),
+ };
+ 
+ // TODO(b/208256248): Avoid exit-time destructor.
+diff --git a/src/Vulkan/VkQueue.cpp b/src/Vulkan/VkQueue.cpp
+index fc329e947e4ad0b4b5f2a09b352b95c41cd30cc9..467166847e95b162358fd4566944bc8bd0b16ae3 100644
+--- a/src/Vulkan/VkQueue.cpp
++++ b/src/Vulkan/VkQueue.cpp
+@@ -22,6 +22,7 @@
+ #include "VkTimelineSemaphore.hpp"
+ #include "Device/Renderer.hpp"
+ #include "WSI/VkSwapchainKHR.hpp"
++#include "xrio/gpu/swiftshader/cache_partition.h"
+ 
+ #include "marl/defer.h"
+ #include "marl/scheduler.h"
+@@ -57,6 +58,12 @@ VkResult Queue::submit(uint32_t submitCount, SubmitInfo *pSubmits, Fence *fence)
+ 	Task task;
+ 	task.submitCount = submitCount;
+ 	task.pSubmits = pSubmits;
++	// Taken here, before the submission is queued, so that a partition the
++	// client releases once it has submitted lives until its work has run.
++	for(uint32_t i = 0; i < submitCount; i++)
++	{
++		task.cachePartitions.push_back(device->getCachePartitions().Get(pSubmits[i].cachePartition));
++	}
+ 	if(fence)
+ 	{
+ 		task.events = fence->getCountedEvent();
+@@ -96,6 +103,8 @@ void Queue::submitQueue(const Task &task)
+ 		}
+ 
+ 		{
++			// Every blit, draw and dispatch of the submission uses its partition's caches.
++			xrio::CachePartition::Binding binding(task.cachePartitions[i].get());
+ 			CommandBuffer::ExecutionState executionState;
+ 			executionState.renderer = renderer.get();
+ 			executionState.events = task.events.get();
+diff --git a/src/Vulkan/VkQueue.hpp b/src/Vulkan/VkQueue.hpp
+index 569102037e1d9a033f47118da090e96687710c37..c5b46e52e3fd2f155a4fc70d27e9445e37538362 100644
+--- a/src/Vulkan/VkQueue.hpp
++++ b/src/Vulkan/VkQueue.hpp
+@@ -19,7 +19,9 @@
+ #include "Device/Renderer.hpp"
+ #include "System/Synchronization.hpp"
+ 
++#include <memory>
+ #include <thread>
++#include <vector>
+ 
+ namespace marl {
+ class Scheduler;
+@@ -32,6 +34,10 @@ class Renderer;
+ 
+ }  // namespace sw
+ 
++namespace xrio {
++class CachePartition;
++}  // namespace xrio
++
+ namespace vk {
+ 
+ class Device;
+@@ -66,6 +72,8 @@ private:
+ 	{
+ 		uint32_t submitCount = 0;
+ 		SubmitInfo *pSubmits = nullptr;
++		// The cache partition each submission names, or null for the device's own.
++		std::vector<std::shared_ptr<xrio::CachePartition>> cachePartitions;
+ 		std::shared_ptr<sw::CountedEvent> events;
+ 
+ 		enum Type
+diff --git a/src/Vulkan/VkStructConversion.hpp b/src/Vulkan/VkStructConversion.hpp
+index 7c970e31a22e5783cb16fc64a6e5f244663389d9..e571d447b09e180b92bc09377b47ed3326cbb2ea 100644
+--- a/src/Vulkan/VkStructConversion.hpp
++++ b/src/Vulkan/VkStructConversion.hpp
+@@ -16,9 +16,11 @@
+ #define VK_STRUCT_CONVERSION_HPP_
+ 
+ #include "VkMemory.hpp"
++#include "VkObject.hpp"
+ #include "VkStringify.hpp"
+ 
+ #include "System/Debug.hpp"
++#include "xrio/gpu/cache_partition_vulkan.h"
+ 
+ #include <cstring>
+ #include <vector>
+@@ -392,6 +394,9 @@ struct SubmitInfo
+ 				case VK_STRUCTURE_TYPE_MAX_ENUM:
+ 					// dEQP tests that this value is ignored.
+ 					break;
++				case VK_STRUCTURE_TYPE_CACHE_PARTITION_INFO_XRIO:
++					// Read by CachePartitionOf().
++					break;
+ 				default:
+ 					UNSUPPORTED("submitInfo[%d]->pNext sType: %s", i, vk::Stringify(extension->sType).c_str());
+ 					break;
+@@ -450,6 +455,7 @@ struct SubmitInfo
+ 			submits[i].pWaitSemaphoreValues = nullptr;
+ 			submits[i].signalSemaphoreValueCount = 0;
+ 			submits[i].pSignalSemaphoreValues = nullptr;
++			submits[i].cachePartition = CachePartitionOf(pSubmits[i].pNext);
+ 
+ 			for(const auto *extension = reinterpret_cast<const VkBaseInStructure *>(pSubmits[i].pNext);
+ 			    extension != nullptr; extension = reinterpret_cast<const VkBaseInStructure *>(extension->pNext))
+@@ -486,6 +492,9 @@ struct SubmitInfo
+ 				case VK_STRUCTURE_TYPE_MAX_ENUM:
+ 					// dEQP tests that this value is ignored.
+ 					break;
++				case VK_STRUCTURE_TYPE_CACHE_PARTITION_INFO_XRIO:
++					// Read by CachePartitionOf().
++					break;
+ 				default:
+ 					UNSUPPORTED("submitInfo[%d]->pNext sType: %s", i, vk::Stringify(extension->sType).c_str());
+ 					break;
+@@ -518,6 +527,9 @@ struct SubmitInfo
+ 				case VK_STRUCTURE_TYPE_MAX_ENUM:
+ 					// dEQP tests that this value is ignored.
+ 					break;
++				case VK_STRUCTURE_TYPE_CACHE_PARTITION_INFO_XRIO:
++					// Read by CachePartitionOf().
++					break;
+ 				case VK_STRUCTURE_TYPE_PERFORMANCE_QUERY_SUBMIT_INFO_KHR:           // VK_KHR_performance_query
+ 				case VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR:  // VK_KHR_win32_keyed_mutex
+ 				case VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_NV:   // VK_NV_win32_keyed_mutex
+@@ -550,6 +562,7 @@ struct SubmitInfo
+ 			submits[i].pCommandBuffers = nullptr;
+ 			submits[i].pWaitSemaphoreValues = nullptr;
+ 			submits[i].pSignalSemaphoreValues = nullptr;
++			submits[i].cachePartition = CachePartitionOf(pSubmits[i].pNext);
+ 
+ 			if(submits[i].waitSemaphoreCount > 0)
+ 			{
+@@ -623,8 +636,17 @@ struct SubmitInfo
+ 	uint64_t *pWaitSemaphoreValues;
+ 	uint32_t signalSemaphoreValueCount;
+ 	uint64_t *pSignalSemaphoreValues;
++	// The cache partition whose caches the submitted work uses, or 0 for the
++	// device's own (xrio/gpu/cache_partition.h).
++	uint32_t cachePartition;
+ 
+ private:
++	static uint32_t CachePartitionOf(const void *pNext)
++	{
++		const auto *info = GetExtendedStruct<VkCachePartitionInfoXRIO>(pNext, VK_STRUCTURE_TYPE_CACHE_PARTITION_INFO_XRIO);
++		return info ? info->partition : 0;
++	}
++
+ 	static size_t Align8(size_t size)
+ 	{
+ 		// Keep all arrays 8-byte aligned, so that an odd number of `VkPipelineStageFlags` does not break the
+diff --git a/src/Vulkan/libVulkan.cpp b/src/Vulkan/libVulkan.cpp
+index d6bc854e53ea1f8fb8deebf5fc3ef5c9775238f8..ee4b52e5504678fb69608d812bb185b07059befb 100644
+--- a/src/Vulkan/libVulkan.cpp
++++ b/src/Vulkan/libVulkan.cpp
+@@ -51,6 +51,7 @@
+ #include "System/SwiftConfig.hpp"
+ #include "WSI/HeadlessSurfaceKHR.hpp"
+ #include "WSI/VkSwapchainKHR.hpp"
++#include "xrio/gpu/swiftshader/cache_partition.h"
+ 
+ #if defined(VK_USE_PLATFORM_METAL_EXT) || defined(VK_USE_PLATFORM_MACOS_MVK)
+ #	include "WSI/MetalSurface.hpp"
+@@ -2401,7 +2402,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(VkDevice device, VkPipe
+ 
+ 		if(result == VK_SUCCESS)
+ 		{
+-			result = static_cast<vk::GraphicsPipeline *>(vk::Cast(pPipelines[i]))->compileShaders(pAllocator, &pCreateInfos[i], vk::Cast(pipelineCache));
++			// A pipeline that names a cache partition compiles in the partition's
++			// cache, which other partitions' pipelines never share.
++			const std::shared_ptr<xrio::CachePartition> partition = vk::Cast(device)->getCachePartitions().Find(pCreateInfos[i].pNext);
++			vk::PipelineCache *cache = partition ? partition->pipeline_cache() : vk::Cast(pipelineCache);
++			result = static_cast<vk::GraphicsPipeline *>(vk::Cast(pPipelines[i]))->compileShaders(pAllocator, &pCreateInfos[i], cache);
+ 			if(result != VK_SUCCESS)
+ 			{
+ 				vk::destroy(pPipelines[i], pAllocator);
+@@ -2448,7 +2453,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice device, VkPipel
+ 
+ 		if(result == VK_SUCCESS)
+ 		{
+-			result = static_cast<vk::ComputePipeline *>(vk::Cast(pPipelines[i]))->compileShaders(pAllocator, &pCreateInfos[i], vk::Cast(pipelineCache));
++			// A pipeline that names a cache partition compiles in the partition's
++			// cache, which other partitions' pipelines never share.
++			const std::shared_ptr<xrio::CachePartition> partition = vk::Cast(device)->getCachePartitions().Find(pCreateInfos[i].pNext);
++			vk::PipelineCache *cache = partition ? partition->pipeline_cache() : vk::Cast(pipelineCache);
++			result = static_cast<vk::ComputePipeline *>(vk::Cast(pPipelines[i]))->compileShaders(pAllocator, &pCreateInfos[i], cache);
+ 			if(result != VK_SUCCESS)
+ 			{
+ 				vk::destroy(pPipelines[i], pAllocator);

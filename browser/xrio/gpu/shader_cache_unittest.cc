@@ -15,6 +15,7 @@
 #include "base/memory_coordinator/test_memory_consumer_registry.h"
 #include "base/memory_coordinator/utils.h"
 #include "base/run_loop.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/unguessable_token.h"
@@ -208,6 +209,73 @@ TEST(BrowserContextShadersTest,
   EXPECT_FALSE(Holds(shaders, a, '1'));
   EXPECT_TRUE(Holds(shaders, b, '1'));
   shaders.EndBrowserContext(b, /*channel_remains=*/false);
+}
+
+TEST(BrowserContextShadersTest, GivesEachBrowserContextItsOwnCachePartition) {
+  BrowserContextShaders shaders(base::DoNothing());
+  const auto a = base::UnguessableToken::Create();
+  const auto b = base::UnguessableToken::Create();
+  const uint32_t partition = shaders.CachePartition(a);
+  EXPECT_NE(partition, 0u);
+  EXPECT_EQ(shaders.CachePartition(a), partition);
+  EXPECT_NE(shaders.CachePartition(b), partition);
+  EXPECT_NE(shaders.CachePartition(b), 0u);
+}
+
+TEST(BrowserContextShadersTest, ReleasesACachePartitionWithItsEntries) {
+  std::vector<uint32_t> released;
+  BrowserContextShaders shaders(base::BindLambdaForTesting(
+      [&](uint32_t partition) { released.push_back(partition); }));
+  const auto a = base::UnguessableToken::Create();
+  const auto b = base::UnguessableToken::Create();
+  const uint32_t partition = shaders.CachePartition(a);
+  shaders.CachePartition(b);
+  // The browser ends A while a channel of its renderers remains.
+  shaders.EndBrowserContext(a, /*channel_remains=*/true);
+  EXPECT_TRUE(released.empty());
+  shaders.EndChannel(a, /*channel_remains=*/false);
+  EXPECT_EQ(released, std::vector<uint32_t>{partition});
+  // B's last page closes; B keeps its partition for its later pages.
+  shaders.EndChannel(b, /*channel_remains=*/false);
+  EXPECT_EQ(released, std::vector<uint32_t>{partition});
+}
+
+TEST(BrowserContextShadersTest, NeverGivesAReleasedCachePartitionAgain) {
+  std::vector<uint32_t> released;
+  BrowserContextShaders shaders(base::BindLambdaForTesting(
+      [&](uint32_t partition) { released.push_back(partition); }));
+  const auto a = base::UnguessableToken::Create();
+  const uint32_t partition = shaders.CachePartition(a);
+  shaders.EndBrowserContext(a, /*channel_remains=*/false);
+  ASSERT_EQ(released, std::vector<uint32_t>{partition});
+  EXPECT_NE(shaders.CachePartition(base::UnguessableToken::Create()),
+            partition);
+  EXPECT_NE(shaders.CachePartition(a), partition);
+}
+
+TEST(BrowserContextShadersTest, ReleasesNoPartitionNoneWasGivenFor) {
+  std::vector<uint32_t> released;
+  BrowserContextShaders shaders(base::BindLambdaForTesting(
+      [&](uint32_t partition) { released.push_back(partition); }));
+  const auto a = base::UnguessableToken::Create();
+  shaders.Write(a, MakeKey('1'), MakeValue(400), kBudget);
+  shaders.EndBrowserContext(a, /*channel_remains=*/false);
+  EXPECT_TRUE(released.empty());
+}
+
+TEST(BrowserContextShadersTest, ReleasesACachePartitionOutsideItsLock) {
+  const auto a = base::UnguessableToken::Create();
+  const auto b = base::UnguessableToken::Create();
+  uint32_t given_while_releasing = 0;
+  // The release reaches into the device under ANGLE, which may take locks of
+  // its own; a release that asks for another partition shows it holds none
+  // of the entries' lock.
+  std::unique_ptr<BrowserContextShaders> shaders;
+  shaders = std::make_unique<BrowserContextShaders>(base::BindLambdaForTesting(
+      [&](uint32_t) { given_while_releasing = shaders->CachePartition(b); }));
+  shaders->CachePartition(a);
+  shaders->EndBrowserContext(a, /*channel_remains=*/false);
+  EXPECT_NE(given_while_releasing, 0u);
 }
 
 // The decoder's callbacks, with the GPU process's program cache.

@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/gpu/shader_cache.h"
 
+#include "base/check_op.h"
 #include "base/compiler_specific.h"
+#include "base/functional/bind.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/trace_event/trace_event.h"
+#include "ui/gl/angle_implementation.h"
+#include "ui/gl/buildflags.h"
 #include "ui/gl/gl_bindings.h"
+#include "ui/gl/gl_implementation.h"
+#include "xrio/gpu/cache_partition_vulkan.h"
+
+#if BUILDFLAG(ENABLE_VULKAN)
+#include "ui/gl/gl_angle_util_vulkan.h"
+#endif
 
 namespace xrio {
 namespace {
@@ -18,6 +28,31 @@ void GL_APIENTRY EmptyBlobCacheSet(const void*,
                                    const void*,
                                    GLsizeiptr,
                                    const void*) {}
+
+// Releases `partition` through the device function SwiftShader adds, which
+// the device under ANGLE gives only when it is SwiftShader. Looked up at each
+// release, which comes once per BrowserContext.
+void ReleaseDeviceCachePartition(uint32_t partition) {
+#if BUILDFLAG(ENABLE_VULKAN)
+  const PFN_vkGetInstanceProcAddr get_instance_proc_addr =
+      gl::QueryVkGetInstanceProcAddrFromANGLE();
+  const VkInstance instance = gl::QueryVkInstanceFromANGLE();
+  const VkDevice device = gl::QueryVkDeviceFromANGLE();
+  if (!get_instance_proc_addr || !instance || !device) {
+    return;
+  }
+  const auto get_device_proc_addr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+      get_instance_proc_addr(instance, "vkGetDeviceProcAddr"));
+  if (!get_device_proc_addr) {
+    return;
+  }
+  const auto release = reinterpret_cast<PFN_vkReleaseCachePartitionXRIO>(
+      get_device_proc_addr(device, VK_XRIO_RELEASE_CACHE_PARTITION_NAME));
+  if (release) {
+    release(device, partition);
+  }
+#endif
+}
 }  // namespace
 
 void ClearShaderCacheCallbacks(bool webgl,
@@ -38,7 +73,14 @@ bool UseContextBlobCache(bool webgl, bool enabled) {
 BrowserContextShaders::Entries::Entries() = default;
 BrowserContextShaders::Entries::~Entries() = default;
 
-BrowserContextShaders::BrowserContextShaders() = default;
+BrowserContextShaders::BrowserContextShaders()
+    : BrowserContextShaders(base::BindRepeating(&ReleaseDeviceCachePartition)) {
+}
+
+BrowserContextShaders::BrowserContextShaders(
+    ReleaseCachePartition release_cache_partition)
+    : release_cache_partition_(std::move(release_cache_partition)) {}
+
 BrowserContextShaders::~BrowserContextShaders() = default;
 
 // static
@@ -102,27 +144,52 @@ void BrowserContextShaders::Trim(size_t limit) {
   }
 }
 
+uint32_t BrowserContextShaders::CachePartition(
+    const base::UnguessableToken& browser_context) {
+  base::AutoLock lock(lock_);
+  uint32_t& partition = cache_partitions_[browser_context];
+  if (partition == 0) {
+    // EGL carries the number as a positive EGLint.
+    CHECK_LT(last_cache_partition_, uint32_t{INT32_MAX});
+    partition = ++last_cache_partition_;
+  }
+  return partition;
+}
+
 void BrowserContextShaders::EndBrowserContext(
     const base::UnguessableToken& browser_context,
     bool channel_remains) {
-  base::AutoLock lock(lock_);
-  ended_.insert(browser_context);
-  ReleaseLocked(browser_context, channel_remains, "browser context");
+  uint32_t partition;
+  {
+    base::AutoLock lock(lock_);
+    ended_.insert(browser_context);
+    partition =
+        ReleaseLocked(browser_context, channel_remains, "browser context");
+  }
+  if (partition != 0) {
+    release_cache_partition_.Run(partition);
+  }
 }
 
 void BrowserContextShaders::EndChannel(
     const base::UnguessableToken& browser_context,
     bool channel_remains) {
-  base::AutoLock lock(lock_);
-  ReleaseLocked(browser_context, channel_remains, "channel");
+  uint32_t partition;
+  {
+    base::AutoLock lock(lock_);
+    partition = ReleaseLocked(browser_context, channel_remains, "channel");
+  }
+  if (partition != 0) {
+    release_cache_partition_.Run(partition);
+  }
 }
 
-void BrowserContextShaders::ReleaseLocked(
+uint32_t BrowserContextShaders::ReleaseLocked(
     const base::UnguessableToken& browser_context,
     bool channel_remains,
     const char* ended_by) {
   if (channel_remains || !ended_.contains(browser_context)) {
-    return;
+    return 0;
   }
   ended_.erase(browser_context);
   const auto entries = entries_.find(browser_context);
@@ -134,6 +201,21 @@ void BrowserContextShaders::ReleaseLocked(
   // which end.
   TRACE_EVENT_INSTANT("gpu", "BrowserContextShaders::Release", "bytes", bytes,
                       "ended_by", ended_by);
+  const auto partition = cache_partitions_.find(browser_context);
+  if (partition == cache_partitions_.end()) {
+    return 0;
+  }
+  const uint32_t released = partition->second;
+  cache_partitions_.erase(partition);
+  return released;
+}
+
+uint32_t WebGLCachePartition(const base::UnguessableToken& browser_context) {
+  if (browser_context.is_empty() ||
+      gl::GetANGLEImplementation() != gl::ANGLEImplementation::kSwiftShader) {
+    return 0;
+  }
+  return BrowserContextShaders::Get().CachePartition(browser_context);
 }
 
 // static
