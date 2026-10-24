@@ -12,6 +12,7 @@
 #include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/metrics/field_trial_params.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -25,18 +26,24 @@
 #include "content/browser/devtools/protocol/browser_handler.h"
 #include "content/browser/devtools/protocol/target_handler.h"
 #include "content/common/content_switches_internal.h"
+#include "content/common/features.h"
 #include "content/public/browser/reduce_accept_language_utils.h"
 #include "content/public/common/content_switches.h"
+#include "gpu/config/gpu_finch_features.h"
+#include "gpu/config/gpu_switches.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/switches.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/data_pack.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_switches.h"
 #include "ui/display/display.h"
 #include "ui/display/util/display_util.h"
 #include "ui/gfx/switches.h"
+#include "ui/gl/gl_switches.h"
 #include "xrio/browser/linux_fonts.h"
 #include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_settings.h"
@@ -194,19 +201,56 @@ bool IsLaunchFeatureEnabled(const base::Feature& feature,
   return base::FeatureList::IsEnabled(feature);
 }
 
+#if BUILDFLAG(IS_LINUX)
+// A Windows Session's renderers draw its fonts from the font data service,
+// which keeps each face's place on a variable font's axes. Without it, they
+// draw every such face at the font file's default, regular for a bold one.
+std::optional<std::string_view> ValidateLaunchFonts(const Persona& persona) {
+  if (persona.operating_system.name != "linux" &&
+      !base::FeatureList::IsEnabled(features::kFontDataServiceLinux)) {
+    return "fonts: the launch turns off the font data service the Persona's "
+           "fonts are drawn from";
+  }
+  return std::nullopt;
+}
+#endif
+
+// The field trial whose parameters Chrome gives renderers as Blink settings
+// when the launch names none.
+constexpr char kBlinkSettingsFieldTrial[] =
+    "DisallowFetchForDocWrittenScriptsInMainFrame";
+
+// Blink applies these settings to each page after its preferences, and they
+// reach most of what a Persona decides there: pointer, hover and touch
+// points, color scheme and motion, forced colors and dark mode, font sizes,
+// the screen's size and WebGL. Blink skips empty entries.
+bool HasLaunchBlinkSettings() {
+  const auto& command_line = *base::CommandLine::ForCurrentProcess();
+  if (command_line.HasSwitch(blink::switches::kBlinkSettings)) {
+    return !base::SplitStringPiece(
+                command_line.GetSwitchValueASCII(blink::switches::kBlinkSettings),
+                ",", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)
+                .empty();
+  }
+  base::FieldTrialParams params;
+  return base::GetFieldTrialParams(kBlinkSettingsFieldTrial, &params);
+}
+
 std::optional<std::string_view> ValidateLaunchApis() {
   const auto& command_line = *base::CommandLine::ForCurrentProcess();
+  if (HasLaunchBlinkSettings()) {
+    return "persona: the launch's Blink settings replace the Persona's page "
+           "settings";
+  }
+  // Forced colors give pages this machine's palette instead of the Persona's
+  // system colors.
+  if (command_line.HasSwitch(switches::kForceHighContrast)) {
+    return "systemColors: the launch forces high contrast colors";
+  }
   // Font enumeration also requires the browser-side base feature.
   if (!base::FeatureList::IsEnabled(blink::features::kFontAccess) ||
       !IsLaunchFeatureEnabled(blink::features::kFontAccess, "FontAccess")) {
     return "fonts: the launch disables the local font access API";
-  }
-  if (command_line.HasSwitch(switches::kDisable3DAPIs) ||
-      command_line.HasSwitch(switches::kDisableWebGL)) {
-    return "graphics: the launch disables WebGL required by the Persona";
-  }
-  if (command_line.HasSwitch(switches::kDisableWebGL2)) {
-    return "graphics: the launch disables WebGL 2 required by the Persona";
   }
   // The explicit Blink disable list takes precedence over its enable list.
   if (FeatureSwitchContains(switches::kDisableBlinkFeatures,
@@ -215,6 +259,78 @@ std::optional<std::string_view> ValidateLaunchApis() {
        !FeatureSwitchContains(switches::kEnableBlinkFeatures,
                               "ScriptedSpeechSynthesis"))) {
     return "speech: the launch disables the Persona's speech synthesis API";
+  }
+  return std::nullopt;
+}
+
+// A Session's graphics are presented over SwiftShader through ANGLE, which
+// headless Chrome names on the command line when the launch names no GL
+// implementation. Another one leaves pages no WebGL on a machine without a
+// GPU, and on one with a GPU would put that GPU under the Persona's values.
+std::optional<std::string_view> ValidateLaunchGraphics(const Persona& persona) {
+  const auto& command_line = *base::CommandLine::ForCurrentProcess();
+  if (command_line.HasSwitch(switches::kDisable3DAPIs) ||
+      command_line.HasSwitch(switches::kDisableWebGL)) {
+    return "graphics: the launch disables WebGL required by the Persona";
+  }
+  if (command_line.HasSwitch(switches::kDisableWebGL2)) {
+    return "graphics: the launch disables WebGL 2 required by the Persona";
+  }
+  const std::string angle =
+      command_line.GetSwitchValueASCII(switches::kUseANGLE);
+  if ((angle != gl::kANGLEImplementationSwiftShaderForWebGLName &&
+       angle != gl::kANGLEImplementationSwiftShaderName) ||
+      (command_line.HasSwitch(switches::kUseGL) &&
+       command_line.GetSwitchValueASCII(switches::kUseGL) !=
+           gl::kGLImplementationANGLEName) ||
+      command_line.HasSwitch(switches::kDisableSoftwareRasterizer)) {
+    return "graphics: the Persona's graphics require WebGL on SwiftShader";
+  }
+  // Implicit antialiasing needs an extension SwiftShader lacks, so no WebGL
+  // context starts.
+  if (command_line.GetSwitchValueASCII(switches::kWebglAntialiasingMode) ==
+      "implicit") {
+    return "graphics: the launch's WebGL antialiasing mode leaves no WebGL";
+  }
+  // Draft extensions come from this machine's ANGLE, not the Persona's GPU.
+  if (command_line.HasSwitch(switches::kEnableWebGLDraftExtensions)) {
+    return "graphics: the launch adds this machine's draft WebGL extensions";
+  }
+  // WebGL on WebGPU is drawn in the renderer, where the Persona's WebGL is not.
+  if (IsLaunchFeatureEnabled(blink::features::kWebGLOnWebGPU,
+                             "WebGLOnWebGPU")) {
+    return "graphics: the launch draws WebGL over WebGPU";
+  }
+  if (!std::holds_alternative<PersonaGraphicsWebgpu>(persona.graphics.webgpu)) {
+    return std::nullopt;
+  }
+  // The GPU service creates no adapter without WebGPU, as Chrome computes it.
+  if (!command_line.HasSwitch(switches::kEnableUnsafeWebGPU) &&
+      !base::FeatureList::IsEnabled(features::kWebGPUService)) {
+    return "graphics/webgpu: the launch disables WebGPU required by the "
+           "Persona";
+  }
+  // A forced power preference refuses SwiftShader's adapter, and the
+  // compatibility mode gives devices this machine's compatibility limits.
+  const std::string power =
+      command_line.GetSwitchValueASCII(switches::kUseWebGPUPowerPreference);
+  if (power == "force-low-power" || power == "force-high-performance") {
+    return "graphics/webgpu: the launch's power preference leaves no adapter";
+  }
+  if (command_line.HasSwitch(switches::kForceWebGPUCompat)) {
+    return "graphics/webgpu: the launch limits devices to WebGPU's "
+           "compatibility mode";
+  }
+  // Developer features add adapter details the Persona holds no value for,
+  // and blank its description. The disable list wins over the switch and the
+  // enable list.
+  if (!FeatureSwitchContains(switches::kDisableBlinkFeatures,
+                             "WebGPUDeveloperFeatures") &&
+      (command_line.HasSwitch(switches::kEnableWebGPUDeveloperFeatures) ||
+       FeatureSwitchContains(switches::kEnableBlinkFeatures,
+                             "WebGPUDeveloperFeatures"))) {
+    return "graphics/webgpu: the launch's WebGPU developer features describe "
+           "an adapter the Persona does not";
   }
   return std::nullopt;
 }
@@ -313,11 +429,18 @@ std::optional<std::string_view> ValidateHardware(
 }
 
 // The Persona's bucket and rollout percent only choose where Chrome's own
-// `unload` rollout applies, so they need that rollout on.
+// `unload` rollout applies, so they need that rollout on. An allowlist with
+// no hosts denies `unload` on every host, and the opt-out keeps it on every
+// page, whatever the bucket.
 std::optional<std::string_view> ValidateFieldTrials() {
   if (!base::FeatureList::IsEnabled(network::features::kDeprecateUnload) ||
       !base::FeatureList::IsEnabled(
           network::features::kDeprecateUnloadByBucket) ||
+      (base::FeatureList::IsEnabled(
+           network::features::kDeprecateUnloadByAllowList) &&
+       network::features::kDeprecateUnloadAllowlist.Get().empty()) ||
+      IsLaunchFeatureEnabled(blink::features::kDeprecateUnloadOptOut,
+                             "DeprecateUnloadOptOut") ||
       base::CommandLine::ForCurrentProcess()->HasSwitch(
           network::switches::kForcePermissionPolicyUnloadDefaultEnabled)) {
     return "fieldTrials: the unload bucket and rollout percent require the "
@@ -478,6 +601,16 @@ void SessionContextHandler::CreateSessionContext(
     return;
   }
   if (const auto error = ValidateLaunchApis()) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+#if BUILDFLAG(IS_LINUX)
+  if (const auto error = ValidateLaunchFonts(*decoded)) {
+    callback->sendFailure(Response::InvalidParams(std::string(*error)));
+    return;
+  }
+#endif
+  if (const auto error = ValidateLaunchGraphics(*decoded)) {
     callback->sendFailure(Response::InvalidParams(std::string(*error)));
     return;
   }

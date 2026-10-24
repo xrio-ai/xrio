@@ -28,6 +28,7 @@
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "ui/base/ui_base_paths.h"
 #include "ui/gfx/switches.h"
+#include "ui/gl/gl_switches.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "xrio/browser/session_settings.h"
@@ -37,6 +38,14 @@
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 namespace content {
 namespace {
+
+// Assigned Sessions are accepted only in a headless launch, on the WebGL
+// headless Chrome chooses for itself, which it names on its command line.
+void AppendHeadlessLaunch(base::test::ScopedCommandLine& command_line) {
+  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  command_line.GetProcessCommandLine()->AppendSwitchASCII(
+      switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
+}
 
 class SessionContextProtocolClient final : public TestDevToolsProtocolClient {
  public:
@@ -278,9 +287,8 @@ constexpr char kSessionPersona[] = R"json({
 })json";
 
 TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
-  // Assigned display settings are accepted only in a headless launch.
   base::test::ScopedCommandLine command_line;
-  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  AppendHeadlessLaunch(command_line);
   // Xrio Browser turns Chrome's unload rollout on at startup, in code
   // content_unittests does not run.
   base::test::ScopedFeatureList unload_deprecation;
@@ -384,7 +392,7 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
 // a Session's UDP.
 TEST_F(SessionContextTest, TellsTheRendererWhetherTheProxyCarriesUdp) {
   base::test::ScopedCommandLine command_line;
-  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  AppendHeadlessLaunch(command_line);
   base::test::ScopedFeatureList unload_deprecation;
   unload_deprecation.InitWithFeatures(
       {network::features::kDeprecateUnload,
@@ -438,7 +446,7 @@ TEST_F(SessionContextTest, TellsTheRendererWhetherTheProxyCarriesUdp) {
 
 TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {
   base::test::ScopedCommandLine command_line;
-  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  AppendHeadlessLaunch(command_line);
   auto persona =
       base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
   ASSERT_TRUE(persona);
@@ -491,7 +499,7 @@ TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {
 // without fonts.
 TEST_F(SessionContextTest, RefusesWithoutTheBundledFonts) {
   base::test::ScopedCommandLine command_line;
-  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  AppendHeadlessLaunch(command_line);
   base::test::ScopedFeatureList unload_deprecation;
   unload_deprecation.InitWithFeatures(
       {network::features::kDeprecateUnload,
