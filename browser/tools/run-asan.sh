@@ -7,7 +7,8 @@
 #     browser/tools/run-asan.sh CHROMIUM_SRC RESULTS_DIRECTORY
 #
 # Uses the existing runner image, or XRIO_ASAN_IMAGE, with a runner's limits
-# (infra/ci-runner/limits.sh). It never stages a build.
+# (infra/ci-runner/limits.sh). It never stages a build. Stopping it with HUP, INT
+# or TERM stops its container too.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -52,7 +53,7 @@ cp "$out/args.gn" "$results/args.gn"
 cp "$browser_dir/unit_tests.txt" "$results/unit_tests.txt"
 cp "$chrome_record" "$native_record" "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$results/"
 set +e
-docker run --rm --interactive "${runner_limits[@]}" --user "$(id -u):$(id -g)" \
+run_container "xrio-${results##*/}" --rm --interactive "${runner_limits[@]}" --user "$(id -u):$(id -g)" \
   --security-opt "seccomp=$repo/infra/ci-runner/seccomp.json" \
   --env HOME=/tmp/xrio-asan-home --env CI=true \
   --env XRIO_BROWSER_PATH=/tmp/xrio-asan/chrome/chrome \

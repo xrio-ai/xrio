@@ -494,3 +494,41 @@ persona_validator_build_record() {
   echo "$revisions"
   echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture" | cut -d' ' -f1)"
 }
+
+# Runs `docker run --name <name> <argument>...` with this shell's input and
+# returns its status. A HUP, INT or TERM, such as a service manager sends to
+# stop a script, removes the container before the shell exits with the
+# signal's status: a container goes on running after its docker client ends,
+# and a signal the client passes on reaches only the container's first
+# process, which ignores the signals it does not handle, as bash does there.
+run_container() {
+  local name=$1 status=0
+  shift
+  # Set before docker starts, so that no signal comes while they are not. They
+  # run only between commands, inside this function, where its names hold.
+  trap 'stop_container "$name"; exit 129' HUP
+  trap 'stop_container "$name"; exit 130' INT
+  trap 'stop_container "$name"; exit 143' TERM
+  # In the foreground, docker would hold off the traps until it ended. In the
+  # background, without the explicit redirection, its input would be /dev/null.
+  docker run --name "$name" "$@" <&0 &
+  wait "$!" || status=$?
+  trap - HUP INT TERM
+  return "$status"
+}
+
+# Removes the container named $1, whether it runs or was only created, then
+# waits for the docker client, the one job this shell runs in the background.
+# While the client is still creating the container, docker does not know it
+# yet. Once the client has ended, a last removal finds whatever it started,
+# since docker run starts the container it created with a request of its own.
+stop_container() {
+  until docker rm --force "$1" >/dev/null 2>&1; do
+    if [[ -z $(jobs -rp) ]]; then
+      docker rm --force "$1" >/dev/null 2>&1 || true
+      return 0
+    fi
+    sleep 1
+  done
+  wait
+}
