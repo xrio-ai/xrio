@@ -49,6 +49,15 @@ const attribute = Effect.fn("SessionPermissions.attribute")(function*(page: Page
   }
 }, Effect.timeout("10 seconds"))
 
+/** Activates `page` and clicks it at (80, `y`). */
+const click = Effect.fn("SessionPermissions.click")(
+  function*(connection: Connection.Connection, page: Page.Page, y: number) {
+    yield* connection.send("Target.activateTarget", { targetId: page.targetId })
+    yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y, button: "left", clickCount: 1 })
+    yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 80, y, button: "left", clickCount: 1 })
+  }
+)
+
 const Request = Schema.Struct({
   permission: Schema.Literals(["default", "denied", "granted"]),
   state: Schema.Literals(["prompt", "denied", "granted"]),
@@ -56,14 +65,13 @@ const Request = Schema.Struct({
   active: Schema.Boolean,
   milliseconds: Schema.Number
 })
+
 /** Clicks the page's button, requires a denial, and returns how long it took. */
 const requestDenial = Effect.fn("SessionPermissions.requestDenial")(
   function*(connection: Connection.Connection, page: Page.Page) {
     // A headless screen denies the prompt, in the regular profile and in
     // Sessions alike. The test does not override permissions.
-    yield* connection.send("Target.activateTarget", { targetId: page.targetId })
-    yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y: 50, button: "left", clickCount: 1 })
-    yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 80, y: 50, button: "left", clickCount: 1 })
+    yield* click(connection, page, 50)
     const { milliseconds, ...answer } = yield* Schema.decodeEffect(Schema.fromJsonString(Request))(
       yield* attribute(page, "data-request")
     )
@@ -297,9 +305,15 @@ const permissionFixture = Effect.fn("SessionPermissions.permissionFixture")(func
         ${askQueries("data-states", false)}
         const report = document.querySelector('#report');
         const guards = { ${guardEntries.map(([name, guard]) => `"${name}": () => ${guard.call}`).join(", ")} };
+        // Each use of a guard settles under its own name, data-<guard>-<use>:
+        // a use settles only once, so a later use under the first's name could
+        // never be read.
+        const uses = {};
         const use = name => {
+          uses[name] = (uses[name] ?? 0) + 1;
+          const key = 'data-' + name + '-' + uses[name];
           const settle = outcome => {
-            if (!report.hasAttribute('data-' + name)) report.setAttribute('data-' + name, outcome);
+            if (!report.hasAttribute(key)) report.setAttribute(key, outcome);
           };
           guards[name]().then(settle, error => settle(error.name));
           setTimeout(() => settle('pending'), 1000);
@@ -321,18 +335,31 @@ const readQueries = Effect.fn("SessionPermissions.readQueries")(function*(page: 
   }
 })
 
-/** Clicks each guard's button in `page` and returns how each call settled. */
+/**
+ * Clicks each guard's button in `page`, again for a guard whose first use was
+ * refused, and returns how its last use settled.
+ */
 const useGuards = Effect.fn("SessionPermissions.useGuards")(
   function*(connection: Connection.Connection, page: Page.Page, served: PermissionFixture) {
     yield* served.forget
     const outcomes: Record<string, string> = {}
     for (const [index, [name, guard]] of guardEntries.entries()) {
-      yield* connection.send("Target.activateTarget", { targetId: page.targetId })
       const y = 35 + index * 40
-      yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y, button: "left", clickCount: 1 })
-      yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 80, y, button: "left", clickCount: 1 })
+      yield* click(connection, page, y)
       if (guard.request === undefined) {
-        outcomes[name] = yield* attribute(page, `data-${name}`)
+        const first = yield* attribute(page, `data-${name}-1`)
+        // On a busy host, a blank page's chooser was, rarely, refused at once
+        // without opening, as a block refuses it, though the page was shown
+        // and had focus and no other chooser was open. A file picker was
+        // refused a few times too. Both happened on regular pages and on
+        // Sessions'. A block refuses every use, so a refusal counts only if
+        // the next use is refused too.
+        if (first !== guard.blocked) {
+          outcomes[name] = first
+          continue
+        }
+        yield* click(connection, page, y)
+        outcomes[name] = yield* attribute(page, `data-${name}-2`)
       } else {
         const requested = yield* served.requested(guard.request)
         outcomes[name] = requested ? `requests ${guard.request}` : "requests nothing"
