@@ -367,6 +367,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const personas = process.platform === "linux" && (yield* isXrioBrowser(session.browserContext.connection))
         assert.strictEqual(pool.presentsPersonas, personas)
         assert.strictEqual(session.os, personas ? "windows" : machine)
+        // Named by the library ID of a Windows device, or by none for the machine.
+        const drawn = (yield* pinnedLibrary).entries.find((entry) => entry.device.id === session.personaId)
+        assert.strictEqual(session.personaId !== undefined, personas)
+        assert.strictEqual(drawn?.device.operatingSystem.name, personas ? "windows" : undefined)
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
         // In a page opened without the Session Pool too: the timezone is the whole BrowserContext's.
         const page = yield* Page.open(session.browserContext)
@@ -384,14 +388,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.strictEqual(session.os, machine)
         // In Xrio Browser on Linux, a Linux request gets one of the library's
         // Linux devices, whose GPU WebGL names; elsewhere, the machine's own.
-        const linuxGpus = (yield* pinnedLibrary).entries
-          .filter((entry) => entry.device.operatingSystem.name === "linux")
-          .map((entry) => entry.device.graphics.gpu.description)
+        const linuxDevices = (yield* pinnedLibrary).entries
+          .map((entry) => entry.device)
+          .filter((device) => device.operatingSystem.name === "linux")
         const gpuPage = yield* session.openPage
         yield* Page.navigate(gpuPage, `${origin}/renderer`, { maxWait })
         const renderer = /<p id="renderer">([^<]*)<\/p>/.exec(yield* Page.content(gpuPage))?.[1] ?? ""
-        const named = linuxGpus.some((gpu) => renderer.includes(gpu))
-        assert.strictEqual(named, pool.presentsPersonas && machine === "linux", renderer)
+        const shown = linuxDevices.find((device) => renderer.includes(device.graphics.gpu.description))
+        assert.strictEqual(shown !== undefined, pool.presentsPersonas && machine === "linux", renderer)
+        // The Session names the device it presents by its library ID, and none for the machine.
+        const drawn = linuxDevices.find((device) => device.id === session.personaId)
+        assert.strictEqual(session.personaId === undefined, shown === undefined, renderer)
+        // Compared by GPU, since two devices may share one.
+        assert.strictEqual(drawn?.graphics.gpu.description, shown?.graphics.gpu.description, renderer)
         // The Session's timezone, for its whole BrowserContext and no other.
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
         const page = yield* Page.open(session.browserContext)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
-import type { CountryCode, PersonaOs } from "@xrio/contract"
+import type { CountryCode, PersonaId, PersonaOs } from "@xrio/contract"
 import {
   Browser,
   BrowserContext,
@@ -74,6 +74,8 @@ export interface Session {
   readonly id: string
   /** The operating system it presents: its Persona's, or the machine's own when it presents the machine. */
   readonly os: PersonaOs
+  /** The library ID of the device its Persona was drawn from; undefined when it presents the machine. */
+  readonly personaId: PersonaId | undefined
   /** Where the Session's pages live. */
   readonly browserContext: BrowserContext.BrowserContext
   /** The Exit IP, unless the check could not learn it. */
@@ -659,6 +661,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const session: Session = {
         id,
         os: presented.os,
+        personaId: settings?.persona.id,
         browserContext,
         exitIp,
         location,

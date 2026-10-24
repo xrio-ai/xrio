@@ -644,7 +644,8 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         session: {
           id: session.id,
           os: session.os,
-          ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
+          ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry }),
+          ...(session.personaId === undefined ? {} : { personaId: session.personaId })
         },
         timingsMs: {
           session: pageStartedAt - startedAt,

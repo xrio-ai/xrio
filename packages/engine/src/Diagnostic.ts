@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Meta, Verdict } from "@xrio/contract"
+import { Meta, PersonaId, Verdict } from "@xrio/contract"
 import { Schema } from "effect"
 
 const budget = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 }))
@@ -38,7 +38,15 @@ export const DiagnosticResult = Schema.Struct({
   verdict: Verdict,
   html: Schema.String,
   screenshotBase64: Schema.optionalKey(Schema.String),
-  session: Meta.fields.session,
+  session: Meta.fields.session.mapFields((fields) => ({
+    ...fields,
+    /**
+     * The library ID of the device the Session's Persona was drawn from,
+     * among those the host can back; absent when the Session presents the
+     * machine. Results that differ by device can be told apart by it.
+     */
+    personaId: Schema.optionalKey(PersonaId)
+  })),
   timingsMs: Schema.Struct({ session: Schema.Finite, page: Schema.Finite, total: Schema.Finite }),
   notes: Schema.Array(Schema.String),
   error: Schema.optionalKey(Schema.Struct({

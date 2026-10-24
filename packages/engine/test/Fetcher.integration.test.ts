@@ -13,6 +13,7 @@ import * as Fetcher from "../src/Fetcher.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
 import { browserWith } from "./Browsers.ts"
+import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import {
   eventually,
@@ -28,6 +29,7 @@ import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
+const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
 
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
@@ -381,6 +383,18 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isAtLeast(result.timingsMs.total, result.timingsMs.session + result.timingsMs.page)
           const error = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs: 3_000 * timeScale }))
           assert.strictEqual(error._tag, "Blocked")
+        }))
+
+      it.effect("names the library device of a Session's Persona, and none for a Session that presents the machine", () =>
+        Effect.gen(function*() {
+          const result = yield* diagnostic("/article")
+          yield* Schema.decodeUnknownEffect(DiagnosticResult)(result)
+          // Where Sessions present Personas, a request that names no
+          // operating system gets a Windows one; elsewhere, the machine.
+          const persona = result.session.os !== machine
+          const drawn = (yield* pinnedLibrary).entries.find((entry) => entry.device.id === result.session.personaId)
+          assert.strictEqual(result.session.personaId !== undefined, persona)
+          assert.strictEqual(drawn?.device.operatingSystem.name, persona ? "windows" : undefined)
         }))
 
       it.effect("pairs a late redirected document with its own HTTP response after an assertion wait", () =>
