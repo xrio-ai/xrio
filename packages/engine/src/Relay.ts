@@ -808,12 +808,18 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             req.pipe(outbound)
           }
         }
-        send(isRepeatable(req))
-        res.once("close", () => {
+        const leave = () => {
           if (!res.writableFinished) current?.destroy()
           abandoned.abort()
           finish(Effect.void)
-        })
+        }
+        res.once("close", leave)
+        // The browser may have left while the request was prepared, such as
+        // while its site's name resolved, before this listened. Then nothing
+        // is sent, and no answer is piped into the closed connection, which
+        // would throw where nothing catches it.
+        if (res.destroyed) leave()
+        else send(isRepeatable(req))
         return Effect.sync(() => {
           over = true
           current?.destroy()

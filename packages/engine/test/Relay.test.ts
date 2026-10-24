@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Schema, Scope } from "effect"
+import { Deferred, Effect, Exit, Schema, Scope } from "effect"
 import { connect } from "node:net"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import * as Guard from "../src/Guard.ts"
@@ -51,12 +51,20 @@ const makeRelay = (
     Effect.provide(Guard.layer({ allow }))
   )
 
-/** Sends the Relay at `port` the request `head`, as the browser does, and returns a way to leave without its answer. */
+/**
+ * Sends the Relay at `port` the request `head`, as the browser does, and
+ * returns a way to leave without its answer, done once the Relay has closed
+ * the connection too.
+ */
 const sendAndLeave = (port: number, head: string) =>
-  Effect.callback<{ readonly leave: () => void }>((resume) => {
+  Effect.callback<{ readonly leave: Effect.Effect<void> }>((resume) => {
     const socket = connect(port, "127.0.0.1", () => {
       socket.write(head)
-      resume(Effect.succeed({ leave: () => socket.destroy() }))
+      const leave = Effect.callback<void>((left) => {
+        socket.once("close", () => left(Effect.void))
+        socket.end()
+      })
+      resume(Effect.succeed({ leave }))
     })
     socket.on("error", () => socket.destroy())
     return Effect.sync(() => socket.destroy())
@@ -309,7 +317,7 @@ describe("Relay through a SOCKS5 Proxy Source", () => {
       const { port } = yield* relay.open(socks5Source(proxy.port))
       const asked = yield* sendAndLeave(port, "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
       yield* eventually(() => proxy.received.length === 1)
-      asked.leave()
+      yield* asked.leave
       // Well within the 30 seconds a tunnel may take to open.
       yield* eventually(() => proxy.open() === 0)
     }))
@@ -479,6 +487,31 @@ describe("Relay with plain HTTP", () => {
       const host = `127.0.0.1:${site.port}`
       assert.strictEqual(yield* leaveMidAnswer(port, `http://${host}/`, ["Host", host]), 200)
       yield* eventually(() => site.open() === 0)
+    }))
+
+  it.live("sends nothing for a browser that left while the site's name was resolving", () =>
+    Effect.gen(function*() {
+      const site = yield* makeHttpSite()
+      const resolving = yield* Deferred.make<void>()
+      const resolved = yield* Deferred.make<void>()
+      const relay = yield* makeRelay(["slow.example"], {}, {
+        resolve: () =>
+          Deferred.succeed(resolving, undefined).pipe(
+            Effect.andThen(Deferred.await(resolved)),
+            Effect.as(["127.0.0.1"])
+          )
+      })
+      const { port } = yield* relay.open(direct)
+      const host = `slow.example:${site.port}`
+      const browser = yield* sendAndLeave(port, `GET http://${host}/left HTTP/1.1\r\nHost: ${host}\r\n\r\n`)
+      yield* Deferred.await(resolving)
+      // The Relay has closed the connection before the name resolves.
+      yield* browser.leave
+      yield* Deferred.succeed(resolved, undefined)
+      // A later request still gets through, and is the only one the site receives.
+      const result = yield* getThrough(port, `http://${host}/later`, ["Host", host])
+      assert.deepStrictEqual(result, { _tag: "Response", status: 200, body: "from the site" })
+      assert.deepStrictEqual(site.received.map(({ line }) => line), ["GET /later HTTP/1.1"])
     }))
 })
 
@@ -700,7 +733,7 @@ describe("Relay name requests", () => {
       const asked = yield* askForNameAndLeave(opened.port, "peer.example")
       // Its A and AAAA queries.
       yield* eventually(() => silent.queries.length === queried + 2)
-      asked.leave()
+      yield* asked.leave
       yield* eventually(() => proxy.open() === 0)
     }))
 
