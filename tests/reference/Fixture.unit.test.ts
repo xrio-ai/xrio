@@ -136,11 +136,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("serve", (it) => {
         assert.deepStrictEqual(fixture.network("route").hellos.map(({ from }) => from), ["proxy", "harness"])
       }),
     // It takes about 0.6 seconds, most of it the TLS site's two quarter-second
-    // delays. On CI's runners, in unit runs that took up to 20 seconds longer
-    // than usual, it took 1.7 and 2.3 seconds, and once ran past Vitest's
-    // default of 5 seconds with a handshake still under way. 30 seconds is
-    // more than ten times the slowest run that finished, and more than those
-    // unit runs' whole delay.
+    // delays. In October 2026, on CI's runners, in unit runs that took 18 to
+    // 26 seconds longer than the usual 14, it took 1.7 and 2.3 seconds, and
+    // once ran past Vitest's default of 5 seconds with a handshake still under
+    // way. 30 seconds is more than ten times the slowest run that finished,
+    // and more than those unit runs' whole delay.
     30_000
   )
 
