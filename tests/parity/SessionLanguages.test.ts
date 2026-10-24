@@ -4,12 +4,19 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Arbitrary, Effect, Fiber, FileSystem, Result, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { createHash, X509Certificate } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
+import { createServer as createHttpsServer } from "node:https"
 import { dirname } from "node:path"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
+
+const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
+const publicKeyHash = createHash("sha256")
+  .update(new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" })).digest("base64")
 
 const LanguageReading = Schema.Struct({
   language: Schema.String,
@@ -224,11 +231,52 @@ window.readHeaderScopes = async function() {
 })
 
 /**
+ * A page on `source.test` whose speculation rules prefetch a page of its own
+ * site and one of `destination.test`, another site. Chromium fetches the
+ * second through a network context of its own, apart from the profile's.
+ * Records each request's `Accept-Language` and `Sec-Purpose` by host and path.
+ */
+const servePrefetch = Effect.fn("SessionLanguages.servePrefetch")(function*() {
+  const requests = new Map<string, { readonly language: string; readonly purpose: string }>()
+  const server = createHttpsServer({ key: certificate, cert: certificate })
+  const port = yield* listen(server)
+  server.on("request", (request, response) => {
+    const url = new URL(request.url ?? "/", `https://${request.headers.host}`)
+    requests.set(`${url.hostname}${url.pathname}`, {
+      language: request.headers["accept-language"] ?? "",
+      purpose: request.headers["sec-purpose"]?.toString() ?? ""
+    })
+    if (!url.pathname.endsWith("/page")) {
+      response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Prefetched</title>")
+      return
+    }
+    const prefix = url.pathname.slice(0, -"page".length)
+    const rules = {
+      prefetch: [{
+        source: "list",
+        eagerness: "immediate",
+        urls: [`https://source.test:${port}${prefix}same`, `https://destination.test:${port}${prefix}cross`]
+      }]
+    }
+    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(
+      `<!doctype html><link rel="icon" href="data:,"><script type="speculationrules">${
+        JSON.stringify(rules)
+      }</script><body>`
+    )
+  })
+  return { url: (label: string) => `https://source.test:${port}/${label}/page`, requests }
+})
+
+/**
  * English defaults distinguish the browser from each Session's assigned language.
  * The calling test's scope owns the browser and local server.
  */
-const englishBrowser = Effect.fn("SessionLanguages.englishBrowser")(function*() {
-  const connection = yield* launch([], undefined, { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LANGUAGE: "en_US" })
+const englishBrowser = Effect.fn("SessionLanguages.englishBrowser")(function*(switches: ReadonlyArray<string> = []) {
+  const connection = yield* launch(switches, undefined, {
+    LANG: "en_US.UTF-8",
+    LC_ALL: "en_US.UTF-8",
+    LANGUAGE: "en_US"
+  })
   const { product } = yield* connection.send("Browser.getVersion", {})
   const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
   const site = yield* serve()
@@ -746,6 +794,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         readHeaders(english, "english", "en-US,en;q=0.9"),
         readHeaders(unassigned, "unassigned", "en-US,en;q=0.9")
       ], { concurrency: "unbounded" })
+      yield* connection.send("Browser.close", {})
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+    }).pipe(Effect.scoped))
+  it.effect("a Session's same-site and cross-site prefetches send its languages", () =>
+    Effect.gen(function*() {
+      const { connection, persona } = yield* englishBrowser([
+        `--ignore-certificate-errors-spki-list=${publicKeyHash}`,
+        "--host-resolver-rules=MAP *.test 127.0.0.1"
+      ])
+      const site = yield* servePrefetch()
+      const readPrefetches = Effect.fn("SessionLanguages.readPrefetches")(function*(page: Page.Page, label: string) {
+        yield* connection.send("Target.activateTarget", { targetId: page.targetId })
+        const paths = {
+          page: `source.test/${label}/page`,
+          same: `source.test/${label}/same`,
+          cross: `destination.test/${label}/cross`
+        }
+        yield* Effect.gen(function*() {
+          while (!site.requests.has(paths.same) || !site.requests.has(paths.cross)) yield* Effect.sleep("20 millis")
+        }).pipe(Effect.timeout("15 seconds"))
+        const requests = {
+          page: site.requests.get(paths.page),
+          same: site.requests.get(paths.same),
+          cross: site.requests.get(paths.cross)
+        }
+        assert.strictEqual(requests.same?.purpose, "prefetch", `${label}: same-site`)
+        assert.strictEqual(requests.cross?.purpose, "prefetch", `${label}: cross-site`)
+        return { page: requests.page?.language, same: requests.same?.language, cross: requests.cross?.language }
+      })
+      const german = yield* BrowserContext.make(connection, { session: { persona, languages: ["de-DE", "de", "en"] } })
+      const sessionPage = yield* Page.open(german)
+      yield* Page.navigate(sessionPage, site.url("session"), { maxWait: "15 seconds" })
+      const session = yield* readPrefetches(sessionPage, "session")
+      const regular = yield* readPrefetches(yield* openRegularPage(connection, site.url("regular")), "regular")
+      const sessionHeader = "de-DE,de;q=0.9,en;q=0.8"
+      assert.deepStrictEqual(session, { page: sessionHeader, same: sessionHeader, cross: sessionHeader })
+      const browserHeader = "en-US,en;q=0.9"
+      assert.deepStrictEqual(regular, { page: browserHeader, same: browserHeader, cross: browserHeader })
       yield* connection.send("Browser.close", {})
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
     }).pipe(Effect.scoped))

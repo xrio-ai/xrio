@@ -70,3 +70,4 @@ Name-each-WebGL-context-s-cache-partition.patch
 Keep-Session-zoom-levels-independent.patch
 Send-WebRTC-s-UDP-through-a-proxy-that-carries-it.patch
 Gather-WebRTC-s-UDP-through-a-proxy-that-carries-it.patch
+Send-a-Session-s-languages-on-isolated-prefetch.patch
