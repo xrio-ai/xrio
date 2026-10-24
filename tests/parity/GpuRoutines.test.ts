@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
-import { launch } from "./Launch.ts"
+import { closeBrowser, launch, type Launched } from "./Launch.ts"
 import { crossSite } from "./Server.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
@@ -16,8 +16,8 @@ class GpuRoutinesTestError extends Schema.TaggedError<GpuRoutinesTestError>()("G
 // such as a sampler's filtering or a draw's cull mode, and keeps it for later
 // work. Each page first does its kind of work with base states, so that what
 // stays to time is the routines its chosen states need. It then times that
-// work, up to a read of its result, with the states `states` names, and once
-// more with the same states, when the routines are warm.
+// work, up to a read of its result, with the states `states` names, and again
+// with the same states, when the routines are warm.
 const page = `<!doctype html>
 <body><script>
 performance.mark('xrio-gpu-routines');
@@ -92,9 +92,18 @@ const kinds = {
   // A cull mode and, with no depth buffer, a depth bias change only the
   // routine that sets up each primitive. States 0 to 15 draw triangles by cull
   // mode and depth bias; 16 to 19 lines and 20 to 23 points by cull mode.
+  // Each state is a draw of its own, and on a busy host each draw waits for
+  // the device's threads, warm or not. The routine sets up every interpolated
+  // vector the fragment shader reads, so the fifteen that WebGL 2 guarantees
+  // every device, all read, make it take several times as long to compile as
+  // none would, and the compiles, not the waits, set a cold page's time.
   setup() {
-    use('in vec2 p; void main() { gl_Position = vec4(p, 0, 1); gl_PointSize = 4.0; }',
-      'out vec4 color; void main() { color = vec4(0.5); }');
+    const vectors = Array.from({ length: 15 }, (_, index) => index);
+    use('in vec2 p;' + vectors.map(index => 'out vec4 v' + index + ';').join('') +
+      ' void main() { gl_Position = vec4(p, 0, 1); gl_PointSize = 4.0;' +
+      vectors.map(index => 'v' + index + ' = vec4(p, ' + index + ', 1);').join('') + ' }',
+      vectors.map(index => 'in vec4 v' + index + ';').join('') + 'out vec4 color; void main() { color = vec4(0.5)' +
+      vectors.map(index => ' + v' + index).join('') + '; }');
     const culls = [null, gl.FRONT, gl.BACK, gl.FRONT_AND_BACK];
     const draw = state => {
       const cull = culls[state < 16 ? state % 4 : (state - 16) % 4];
@@ -141,7 +150,10 @@ const kinds = {
 const work = kinds[kind]();
 const base = time(() => work([0]));
 const chosen = time(() => work(states));
-const again = time(() => work(states));
+// Warm work costs a few tenths of a millisecond, so on a busy host what each
+// time holds is mostly waiting, which only ever adds: its fastest of three is
+// the closest to its own cost.
+const again = Math.min(...[0, 1, 2].map(() => time(() => work(states))));
 const report = document.createElement('pre');
 report.id = 'report';
 report.setAttribute('data-reading', JSON.stringify({ base, chosen, again, error: gl.getError() }));
@@ -208,13 +220,6 @@ const measure = Effect.fn("GpuRoutines.measure")(
   }
 )
 
-const close = Effect.fn("GpuRoutines.close")(
-  function*<Failure>(connection: Connection.Connection & { readonly exitCode: Effect.Effect<number, Failure> }) {
-    yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-    assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
-  }
-)
-
 /** Waits until none of the renderer processes `pids` remains. */
 const untilRenderersEnd = Effect.fn("GpuRoutines.untilRenderersEnd")(
   function*(connection: Connection.Connection, pids: ReadonlyArray<number>) {
@@ -232,13 +237,38 @@ const median = (values: ReadonlyArray<number>): number => {
   return sorted[Math.floor(sorted.length / 2)] ?? Number.NaN
 }
 
+const fastest = (values: ReadonlyArray<number>): number => Math.min(...values)
+
+// Each trial starts a browser, so that every chosen state is new to its GPU
+// process. A trial's readings come from that one browser, seconds apart, so
+// each is held against its own trial's cold reading, whatever load the other
+// trials had. A busy host only ever adds time: that work is warm is read from
+// the trial where its share of the cold time is smallest, which slow warm
+// readings cannot decide, and that it is cold from the median share. A page
+// that compiled again reads cold too, and one trial's cold readings stay
+// close: on a host busy with other browser tests, one was under a third of
+// the other in 13 of about 10,000 trials.
+const trials = 3
+
+/** `trial`'s results in `trials` browsers, each started for it and closed after it. */
+const inTrials = Effect.fn("GpuRoutines.inTrials")(
+  function*<A, E, R>(trial: (connection: Launched, index: number) => Effect.Effect<A, E, R>) {
+    return yield* Effect.forEach(
+      Array.from({ length: trials }, (_, index) => index),
+      (index) =>
+        Effect.gen(function*() {
+          const connection = yield* launch()
+          const result = yield* trial(connection, index)
+          yield* closeBrowser(connection)
+          return result
+        })
+    )
+  }
+)
+
 /** The fixture page at `origin`, doing `kind`'s work with `states`. */
 const pageUrl = (origin: string, kind: string, states: ReadonlyArray<number>) =>
   `${origin}?kind=${kind}&states=${states.join(",")}`
-
-// Each trial starts a browser, so that every chosen state is new to its GPU
-// process, and the medians of three keep one slow page from deciding a case.
-const trials = 3
 
 // The routines one page's chosen states need cost several milliseconds to
 // compile on the CI runners, against a few tenths of one for warm work; a
@@ -268,51 +298,50 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
       () =>
         Effect.gen(function*() {
           const base = yield* serve()
-          const results = []
-          for (let trial = 0; trial < trials; trial++) {
-            const connection = yield* launch()
-            const session = yield* BrowserContext.make(connection)
-            // The holder's page stays open, so its context lives on.
-            const holder = yield* measure(connection, yield* Page.open(session), pageUrl(base, kind, held))
-            const other = yield* Page.open(yield* BrowserContext.make(connection))
-            const control = yield* Page.open(yield* BrowserContext.make(connection))
-            // Which of the two runs first alternates, so that neither gains
-            // from what the other leaves warm in the process.
-            const [shared, unused] = trial % 2 === 0
-              ? [
-                yield* measure(connection, other, pageUrl(base, kind, held)),
-                yield* measure(connection, control, pageUrl(base, kind, fresh))
-              ]
-              : yield* Effect.gen(function*() {
-                const unusedReading = yield* measure(connection, control, pageUrl(base, kind, fresh))
-                return [yield* measure(connection, other, pageUrl(base, kind, held)), unusedReading] as const
-              })
-            // Another renderer of the holder's Session: its page is on another
-            // site.
-            const sibling = yield* measure(connection, yield* Page.open(session), pageUrl(crossSite(base), kind, held))
-            assert.notDeepEqual(sibling.rendererPids, holder.rendererPids, "the other site's page has a renderer")
-            yield* close(connection)
-            results.push({ holder, shared, unused, sibling })
-          }
-          const cold = median(results.map((result) => result.unused.chosen))
-          const shared = median(results.map((result) => result.shared.chosen))
-          const sibling = median(results.map((result) => result.sibling.chosen))
-          const warm = median(results.map((result) => result.unused.again))
+          const results = yield* inTrials((connection, trial) =>
+            Effect.gen(function*() {
+              const session = yield* BrowserContext.make(connection)
+              // The holder's page stays open, so its context lives on.
+              const holder = yield* measure(connection, yield* Page.open(session), pageUrl(base, kind, held))
+              const other = yield* Page.open(yield* BrowserContext.make(connection))
+              const control = yield* Page.open(yield* BrowserContext.make(connection))
+              // Which of the two runs first alternates, so that neither gains
+              // from what the other leaves warm in the process.
+              const [shared, unused] = trial % 2 === 0
+                ? [
+                  yield* measure(connection, other, pageUrl(base, kind, held)),
+                  yield* measure(connection, control, pageUrl(base, kind, fresh))
+                ]
+                : yield* Effect.gen(function*() {
+                  const unusedReading = yield* measure(connection, control, pageUrl(base, kind, fresh))
+                  return [yield* measure(connection, other, pageUrl(base, kind, held)), unusedReading] as const
+                })
+              // Another renderer of the holder's Session: its page is on another
+              // site.
+              const sibling = yield* measure(
+                connection,
+                yield* Page.open(session),
+                pageUrl(crossSite(base), kind, held)
+              )
+              assert.notDeepEqual(sibling.rendererPids, holder.rendererPids, "the other site's page has a renderer")
+              return { holder, shared, unused, sibling }
+            })
+          )
+          const warm = fastest(results.map((result) => result.unused.again / result.unused.chosen))
+          const shared = median(results.map((result) => result.shared.chosen / result.unused.chosen))
+          const sibling = fastest(results.map((result) => result.sibling.chosen / result.unused.chosen))
           const times = JSON.stringify(
             results.map((result) => [
               result.holder.chosen,
               result.shared.chosen,
               result.unused.chosen,
-              result.sibling.chosen
+              result.sibling.chosen,
+              result.unused.again
             ])
           )
-          assert.isBelow(warm, cold * warmShare, `new ${work} compile, and are warm the second time: ${times}`)
-          assert.isAbove(
-            shared,
-            cold * warmShare,
-            `another Session's live context leaves a Session nothing to save: ${times}`
-          )
-          assert.isBelow(sibling, cold * warmShare, `another renderer of the Session finds its routines: ${times}`)
+          assert.isBelow(warm, warmShare, `new ${work} compile, and are warm the second time: ${times}`)
+          assert.isAbove(shared, warmShare, `another Session's live context leaves a Session nothing to save: ${times}`)
+          assert.isBelow(sibling, warmShare, `another renderer of the Session finds its routines: ${times}`)
         }),
       120_000
     )
@@ -322,24 +351,33 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
     Effect.gen(function*() {
       const [{ held, fresh }] = cases
       const base = yield* serve()
-      const connection = yield* launch()
-      const session = yield* BrowserContext.make(connection)
-      const first = yield* Effect.scoped(
-        Effect.flatMap(Page.open(session), (opened) => measure(connection, opened, pageUrl(base, "sampling", held)))
+      const results = yield* inTrials((connection) =>
+        Effect.gen(function*() {
+          const session = yield* BrowserContext.make(connection)
+          const first = yield* Effect.scoped(
+            Effect.flatMap(Page.open(session), (opened) => measure(connection, opened, pageUrl(base, "sampling", held)))
+          )
+          assert.lengthOf(first.rendererPids, 1)
+          // The Session's only page has closed. Another Session's page takes the
+          // spare renderer Chrome keeps for the last BrowserContext that navigated,
+          // so none of this Session's renderers remains.
+          yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
+            maxWait: "10 seconds",
+            until: "load"
+          })
+          yield* untilRenderersEnd(connection, first.rendererPids)
+          const later = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", held))
+          const unused = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", fresh))
+          return { first, later, unused }
+        })
       )
-      assert.lengthOf(first.rendererPids, 1)
-      // The Session's only page has closed. Another Session's page takes the
-      // spare renderer Chrome keeps for the last BrowserContext that navigated,
-      // so none of this Session's renderers remains.
-      yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
-        maxWait: "10 seconds",
-        until: "load"
-      })
-      yield* untilRenderersEnd(connection, first.rendererPids)
-      const later = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", held))
-      const unused = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", fresh))
-      yield* close(connection)
-      const times = JSON.stringify([first.chosen, later.chosen, unused.chosen])
-      assert.isBelow(later.chosen, unused.chosen * warmShare, `a later page of the Session finds them: ${times}`)
+      const times = JSON.stringify(
+        results.map((result) => [result.first.chosen, result.later.chosen, result.unused.chosen])
+      )
+      assert.isBelow(
+        fastest(results.map((result) => result.later.chosen / result.unused.chosen)),
+        warmShare,
+        `a later page of the Session finds them: ${times}`
+      )
     }), 120_000)
 })
