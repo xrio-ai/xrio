@@ -51,6 +51,7 @@ jobs:
       - run: bash infra/ci-runner/test-stage-browser.sh
       - run: bash infra/ci-runner/test-check-main-inputs.sh
       - run: bash infra/ci-runner/test-deploy.sh
+      - run: bash infra/ci-runner/test-dockerfile.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       - run: bash infra/ci-runner/test-cleanup-tmp.sh
       # These regressions end every browser in the container, so they stay

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # A GitHub Actions runner for Xrio's checks, run on our build server while the
 # repository is private. Based on GitHub's official runner image,
-# pinned by digest; update the version, digest and checksums together.
+# pinned by digest; update the version, digest and checksums together, and
+# UBUNTU_SNAPSHOT with them, and check that the new base image lists no apt
+# source but Ubuntu's archive and the PPA removed below.
 FROM ghcr.io/actions/actions-runner:2.337.0@sha256:e5496277be5d09bc968b3d64911b74e219ac4a3f2edce956a3ecf9271bea1ef4
 
 ARG NODE_VERSION=26.10.0
@@ -13,8 +15,31 @@ ARG SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e
 # reference (tests/reference/). Update both with each rebase.
 ARG REFERENCE_VERSION=154.0.8037.97
 ARG REFERENCE_SHA256=487c3b0e89f786d9257a6265a29bacf18b893e90f29c0ef6f7be9706ecc8c7a2
+# The moment whose Ubuntu packages the image installs, from Ubuntu's snapshot
+# service, which serves Ubuntu's archive as it was then. The archive itself
+# keeps only the newest version of each package in each pocket, so a build
+# without a layer cache would otherwise install whatever is newest that day,
+# and fail once a pinned update is replaced. Moving it is how the image gets
+# Ubuntu's updates, its unpinned packages included. After moving it, compare
+# each pin below with what the new moment offers (apt-cache policy, after
+# apt-get update): a replaced update no longer installs, but a pinned release
+# version can still install while the moment offers its update, so nothing
+# shows the pin is behind. Move a pin once what it was measured with reads the
+# same with the new version, then run the checks on the new image before the
+# runners get it. test-dockerfile.sh checks that the snapshot is set before
+# the package steps.
+ARG UBUNTU_SNAPSHOT=20261024T000000Z
 
 USER root
+
+# The build reads Ubuntu's archive alone. The base image also lists the Git PPA
+# its Git came from, but Launchpad's snapshots of a PPA reach back only weeks,
+# so a moment of it would stop resolving, and apt-get update would then fail.
+# The image keeps the base image's Git, which its digest pins: the package
+# step below leaves it, since the archive's is older. test-dockerfile.sh checks
+# that this step runs before the package steps.
+RUN rm /etc/apt/sources.list.d/git-core-ubuntu-ppa-noble.sources \
+  && printf 'APT::Snapshot "%s";\n' "${UBUNTU_SNAPSHOT}" > /etc/apt/apt.conf.d/50xrio-snapshot
 
 # Tools for the jobs (rsync, which the browser tools copy our C++ code with),
 # then what Xrio Browser needs to run for the integration
@@ -66,10 +91,11 @@ RUN set -eu; \
 
 # The parity harness's reference browser, from Google's storage, checked
 # against the checksum pinned above. Xvfb gives its headful run a screen, and
-# iproute2 brings loopback up in the network namespace the harness runs in.
-# Xvfb is pinned to the version the harness was measured with.
+# iproute2 sets up the network namespaces the harness and the leak tests run
+# in (tests/reference/isolated.sh, tests/leaks/network.sh). Xvfb is pinned to
+# the version the harness was measured with.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends xvfb=2:21.1.12-1ubuntu1.8 iproute2=6.1.0-1ubuntu6.4 unzip \
+  && apt-get install -y --no-install-recommends xvfb=2:21.1.12-1ubuntu1.9 iproute2 unzip \
   && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
   cd /tmp; \
