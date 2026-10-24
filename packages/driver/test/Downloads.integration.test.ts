@@ -242,6 +242,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
         assert.strictEqual(yield* fileSystem.readFileString(`${directory}/data.csv`), payload)
         yield* Scope.close(downloadScope, Exit.void)
         const removed = yield* fileSystem.stat(directory).pipe(
+          // Cleanup renames the directory aside before it puts a file in its
+          // place, so for a moment nothing is there.
+          Effect.retry({
+            while: (error) => error.reason._tag === "NotFound",
+            schedule: Schedule.spaced("20 millis")
+          }),
           Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (info) => info.type === "File" }),
           Effect.timeout("10 seconds")
         )
