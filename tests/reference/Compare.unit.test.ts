@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Reading } from "./Browsers.ts"
+import { busyHostResumption } from "./captured/BusyHostResumption.ts"
 import { proxySourceResumption as captured } from "./captured/ProxySourceResumption.ts"
 import { type Allowed, compare, differ, flatten, passes, type Readings } from "./Compare.ts"
+import type { ClientHello } from "./Tls.ts"
 
 const noNetwork = { hellos: [], http2: [], abandoned: [] }
 
@@ -116,17 +118,26 @@ const withNetwork = (base: Reading, change: (network: Reading["network"]) => Rea
   ...base,
   network: change(base.network)
 })
+/** `base` with each resumption's ClientHello changed by `change`. */
+const withResumptions = (base: Reading, change: (hello: ClientHello) => ClientHello): Reading =>
+  withNetwork(base, (network) => ({
+    ...network,
+    hellos: network.hellos.map((connection) =>
+      "extensionTypes" in connection.hello && connection.hello.extensionTypes.includes(41)
+        ? { ...connection, hello: change(connection.hello) }
+        : connection
+    )
+  }))
 
 describe("a run whose reference resumed a session on an additional connection", () => {
   it("compares the full handshakes with each other, and the additional connection is still a difference", () => {
     const comparison = compare(capturedReadings, [], networkPaths)
     assert.deepStrictEqual(
       comparison.differences.map(({ path, xrio, reference }) =>
-        path.startsWith("proxy.") || path === "network.tls.resumptions" ? path : [path, xrio, reference]
+        path.startsWith("proxy.") ? path : [path, xrio, reference]
       ),
       [
-        ["network.tls.connections.resumed", 0, 1],
-        "network.tls.resumptions",
+        ["network.tls.connections", 1, 2],
         "proxy.CONNECT tls-site#2.header.host",
         "proxy.CONNECT tls-site#2.header.proxy-connection",
         "proxy.CONNECT tls-site#2.header.user-agent",
@@ -157,20 +168,36 @@ describe("a run whose reference resumed a session on an additional connection", 
       hellos: [...network.hellos, ...network.hellos]
     }))
     const headful = capturedReadings.xrio
-    assert.deepStrictEqual(differencesIn({ ...capturedReadings, xrio, headful }), ["network.tls.connections.full"])
+    assert.deepStrictEqual(differencesIn({ ...capturedReadings, xrio, headful }), ["network.tls.connections"])
+  })
+})
+
+describe("a run whose second connection resumed in Xrio Browser and made a full handshake in the reference", () => {
+  const busy = {
+    xrio: { ...reading({}), ...busyHostResumption.xrio },
+    headful: { ...reading({}), ...busyHostResumption.headful }
+  }
+
+  it("compares the same connections alike, either way round", () => {
+    assert.deepStrictEqual(differencesIn({ ...busy, withoutInfobar: busy.headful }), [])
+    assert.deepStrictEqual(
+      differencesIn({ xrio: busy.headful, headful: busy.xrio, withoutInfobar: busy.xrio }),
+      []
+    )
   })
 
-  it("still finds a resumption that differs from the reference's", () => {
-    const xrio = withNetwork(capturedReadings.headful, (network) => ({
-      ...network,
-      hellos: network.hellos.map((connection) =>
-        "extensionTypes" in connection.hello && connection.hello.extensionTypes.includes(41)
-          ? { ...connection, hello: { ...connection.hello, legacyVersion: 0x0301 } }
-          : connection
-      )
+  it("still finds a resumption whose ClientHello differs but for its key", () => {
+    const xrio = withResumptions(busy.xrio, (hello) => ({ ...hello, legacyVersion: 0x0301 }))
+    assert.includeMembers(differencesIn({ ...busy, xrio, withoutInfobar: busy.headful }), ["network.tls.hellos"])
+  })
+
+  it("still finds a pre-shared key whose shape differs, where both resumed", () => {
+    const xrio = withResumptions(busy.xrio, (hello) => ({
+      ...hello,
+      extensions: { ...hello.extensions, "41": { identities: [208], binders: [32] } }
     }))
-    assert.deepStrictEqual(differencesIn({ ...capturedReadings, xrio, headful: capturedReadings.headful }), [
-      "network.tls.resumptions"
+    assert.deepStrictEqual(differencesIn({ xrio, headful: busy.xrio, withoutInfobar: busy.xrio }), [
+      "network.tls.preSharedKeys"
     ])
   })
 })
@@ -251,8 +278,8 @@ describe("compare", () => {
   it("passes when every path is equal", () => {
     const comparison = compare(readings(base, base, base, base), [])
     assert.isTrue(passes(comparison))
-    // Two page paths, the two kinds of TLS connection's counts and ClientHellos, and the HTTP/2 starts.
-    assert.strictEqual(comparison.compared, 7)
+    // Two page paths, the TLS connections' count, their ClientHellos and pre-shared keys, and the HTTP/2 starts.
+    assert.strictEqual(comparison.compared, 6)
   })
 
   it("labels a difference by the other references", () => {

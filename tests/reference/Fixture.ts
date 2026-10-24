@@ -519,8 +519,10 @@ export const serve = Effect.fn("Fixture.serve")(function*() {
   // origin a page is navigating to, a few milliseconds after the
   // navigation's own; at loopback speed, it raced the first connection's
   // HTTP/2 session, and opened only in some runs. With the delay it opens in
-  // every run, and makes a full handshake of its own, since the first has no
-  // session yet for it to resume.
+  // every run, and usually makes a full handshake of its own, since the first
+  // has no session yet for it to resume. On a busy host it can start after
+  // the first's handshake has ended and resume instead, which the comparison
+  // allows for.
   const tls = yield* serveTls({
     hello: (hello, peer, evidence) => networkOf(active).hellos.push({ hello, from: fromOnce(peer), evidence }),
     http2Start: (start, peer) => networkOf(active).http2.push({ start, from: fromOnce(peer) }),

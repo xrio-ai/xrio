@@ -11,10 +11,10 @@ export type Flat = ReadonlyMap<string, Value>
 
 /**
  * Paths whose values are lists in no meaningful order, which compare by
- * membership: the API surface, and the distinct ClientHellos and HTTP/2
- * starts of a run's connections.
+ * membership: the API surface, and the distinct ClientHellos, pre-shared
+ * keys' shapes and HTTP/2 starts of a run's connections.
  */
-const setPaths = [/^page\.[^.]+\.surface\./, /^network\.(tls\.(hellos|resumptions)|http2\.starts)$/]
+const setPaths = [/^page\.[^.]+\.surface\./, /^network\.(tls\.(hellos|preSharedKeys)|http2\.starts)$/]
 
 /** The items of a list without repeats, by their JSON, in the order of their JSON, whatever order they came in. */
 const distinct = <A>(items: ReadonlyArray<A>): ReadonlyArray<A> =>
@@ -68,18 +68,30 @@ const flattenRequests = <A extends RecordedRequest>(
  * server began: it offers a pre-shared key, extension 41, which a browser
  * holds only once a handshake with the server has completed.
  */
-const resumes = (hello: ClientHello | { readonly error: string }) =>
-  "extensionTypes" in hello && hello.extensionTypes.includes(41)
+const resumes = (hello: ClientHello) => hello.extensionTypes.includes(41)
+
+/** A ClientHello as its connection would send it for a full handshake: a resumption's without its pre-shared key. */
+const withoutPreSharedKey = (hello: ClientHello | { readonly error: string }) =>
+  "extensionTypes" in hello && resumes(hello)
+    ? {
+      ...hello,
+      extensionTypes: hello.extensionTypes.filter((type) => type !== 41),
+      extensions: Object.fromEntries(Object.entries(hello.extensions).filter(([type]) => type !== "41"))
+    }
+    : hello
+
+/** The shapes of the pre-shared keys a run's resumptions offered: their tickets' and binders' lengths. */
+const preSharedKeysPath = "network.tls.preSharedKeys"
 
 /**
  * A reading's paths and values: `page.<scope>.<section>...` for what each
  * scope read, `network.tls.hellos` and `network.http2.starts` for every
- * distinct ClientHello of a full handshake and HTTP/2 start, with the first
- * in their sorted order in detail under `.first`, `network.tls.resumptions`
- * for every distinct ClientHello that resumes a session,
- * `network.tls.connections` for how many connections made each kind of
- * handshake, `requests.<target>#<n>.names` for the header names of the n-th
- * request to a target, in order, and `requests.<target>#<n>.header.<name>`
+ * distinct ClientHello, a resumption's without its pre-shared key, and HTTP/2
+ * start, with the first in their sorted order in detail under `.first`,
+ * `network.tls.preSharedKeys` for the shape of every distinct pre-shared key
+ * a resumption offered, `network.tls.connections` for how many connections
+ * the run made, `requests.<target>#<n>.names` for the header names of the
+ * n-th request to a target, in order, and `requests.<target>#<n>.header.<name>`
  * for each header's values, every occurrence in order; and the same under
  * `proxy.<method> <target>#<n>` for what the upstream proxy received.
  */
@@ -93,18 +105,25 @@ export const flatten = (reading: Reading): Flat => {
   }
   // Every distinct ClientHello and HTTP/2 start of the run, and for a
   // readable report, the first of each in that order, which arrival does
-  // not change. A ClientHello that resumes a session is compared with the
-  // other browser's resumptions, not with its full handshakes. How many
-  // connections made each kind of handshake is compared too, so that an
-  // additional connection still differs when its ClientHello is the same.
-  const full = reading.network.hellos.filter(({ hello }) => !resumes(hello))
-  const resumed = reading.network.hellos.filter(({ hello }) => resumes(hello))
-  const hellos = distinct(full.map(({ hello }) => hello))
+  // not change. A browser's second connection to the TLS site resumes the
+  // first's session only if it starts after the first's handshake has ended,
+  // which the host's load decides as much as the browser. So a resumption's
+  // ClientHello is compared with the full handshakes', without the
+  // pre-shared key that alone tells them apart, and the run's connections
+  // are counted whatever their handshakes, so that an additional connection
+  // still differs when its ClientHello is the same.
+  const hellos = distinct(reading.network.hellos.map(({ hello }) => withoutPreSharedKey(hello)))
   const starts = distinct(reading.network.http2.map(({ start }) => start))
-  flat.set("network.tls.connections.full", full.length)
-  flat.set("network.tls.connections.resumed", resumed.length)
+  flat.set("network.tls.connections", reading.network.hellos.length)
   flat.set("network.tls.hellos", hellos)
-  flat.set("network.tls.resumptions", distinct(resumed.map(({ hello }) => hello)))
+  flat.set(
+    preSharedKeysPath,
+    distinct(
+      reading.network.hellos.flatMap(({ hello }) =>
+        "extensionTypes" in hello && resumes(hello) ? [hello.extensions["41"]] : []
+      )
+    )
+  )
   flat.set("network.http2.starts", starts)
   if (hellos[0] !== undefined) flattenInto(flat, "network.tls.first", hellos[0])
   if (starts[0] !== undefined) flattenInto(flat, "network.http2.first", starts[0])
@@ -147,6 +166,11 @@ export const differ = (
   xrio: Value,
   reference: Value
 ): { readonly xrio: Value; readonly reference: Value } | undefined => {
+  // A browser that, by timing, made only full handshakes offered no key to
+  // compare: the keys' shapes compare only where both browsers resumed.
+  if (path === preSharedKeysPath && [xrio, reference].some((side) => Array.isArray(side) && side.length === 0)) {
+    return undefined
+  }
   if (isSet(path) && Array.isArray(xrio) && Array.isArray(reference)) {
     const theirs = new Set(reference.map(json))
     const ours = new Set(xrio.map(json))
