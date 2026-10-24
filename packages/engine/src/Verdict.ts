@@ -20,10 +20,13 @@ export type Attempt =
   }
 
 // The statuses with which a site refuses a page: unauthorized, which a site's
-// check in the browser answers with too, forbidden, and too many requests.
-const refusals = new Set([401, 403, 429])
+// check in the browser answers with too, forbidden, and too many requests;
+// and accepted, with which sites hold a page back while their check in the
+// browser runs. Accepted means a request still being processed, which an
+// ordinary page is rarely answered with.
+const refusals = new Set([202, 401, 403, 429])
 
-/** Whether a site answering with `status` refuses the page: only such a page can be a block. */
+/** Whether a site answering with `status` refuses the page, or holds it back: only such a page can be a block. */
 export const refuses = (status: number): boolean => refusals.has(status)
 
 // A page with fewer words than this is too thin to be a site's own page about
@@ -45,14 +48,16 @@ const asksOnlyForCredentials = (attempt: Extract<Attempt, { readonly _tag: "Load
  * Xrio's judgement of a loaded page, from
  * general signs only; nothing recognizes a particular anti-bot vendor.
  *
- * A page is a block only when the site refused it (401, 403 or 429) and the
- * page is thin; signs on the page then tell which kind: a CAPTCHA, a
- * challenge that sends itself elsewhere soon, or a plain refusal. A 401 that
- * asks for HTTP authentication, or whose page has a password field, as a
- * sign-in page has, only asks for credentials, and is no block. The other
- * signs alone decide nothing, since ordinary pages have them too: a sign-in
- * page with an invisible CAPTCHA, a "redirecting" notice, a site's own short
- * 503. Every other page with content is `ok`, its status returned with it.
+ * A page is a block only when the site refused it (401, 403 or 429) or
+ * answered it with 202, as sites hold a page back while a check in the
+ * browser runs, and the page is thin; signs on the page then tell which kind:
+ * a CAPTCHA, a challenge that sends itself elsewhere soon, or a plain refusal.
+ * A 401 that asks for HTTP authentication, or whose page has a password
+ * field, as a sign-in page has, only asks for credentials, and is no block.
+ * The other signs alone decide nothing, since ordinary pages have them too: a
+ * sign-in page with an invisible CAPTCHA, a "redirecting" notice, a site's
+ * own short 503. Every other page with content is `ok`, its status returned
+ * with it.
  */
 export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "Failed") return "error"

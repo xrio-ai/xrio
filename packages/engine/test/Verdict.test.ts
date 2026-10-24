@@ -22,11 +22,11 @@ const loaded = (
 
 describe("refuses", () => {
   it("is true only for the statuses a thin page is a block with", () => {
-    for (const status of [401, 403, 429]) {
+    for (const status of [202, 401, 403, 429]) {
       assert.isTrue(refuses(status), String(status))
       assert.notStrictEqual(loaded(status, { words: thin }), "ok", String(status))
     }
-    for (const status of [200, 404, 503]) {
+    for (const status of [200, 201, 204, 404, 503]) {
       assert.isFalse(refuses(status), String(status))
       assert.strictEqual(loaded(status, { words: thin }), "ok", String(status))
     }
@@ -43,6 +43,18 @@ describe("judge", () => {
     for (const status of [401, 403, 429]) {
       assert.strictEqual(loaded(status, { words: thin }), "blocked", String(status))
     }
+  })
+
+  it("calls a thin page the site held back with 202 a block, as a check in the browser runs, and one with content the site's own", () => {
+    // A check that shows nothing and reloads the page by its script, and one
+    // that sends itself to the check's page at once.
+    assert.strictEqual(loaded(202, { words: 0 }), "blocked")
+    assert.strictEqual(loaded(202, { words: 0, refreshAfter: 0 }), "challenge")
+    assert.strictEqual(loaded(202, { words: thin, captcha: true }), "captcha")
+    // A site's own page about a request it is still processing.
+    assert.strictEqual(loaded(202, { words: full }), "ok")
+    // Only a 401 asks for credentials.
+    assert.strictEqual(loaded(202, { words: thin, passwordField: true }, undefined, true), "blocked")
   })
 
   it("returns a 401 that only asks for credentials as the site's own page, however thin", () => {

@@ -562,10 +562,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             )
           )
           // Each check a browser passes was served, and then the article.
-          for (const path of ["/passed-in-a-browser", "/passed-in-a-frame"]) {
+          for (
+            const [path, status] of [
+              ["/passed-in-a-browser", 403],
+              ["/passed-in-a-frame", 403],
+              ["/accepted-while-checking", 202]
+            ] as const
+          ) {
             assert.deepStrictEqual(
               served.filter((entry) => entry.path === path).map((entry) => entry.status),
-              [403, 200],
+              [status, 200],
               path
             )
           }

@@ -142,6 +142,36 @@ export const blockPages: ReadonlyArray<BlockPage> = [
         )
   },
   {
+    path: "/accepted-while-checking",
+    about:
+      "a check a browser passes, answered with 202 while it runs: after the page has gone quiet, its script sets a cookie and loads the page again, which the site serves",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response, cookie) =>
+      cookie.includes(checked)
+        ? send(response, 200, article)
+        : send(
+          response,
+          202,
+          page(`<script>setTimeout(() => { document.cookie = "${checked}; path=/"; location.reload() }, 2000)</script>`)
+        )
+  },
+  {
+    path: "/accepted",
+    about: "the site's own page about a request it is still processing, answered with 202, which is content",
+    expected: { _tag: "Result", status: 202, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        202,
+        page(
+          `<h1>Your export is being prepared</h1>${
+            "<p>We are gathering the records you asked for. This page shows their progress, so come back to it later.</p>"
+              .repeat(8)
+          }`
+        )
+      )
+  },
+  {
     path: "/unauthorized",
     about: "a short refusal answered with 401, as a check in the browser can be",
     expected: { _tag: "Blocked", verdict: "blocked" },
