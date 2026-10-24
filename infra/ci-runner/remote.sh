@@ -77,11 +77,11 @@ case "${1:-}" in
     fi
     docker rm --force "$container" >/dev/null 2>&1 || true
     # Docker's own seccomp profile plus user namespaces, which Chromium's
-    # sandbox needs, and the runner's limits (limits.sh).
+    # sandbox needs, and the runner's limits and /tmp (limits.sh).
     docker run --detach \
       --name "$container" \
       --restart unless-stopped \
-      "${runner_limits[@]}" \
+      "${runner_limits[@]}" "${runner_tmp[@]}" \
       --security-opt "seccomp=$seccomp" \
       --volume "$state_volume:/state" \
       --volume "$ci_dir:/opt/xrio:ro" \

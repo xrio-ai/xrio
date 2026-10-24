@@ -118,15 +118,19 @@ grep -qF "gh api --method DELETE repos/xrio-dev/xrio/actions/runners/7" "$log" |
 : >"$log"
 deploy || fail "The second deployment failed"
 ! grep -q "registration-token" "$log" || fail "A saved registration was replaced"
-# Each of its runners starts with the limits of limits.sh: a memory limit,
-# and no CPU limit.
+# Each of its runners starts with the limits of limits.sh, a memory limit
+# and no CPU limit, and with its /tmp.
 # shellcheck source=limits.sh
 source "$here/limits.sh"
 [[ " ${runner_limits[*]} " == *" --memory "* ]] || fail "limits.sh sets no memory limit"
+# The runners' /tmp is in memory, with a bound, so that it fails writes
+# before it can take the job's memory.
+[[ " ${runner_tmp[*]} " =~ \ --tmpfs\ /tmp:([^ ]*,)?size=[0-9]+[kmg]?(,| ) ]] ||
+  fail "limits.sh gives the runners no /tmp in memory with a size"
 runs=$(grep -F "docker run --detach" "$log" || true)
 starts=$(grep -c . <<<"$runs" || true)
 (( starts == 6 )) || fail "The deployment started $starts runners, not 6"
-(( $(grep -c -F -- "${runner_limits[*]}" <<<"$runs" || true) == starts )) ||
-  fail "A runner was started without the limits of limits.sh"
+(( $(grep -c -F -- "${runner_limits[*]} ${runner_tmp[*]}" <<<"$runs" || true) == starts )) ||
+  fail "A runner was started without the limits and /tmp of limits.sh"
 ! grep -q -F -- "--cpus" <<<"$runs" || fail "A runner was started with a CPU limit"
-echo "Deployment checks passed: six runners with their own names, containers, volumes and limits; the old runner retired, and kept until it could be"
+echo "Deployment checks passed: six runners with their own names, containers, volumes, limits and /tmp; the old runner retired, and kept until it could be"
