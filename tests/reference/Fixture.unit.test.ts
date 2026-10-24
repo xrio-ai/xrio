@@ -3,8 +3,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { connect, type Socket } from "node:net"
-import { connect as connectTls } from "node:tls"
+import { connect as connectTls, type ConnectionOptions } from "node:tls"
 import { proxyTarget, serve } from "./Fixture.ts"
+import { ReferenceSetupError } from "./Setup.ts"
 
 // A DNS label: a letter, then letters and digits, each a digit of base 36.
 const Label = Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 35 }))).check(
@@ -79,6 +80,45 @@ describe("proxyTarget", () => {
   )
 })
 
+/**
+ * A TLS handshake with the fixture's TLS site, over `socket` or straight to
+ * it, closed once it completes. A failed connection fails the handshake with
+ * its error, which Node would otherwise throw as an uncaught exception.
+ */
+const handshake = Effect.fn("Fixture.handshake")(function*(options: ConnectionOptions) {
+  return yield* Effect.callback<void, ReferenceSetupError>((resume) => {
+    const secure = connectTls(
+      { servername: "localhost", ALPNProtocols: ["h2"], rejectUnauthorized: false, ...options },
+      () => secure.destroy()
+    )
+    const onClose = () => resume(Effect.void)
+    secure.once("error", (error) => {
+      secure.off("close", onClose)
+      resume(Effect.fail(new ReferenceSetupError({ message: `The TLS handshake failed: ${error.message}` })))
+    })
+    secure.once("close", onClose)
+  })
+})
+
+/** A tunnel to the TLS site at localhost through the upstream proxy at `proxyPort`, once the proxy answers. */
+const tunnel = Effect.fn("Fixture.tunnel")(function*(proxyPort: number, tlsPort: number) {
+  return yield* Effect.callback<Socket, ReferenceSetupError>((resume) => {
+    const socket = connect(proxyPort, "127.0.0.1", () => {
+      socket.write(`CONNECT localhost:${tlsPort} HTTP/1.1\r\nHost: localhost:${tlsPort}\r\n\r\n`)
+    })
+    const fail = (why: string) => resume(Effect.fail(new ReferenceSetupError({ message: `The tunnel ${why}` })))
+    const onError = (error: Error) => fail(`failed: ${error.message}`)
+    const onClose = () => fail("closed before the proxy answered")
+    socket.once("error", onError)
+    socket.once("close", onClose)
+    socket.once("data", () => {
+      socket.off("error", onError)
+      socket.off("close", onClose)
+      resume(Effect.succeed(socket))
+    })
+  })
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("serve", (it) => {
   // Telling this process's connections from a browser's reads Linux's /proc.
   it.effect.skipIf(process.platform !== "linux")(
@@ -89,23 +129,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("serve", (it) => {
         fixture.begin("route")
         const tlsPort = Number(new URL(fixture.tlsUrl("route")).port)
         const proxyPort = Number(new URL(fixture.proxyUrl).port)
-        const options = { servername: "localhost", ALPNProtocols: ["h2"], rejectUnauthorized: false }
-        yield* Effect.callback<void>((resume) => {
-          const socket = connect(proxyPort, "127.0.0.1", () => {
-            socket.write(`CONNECT localhost:${tlsPort} HTTP/1.1\r\nHost: localhost:${tlsPort}\r\n\r\n`)
-          })
-          socket.once("data", () => {
-            const secure = connectTls({ ...options, socket }, () => secure.destroy())
-            secure.on("close", () => resume(Effect.void))
-          })
-        })
-        yield* Effect.callback<void>((resume) => {
-          const secure = connectTls({ ...options, host: "127.0.0.1", port: tlsPort }, () => secure.destroy())
-          secure.on("close", () => resume(Effect.void))
-        })
+        const tunnelled = yield* tunnel(proxyPort, tlsPort)
+        yield* handshake({ socket: tunnelled })
+        yield* handshake({ host: "127.0.0.1", port: tlsPort })
         yield* fixture.awaitClosed
         assert.deepStrictEqual(fixture.network("route").hellos.map(({ from }) => from), ["proxy", "harness"])
-      })
+      }),
+    // It takes about 0.6 seconds, most of it the TLS site's two quarter-second
+    // delays. On CI's runners, in unit runs that took up to 20 seconds longer
+    // than usual, it took 1.7 and 2.3 seconds, and once ran past Vitest's
+    // default of 5 seconds with a handshake still under way. 30 seconds is
+    // more than ten times the slowest run that finished, and more than those
+    // unit runs' whole delay.
+    30_000
   )
 
   // 127.0.0.2, where the fixture also listens, is configured on Linux's loopback alone.
