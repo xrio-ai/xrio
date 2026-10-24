@@ -59,7 +59,12 @@ export interface NavigateOptions {
   /**
    * How long the whole navigation may take: reaching the server, loading the
    * page and the network going quiet. When the time is up, the navigation
-   * returns what the page has reached.
+   * returns what the page has reached. A navigation the browser fails within
+   * that time fails with its reason, even when reading the browser's reports
+   * of its requests takes it past the time: that reading sends three more
+   * commands, each with the connection's usual 30-second limit. Should one of
+   * them fail, as when the browser stops answering, the navigation fails with
+   * that command's error instead.
    */
   readonly maxWait: Duration.Input
   /**
@@ -175,12 +180,27 @@ const isWebUrl = (url: string): boolean => {
 const emptyHttpError = "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
 
 /**
+ * How many tasks of Chrome's main thread bring in its report of a request it
+ * wrote, all at the ordinary priority. The first, which takes the browser's
+ * copy of the request's DevTools channel, is queued when the request is made,
+ * before it goes out; each later one is queued by the one before: the network
+ * service's copy of that channel, then the report on it. A navigation's
+ * failure arrives at a higher priority and queues its handling, which answers
+ * `Page.navigate`, at the ordinary priority: behind the first task, but not
+ * necessarily behind the two queued after it. So Chrome can answer before it
+ * reports the navigation's request. Counting all three does not rely on the
+ * first having run by then.
+ */
+const reportTasks = 3
+
+/**
  * Navigates the page and waits for it to load and the network to go quiet,
  * following redirects, scripted ones included, to the final document, for at
- * most `maxWait`. A page that answers with an HTTP error is a navigation with
- * that response. Fails when the browser cannot load the page at all, when
- * the page crashes, and for URLs other than http and https, which could read
- * local files or run script in the page.
+ * most `maxWait`, or for a failed navigation as `maxWait` describes. A page
+ * that answers with an HTTP error is a navigation with that response. Fails
+ * when the browser cannot load the page at all, when the page crashes, and
+ * for URLs other than http and https, which could read local files or run
+ * script in the page.
  */
 export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: string, options: NavigateOptions) {
   if (!isWebUrl(url)) {
@@ -196,76 +216,86 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
-    // The page's requests, and its reports of those it sent, up to the
-    // browser's answer to the navigation, by which it has reported each of the
-    // navigation's own: whether a failed navigation's request reached a server.
+    // The page's requests, and its reports of those it sent: for a navigation
+    // that fails, until the browser has reported each of the navigation's own
+    // requests, which tells whether one reached a server; otherwise up to the
+    // browser's answer.
     const requestsScope = yield* Scope.fork(yield* Scope.Scope)
     const requests = yield* page.listenAll(["Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo"]).pipe(
       Scope.provide(requestsScope)
     )
     const until = options.until ?? "networkQuiet"
-    const progress = yield* Ref.make(Option.none<Progress>())
+    const startedAt = yield* Clock.currentTimeMillis
 
-    const finished = yield* Effect.gen(function*() {
-      // Bounded by `maxWait` below, not by a timeout of its own.
-      const started = yield* page.send("Page.navigate", { url }, { timeout: Duration.infinity })
+    // Bounded by `maxWait`, not by a timeout of its own.
+    const answer = yield* page.send("Page.navigate", { url }, { timeout: Duration.infinity }).pipe(
+      Effect.timeoutOption(options.maxWait)
+    )
+    if (Option.isNone(answer)) {
+      // The server never answered: stop the navigation, so that the page does
+      // not change after it has been given up.
+      yield* Effect.ignore(page.send("Page.stopLoading"))
+      const navigation: Navigation = { url, loaded: false, networkQuiet: false, errorPage: false }
+      return navigation
+    }
+    const started = answer.value
+    const failure = started.errorText ?? ""
+    if (failure !== "" && failure !== emptyHttpError) {
+      // Past `maxWait` if need be, since the browser has answered already. A
+      // command the browser answers itself waits behind every task queued
+      // before it at the ordinary priority, so each answer means at least one
+      // more of a report's tasks has run: after one per task, the browser has
+      // reported every request of the navigation it wrote.
+      for (let task = 0; task < reportTasks; task++) yield* page.send("Browser.getVersion")
       yield* Scope.close(requestsScope, Exit.void)
-      const failure = started.errorText ?? ""
-      if (failure !== "" && failure !== emptyHttpError) {
-        // The navigation's own request has the loader's id.
-        const sent = requests.pipe(
-          Stream.filter((event) =>
-            event.method === "Network.requestWillBeSentExtraInfo"
-              ? event.params.requestId === started.loaderId
-              : event.params.loaderId === started.loaderId && event.params.redirectResponse !== undefined
-          )
+      // The navigation's own request has the loader's id.
+      const sent = requests.pipe(
+        Stream.filter((event) =>
+          event.method === "Network.requestWillBeSentExtraInfo"
+            ? event.params.requestId === started.loaderId
+            : event.params.loaderId === started.loaderId && event.params.redirectResponse !== undefined
         )
-        return yield* new NavigationError({
-          url,
-          reason: failure,
-          download: started.isDownload === true,
-          requestSent: Option.isSome(yield* Stream.runHead(sent))
-        })
-      }
-      // Without a loader, the navigation stayed within the document, such as to an anchor.
-      if (started.loaderId === undefined) {
-        const navigation: Navigation = { url, loaded: true, networkQuiet: true, errorPage: false }
-        return navigation
-      }
-      yield* Ref.set(
-        progress,
-        Option.some({
-          frameId: started.frameId,
-          loaderId: started.loaderId,
-          url,
-          lifecycle: new Set(),
-          responses: new Map(),
-          errorPage: false,
-          crashed: false
-        })
       )
+      return yield* new NavigationError({
+        url,
+        reason: failure,
+        download: started.isDownload === true,
+        requestSent: Option.isSome(yield* Stream.runHead(sent))
+      })
+    }
+    yield* Scope.close(requestsScope, Exit.void)
+    // Without a loader, the navigation stayed within the document, such as to an anchor.
+    if (started.loaderId === undefined) {
+      const navigation: Navigation = { url, loaded: true, networkQuiet: true, errorPage: false }
+      return navigation
+    }
+
+    // What is left of `maxWait` once the browser has answered.
+    const left = Duration.toMillis(options.maxWait) - ((yield* Clock.currentTimeMillis) - startedAt)
+    const progress = yield* Ref.make<Progress>({
+      frameId: started.frameId,
+      loaderId: started.loaderId,
+      url,
+      lifecycle: new Set(),
+      responses: new Map(),
+      errorPage: false,
+      crashed: false
+    })
+    const settled = yield* Effect.gen(function*() {
       yield* events.pipe(
-        Stream.mapEffect((item) => Ref.updateAndGet(progress, Option.map((current) => advance(current, item)))),
-        Stream.takeUntil(Option.exists((current) => current.crashed || isSettled(current, until))),
+        Stream.mapEffect((item) => Ref.updateAndGet(progress, (current) => advance(current, item))),
+        Stream.takeUntil((current) => current.crashed || isSettled(current, until)),
         Stream.runDrain
       )
       const reached = yield* Ref.get(progress)
-      if (Option.exists(reached, (current) => current.crashed)) return yield* new PageCrashed({ url })
+      if (reached.crashed) return yield* new PageCrashed({ url })
       // The events end before the page settles only when the connection closes.
-      if (Option.isNone(reached) || !isSettled(reached.value, until)) {
+      if (!isSettled(reached, until)) {
         return yield* new CdpConnectionClosed({ reason: "The connection closed while the page was loading" })
       }
-      return toNavigation(reached.value)
-    }).pipe(Effect.timeoutOption(options.maxWait))
-
-    if (Option.isSome(finished)) return finished.value
-    const reached = yield* Ref.get(progress)
-    if (Option.isSome(reached)) return toNavigation(reached.value)
-    // The server never answered: stop the navigation, so that the page does
-    // not change after it has been given up.
-    yield* Effect.ignore(page.send("Page.stopLoading"))
-    const navigation: Navigation = { url, loaded: false, networkQuiet: false, errorPage: false }
-    return navigation
+      return toNavigation(reached)
+    }).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, left))))
+    return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
   }))
 })
 

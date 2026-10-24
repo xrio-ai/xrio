@@ -12,12 +12,15 @@ interface Script {
   readonly navigate?: object
   /** How many attempts to read the HTML fail first, as when the page navigated meanwhile. */
   readonly staleReads?: number
+  /** Methods left unanswered, for the test to answer. */
+  readonly unanswered?: ReadonlyArray<string>
 }
 
 /** Answers the commands of opening and reading a page, and navigates as the script says. */
 const answers = (script: Script) => {
   let staleReads = script.staleReads ?? 0
   return (command: SentCommand): Answer | undefined => {
+    if (script.unanswered?.includes(command.method) === true) return undefined
     switch (command.method) {
       case "Target.createBrowserContext":
         return { result: { browserContextId: "C1" } }
@@ -115,6 +118,9 @@ const sentOnTheWire = (requestId: string) => ({
   params: { requestId, associatedCookies: [], headers: {}, connectTiming: { requestTime: 1 } }
 })
 
+/** Chrome's answer to a navigation that failed on its TLS handshake, or after it. */
+const tlsFailure = { frameId: "F1", loaderId: "L1", errorText: "net::ERR_SSL_PROTOCOL_ERROR" }
+
 /** Whether a navigation that fails after the browser sent `reports` says a server may have read its request. */
 const requestSentAfter = (reports: ReadonlyArray<{ readonly method: string; readonly params: object }>) =>
   Effect.gen(function*() {
@@ -122,11 +128,30 @@ const requestSentAfter = (reports: ReadonlyArray<{ readonly method: string; read
     const fiber = yield* Effect.forkChild(Effect.flip(Page.navigate(page, "https://a.test/", { maxWait })))
     const command = yield* browser.waitFor("Page.navigate")
     for (const { method, params } of reports) yield* browser.emit(method, params, "S1")
-    yield* browser.reply({
-      id: command.id,
-      result: { frameId: "F1", loaderId: "L1", errorText: "net::ERR_SSL_PROTOCOL_ERROR" },
-      sessionId: "S1"
-    })
+    yield* browser.reply({ id: command.id, result: tlsFailure, sessionId: "S1" })
+    const error = yield* Fiber.join(fiber)
+    return error._tag === "NavigationError" ? error.requestSent : undefined
+  })
+
+/**
+ * Whether a failed navigation says a server may have read its request when the
+ * browser reports writing it after its answer, just before it answers the
+ * `nth` command the driver sends after that.
+ */
+const requestSentReportedBefore = (nth: number) =>
+  Effect.gen(function*() {
+    const { browser, page } = yield* openPage({ unanswered: ["Browser.getVersion"] })
+    const fiber = yield* Effect.forkChild(Effect.flip(Page.navigate(page, "https://a.test/", { maxWait })))
+    const command = yield* browser.waitFor("Page.navigate")
+    yield* browser.reply({ id: command.id, result: tlsFailure, sessionId: "S1" })
+    const { method, params } = sentOnTheWire("L1")
+    yield* Effect.forkChild(Effect.gen(function*() {
+      for (let answered = 1;; answered++) {
+        const next = yield* browser.waitFor("Browser.getVersion")
+        if (answered === nth) yield* browser.emit(method, params, "S1")
+        yield* browser.reply({ id: next.id, result: {}, sessionId: "S1" })
+      }
+    }))
     const error = yield* Fiber.join(fiber)
     return error._tag === "NavigationError" ? error.requestSent : undefined
   })
@@ -315,6 +340,39 @@ describe("Page.navigate", () => {
           documentRequest("L1", "https://a.test/"),
           documentRequest("L1", "https://www.a.test/", "https://a.test/")
         ])
+      )
+    }))
+
+  it.effect("reads the report of a failed navigation's request that the browser makes after its answer", () =>
+    Effect.gen(function*() {
+      // As Chrome may: its report takes three tasks of its main thread, and the
+      // failure's handling, which answers, can run before the last two.
+      assert.deepStrictEqual(
+        [yield* requestSentReportedBefore(1), yield* requestSentReportedBefore(2), yield* requestSentReportedBefore(3)],
+        [true, true, true]
+      )
+    }))
+
+  it.effect("fails with the browser's reason when it answers just before the time is up", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({ unanswered: ["Browser.getVersion"] })
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(Page.navigate(page, "https://a.test/", { maxWait: "10 seconds" }))
+      )
+      const command = yield* browser.waitFor("Page.navigate")
+      yield* browser.reply({ id: command.id, result: tlsFailure, sessionId: "S1" })
+      // The time runs out while the driver waits for the browser's reports.
+      const first = yield* browser.waitFor("Browser.getVersion")
+      yield* TestClock.adjust("10 seconds")
+      yield* browser.reply({ id: first.id, result: {}, sessionId: "S1" })
+      for (let answered = 1; answered < 3; answered++) {
+        const next = yield* browser.waitFor("Browser.getVersion")
+        yield* browser.reply({ id: next.id, result: {}, sessionId: "S1" })
+      }
+      const error = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(
+        [error._tag, error._tag === "NavigationError" ? error.reason : ""],
+        ["NavigationError", "net::ERR_SSL_PROTOCOL_ERROR"]
       )
     }))
 

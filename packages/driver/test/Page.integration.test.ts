@@ -160,6 +160,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "says a failed navigation's request was sent when a busy browser reports it after the failure",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        // Commands that keep the browser's main thread busy, as a loaded machine
+        // does, so that the failure, which comes at a higher priority, goes
+        // before the report of the request the site read.
+        for (let busy = 0; busy < 4; busy++) {
+          yield* Effect.forkChild(Effect.forever(page.send("Browser.getHistograms")))
+        }
+        const failures = yield* Effect.forEach(
+          [1, 2, 3],
+          () => Effect.flip(Page.navigate(page, `${server.origin}/reset`, { maxWait }))
+        )
+        assert.deepStrictEqual(
+          failures.map((error) => error._tag === "NavigationError" ? [error.reason, error.requestSent] : error._tag),
+          [1, 2, 3].map(() => ["net::ERR_CONNECTION_RESET", true])
+        )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "sends every request of a proxied BrowserContext through the proxy",
     () =>
       Effect.gen(function*() {

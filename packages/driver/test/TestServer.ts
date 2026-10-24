@@ -159,6 +159,10 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
     case "/empty-403":
       response.writeHead(403)
       return response.end()
+    case "/reset":
+      // Refuses the request it has read by resetting the connection, as a site may.
+      request.socket.resetAndDestroy()
+      return
     case "/download":
       response.writeHead(200, { "content-type": "text/csv", "content-disposition": "attachment; filename=data.csv" })
       return response.end("a,b\n1,2\n")
