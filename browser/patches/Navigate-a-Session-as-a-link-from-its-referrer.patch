@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 27 Oct 2026 21:13:48 +0000
+Subject: Navigate a Session as a link from its referrer
+
+A caller can ask for a page as reached from another, such as a search's
+results. DevTools navigates with a referrer from no initiator, so the
+request carries the referrer with Sec-Fetch-Site: none, which neither a
+click on a link nor the link opened in a new tab sends, and the page
+counts the blank page its tab opened with in its history.
+
+Give a Session's navigation from DevTools to an http or https page that
+names an http or https referrer the referrer's origin as its initiator,
+as Chrome's "Open link in new tab" gives the page it was opened on: its
+request then carries what a click on a link on that page sends, header
+for header, but for the revalidation a Session's navigations from
+DevTools ask for, which it keeps, since it stays browser-initiated. In
+a tab that has shown only the blank page it opened with, the main
+frame's navigation takes that page's place, so that the page reads the
+history length and navigation type of a link opened in a new tab. Other
+navigations, and the regular profile's, stay as Chrome's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/parity/SessionReferrer.test.ts, "a Session's navigation given a referrer sends a click's request on its link but for revalidation, and reads as the link opened in a new tab"
+Verified-By: tests/parity/SessionReferrer.test.ts, "a Session's navigation given a referrer in a tab that has shown a page adds to its history, and going back keeps its Sec-Fetch-Site"
+---
+ .../browser/devtools/protocol/page_handler.cc | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
+index 457615a6f2a9c9e2634b34304b3425abed31bf82..b03db9c25529f80401daa85df25da4068baf6b81 100644
+--- a/content/browser/devtools/protocol/page_handler.cc
++++ b/content/browser/devtools/protocol/page_handler.cc
+@@ -88,6 +88,8 @@
+ #include "content/browser/renderer_host/compositor_impl_android.h"
+ #endif
+ 
++#include "xrio/browser/session_context.h"
++
+ namespace content {
+ namespace protocol {
+ 
+@@ -1043,6 +1045,29 @@ void PageHandler::Navigate(const std::string& url,
+   params.referrer = Referrer(GURL(referrer.value_or("")), policy);
+   params.transition_type = type;
+   params.frame_tree_node_id = frame_tree_node->frame_tree_node_id();
++  // A Session's navigation given a referrer arrives as a link on the
++  // referrer's page opened in a new tab: it starts from the referrer's origin,
++  // so that its requests carry the Sec-Fetch-Site of a visit from that page,
++  // where without an initiator they would carry `none`, which neither a click
++  // on a link nor the link opened in a new tab sends. A frame's navigation
++  // takes the initiator for the same reason. In a tab that has shown only the
++  // blank page it was opened with, the main frame's navigation takes that
++  // page's place, as a new tab's first page does. It stays browser-initiated,
++  // as "Open link in new tab" is, so that it keeps the revalidation a
++  // Session's navigations from DevTools ask for. Only an http or https page
++  // arrives this way, so that no document, such as a blank page, takes the
++  // referrer's origin as its own. Other navigations, and the regular
++  // profile's, are Chrome's.
++  NavigationControllerImpl& controller =
++      frame_tree_node->navigator().controller();
++  if (gurl.SchemeIsHTTPOrHTTPS() && params.referrer.url.SchemeIsHTTPOrHTTPS() &&
++      xrio::IsSessionContext(*controller.GetBrowserContext())) {
++    params.initiator_origin = url::Origin::Create(params.referrer.url);
++    params.should_replace_current_entry =
++        frame_tree_node->IsOutermostMainFrame() &&
++        controller.GetEntryCount() == 1 &&
++        controller.GetLastCommittedEntry()->GetURL().IsAboutBlank();
++  }
+   if (navigation_initiator_origin_.has_value()) {
+     // When this agent has an initiator origin defined, ensure that its
+     // navigations are considered renderer-initiated by that origin, such that
