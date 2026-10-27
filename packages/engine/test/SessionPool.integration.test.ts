@@ -12,7 +12,7 @@ import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
-import { browserWith } from "./Browsers.ts"
+import { browserWith, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
@@ -224,26 +224,6 @@ const timezoneIn = (page: Page.Page, origin: string) =>
 const timezoneShown = (session: SessionPool.Session, origin: string) =>
   Effect.flatMap(session.openPage, (page) => timezoneIn(page, origin))
 
-/**
- * Whether the browser is Xrio Browser, asked here rather than of the Session
- * Pool: Xrio Browser refuses a Persona for another browser version, where any
- * other Chrome does not know the command.
- */
-const isXrioBrowser = (connection: Connection.Connection) =>
-  Effect.gen(function*() {
-    const path = yield* Path.Path
-    const [first] = yield* PersonaLibrary.read(path.join(import.meta.dirname, "..", "personas"))
-    const persona = first === undefined
-      ? undefined
-      : PersonaLibrary.complete(first[1].device, "en-US", "light", { unloadBucket: 0, unloadRolloutPercent: 80 })
-    if (persona === undefined) return false
-    return yield* connection.send("Xrio.createSessionContext", { persona: { ...persona, browserVersion: "1.0.0.0" } })
-      .pipe(
-        Effect.as(true),
-        Effect.catchTag("CdpProtocolError", (error) => Effect.succeed(!error.message.includes("wasn't found")))
-      )
-  })
-
 /** The real browser's directory, read from its version page without exposing it through the pool. */
 const browserDirectory = (connection: Connection.Connection) =>
   Effect.gen(function*() {
@@ -358,13 +338,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "presents a Windows Persona in Xrio Browser on Linux, and the machine in any other browser",
+    "tells Xrio Browser apart, and presents a Windows Persona in it on Linux and the machine in any other browser",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
         const session = yield* pool.fresh()
-        const personas = process.platform === "linux" && (yield* isXrioBrowser(session.browserContext.connection))
+        const xrioBrowser = yield* isXrioBrowser(session.browserContext.connection)
+        const personas = process.platform === "linux" && xrioBrowser
+        assert.strictEqual(pool.xrioBrowser, xrioBrowser)
         assert.strictEqual(pool.presentsPersonas, personas)
         assert.strictEqual(session.os, personas ? "windows" : machine)
         // Named by the library ID of a Windows device, or by none for the machine.

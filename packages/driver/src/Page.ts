@@ -54,7 +54,7 @@ export interface Navigation {
   readonly errorPage: boolean
 }
 
-/** How long to wait for a page. */
+/** How to navigate to a page, and how long to wait for it. */
 export interface NavigateOptions {
   /**
    * How long the whole navigation may take: reaching the server, loading the
@@ -73,6 +73,21 @@ export interface NavigateOptions {
    * is its own document, such as a short text answer.
    */
   readonly until?: "load" | "networkQuiet"
+  /**
+   * The page the navigation arrives from. The request's `Referer` and the
+   * page's `document.referrer` hold what Chrome's default referrer policy
+   * keeps of it: the origin alone for another origin, the whole URL for the
+   * same origin, and nothing for an http page from an https one. In a
+   * Session of Xrio Browser, a navigation to an http or https page from an
+   * http or https referrer starts from the referring page: its requests carry
+   * the `Sec-Fetch-Site` of a visit from that page. In a tab that has shown
+   * only the blank page it opened with, as one from `open` has, the page
+   * takes that blank page's place, as a link opened in a new tab does. Any
+   * other Chrome, and Xrio Browser's regular profile, send the referrer with
+   * `Sec-Fetch-Site: none`, which neither a click on a link nor the link
+   * opened in a new tab sends.
+   */
+  readonly referrer?: string
 }
 
 /**
@@ -228,7 +243,12 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const startedAt = yield* Clock.currentTimeMillis
 
     // Bounded by `maxWait`, not by a timeout of its own.
-    const answer = yield* page.send("Page.navigate", { url }, { timeout: Duration.infinity }).pipe(
+    const { referrer } = options
+    const answer = yield* page.send(
+      "Page.navigate",
+      referrer === undefined ? { url } : { url, referrer },
+      { timeout: Duration.infinity }
+    ).pipe(
       Effect.timeoutOption(options.maxWait)
     )
     if (Option.isNone(answer)) {

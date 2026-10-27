@@ -15,6 +15,7 @@ describe("FetchRequest", () => {
       assert.strictEqual(request.timeoutMs, 60_000)
       assert.isUndefined(request.country)
       assert.isUndefined(request.persona)
+      assert.isUndefined(request.referer)
       // A decoded request always has them, so its type says so: this does
       // not compile if they are typed as possibly missing.
       const filled: {
@@ -42,12 +43,14 @@ describe("FetchRequest", () => {
         mode: "headless",
         country: "DE",
         persona: { os: "macos" },
+        referer: "https://www.example.org/search?q=a",
         fullPage: true,
         timeoutMs: 5_000
       })
       assert.deepStrictEqual(request.formats, ["html", "links"])
       assert.strictEqual(request.country, "DE")
       assert.deepStrictEqual(request.persona, { os: "macos" })
+      assert.strictEqual(request.referer, "https://www.example.org/search?q=a")
       assert.strictEqual(request.timeoutMs, 5_000)
     }))
 
@@ -70,6 +73,12 @@ describe("FetchRequest", () => {
     ["a lower-case country", { url: "https://example.com/", country: "us" }],
     ["an unknown operating system", { url: "https://example.com/", persona: { os: "android" } }],
     ["an upper-case operating system", { url: "https://example.com/", persona: { os: "Windows" } }],
+    ["a relative referer", { url: "https://example.com/", referer: "/results" }],
+    ["a non-http referer", { url: "https://example.com/", referer: "about:blank" }],
+    ["a referer with a user name and password", {
+      url: "https://example.com/",
+      referer: "https://user:secret@a.test/"
+    }],
     ["a timeout below one second", { url: "https://example.com/", timeoutMs: 10 }],
     ["a timeout above five minutes", { url: "https://example.com/", timeoutMs: 300_001 }],
     ["a fractional timeout", { url: "https://example.com/", timeoutMs: 1_500.5 }]

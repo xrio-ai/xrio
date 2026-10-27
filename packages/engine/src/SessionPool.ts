@@ -107,6 +107,8 @@ export class OsUnavailable extends Schema.TaggedError<OsUnavailable>()("OsUnavai
 
 /** Hands out Sessions. */
 export class SessionPool extends Context.Service<SessionPool, {
+  /** Whether the browser is Xrio Browser. */
+  readonly xrioBrowser: boolean
   /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
   readonly presentsPersonas: boolean
   /**
@@ -313,21 +315,18 @@ export const host: Host = {
 const methodNotFound = -32601
 
 /**
- * The Persona library, when the browser applies Personas: on Linux, in Xrio
- * Browser. Xrio Browser refuses a Persona for another browser version and
- * creates nothing, where any other Chrome does not know the command, so a
- * probe with such a Persona tells them apart. In Xrio Browser, every entry
- * must then pass the library's checks for `runningVersion`.
+ * Whether the browser is Xrio Browser. Xrio Browser refuses a Persona for
+ * another browser version and creates nothing, where any other Chrome does
+ * not know the command, so a probe with such a Persona tells them apart.
  */
-const personaLibrary = Effect.fn("SessionPool.personaLibrary")(
-  function*(connection: Connection.Connection, runningVersion: string) {
-    if (process.platform !== "linux") return undefined
+const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
+  function*(connection: Connection.Connection) {
     const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personasDirectory), "en-US", "light", {
       unloadBucket: 0,
       unloadRolloutPercent: 80
     })
-    if (probe === undefined) return undefined
-    const applies = yield* connection.send("Xrio.createSessionContext", {
+    if (probe === undefined) return false
+    return yield* connection.send("Xrio.createSessionContext", {
       persona: { ...probe, browserVersion: "1.0.0.0" }
     }).pipe(
       Effect.flatMap(({ browserContextId }) =>
@@ -347,7 +346,6 @@ const personaLibrary = Effect.fn("SessionPool.personaLibrary")(
           )
       })
     )
-    return applies ? yield* PersonaLibrary.load(personasDirectory, runningVersion) : undefined
   }
 )
 
@@ -452,11 +450,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       ...options.browser,
       webRtcPolicy: "disable_non_proxied_udp"
     })
-    const library = yield* personaLibrary(connection, version.product.replace(/^[^/]*\//, ""))
+    const xrioBrowser = yield* isXrioBrowser(connection)
+    // Xrio Browser applies Personas on Linux, each of which must then pass
+    // the library's checks for the version it runs.
+    const library = xrioBrowser && process.platform === "linux"
+      ? yield* PersonaLibrary.load(personasDirectory, version.product.replace(/^[^/]*\//, ""))
+      : undefined
     // Xrio Browser sets a Persona's timezone itself; other Sessions need
     // DevTools attachments belonging to this browser connection.
     const timezones = yield* Timezones.make(connection)
-    return { connection, library, timezones }
+    return { connection, xrioBrowser, library, timezones }
   })
   const launchServices = (yield* Effect.context<Effect.Services<ReturnType<typeof startBrowser>>>()).pipe(
     Context.omit(Scope.Scope)
@@ -508,7 +511,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       })
     ))
   )
-  const { library: initialLibrary } = yield* getBrowser()
+  const { xrioBrowser, library: initialLibrary } = yield* getBrowser()
   yield* initialLibrary === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
     : Effect.logInfo(`Sessions present Personas from a library of ${initialLibrary.length} devices`)
@@ -675,7 +678,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     (effect) => Scopes.releaseOnFailure(effect)
   )
 
-  return SessionPool.of({ presentsPersonas, direct, fresh })
+  return SessionPool.of({ xrioBrowser, presentsPersonas, direct, fresh })
 })
 
 /** The Session Pool as a Layer, for the Engine to provide. */

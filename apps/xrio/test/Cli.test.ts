@@ -78,6 +78,9 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
           process.platform === "linux" ? engineUnavailable : exitCodes.invalid_request
         ],
         [["https://example.com/", "--allow", "bad entry!"], exitCodes.invalid_request],
+        [["https://example.com/", "--referer", "/results"], exitCodes.invalid_request],
+        // A referer the request can carry gets as far as starting the Engine.
+        [["https://example.com/", "--referer", "https://www.example.org/"], engineUnavailable],
         [["https://example.com/", "--timeout", "0"], usageError],
         [["https://example.com/", "--echo-endpoint", "not a url"], usageError]
       ] as const

@@ -5,14 +5,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Logger, Schema, type Scope } from "effect"
+import { Clock, Context, Duration, Effect, FileSystem, Layer, Logger, Result, Schema, type Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
-import { browserWith } from "./Browsers.ts"
+import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import {
@@ -23,6 +23,7 @@ import {
   makeTextSite,
   makeTlsRefusingSite,
   makeTlsTextSite,
+  type Received,
   unusedPort
 } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -50,6 +51,13 @@ const html = (status: number, body: string, headers: Readonly<Record<string, str
   headers
 })
 
+const arrival = html(
+  200,
+  page(
+    "<h1>Arrival</h1><p id='arrival'></p><script>document.getElementById('arrival').textContent = 'Arrived from (' + document.referrer + ') as page ' + history.length + ' of its tab'</script>"
+  )
+)
+
 // The pages of a local site, and an IP echo endpoint.
 const site = makeTextSite({
   "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
@@ -63,6 +71,8 @@ const site = makeTextSite({
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
+  // Pages that say what their scripts read of how they were reached, one for each test that reads its request.
+  ...Object.fromEntries(["/arrival-asked", "/arrival-diagnosed", "/arrival-unasked"].map((path) => [path, arrival])),
   "/diagnostic-refusal": html(403, page("<h1>Request refused</h1>")),
   "/diagnostic-late-redirect": html(
     403,
@@ -121,8 +131,11 @@ const site = makeTextSite({
   }
 })
 
-/** The local site the tests fetch from. */
-class Site extends Context.Service<Site, { readonly origin: string }>()("test/Site") {}
+/** The local site the tests fetch from, and the requests it received. */
+class Site extends Context.Service<Site, {
+  readonly origin: string
+  readonly received: ReadonlyArray<Received>
+}>()("test/Site") {}
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
@@ -167,10 +180,10 @@ const engineLayer = (options: {
  */
 const fetcherLayer = (echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>) =>
   Layer.unwrap(Effect.gen(function*() {
-    const { origin } = yield* site
+    const { origin, received } = yield* site
     return Layer.mergeAll(
       engineLayer({ echoEndpoint: yield* echo(origin) }),
-      Layer.succeed(Site)(Site.of({ origin }))
+      Layer.succeed(Site)(Site.of({ origin, received }))
     )
   })).pipe(Layer.provideMerge(NodeServices.layer))
 
@@ -234,12 +247,19 @@ const fetchPath = (path: string, fields: Readonly<Record<string, unknown>> = {})
     return yield* fetcher.fetch(yield* request({ url: `${origin}${path}`, ...fields }))
   })
 
-/** Runs a diagnostic attempt on `url` with the tests' budgets, changed by `fields`. */
+/**
+ * Runs a diagnostic attempt on `url` with the tests' budgets, changed by
+ * `fields`, its request changed by `requestFields`.
+ */
 const fetcherDiagnose = Effect.fn("test.fetcherDiagnose")(
-  function*(url: string, fields: Readonly<Record<string, unknown>> = {}) {
+  function*(
+    url: string,
+    fields: Readonly<Record<string, unknown>> = {},
+    requestFields: Readonly<Record<string, unknown>> = {}
+  ) {
     const fetcher = yield* Fetcher.Fetcher
     return yield* fetcher.diagnose(
-      yield* request({ url }),
+      yield* request({ url, ...requestFields }),
       yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
         loadTimeoutMs: 5_000,
         networkIdleTimeoutMs: 2_000,
@@ -257,10 +277,59 @@ const diagnostic = Effect.fn("test.diagnostic")(
   }
 )
 
+/** The headers, in lower case, of the one request the site received for `path`. */
+const headersOf = (received: ReadonlyArray<Received>, path: string) => {
+  const sent = received.filter(({ line }) => line.startsWith(`GET ${path} `))
+  assert.lengthOf(sent, 1, path)
+  return sent[0]?.headers.map((header) => header.toLowerCase()) ?? []
+}
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
     (it) => {
+      it.effect("arrives from a referer as a link on its page opened in a new tab, in Xrio Browser alone", () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* Site
+          const referer = `${origin.replace("127.0.0.1", "localhost")}/results?q=rivers`
+          // What Chrome's default referrer policy keeps for another origin.
+          const sentReferer = `${new URL(referer).origin}/`
+          const fetched = yield* Effect.result(
+            fetchPath("/arrival-asked", { referer, formats: ["text"], fullPage: true })
+          )
+          const diagnosed = yield* Effect.result(
+            fetcherDiagnose(`${origin}/arrival-diagnosed`, { networkIdleTimeoutMs: 0, assertionTimeoutMs: 0 }, {
+              referer
+            })
+          )
+          if (!(yield* isXrioBrowserAt(executablePath ?? ""))) {
+            // Any other Chrome would send it with `Sec-Fetch-Site: none`, so neither page is asked for.
+            assert.isTrue(Result.isFailure(fetched) && fetched.failure._tag === "InvalidRequest")
+            assert.isTrue(Result.isFailure(diagnosed) && diagnosed.failure._tag === "InvalidRequest")
+            assert.isEmpty(received.filter(({ line }) => line.startsWith("GET /arrival-asked ")))
+            assert.isEmpty(received.filter(({ line }) => line.startsWith("GET /arrival-diagnosed ")))
+            return
+          }
+          const read = `Arrived from (${sentReferer}) as page 1 of its tab`
+          assert.include(Result.isSuccess(fetched) ? fetched.success.data.text : "", read)
+          assert.include(Result.isSuccess(diagnosed) ? diagnosed.success.html : "", read)
+          for (const path of ["/arrival-asked", "/arrival-diagnosed"]) {
+            const headers = headersOf(received, path)
+            assert.include(headers, `referer: ${sentReferer}`, path)
+            assert.include(headers, "sec-fetch-site: cross-site", path)
+          }
+        }))
+
+      it.effect("sends no referer unless asked", () =>
+        Effect.gen(function*() {
+          const { received } = yield* Site
+          const fetched = yield* fetchPath("/arrival-unasked", { formats: ["text"], fullPage: true })
+          assert.include(fetched.data.text, "Arrived from () as page 2 of its tab")
+          const headers = headersOf(received, "/arrival-unasked")
+          assert.isUndefined(headers.find((header) => header.startsWith("referer:")))
+          assert.include(headers, "sec-fetch-site: none")
+        }))
+
       it.effect("does not retain completed cross-site frame requests in the main-frame idle counter", () =>
         Effect.gen(function*() {
           const result = yield* diagnostic("/diagnostic-cross-frame")

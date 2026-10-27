@@ -30,6 +30,12 @@ const fetchFlags = {
       "The operating system the Session presents: by default Windows on Linux in Xrio Browser, and otherwise this machine's own"
     )
   ),
+  referer: Flag.String("referer").pipe(
+    Flag.optional,
+    Flag.withDescription(
+      "The page the fetch arrives from, such as a search's results, as a link on it opened in a new tab; needs Xrio Browser"
+    )
+  ),
   timeout: Flag.Int("timeout").pipe(
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300 }))),
     Flag.withDefault(60),
@@ -78,7 +84,8 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     fullPage: input.fullPage,
     timeoutMs: input.timeout * 1000,
     ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
-    ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) })
+    ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) }),
+    ...Option.match(input.referer, { onNone: () => ({}), onSome: (referer) => ({ referer }) })
   }).pipe(Effect.catch((error) => refuse(new InvalidRequest({ message: error.message }))))
   const [format, ...more] = request.formats
   if (more.length > 0 && !input.json) {

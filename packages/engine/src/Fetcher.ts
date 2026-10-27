@@ -123,6 +123,24 @@ export const countryRefused = (error: CountryUnavailable) =>
 export const osRefused = (error: OsUnavailable) =>
   new InvalidRequest({ message: `Cannot present ${error.os}: ${error.reason}` })
 
+/**
+ * Refuses a referer the browser would send unlike any visit from a link:
+ * only Xrio Browser's Sessions arrive from a referrer as a link on the
+ * referring page does, and any other Chrome sends it with
+ * `Sec-Fetch-Site: none`.
+ */
+const checkReferer = (request: FetchRequest, pool: SessionPool["Service"]) =>
+  request.referer === undefined || pool.xrioBrowser
+    ? Effect.void
+    : Effect.fail(
+      new InvalidRequest({
+        message: "A referer needs Xrio Browser: this browser would send it as no visit from a link does"
+      })
+    )
+
+/** How to navigate to the request's URL, from its referer if it has one. */
+const navigateOptions = (request: FetchRequest) => request.referer === undefined ? {} : { referrer: request.referer }
+
 /** The browser's error name without its `net::` prefix, as the contract writes it. */
 const errorName = (reason: string) => reason.replace(/^net::/, "")
 
@@ -340,7 +358,8 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const snapshot = yield* Page.observeDocument(page)
       // The time left read now, once the page is open, so that the navigation ends by `deadline`.
       const navigation = yield* Page.navigate(page, request.url, {
-        maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis))
+        maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
+        ...navigateOptions(request)
       }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
       return { page, snapshot, navigation }
     }
@@ -392,6 +411,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
 
     yield* checkRequest(request, guard)
+    yield* checkReferer(request, pool)
 
     const fetched = Effect.scoped(Effect.gen(function*() {
       const deadline = pageDeadline(request, startedAt)
@@ -469,6 +489,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
     const startedAt = yield* Clock.currentTimeMillis
     yield* checkRequest(request, guard)
+    yield* checkReferer(request, pool)
     return yield* Effect.scoped(Effect.gen(function*() {
       const notes: Array<string> = []
       // Reserve time for partial-page capture rather than destroying the
@@ -488,7 +509,8 @@ export const make = Effect.fn("Fetcher.make")(function*() {
             const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
             const navigated = yield* Page.navigate(page, request.url, {
               maxWait: Duration.millis(loadBudget),
-              until: "load"
+              until: "load",
+              ...navigateOptions(request)
             }).pipe(
               Effect.map((navigation) => ({ navigation, error: undefined, failure: undefined })),
               Effect.catchTags({
