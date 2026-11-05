@@ -20,7 +20,9 @@
 # to it or not. The build must be newer than src's last commit, with
 # chrome's build record naming each patched dependency's revision, the native
 # Persona fixture's record for the variant, and the native test binaries'
-# record when browser/unit_tests.txt lists any. Every line of
+# record when browser/unit_tests.txt lists any. Every path in
+# browser/followed_upstream.txt must hold its recorded id in the release
+# (tools/check-followed-upstream.sh). Every line of
 # browser/unit_tests.txt, a test binary and its GoogleTest filter, runs
 # against the unstripped output directory, and a failure, or a filter with no
 # passing test, refuses the build. Runtime skips are counted separately. It is
@@ -171,6 +173,9 @@ if [[ -f $browser_dir/fonts/sources.txt ]]; then check_fonts; fi
 
 require_no_import_in_progress "$src"
 require_patched_checkout "$src" "$version"
+# What our code copies from upstream changes only with a new Chromium version,
+# which this makes someone read before the version reaches CI.
+bash "$browser_dir/tools/check-followed-upstream.sh" "$src"
 
 # Each repository's branch holds its series' patches, no more and no fewer,
 # compared by content (git patch-id): src's from the release tag, each patched

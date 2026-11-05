@@ -118,6 +118,10 @@ ignored() { git -C "$src" check-ignore -q xrio/; }
 echo "== Import backup names"
 check "imports in one second keep every previous tip" "$tools/test-import-backups.sh"
 check "patches to dependencies, in stand-in repositories" "$tools/test-dependency-patches.sh"
+# The test checks that the list's followers exist, and the copy lacks them or
+# has stand-ins for them.
+check "followed upstream files, in stand-in repositories" "$browser_dir/tools/test-followed-upstream.sh"
+check "the followed upstream list matches the release" "$tools/check-followed-upstream.sh" "$src"
 
 echo "== Build and ASan checks"
 check "default build targets and test-list inputs" "$tools/test-build-targets.sh"

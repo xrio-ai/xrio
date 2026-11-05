@@ -228,7 +228,7 @@ dependency_base() {
   local src=$1 version=$2 path=$3 entry pattern=$'^160000 commit ([0-9a-f]+)\t(.*)$'
   entry=$(git -C "$src" ls-tree "refs/tags/$version" -- "$path") || die "git cannot read $version's tree in $src"
   [[ $entry =~ $pattern && ${BASH_REMATCH[2]} == "$path" ]] ||
-    die "$path is no dependency of $version: browser/patches/$path has patches for a repository the release does not pin"
+    die "$path is no dependency of $version: the release does not pin that repository"
   echo "${BASH_REMATCH[1]}"
 }
 

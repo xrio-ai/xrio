@@ -68,6 +68,7 @@ jobs:
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
       - run: bash browser/tools/test-import-backups.sh
       - run: bash browser/tools/test-dependency-patches.sh
+      - run: bash browser/tools/test-followed-upstream.sh
       - run: bash packages/engine/tools/test-fetch-chrome-for-testing.sh
       # The build of Xrio Browser made from this commit's browser/, which the
       # build server stages under the hash of its inputs, and the location

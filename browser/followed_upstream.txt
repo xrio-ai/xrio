@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The upstream files whose behavior or tables Xrio's code copies, with each
+# file's blob at the release browser/chromium_version.txt names. A test that
+# holds such a copy against a fixed capture keeps passing when upstream moves,
+# so tools/check-followed-upstream.sh compares these blobs with the release's:
+# staging refuses a build until every line matches, which a new Chromium
+# version's changes make someone check. A line asks for the follower to be
+# read against its file again when the file changes, not to match it.
+#
+# One line for each file a follower follows:
+#
+#   <repository> <file> <blob> <follower>
+#
+# <repository> is the upstream repository's path in Chromium's src, "." for
+# src itself, as in browser/patches/. <file> is relative to that repository: a
+# directory's line records its tree, which also notices a new file in it.
+# <follower> is relative to this repository.
+#
+# A hook is listed only when it copies behavior from a file it does not patch:
+# otherwise the patch that holds it stops applying or the test it declares
+# fails. Output the version update regenerates is not listed. Before merging a
+# line written by hand, run the check on a checkout synced to the release: the
+# list is no browser input, so CI does not read it, and a wrong blob would
+# refuse the next build that is staged.
+. third_party/blink/renderer/core/layout/layout_theme_win.cc 0b8ff3a76350ba3653e7b6c72c60a509586a86fa browser/patches/Present-Windows-system-colors-in-Sessions.patch
+. google_apis/gaia/gaia_auth_fetcher.cc d0d556de9c078e15317a8d4cb5219d3219178bd0 browser/xrio/browser/account_list.cc
+. net/url_request/url_request.cc 42f1b1a31b1b10d52eb0c0fddb6065b895b2aae3 browser/xrio/browser/account_list.cc
+. net/url_request/url_request_http_job.cc 30923eb35ebfb7c7a27370b920519228e7b880e5 browser/xrio/browser/account_list.cc
+. chrome/app/resources/locale_settings_linux.grd a105c7947cb6ec6f6af173a3997a64d1e19cf437 browser/xrio/browser/font_preferences.cc
+. chrome/app/resources/locale_settings_win.grd 6dfcf8610be4b2eff78f41192a59f35b065acec1 browser/xrio/browser/font_preferences.cc
+. chrome/app/resources/platform_locale_settings 83bc8a435dc20c0829892fc69e42c2beb24ed9e3 browser/xrio/browser/font_preferences.cc
+. components/services/font/font_service_app.cc 230acc6465f5d217079d99cb6ee4dad88fba4bae browser/xrio/browser/linux_font_service.cc
+. skia/ext/font_utils.cc 15ef5c562f8d51098c837b5c46e38f327d516e34 browser/xrio/browser/linux_font_service.cc
+. ui/gfx/platform_font_skia.cc 64f072febc5db29de74a6f5dc1fd43403eb6b04e browser/xrio/browser/linux_font_service.cc
+. components/services/font/fontconfig_matching.cc f0768b9bf8b19cd6e5350fe16ebd9101fe54b61f browser/xrio/browser/linux_font_set.cc
+. content/browser/font_access/font_enumeration_cache.cc cca4fdb01dc618f795e6c8d9f897565399146f3c browser/xrio/browser/linux_font_set.cc
+. content/browser/font_access/font_enumeration_data_source_linux.cc 4dd8bf73ca59fc556872ca084cb57796a542fc25 browser/xrio/browser/linux_font_set.cc
+. skia/ext/font_utils.cc 15ef5c562f8d51098c837b5c46e38f327d516e34 browser/xrio/browser/linux_font_set.cc
+. ui/gfx/font_fallback_linux.cc 0f13c9899684268ceec18f217bd6f20f14f554d3 browser/xrio/browser/linux_font_set.cc
+. ui/gfx/font_render_params_linux.cc 84d1d860614fb48bf4f47a90a74affd047fdce8c browser/xrio/browser/linux_font_set.cc
+. chrome/app/resources/locale_settings_linux.grd a105c7947cb6ec6f6af173a3997a64d1e19cf437 browser/xrio/browser/linux_fonts.cc
+. chrome/app/resources/platform_locale_settings 83bc8a435dc20c0829892fc69e42c2beb24ed9e3 browser/xrio/browser/linux_fonts.cc
+. ui/gfx/font_render_params_linux.cc 84d1d860614fb48bf4f47a90a74affd047fdce8c browser/xrio/browser/linux_fonts.cc
+. ui/events/keycodes/dom/dom_keyboard_layout.h a475195a2c5e7bb453bb0cf12068cfbe4b46a3cb browser/xrio/browser/linux_keyboard.cc
+. services/device/battery/battery_monitor_impl.cc eae88d11379546f85c1876410fd2daf3596f8400 browser/xrio/browser/session_battery.cc
+. services/device/battery/battery_status_manager_win.cc b75b09006dfcd58d48bc42e951d658b156e638b8 browser/xrio/browser/session_battery.cc
+. chrome/browser/chrome_content_browser_client.cc 033f22b4146513c92f89eaa26bffc0366d7c9f19 browser/xrio/browser/session_context_handler.cc
+. chrome/browser/ui/prefs/prefs_tab_helper.cc 87dc1b8b9a63e634c67c1d5bc863dca39ab4a987 browser/xrio/browser/session_fonts.cc
+. content/browser/font_access/font_enumeration_cache.cc cca4fdb01dc618f795e6c8d9f897565399146f3c browser/xrio/browser/session_fonts.cc
+. third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc e09a72d1f16a8bcfe4e34b1e3f6a1cbea24cb5e2 browser/xrio/browser/session_fonts.cc
+. third_party/blink/renderer/platform/fonts/win/font_fallback_win.cc c855d2a4a8251f1298b882c847a56efe12e55119 browser/xrio/browser/session_fonts.cc
+. third_party/blink/renderer/platform/text/layout_locale.cc 208edc28091d97a99e59204ad339ab6135a7ca86 browser/xrio/browser/session_fonts.cc
+. ui/gfx/font_list.cc 56a0032611a79ac7c03274d51089cc28cda8e42e browser/xrio/browser/session_fonts.cc
+. media/gpu/windows/d3d_video_decoder.cc b825d454162b94d1e5c700dfa232852663646f56 browser/xrio/browser/session_media.cc
+. media/gpu/windows/mf_video_encoder_shared_state.cc a7f1d2da1b63b2828cd72a88cbd2118c85e0bc97 browser/xrio/browser/session_media.cc
+. media/gpu/windows/mf_video_encoder_util.cc 589ab7cbb4a5a58408598dc867269281ed6cfa60 browser/xrio/browser/session_media.cc
+. media/gpu/windows/supported_profile_helpers.cc 01b833a0f0d7ab25b51150d02a873cb817a00b0d browser/xrio/browser/session_media.cc
+. media/mojo/services/gpu_mojo_media_client_win.cc 06f499911cb492c8d7ec501352fef7ba3e2d057c browser/xrio/browser/session_media.cc
+. ui/color/win/css_system_color_mixer_win.cc 6a427265cfb3c6d298ae31b00a2c411cc1319f1c browser/xrio/browser/session_system_colors.cc
+. chrome/browser/resources/network_speech_synthesis/mv3/manifest.json 1c71bc9e2a2ee758e2df7b3b2a870737c294b3d0 browser/xrio/browser/session_voices.cc
+. content/browser/speech/tts_controller_impl.cc 22780f5eabd72a2b7751543b4fe5fe68d1e730df browser/xrio/browser/session_voices.cc
+. ui/display/win/screen_win.cc af5c760492b9d69de04b4029c8235b7521e8d185 browser/xrio/browser/window_geometry.cc
+. ui/gtk/window_frame_provider_gtk.cc 61fe2426fd4ec1689ed25d24a9a3565461650e12 browser/xrio/browser/window_geometry.cc
+. chrome/app/resources/locale_settings_win.grd 6dfcf8610be4b2eff78f41192a59f35b065acec1 browser/xrio/browser/windows_fonts.cc
+. chrome/app/resources/platform_locale_settings 83bc8a435dc20c0829892fc69e42c2beb24ed9e3 browser/xrio/browser/windows_fonts.cc
+. chrome/browser/ui/prefs/prefs_tab_helper.cc 87dc1b8b9a63e634c67c1d5bc863dca39ab4a987 browser/xrio/browser/windows_fonts.cc
+. third_party/blink/renderer/platform/fonts/win/font_fallback_win.cc c855d2a4a8251f1298b882c847a56efe12e55119 browser/xrio/browser/windows_fonts.cc
+. third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc e00bd96c6e353a1d373f39facc62e412d355372a browser/xrio/common/session_fonts.h
+third_party/angle src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp 427c2191187cb207c6f786827a050612e5dde153 browser/xrio/common/session_graphics.cc
+third_party/dawn src/dawn/gpu_info.json 596889d3d4e3965130233e970450bf3a21c01c8a browser/xrio/common/session_graphics.cc
+. third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e browser/xrio/common/session_hardware_validation.cc
+third_party/angle src/libANGLE/renderer/d3d/ShaderD3D.cpp 8aaa5ab150054e48404f4cef9330b9c623b08cf5 browser/xrio/gpu/direct3d11_hlsl.cc
+third_party/angle src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp d250ea374d288a775b046f931b7efd1ad323e948 browser/xrio/gpu/direct3d11_hlsl.cc
+third_party/angle src/common/utilities.cpp 465928cda81790f38f81b8b7a854e2d99f0a1f55 browser/xrio/gpu/direct3d11_link.cc
+third_party/angle src/compiler/translator/hlsl/OutputHLSL.cpp f3887639c0618d33d1bfd129ff3efb1e0d5b22c7 browser/xrio/gpu/direct3d11_link.cc
+third_party/angle src/libANGLE/ProgramExecutable.cpp 389f95a2620444c832966fd61f54dce8bffca47b browser/xrio/gpu/direct3d11_link.cc
+third_party/angle src/libANGLE/VaryingPacking.cpp e3b1971840a64bb227c9d7be00dae5238408df06 browser/xrio/gpu/direct3d11_link.cc
+third_party/angle src/libANGLE/renderer/d3d/DynamicHLSL.cpp f7c64790e020eabc12d872b11064be82b69be1a8 browser/xrio/gpu/direct3d11_link.cc
+third_party/angle src/libANGLE/renderer/d3d/ProgramD3D.cpp 3673e814e4494d0697b8e06726c50b645b7a0371 browser/xrio/gpu/direct3d11_link.cc
+third_party/angle src/libANGLE/renderer/d3d/ShaderD3D.cpp 8aaa5ab150054e48404f4cef9330b9c623b08cf5 browser/xrio/gpu/direct3d11_link.cc
+third_party/angle src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp d250ea374d288a775b046f931b7efd1ad323e948 browser/xrio/gpu/direct3d11_parameters.cc
+third_party/angle src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp d250ea374d288a775b046f931b7efd1ad323e948 browser/xrio/gpu/gl_parameters.h
+third_party/angle src/libANGLE/Context.cpp 511c080678fc4d3df29ae57bcc99cede9f9b9dee browser/xrio/gpu/linux_gl.cc
+third_party/angle src/libANGLE/renderer/gl/RendererGL.cpp d611c9f2dc648c0ec34c83abbbb01ef023362d78 browser/xrio/gpu/linux_gl.cc
+third_party/angle src/libANGLE/renderer/gl/ShaderGL.cpp a58eb4ebcbeeaf049454053f86702dfe5de21da0 browser/xrio/gpu/linux_gl.cc
+third_party/angle src/libANGLE/renderer/gl/renderergl_utils.cpp 82e9842f28b8f1f8b5863b4da337038fe94f5293 browser/xrio/gpu/linux_gl.cc
+third_party/angle src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp 427c2191187cb207c6f786827a050612e5dde153 browser/xrio/gpu/session_webgl.cc
+third_party/angle src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp d250ea374d288a775b046f931b7efd1ad323e948 browser/xrio/gpu/session_webgl.cc
+third_party/angle src/libANGLE/renderer/driver_utils.cpp e676a4145b7e13e798faad476249ad77d52f202b browser/xrio/gpu/session_webgl.cc
+third_party/angle src/libANGLE/renderer/gl/renderergl_utils.cpp 82e9842f28b8f1f8b5863b4da337038fe94f5293 browser/xrio/gpu/session_webgl.cc
+. third_party/blink/renderer/modules/webgpu/gpu_adapter.cc 5d35a355c7743111841128548855e86338bbd7c2 browser/xrio/gpu/session_webgpu.cc
+third_party/dawn src/dawn/native/Limits.cpp 3a243e58ef953717aeda0ead3750ac60cc52d6fa browser/xrio/gpu/session_webgpu.cc
+third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 0dccd05299fe0f4c7d6311d176b47ccc8899f864 browser/xrio/gpu/session_webgpu.cc
+third_party/angle src/libANGLE/Compiler.cpp 6cc24979dd51487958bf071980463ac1f549f114 browser/xrio/gpu/webgl_translator.cc
+third_party/angle src/libANGLE/Shader.cpp 24d37a30de8626b52e948b52d1ec66790198fb93 browser/xrio/gpu/webgl_translator.cc
+. services/network/mdns_responder.cc 327e0bb19d0b69b0468daa6c35d9f73de350f8cb browser/xrio/renderer/proxied_udp_network.cc
+. media/base/audio_latency.cc ba1d4368628f262d83d0070bdbe28454d6e6f236 browser/xrio/renderer/session_audio.cc
+. third_party/blink/renderer/modules/webgpu/gpu_canvas_context.cc 2b33704a99b3854c90da1dc6ec48ac8b67b0fd5a browser/xrio/renderer/webgpu_canvas_readback.cc
+. media/gpu/windows/supported_profile_helpers.cc 01b833a0f0d7ab25b51150d02a873cb817a00b0d packages/contract/src/Persona.ts
+. third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e packages/contract/src/Persona.ts
+. base/files/file_util_posix.cc 3d3eadf8f7cc6419e746f185d85770f729de4fcc packages/driver/src/Browser.ts
+. chrome/browser/net/system_network_context_manager.cc 8db5d679016bbfca35f21781947f80f4ff0a7105 packages/driver/src/Browser.ts
+. chrome/browser/process_singleton_posix.cc fbbc68caa6b776b17a50a4fbc33044047c8f9e1a packages/driver/src/Browser.ts
+third_party/dawn src/dawn/gpu_info.json 596889d3d4e3965130233e970450bf3a21c01c8a packages/engine/dawn/gpu_info.json
+. content/browser/cpu_performance/cpu_performance.cc 4706bbbeadfe778632058ee663b25b3c06201e10 packages/engine/personas
+. media/gpu/windows/supported_profile_helpers.cc 01b833a0f0d7ab25b51150d02a873cb817a00b0d packages/engine/personas
+. third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e packages/engine/personas
+third_party/dawn src/dawn/native/Adapter.cpp 01019907af2c64e8b0ec19d6bd2f64d772cbca1f packages/engine/personas
+third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 0dccd05299fe0f4c7d6311d176b47ccc8899f864 packages/engine/personas
+. media/base/audio_parameters.cc 3695886e1bb20e791ff0cf5ceb9442c917345d2e packages/engine/src/PersonaLibrary.ts
+. ui/display/win/screen_win.cc af5c760492b9d69de04b4029c8235b7521e8d185 packages/engine/src/PersonaLibrary.ts
+. ui/gtk/window_frame_provider_gtk.cc 61fe2426fd4ec1689ed25d24a9a3565461650e12 packages/engine/src/PersonaLibrary.ts
+third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 0dccd05299fe0f4c7d6311d176b47ccc8899f864 packages/engine/src/PersonaLibrary.ts
+. third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e packages/engine/src/PersonaSelection.ts
+. net/http/http_proxy_connect_job.cc e40cf32cb9c1e3624a196fe54f8db74246812b6b packages/engine/src/Relay.ts
+. net/http/http_stream_parser.h 2959646854a1210c87695b2356fa624c972ff114 packages/engine/src/Relay.ts
+. base/i18n/language_tag_matcher.cc 6ffb4138079fe4007c5ab4fb36f9e484e5807dda packages/engine/src/SessionLanguages.ts
+third_party/icu source/data/misc/supplementalData.txt 643973bed642298debf9bcbdcb3148ecdeaa7538 packages/engine/src/SessionLanguages.ts

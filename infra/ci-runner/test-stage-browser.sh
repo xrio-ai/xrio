@@ -14,6 +14,9 @@ cp -R "$repo/browser" "$work/repo/browser"
 find "$work/repo/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
 # A native test list without entries, until the native test checks below.
 printf '# Fixture list: no entries\n' >"$work/repo/browser/unit_tests.txt"
+# Nor does it hold the upstream files the repository's list names, until the
+# check of that list below.
+printf '# Fixture list: no entries\n' >"$work/repo/browser/followed_upstream.txt"
 # One font, in place of the real list's, which the fixture build installs,
 # on a last line without its newline, which still counts.
 printf 'External font fixture\n' >"$work/Fixture.ttf"
@@ -160,6 +163,13 @@ git -C "$fixture_nested" checkout -q README.md
 echo "An uncommitted line" >>"$fixture_ignored/README.md"
 reject "an ignored repository no gitlink leads to with uncommitted changes" "$fixture_ignored has uncommitted changes"
 git -C "$fixture_ignored" checkout -q README.md
+# A followed upstream file whose blob the release does not hold: as a new
+# Chromium version leaves one until someone reads what follows it.
+printf '. chrome/VERSION %040d xrio/fixture.cc\n' 0 >"$work/repo/browser/followed_upstream.txt"
+reject "a followed upstream file that changed" "browser/followed_upstream.txt differs from"
+printf '. chrome/VERSION %s xrio/fixture.cc\n' "$(git -C "$fixture_src" rev-parse "$(cat "$repo/browser/chromium_version.txt"):chrome/VERSION")" >"$work/repo/browser/followed_upstream.txt"
+reject "a followed upstream file's check passed" "native Persona build record is missing or stale"
+printf '# Fixture list: no entries\n' >"$work/repo/browser/followed_upstream.txt"
 # Fonts that differ from the list, are missing or are not listed.
 printf 'Changed\n' >>"$fixture_out/xrio_fonts/Fixture.ttf"
 reject "a changed font" "xrio_fonts/Fixture.ttf is missing or differs"
