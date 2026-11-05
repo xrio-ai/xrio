@@ -11,10 +11,6 @@ ARG NODE_SHA256=ca70e9e349de048b9522abb3adc05b3bd6f43c5ffd3ec57916c7da292f59f022
 ARG PNPM_VERSION=11.22.0
 ARG SHELLCHECK_VERSION=0.11.0
 ARG SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
-# Chrome for Testing of Xrio Browser's Chromium version, the parity harness's
-# reference (tests/reference/). Update both with each rebase.
-ARG REFERENCE_VERSION=154.0.8037.97
-ARG REFERENCE_SHA256=487c3b0e89f786d9257a6265a29bacf18b893e90f29c0ef6f7be9706ecc8c7a2
 # The moment whose Ubuntu packages the image installs, from Ubuntu's snapshot
 # service, which serves Ubuntu's archive as it was then. The archive itself
 # keeps only the newest version of each package in each pocket, so a build
@@ -89,23 +85,42 @@ RUN set -eu; \
   rm -f "${archive}" shellcheck; \
   shellcheck --version
 
-# The parity harness's reference browser, from Google's storage, checked
-# against the checksum pinned above. Xvfb gives its headful run a screen, and
+# The parity harness's reference browser, from Google's storage, each checked
+# against its pinned checksum. Xvfb gives its headful run a screen, and
 # iproute2 sets up the network namespaces the harness and the leak tests run
 # in (tests/reference/isolated.sh, tests/leaks/network.sh). Xvfb is pinned to
 # the version the harness was measured with.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends xvfb=2:21.1.12-1ubuntu1.9 iproute2 unzip \
   && rm -rf /var/lib/apt/lists/*
+# Chrome for Testing of Xrio Browser's Chromium version, the parity harness's
+# reference (tests/reference/).
+ARG REFERENCE_VERSION=154.0.8037.97
+ARG REFERENCE_SHA256=487c3b0e89f786d9257a6265a29bacf18b893e90f29c0ef6f7be9706ecc8c7a2
+# The same for the version a pull request is moving Xrio Browser to, empty
+# otherwise. One image serves every pull request: the one that moves needs this
+# reference, and every other needs the current one until it merges. So a move
+# sets these on main and deploys; its own pull request then puts them in
+# REFERENCE_* and empties them, and deploying once it merges drops the old one.
+# All four are declared here so that changing them rebuilds nothing before
+# this step.
+ARG NEXT_REFERENCE_VERSION=156.0.8078.80
+ARG NEXT_REFERENCE_SHA256=b711c720f774be355197f32edf37e0651418ba036d92446ee2da19ac017540a7
 RUN set -eu; \
   cd /tmp; \
-  curl -fsSLo reference.zip \
-    "https://storage.googleapis.com/chrome-for-testing-public/${REFERENCE_VERSION}/linux64/chrome-linux64.zip"; \
-  echo "${REFERENCE_SHA256}  reference.zip" | sha256sum -c -; \
-  mkdir -p "/opt/chrome-for-testing/${REFERENCE_VERSION}"; \
-  unzip -q reference.zip -d "/opt/chrome-for-testing/${REFERENCE_VERSION}"; \
-  rm -f reference.zip; \
-  "/opt/chrome-for-testing/${REFERENCE_VERSION}/chrome-linux64/chrome" --version
+  install_reference() { \
+    curl -fsSLo reference.zip \
+      "https://storage.googleapis.com/chrome-for-testing-public/$1/linux64/chrome-linux64.zip"; \
+    echo "$2  reference.zip" | sha256sum -c -; \
+    mkdir -p "/opt/chrome-for-testing/$1"; \
+    unzip -q reference.zip -d "/opt/chrome-for-testing/$1"; \
+    rm -f reference.zip; \
+    "/opt/chrome-for-testing/$1/chrome-linux64/chrome" --version; \
+  }; \
+  install_reference "${REFERENCE_VERSION}" "${REFERENCE_SHA256}"; \
+  if [ -n "${NEXT_REFERENCE_VERSION}" ]; then \
+    install_reference "${NEXT_REFERENCE_VERSION}" "${NEXT_REFERENCE_SHA256}"; \
+  fi
 COPY entrypoint.sh /usr/local/bin/xrio-runner-start
 COPY register.sh /usr/local/bin/xrio-runner-register
 

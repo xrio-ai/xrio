@@ -3,10 +3,12 @@
 #
 # Checks fetch-chrome-for-testing.sh against archives made here, which a
 # stand-in curl serves in place of Google's storage, on platforms a stand-in
-# uname reports. Last, it checks the data the script reads: that the
-# repository's checksums pin browser/chromium_version.txt's version, with the
-# same linux64 archive as infra/ci-runner/Dockerfile, so that a Chromium
-# version update that leaves them behind fails here.
+# uname reports. Last, it checks the data the script reads and the runner image's
+# reference step: that the repository's checksums pin
+# browser/chromium_version.txt's version, with the same linux64 archive as
+# infra/ci-runner/Dockerfile, and that the step installs that version, and not
+# again as the next one, so that a Chromium version update that leaves them
+# behind fails here.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -204,7 +206,20 @@ for platform in linux64 mac-arm64; do
   [[ $(pinned "$platform") =~ ^[0-9a-f]{64}$ ]] ||
     fail "chrome-for-testing-checksums.txt pins no $platform archive of Chrome for Testing $version, the version in browser/chromium_version.txt"
 done
-[[ $(pinned linux64) == "$(sed -n 's/^ARG REFERENCE_SHA256=//p' "$repository/infra/ci-runner/Dockerfile")" ]] ||
+dockerfile=$repository/infra/ci-runner/Dockerfile
+declared() { sed -n "s/^ARG $1=//p" "$dockerfile"; }
+[[ $(pinned linux64) == "$(declared REFERENCE_SHA256)" ]] ||
   fail "chrome-for-testing-checksums.txt and REFERENCE_SHA256 in infra/ci-runner/Dockerfile pin different linux64 archives"
+# A move to a new version has the reference step install what the version file
+# names, and not again as the next version: the step reads all four arguments,
+# so one left out or left stale fails only in the deployment after the merge.
+[[ $(declared REFERENCE_VERSION) == "$version" ]] ||
+  fail "REFERENCE_VERSION in infra/ci-runner/Dockerfile is not the version in browser/chromium_version.txt"
+for argument in NEXT_REFERENCE_VERSION NEXT_REFERENCE_SHA256; do
+  grep -q "^ARG $argument=" "$dockerfile" ||
+    fail "infra/ci-runner/Dockerfile declares no $argument: keep it, empty when no move is open"
+done
+[[ $(declared NEXT_REFERENCE_VERSION) != "$version" ]] ||
+  fail "NEXT_REFERENCE_VERSION in infra/ci-runner/Dockerfile is the version in browser/chromium_version.txt: empty it and NEXT_REFERENCE_SHA256"
 
-echo "fetch-chrome-for-testing.sh: pinned archives install once per version and platform; unpinned, changed, cut-short and incomplete ones install nothing; the repository pins its Chromium version"
+echo "fetch-chrome-for-testing.sh: pinned archives install once per version and platform; unpinned, changed, cut-short and incomplete ones install nothing; the repository pins its Chromium version, and its runner image installs that reference"

@@ -92,7 +92,7 @@ jobs:
           version=$(cat browser/chromium_version.txt)
           reference=/opt/chrome-for-testing/$version/chrome-linux64/chrome
           if [[ ! -x $reference ]]; then
-            echo "::error::The runner image has no Chrome for Testing $version. Update REFERENCE_VERSION and REFERENCE_SHA256 in infra/ci-runner/Dockerfile, then redeploy the runner."
+            echo "::error::The runner image has no Chrome for Testing $version. Set NEXT_REFERENCE_VERSION and NEXT_REFERENCE_SHA256 in infra/ci-runner/Dockerfile on main and redeploy the runner; the pull request that moves to $version then puts them in REFERENCE_* and empties them."
             exit 1
           fi
           "$reference" --version | grep -F " $version"
