@@ -15,7 +15,7 @@ Co-Authored-By: Codex <noreply@openai.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
-index 7d03fb973ed79fa8063253cdcc3037fce7746b76..574be54e9b45969fde8c5402fc5762ee562cdcd7 100644
+index 4db9b3eabb8dcd37a3eefc734f00e1faf785ac15..c0a9974ce7b63776d9028b7eee9eb9413838d813 100644
 --- a/chrome/browser/profiles/off_the_record_profile_impl.cc
 +++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
 @@ -62,6 +62,7 @@
@@ -26,7 +26,7 @@ index 7d03fb973ed79fa8063253cdcc3037fce7746b76..574be54e9b45969fde8c5402fc5762ee
  #include "components/background_sync/background_sync_controller_impl.h"
  #include "components/content_settings/core/browser/host_content_settings_map.h"
  #include "components/guest_view/buildflags/buildflags.h"
-@@ -184,6 +185,10 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
+@@ -183,6 +184,10 @@ OffTheRecordProfileImpl::OffTheRecordProfileImpl(
      prefs_ =
          CreateAutomationPrefService(PrefServiceSyncableFromProfile(profile_),
                                      CreateExtensionPrefStore(profile_, true));

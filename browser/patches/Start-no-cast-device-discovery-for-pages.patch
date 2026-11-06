@@ -48,7 +48,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 11 insertions(+), 22 deletions(-)
 
 diff --git a/chrome/browser/media/router/mojo/media_router_desktop.cc b/chrome/browser/media/router/mojo/media_router_desktop.cc
-index 881652de5c628af81c00507789419c4df10fa4e4..44c634b0008e8c6a25045398320cb284d7c0795c 100644
+index ea831bd7a56e83cb8ccc99211f975616d2f2c2ae..7b327cecb6959d60aecf3fa444352372f4e72d3d 100644
 --- a/chrome/browser/media/router/mojo/media_router_desktop.cc
 +++ b/chrome/browser/media/router/mojo/media_router_desktop.cc
 @@ -71,7 +71,9 @@ namespace {

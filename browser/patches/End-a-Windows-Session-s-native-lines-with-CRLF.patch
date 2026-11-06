@@ -19,10 +19,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/third_party/blink/renderer/platform/wtf/BUILD.gn b/third_party/blink/renderer/platform/wtf/BUILD.gn
-index 052a821c35493d812cb404fb50d837d42c1f914e..7926b5e123d63744589421bab01777b787c5a918 100644
+index f0b99b5e06376a511fa676dc3e6541561fe36e5b..d49a9679d612ddc29e591686039e8336dbaa31ab 100644
 --- a/third_party/blink/renderer/platform/wtf/BUILD.gn
 +++ b/third_party/blink/renderer/platform/wtf/BUILD.gn
-@@ -259,6 +259,7 @@ component("wtf") {
+@@ -260,6 +260,7 @@ component("wtf") {
      "//third_party/modp_b64",
      "//third_party/rapidhash",
      "//third_party/simdutf",

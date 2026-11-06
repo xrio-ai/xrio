@@ -728,9 +728,15 @@ export declare namespace Animation {
        */
       readonly animations: ReadonlyArray<string>
       /**
-       * Set the current time of each animation.
+       * Set each animation to the same time.
        */
-      readonly currentTime: number
+      readonly currentTime?: number
+      /**
+       * Set each animation to a different time. If set, should have the same
+       * length as animations. Exactly one of currentTime or currentTimes should
+       * be set.
+       */
+      readonly currentTimes?: ReadonlyArray<number>
     }
 
     export type SeekAnimationsResult = Readonly<Record<string, never>>
@@ -859,7 +865,7 @@ export declare namespace Audits {
       readonly frameId: Page.FrameId
     }
 
-    export type CookieExclusionReason = "ExcludeSameSiteUnspecifiedTreatedAsLax" | "ExcludeSameSiteNoneInsecure" | "ExcludeSameSiteLax" | "ExcludeSameSiteStrict" | "ExcludeDomainNonASCII" | "ExcludeThirdPartyCookieBlockedInFirstPartySet" | "ExcludeThirdPartyPhaseout" | "ExcludePortMismatch" | "ExcludeSchemeMismatch"
+    export type CookieExclusionReason = "ExcludeSameSiteUnspecifiedTreatedAsLax" | "ExcludeSameSiteNoneInsecure" | "ExcludeSameSiteLax" | "ExcludeSameSiteStrict" | "ExcludeDomainNonASCII" | "ExcludeThirdPartyPhaseout" | "ExcludePortMismatch" | "ExcludeSchemeMismatch"
 
     export type CookieWarningReason = "WarnSameSiteUnspecifiedCrossSiteContext" | "WarnSameSiteNoneInsecure" | "WarnSameSiteUnspecifiedLaxAllowUnsafe" | "WarnSameSiteStrictLaxDowngradeStrict" | "WarnSameSiteStrictCrossDowngradeStrict" | "WarnSameSiteStrictCrossDowngradeLax" | "WarnSameSiteLaxCrossDowngradeStrict" | "WarnSameSiteLaxCrossDowngradeLax" | "WarnAttributeValueExceedsMaxSize" | "WarnDomainNonASCII" | "WarnThirdPartyPhaseout" | "WarnCrossSiteRedirectDowngradeChangesInclusion" | "WarnDeprecationTrialMetadata" | "WarnThirdPartyCookieHeuristic"
 
@@ -1164,7 +1170,7 @@ export declare namespace Audits {
      * third_party/blink/public/mojom/devtools/inspector_issue.mojom to include
      * all cases except for success.
      */
-    export type FederatedAuthRequestIssueReason = "ShouldEmbargo" | "TooManyRequests" | "WellKnownHttpNotFound" | "WellKnownNoResponse" | "WellKnownBlockedByConnectionAllowlist" | "WellKnownInvalidResponse" | "WellKnownListEmpty" | "WellKnownInvalidContentType" | "ConfigNotInWellKnown" | "WellKnownTooBig" | "ConfigHttpNotFound" | "ConfigNoResponse" | "ConfigBlockedByConnectionAllowlist" | "ConfigInvalidResponse" | "ConfigInvalidContentType" | "IdpNotPotentiallyTrustworthy" | "DisabledInSettings" | "DisabledInFlags" | "ErrorFetchingSignin" | "InvalidSigninResponse" | "AccountsHttpNotFound" | "AccountsNoResponse" | "AccountsBlockedByConnectionAllowlist" | "AccountsInvalidResponse" | "AccountsListEmpty" | "AccountsInvalidContentType" | "IdTokenHttpNotFound" | "IdTokenNoResponse" | "IdTokenBlockedByConnectionAllowlist" | "IdTokenInvalidResponse" | "IdTokenIdpErrorResponse" | "IdTokenCrossSiteIdpErrorResponse" | "IdTokenInvalidRequest" | "IdTokenInvalidContentType" | "ErrorIdToken" | "Canceled" | "RpPageNotVisible" | "SilentMediationFailure" | "NotSignedInWithIdp" | "MissingTransientUserActivation" | "ReplacedByActiveMode" | "RelyingPartyOriginIsOpaque" | "TypeNotMatching" | "UiDismissedNoEmbargo" | "CorsError" | "SuppressedBySegmentationPlatform"
+    export type FederatedAuthRequestIssueReason = "ShouldEmbargo" | "TooManyRequests" | "WellKnownHttpNotFound" | "WellKnownNoResponse" | "WellKnownBlockedByConnectionAllowlist" | "WellKnownInvalidResponse" | "WellKnownListEmpty" | "WellKnownInvalidContentType" | "ConfigNotInWellKnown" | "WellKnownTooBig" | "ConfigHttpNotFound" | "ConfigNoResponse" | "ConfigBlockedByConnectionAllowlist" | "ConfigInvalidResponse" | "ConfigInvalidContentType" | "IdpNotPotentiallyTrustworthy" | "DisabledInSettings" | "DisabledInFlags" | "ErrorFetchingSignin" | "InvalidSigninResponse" | "AccountsHttpNotFound" | "AccountsNoResponse" | "AccountsBlockedByConnectionAllowlist" | "AccountsInvalidResponse" | "AccountsListEmpty" | "AccountsInvalidContentType" | "IdTokenHttpNotFound" | "IdTokenNoResponse" | "IdTokenBlockedByConnectionAllowlist" | "IdTokenInvalidResponse" | "IdTokenIdpErrorResponse" | "IdTokenCrossSiteIdpErrorResponse" | "IdTokenInvalidRequest" | "IdTokenInvalidContentType" | "ErrorIdToken" | "Canceled" | "RpPageNotVisible" | "SilentMediationFailure" | "NotSignedInWithIdp" | "MissingTransientUserActivation" | "ReplacedByActiveMode" | "RelyingPartyOriginIsOpaque" | "TypeNotMatching" | "UiDismissedNoEmbargo" | "CorsError" | "SuppressedBySegmentationPlatform" | "PopupBlockedByConnectionAllowlist"
 
     export interface FederatedAuthUserInfoRequestIssueDetails {
       readonly federatedAuthUserInfoRequestIssueReason: FederatedAuthUserInfoRequestIssueReason
@@ -1330,6 +1336,17 @@ export declare namespace Audits {
       readonly disableReason?: string
     }
 
+    export type WebInstallIssueReason = "ManifestParsingOrNetworkError" | "StartUrlInvalid" | "ManifestMissingNameOrShortName" | "ManifestMissingId" | "NoManifest"
+
+    /**
+     * This issue reports a failure involving a web app manifest used by a Web
+     * Install operation.
+     */
+    export interface WebInstallIssueDetails {
+      readonly manifestUrl?: string
+      readonly reason: WebInstallIssueReason
+    }
+
     /**
      * The issue warns about blocked calls to privacy sensitive APIs via the
      * Selective Permissions Intervention.
@@ -1372,7 +1389,7 @@ export declare namespace Audits {
      * optional fields in InspectorIssueDetails to convey more specific
      * information about the kind of issue.
      */
-    export type InspectorIssueCode = "CookieIssue" | "MixedContentIssue" | "BlockedByResponseIssue" | "HeavyAdIssue" | "ContentSecurityPolicyIssue" | "SharedArrayBufferIssue" | "CorsIssue" | "QuirksModeIssue" | "PartitioningBlobURLIssue" | "NavigatorUserAgentIssue" | "GenericIssue" | "DeprecationIssue" | "ClientHintIssue" | "FederatedAuthRequestIssue" | "BounceTrackingIssue" | "CookieDeprecationMetadataIssue" | "StylesheetLoadingIssue" | "FederatedAuthUserInfoRequestIssue" | "PropertyRuleIssue" | "SharedDictionaryIssue" | "ElementAccessibilityIssue" | "SRIMessageSignatureIssue" | "UnencodedDigestIssue" | "ConnectionAllowlistIssue" | "UserReidentificationIssue" | "PermissionElementIssue" | "PerformanceIssue" | "SelectivePermissionsInterventionIssue" | "EmailVerificationRequestIssue" | "LazyLoadImageIssue"
+    export type InspectorIssueCode = "CookieIssue" | "MixedContentIssue" | "BlockedByResponseIssue" | "HeavyAdIssue" | "ContentSecurityPolicyIssue" | "SharedArrayBufferIssue" | "CorsIssue" | "QuirksModeIssue" | "PartitioningBlobURLIssue" | "NavigatorUserAgentIssue" | "GenericIssue" | "DeprecationIssue" | "ClientHintIssue" | "FederatedAuthRequestIssue" | "BounceTrackingIssue" | "CookieDeprecationMetadataIssue" | "StylesheetLoadingIssue" | "FederatedAuthUserInfoRequestIssue" | "PropertyRuleIssue" | "SharedDictionaryIssue" | "ElementAccessibilityIssue" | "SRIMessageSignatureIssue" | "UnencodedDigestIssue" | "ConnectionAllowlistIssue" | "UserReidentificationIssue" | "PermissionElementIssue" | "PerformanceIssue" | "SelectivePermissionsInterventionIssue" | "EmailVerificationRequestIssue" | "LazyLoadImageIssue" | "WebInstallIssue"
 
     /**
      * This struct holds a list of optional fields with additional information
@@ -1413,6 +1430,7 @@ export declare namespace Audits {
       readonly selectivePermissionsInterventionIssueDetails?: SelectivePermissionsInterventionIssueDetails
       readonly emailVerificationRequestIssueDetails?: EmailVerificationRequestIssueDetails
       readonly lazyLoadImageIssueDetails?: LazyLoadImageIssueDetails
+      readonly webInstallIssueDetails?: WebInstallIssueDetails
     }
 
     /**
@@ -6304,6 +6322,24 @@ export declare namespace DOM {
     }
 
     /**
+     * Returns candidate nodes that are configured as triggers for the given popover.
+     * @experimental
+     */
+    export interface GetImplicitAnchorCandidatesParams {
+      /**
+       * Id of the popover HTMLElement.
+       */
+      readonly nodeId: NodeId
+    }
+
+    export interface GetImplicitAnchorCandidatesResult {
+      /**
+       * Candidate elements that can invoke this popover.
+       */
+      readonly backendNodeIds: ReadonlyArray<BackendNodeId>
+    }
+
+    /**
      * When enabling, this API forces an element to gain interest in its target,
      * keeping interest active until disabled.
      * @experimental
@@ -6320,6 +6356,55 @@ export declare namespace DOM {
     }
 
     export type ForceShowInterestResult = Readonly<Record<string, never>>
+
+    /**
+     * Sets a spelling or grammar error marker on the given range of text.
+     * See https://github.com/Igalia/explainers/blob/main/force-spelling-grammar-markers/README.md
+     * Note: exactly one between nodeId, backendNodeId and objectId should be passed
+     * to identify the node.
+     * @experimental
+     */
+    export interface SetTextMarkerParams {
+      /**
+       * Identifier of the node.
+       */
+      readonly nodeId?: NodeId
+      /**
+       * Identifier of the backend node.
+       */
+      readonly backendNodeId?: BackendNodeId
+      /**
+       * JavaScript object id of the node wrapper.
+       */
+      readonly objectId?: Runtime.RemoteObjectId
+      /**
+       * The type of marker to set on the given range of text.
+       */
+      readonly type: "spelling" | "grammar"
+      /**
+       * Start offset into the element's rendered text in UTF-16 code units.
+       * For a text control, an offset into the control's value.
+       * Offsets count text in DOM order and do not enter shadow trees.
+       * To mark text inside a shadow tree, pass the element inside the shadow tree.
+       */
+      readonly start: number
+      /**
+       * End offset (exclusive) in the same units and space as start.
+       */
+      readonly end: number
+    }
+
+    export type SetTextMarkerResult = Readonly<Record<string, never>>
+
+    /**
+     * Clears the spelling and grammar error text markers overlapping the ranges
+     * set by setTextMarker in this session. These markers are also removed when
+     * the DOM domain is disabled or the session ends.
+     * @experimental
+     */
+    export type ClearTextMarkersParams = Readonly<Record<string, never>>
+
+    export type ClearTextMarkersResult = Readonly<Record<string, never>>
 
     /**
      * Fired when `Element`'s attribute is modified.
@@ -7589,6 +7674,15 @@ export declare namespace Debugger {
        * Location in the source code where scope ends
        */
       readonly endLocation?: Location
+      /**
+       * True if the scope does not declare any variables.
+       * Only present if true.
+       * Empty scopes are retained in the scope chain because
+       * they can be targeted via `evaluateOnCallFrame` (using `scopeNumber`) or
+       * matched against scopes in source maps.
+       * @experimental
+       */
+      readonly empty?: boolean
     }
 
     /**
@@ -9262,6 +9356,18 @@ export declare namespace Emulation {
        * @experimental
        */
       readonly screenOrientationLockEmulation?: boolean
+      /**
+       * Viewport meta tag behavior. Default: `default`. Note: if `mobile` is `true`,
+       * the viewport meta tag is always enabled.
+       * @experimental
+       */
+      readonly viewportMeta?: "enable" | "default"
+      /**
+       * Text layout mode. Default: `default`. Note: if `mobile` is `true`,
+       * mobile text layout mode (text autosizing) is always enabled.
+       * @experimental
+       */
+      readonly textLayoutMode?: "mobile" | "default"
     }
 
     export type SetDeviceMetricsOverrideResult = Readonly<Record<string, never>>
@@ -10693,6 +10799,45 @@ export declare namespace FileSystem {
        */
       readonly directory: Directory
     }
+}
+
+/**
+ * This domain provides commands to trigger the "Find in page" feature.
+ * @experimental
+ */
+export declare namespace FindInPage {
+    /**
+     * Forwards `query` to the find-in-page facility, starting a new find session.
+     * Where exactly the search starts from is implementation-specific.
+     */
+    export interface FindFirstParams {
+      readonly query: string
+    }
+
+    export type FindFirstResult = Readonly<Record<string, never>>
+
+    /**
+     * Moves to the next match for the query passed to the most recent
+     * findFirst() call.
+     */
+    export type FindNextParams = Readonly<Record<string, never>>
+
+    export type FindNextResult = Readonly<Record<string, never>>
+
+    /**
+     * Moves to the previous match for the query passed to the most recent
+     * findFirst() call.
+     */
+    export type FindPrevParams = Readonly<Record<string, never>>
+
+    export type FindPrevResult = Readonly<Record<string, never>>
+
+    /**
+     * Ends the current find session, if any, and clears its highlighting.
+     */
+    export type StopParams = Readonly<Record<string, never>>
+
+    export type StopResult = Readonly<Record<string, never>>
 }
 
 /**
@@ -13654,13 +13799,13 @@ export declare namespace Network {
      * Types of reasons why a cookie may not be stored from a response.
      * @experimental
      */
-    export type SetCookieBlockedReason = "SecureOnly" | "SameSiteStrict" | "SameSiteLax" | "SameSiteUnspecifiedTreatedAsLax" | "SameSiteNoneInsecure" | "UserPreferences" | "ThirdPartyPhaseout" | "ThirdPartyBlockedInFirstPartySet" | "SyntaxError" | "SchemeNotSupported" | "OverwriteSecure" | "InvalidDomain" | "InvalidPrefix" | "UnknownError" | "SchemefulSameSiteStrict" | "SchemefulSameSiteLax" | "SchemefulSameSiteUnspecifiedTreatedAsLax" | "NameValuePairExceedsMaxSize" | "DisallowedCharacter" | "NoCookieContent"
+    export type SetCookieBlockedReason = "SecureOnly" | "SameSiteStrict" | "SameSiteLax" | "SameSiteUnspecifiedTreatedAsLax" | "SameSiteNoneInsecure" | "UserPreferences" | "ThirdPartyPhaseout" | "SyntaxError" | "SchemeNotSupported" | "OverwriteSecure" | "InvalidDomain" | "InvalidPrefix" | "UnknownError" | "SchemefulSameSiteStrict" | "SchemefulSameSiteLax" | "SchemefulSameSiteUnspecifiedTreatedAsLax" | "NameValuePairExceedsMaxSize" | "DisallowedCharacter" | "NoCookieContent"
 
     /**
      * Types of reasons why a cookie may not be sent with a request.
      * @experimental
      */
-    export type CookieBlockedReason = "SecureOnly" | "NotOnPath" | "DomainMismatch" | "SameSiteStrict" | "SameSiteLax" | "SameSiteUnspecifiedTreatedAsLax" | "SameSiteNoneInsecure" | "UserPreferences" | "ThirdPartyPhaseout" | "ThirdPartyBlockedInFirstPartySet" | "UnknownError" | "SchemefulSameSiteStrict" | "SchemefulSameSiteLax" | "SchemefulSameSiteUnspecifiedTreatedAsLax" | "NameValuePairExceedsMaxSize" | "PortMismatch" | "SchemeMismatch" | "AnonymousContext"
+    export type CookieBlockedReason = "SecureOnly" | "NotOnPath" | "DomainMismatch" | "SameSiteStrict" | "SameSiteLax" | "SameSiteUnspecifiedTreatedAsLax" | "SameSiteNoneInsecure" | "UserPreferences" | "ThirdPartyPhaseout" | "UnknownError" | "SchemefulSameSiteStrict" | "SchemefulSameSiteLax" | "SchemefulSameSiteUnspecifiedTreatedAsLax" | "NameValuePairExceedsMaxSize" | "PortMismatch" | "SchemeMismatch" | "AnonymousContext"
 
     /**
      * Types of reasons why a cookie should have been blocked by 3PCD but is exempted for the request.
@@ -14544,7 +14689,7 @@ export declare namespace Network {
       /**
        * The reason for a session being deleted.
        */
-      readonly deletionReason: "Expired" | "FailedToRestoreKey" | "FailedToUnwrapKey" | "StoragePartitionCleared" | "ClearBrowsingData" | "ServerRequested" | "InvalidSessionParams" | "RefreshFatalError" | "DevTools"
+      readonly deletionReason: "Expired" | "FailedToRestoreKey" | "FailedToUnwrapKey" | "StoragePartitionCleared" | "ClearBrowsingData" | "ServerRequested" | "InvalidSessionParams" | "RefreshFatalError" | "DevTools" | "Replaced"
     }
 
     /**
@@ -16296,6 +16441,48 @@ export declare namespace Overlay {
     export type ContrastAlgorithm = "aa" | "aaa" | "apca"
 
     /**
+     * Configuration for Inset-Modified Containing Block (IMCB) and CSS Anchor Positioning highlight.
+     */
+    export interface ImcbHighlightConfig {
+      /**
+       * Border color for the Inset-Modified Containing Block (default: transparent).
+       */
+      readonly imcbBorderColor?: DOM.RGBA
+      /**
+       * Background fill color for the Inset-Modified Containing Block (default: transparent).
+       */
+      readonly imcbBackgroundColor?: DOM.RGBA
+      /**
+       * Fill color for the inset modifiers area (difference between CB and IMCB).
+       */
+      readonly insetsBackgroundColor?: DOM.RGBA
+      /**
+       * Hatch color for the inset modifiers area.
+       */
+      readonly insetsHatchColor?: DOM.RGBA
+      /**
+       * Border color for the referenced target anchor element(s) (when element is anchor-positioned).
+       */
+      readonly anchorBorderColor?: DOM.RGBA
+      /**
+       * Background fill color for the referenced target anchor element(s) (when element is anchor-positioned).
+       */
+      readonly anchorBackgroundColor?: DOM.RGBA
+      /**
+       * Whether to render the 3x3 position-area grid lines when position-area is used.
+       */
+      readonly showPositionAreaGrid?: boolean
+      /**
+       * Line color for the 3x3 position-area grid lines.
+       */
+      readonly positionAreaGridLineColor?: DOM.RGBA
+      /**
+       * Fill color for the active region within the position-area grid.
+       */
+      readonly positionAreaActiveRegionColor?: DOM.RGBA
+    }
+
+    /**
      * Configuration data for the highlighting of page elements.
      */
     export interface HighlightConfig {
@@ -16375,6 +16562,10 @@ export declare namespace Overlay {
        * The container query container highlight configuration (default: all transparent).
        */
       readonly containerQueryContainerHighlightConfig?: ContainerQueryContainerHighlightConfig
+      /**
+       * The IMCB highlight configuration (default: all transparent).
+       */
+      readonly imcbHighlightConfig?: ImcbHighlightConfig
     }
 
     export type ColorFormat = "rgb" | "hsl" | "hwb" | "hex"
@@ -17305,7 +17496,7 @@ export declare namespace Page {
      * LINT.IfChange(PermissionsPolicyFeature)
      * @experimental
      */
-    export type PermissionsPolicyFeature = "accelerometer" | "all-screens-capture" | "ambient-light-sensor" | "aria-notify" | "autofill" | "autoplay" | "bluetooth" | "browsing-topics" | "camera" | "captured-surface-control" | "ch-dpr" | "ch-device-memory" | "ch-downlink" | "ch-ect" | "ch-prefers-color-scheme" | "ch-prefers-reduced-motion" | "ch-prefers-reduced-transparency" | "ch-rtt" | "ch-save-data" | "ch-ua" | "ch-ua-arch" | "ch-ua-bitness" | "ch-ua-high-entropy-values" | "ch-ua-platform" | "ch-ua-model" | "ch-ua-mobile" | "ch-ua-form-factors" | "ch-ua-full-version" | "ch-ua-full-version-list" | "ch-ua-platform-version" | "ch-ua-wow64" | "ch-viewport-height" | "ch-viewport-width" | "ch-width" | "clipboard-read" | "clipboard-write" | "compute-pressure" | "controlled-frame" | "cross-origin-isolated" | "deferred-fetch" | "deferred-fetch-minimal" | "device-attributes" | "digital-credentials-create" | "digital-credentials-get" | "direct-sockets" | "direct-sockets-multicast" | "display-capture" | "document-domain" | "encrypted-media" | "execution-while-out-of-viewport" | "execution-while-not-rendered" | "focus-without-user-activation" | "fullscreen" | "frobulate" | "gamepad" | "geolocation" | "gyroscope" | "haptics" | "hid" | "identity-credentials-get" | "idle-detection" | "interest-cohort" | "keyboard-map" | "language-detector" | "language-model" | "local-fonts" | "local-network" | "local-network-access" | "loopback-network" | "magnetometer" | "manual-text" | "media-playback-while-not-visible" | "microphone" | "midi" | "on-device-speech-recognition" | "otp-credentials" | "payment" | "picture-in-picture" | "private-state-token-issuance" | "private-state-token-redemption" | "publickey-credentials-create" | "publickey-credentials-get" | "rewriter" | "screen-wake-lock" | "serial" | "shared-storage" | "shared-storage-select-url" | "smart-card" | "speaker-selection" | "storage-access" | "sub-apps" | "summarizer" | "sync-xhr" | "tools" | "translator" | "unload" | "usb" | "usb-unrestricted" | "vertical-scroll" | "web-app-installation" | "webnn" | "web-printing" | "web-share" | "window-management" | "writer" | "xr-spatial-tracking"
+    export type PermissionsPolicyFeature = "accelerometer" | "all-screens-capture" | "ambient-light-sensor" | "aria-notify" | "autofill" | "autoplay" | "bluetooth" | "browsing-topics" | "camera" | "captured-surface-control" | "ch-dpr" | "ch-device-memory" | "ch-downlink" | "ch-ect" | "ch-prefers-color-scheme" | "ch-prefers-reduced-motion" | "ch-prefers-reduced-transparency" | "ch-rtt" | "ch-save-data" | "ch-ua" | "ch-ua-arch" | "ch-ua-bitness" | "ch-ua-high-entropy-values" | "ch-ua-platform" | "ch-ua-model" | "ch-ua-mobile" | "ch-ua-form-factors" | "ch-ua-full-version" | "ch-ua-full-version-list" | "ch-ua-platform-version" | "ch-ua-wow64" | "ch-viewport-height" | "ch-viewport-width" | "ch-width" | "clipboard-read" | "clipboard-write" | "compute-pressure" | "controlled-frame" | "cross-origin-isolated" | "deferred-fetch" | "deferred-fetch-minimal" | "device-attributes" | "digital-credentials-create" | "digital-credentials-get" | "direct-sockets" | "direct-sockets-multicast" | "display-capture" | "document-domain" | "encrypted-media" | "execution-while-out-of-viewport" | "execution-while-not-rendered" | "focus-without-user-activation" | "fullscreen" | "frobulate" | "gamepad" | "geolocation" | "gyroscope" | "haptics" | "hid" | "identity-credentials-get" | "idle-detection" | "interest-cohort" | "keyboard-map" | "language-detector" | "language-model" | "local-fonts" | "local-network" | "local-network-access" | "loopback-network" | "magnetometer" | "manual-text" | "media-playback-while-not-visible" | "microphone" | "midi" | "on-device-speech-recognition" | "otp-credentials" | "payment" | "picture-in-picture" | "private-state-token-issuance" | "private-state-token-redemption" | "publickey-credentials-create" | "publickey-credentials-get" | "publickey-credentials-remote-client-data-json" | "rewriter" | "screen-wake-lock" | "serial" | "shared-storage" | "shared-storage-select-url" | "smart-card" | "speaker-selection" | "storage-access" | "sub-apps" | "summarizer" | "sync-xhr" | "tools" | "translator" | "unload" | "usb" | "usb-unrestricted" | "vertical-scroll" | "web-app-installation" | "webnn" | "web-printing" | "web-share" | "window-management" | "writer" | "xr-spatial-tracking"
 
     /**
      * Reason for a permissions policy feature to be disabled.
@@ -17609,6 +17800,10 @@ export declare namespace Page {
        * Frame swap timestamp.
        */
       readonly timestamp?: Network.TimeSinceEpoch
+      /**
+       * Frame swap timestamp as monotonic time.
+       */
+      readonly monotonicTimestamp?: Network.MonotonicTime
     }
 
     /**
@@ -18021,6 +18216,25 @@ export declare namespace Page {
       readonly themeColor?: string
     }
 
+    export interface SubApp {
+      /**
+       * Display name of the sub-app.
+       */
+      readonly name: string
+      /**
+       * Scope of the sub-app.
+       */
+      readonly scope: string
+      /**
+       * Manifest id of the sub-app.
+       */
+      readonly manifestId: string
+      /**
+       * Start URL of the sub-app.
+       */
+      readonly startUrl: string
+    }
+
     /**
      * The type of a frameNavigated event.
      * @experimental
@@ -18369,7 +18583,7 @@ export declare namespace Page {
     }
 
     /**
-     * Returns the unique (PWA) app id.
+     * Returns the unique (PWA) app id, along with IWA bundle ID and parent app info.
      * Only returns values if the feature flag 'WebAppEnableManifestId' is enabled
      * @experimental
      */
@@ -18384,6 +18598,34 @@ export declare namespace Page {
        * Recommendation for manifest's id attribute to match current id computed from start_url
        */
       readonly recommendedId?: string
+      /**
+       * The bundle ID for an Isolated Web App (IWA)
+       */
+      readonly bundleId?: string
+      /**
+       * The name of the parent app if this app is a Sub-App
+       */
+      readonly parentAppName?: string
+    }
+
+    /**
+     * Returns the list of installed child Sub-Apps for the inspected parent app.
+     * @experimental
+     */
+    export type GetSubAppsParams = Readonly<Record<string, never>>
+
+    export interface GetSubAppsResult {
+      readonly subApps: ReadonlyArray<SubApp>
+    }
+
+    /**
+     * Returns the list of sibling Sub-Apps sharing the same parent app if the inspected context is a Sub-App.
+     * @experimental
+     */
+    export type GetSiblingSubAppsParams = Readonly<Record<string, never>>
+
+    export interface GetSiblingSubAppsResult {
+      readonly subApps: ReadonlyArray<SubApp>
     }
 
     /**
@@ -20118,6 +20360,12 @@ export declare namespace Preload {
       readonly key: PreloadingAttemptKey
       readonly pipelineId: PreloadPipelineId
       readonly status: PreloadingStatus
+      /**
+       * The action currently performed by this attempt. This differs from
+       * `key.action` after a prerender-until-script attempt is upgraded in place
+       * to a full prerender.
+       */
+      readonly effectiveAction?: SpeculationAction
       readonly prerenderStatus?: PrerenderFinalStatus
       /**
        * This is used to give users more information about the name of Mojo interface
@@ -20481,7 +20729,7 @@ export declare namespace Runtime {
        * NOTE: If you change anything here, make sure to also update
        * `subtype` in `ObjectPreview` and `PropertyPreview` below.
        */
-      readonly subtype?: "array" | "null" | "node" | "regexp" | "date" | "map" | "set" | "weakmap" | "weakset" | "iterator" | "generator" | "error" | "proxy" | "promise" | "typedarray" | "arraybuffer" | "dataview" | "webassemblymemory" | "wasmvalue" | "trustedtype"
+      readonly subtype?: "array" | "null" | "node" | "regexp" | "date" | "map" | "set" | "weakmap" | "weakset" | "iterator" | "generator" | "error" | "proxy" | "promise" | "typedarray" | "arraybuffer" | "dataview" | "webassemblymemory" | "wasmvalue" | "deferredmodule" | "trustedtype"
       /**
        * Object class (constructor) name. Specified for `object` type values only.
        */
@@ -20548,7 +20796,7 @@ export declare namespace Runtime {
       /**
        * Object subtype hint. Specified for `object` type values only.
        */
-      readonly subtype?: "array" | "null" | "node" | "regexp" | "date" | "map" | "set" | "weakmap" | "weakset" | "iterator" | "generator" | "error" | "proxy" | "promise" | "typedarray" | "arraybuffer" | "dataview" | "webassemblymemory" | "wasmvalue" | "trustedtype"
+      readonly subtype?: "array" | "null" | "node" | "regexp" | "date" | "map" | "set" | "weakmap" | "weakset" | "iterator" | "generator" | "error" | "proxy" | "promise" | "typedarray" | "arraybuffer" | "dataview" | "webassemblymemory" | "wasmvalue" | "deferredmodule" | "trustedtype"
       /**
        * String representation of the object.
        */
@@ -20590,7 +20838,7 @@ export declare namespace Runtime {
       /**
        * Object subtype hint. Specified for `object` type values only.
        */
-      readonly subtype?: "array" | "null" | "node" | "regexp" | "date" | "map" | "set" | "weakmap" | "weakset" | "iterator" | "generator" | "error" | "proxy" | "promise" | "typedarray" | "arraybuffer" | "dataview" | "webassemblymemory" | "wasmvalue" | "trustedtype"
+      readonly subtype?: "array" | "null" | "node" | "regexp" | "date" | "map" | "set" | "weakmap" | "weakset" | "iterator" | "generator" | "error" | "proxy" | "promise" | "typedarray" | "arraybuffer" | "dataview" | "webassemblymemory" | "wasmvalue" | "deferredmodule" | "trustedtype"
     }
 
     /**
@@ -21973,9 +22221,7 @@ export declare namespace ServiceWorker {
 
     /**
      * Mostly corresponds to `RouterCondition` in ServiceWorker spec
-     * (https://www.w3.org/TR/service-workers/#dictdef-routercondition) while this
-     * currently lacks support for the nested conditions ("or" and "not").
-     * TODO(crbug.com/540469610): Support recursive conditions.
+     * (https://www.w3.org/TR/service-workers/#dictdef-routercondition)
      */
     export interface ServiceWorkerRouterCondition {
       /**
@@ -21986,6 +22232,8 @@ export declare namespace ServiceWorker {
       readonly requestMode?: string
       readonly requestDestination?: string
       readonly runningStatus?: ServiceWorkerVersionRunningStatus
+      readonly or?: ReadonlyArray<ServiceWorkerRouterCondition>
+      readonly not?: ServiceWorkerRouterCondition
     }
 
     export type ServiceWorkerRouterSourceType = "cache" | "fetchEvent" | "network" | "raceNetworkAndFetchHandler" | "raceNetworkAndCache" | "sourceDict"
@@ -22587,6 +22835,56 @@ export declare namespace Storage {
       readonly count: number
     }
 
+    /**
+     * Details of a stored Private Verification Token.
+     * @experimental
+     */
+    export interface PrivateVerificationToken {
+      /**
+       * Unique identifier of the token in the database.
+       */
+      readonly id: string
+      /**
+       * Origin of the token issuer.
+       */
+      readonly issuerOrigin: string
+      /**
+       * Public key ID used to issue the token.
+       */
+      readonly keyId: number
+      /**
+       * Expiration timestamp in seconds since the epoch.
+       */
+      readonly expiration: Network.TimeSinceEpoch
+      /**
+       * Token creation timestamp in seconds since the epoch.
+       */
+      readonly creationTime: Network.TimeSinceEpoch
+      /**
+       * Token protocol version.
+       */
+      readonly version: number
+      /**
+       * Base64-encoded serialized token.
+       */
+      readonly token: string
+    }
+
+    /**
+     * Configuration for a Private Verification Tokens issuer.
+     * @experimental
+     */
+    export interface PrivateVerificationTokensIssuerConfig {
+      /**
+       * Origin of the token issuer.
+       */
+      readonly issuerOrigin: string
+      /**
+       * Origins authorized to redeem tokens from this issuer.
+       */
+      readonly redeemerOrigins: ReadonlyArray<string>
+    }
+
     export type StorageBucketsDurability = "relaxed" | "strict"
 
     export interface StorageBucket {
@@ -22607,25 +22905,6 @@ export declare namespace Storage {
       readonly quota: number
       readonly persistent: boolean
       readonly durability: StorageBucketsDurability
-    }
-
-    /**
-     * A single Related Website Set object.
-     * @experimental
-     */
-    export interface RelatedWebsiteSet {
-      /**
-       * The primary site of this set, along with the ccTLDs if there is any.
-       */
-      readonly primarySites: ReadonlyArray<string>
-      /**
-       * The associated sites of this set, along with the ccTLDs if there is any.
-       */
-      readonly associatedSites: ReadonlyArray<string>
-      /**
-       * The service sites of this set, along with the ccTLDs if there is any.
-       */
-      readonly serviceSites: ReadonlyArray<string>
     }
 
     /**
@@ -22907,6 +23186,58 @@ export declare namespace Storage {
     }
 
     /**
+     * Returns all stored Private Verification Tokens for the current browsing
+     * context.
+     * @experimental
+     */
+    export type GetPrivateVerificationTokensParams = Readonly<Record<string, never>>
+
+    export interface GetPrivateVerificationTokensResult {
+      readonly tokens: ReadonlyArray<PrivateVerificationToken>
+    }
+
+    /**
+     * Returns the configured Private Verification Tokens issuers and their redeemer
+     * origins.
+     * @experimental
+     */
+    export type GetPrivateVerificationTokensIssuerConfigsParams = Readonly<Record<string, never>>
+
+    export interface GetPrivateVerificationTokensIssuerConfigsResult {
+      readonly configs: ReadonlyArray<PrivateVerificationTokensIssuerConfig>
+    }
+
+    /**
+     * Removes all Private Verification Tokens issued by the provided issuerOrigin.
+     * @experimental
+     */
+    export interface ClearPrivateVerificationTokensParams {
+      readonly issuerOrigin: string
+    }
+
+    export type ClearPrivateVerificationTokensResult = Readonly<Record<string, never>>
+
+    /**
+     * Removes a specific Private Verification Token by its ID.
+     * @experimental
+     */
+    export interface DeletePrivateVerificationTokenParams {
+      readonly tokenId: string
+    }
+
+    export type DeletePrivateVerificationTokenResult = Readonly<Record<string, never>>
+
+    /**
+     * Set tracking for Private Verification Tokens.
+     * @experimental
+     */
+    export interface SetPrivateVerificationTokensTrackingParams {
+      readonly enable: boolean
+    }
+
+    export type SetPrivateVerificationTokensTrackingResult = Readonly<Record<string, never>>
+
+    /**
      * Set tracking for a storage key's buckets.
      * @experimental
      */
@@ -22935,17 +23266,6 @@ export declare namespace Storage {
 
     export interface RunBounceTrackingMitigationsResult {
       readonly deletedSites: ReadonlyArray<string>
-    }
-
-    /**
-     * Returns the effective Related Website Sets in use by this profile for the browser
-     * session. The effective Related Website Sets will not change during a browser session.
-     * @experimental
-     */
-    export type GetRelatedWebsiteSetsParams = Readonly<Record<string, never>>
-
-    export interface GetRelatedWebsiteSetsResult {
-      readonly sets: ReadonlyArray<RelatedWebsiteSet>
     }
 
     /**
@@ -23039,6 +23359,12 @@ export declare namespace Storage {
     export interface StorageBucketDeletedEvent {
       readonly bucketId: string
     }
+
+    /**
+     * Private Verification Tokens have been stored or deleted.
+     * @experimental
+     */
+    export type PrivateVerificationTokensUpdatedEvent = Readonly<Record<string, never>>
 }
 
 /**
@@ -24844,6 +25170,10 @@ export declare namespace WebMCP {
        */
       readonly consequential?: boolean
       /**
+       * If true, indicates that the tool is intended for debugging and developer tooling rather than end-user interactions.
+       */
+      readonly debugging?: boolean
+      /**
        * If the declarative tool was declared with the autosubmit attribute.
        */
       readonly autosubmit?: boolean
@@ -25804,9 +26134,21 @@ export interface Commands {
     readonly params: DOM.ForceShowPopoverParams
     readonly result: DOM.ForceShowPopoverResult
   }
+  readonly "DOM.getImplicitAnchorCandidates": {
+    readonly params: DOM.GetImplicitAnchorCandidatesParams
+    readonly result: DOM.GetImplicitAnchorCandidatesResult
+  }
   readonly "DOM.forceShowInterest": {
     readonly params: DOM.ForceShowInterestParams
     readonly result: DOM.ForceShowInterestResult
+  }
+  readonly "DOM.setTextMarker": {
+    readonly params: DOM.SetTextMarkerParams
+    readonly result: DOM.SetTextMarkerResult
+  }
+  readonly "DOM.clearTextMarkers": {
+    readonly params: DOM.ClearTextMarkersParams
+    readonly result: DOM.ClearTextMarkersResult
   }
   readonly "DOMDebugger.getEventListeners": {
     readonly params: DOMDebugger.GetEventListenersParams
@@ -26355,6 +26697,22 @@ export interface Commands {
   readonly "FileSystem.getDirectory": {
     readonly params: FileSystem.GetDirectoryParams
     readonly result: FileSystem.GetDirectoryResult
+  }
+  readonly "FindInPage.findFirst": {
+    readonly params: FindInPage.FindFirstParams
+    readonly result: FindInPage.FindFirstResult
+  }
+  readonly "FindInPage.findNext": {
+    readonly params: FindInPage.FindNextParams
+    readonly result: FindInPage.FindNextResult
+  }
+  readonly "FindInPage.findPrev": {
+    readonly params: FindInPage.FindPrevParams
+    readonly result: FindInPage.FindPrevResult
+  }
+  readonly "FindInPage.stop": {
+    readonly params: FindInPage.StopParams
+    readonly result: FindInPage.StopResult
   }
   readonly "HeadlessExperimental.beginFrame": {
     readonly params: HeadlessExperimental.BeginFrameParams
@@ -26988,6 +27346,14 @@ export interface Commands {
     readonly params: Page.GetAppIdParams
     readonly result: Page.GetAppIdResult
   }
+  readonly "Page.getSubApps": {
+    readonly params: Page.GetSubAppsParams
+    readonly result: Page.GetSubAppsResult
+  }
+  readonly "Page.getSiblingSubApps": {
+    readonly params: Page.GetSiblingSubAppsParams
+    readonly result: Page.GetSiblingSubAppsResult
+  }
   readonly "Page.getAdScriptAncestry": {
     readonly params: Page.GetAdScriptAncestryParams
     readonly result: Page.GetAdScriptAncestryResult
@@ -27528,6 +27894,26 @@ export interface Commands {
     readonly params: Storage.ClearTrustTokensParams
     readonly result: Storage.ClearTrustTokensResult
   }
+  readonly "Storage.getPrivateVerificationTokens": {
+    readonly params: Storage.GetPrivateVerificationTokensParams
+    readonly result: Storage.GetPrivateVerificationTokensResult
+  }
+  readonly "Storage.getPrivateVerificationTokensIssuerConfigs": {
+    readonly params: Storage.GetPrivateVerificationTokensIssuerConfigsParams
+    readonly result: Storage.GetPrivateVerificationTokensIssuerConfigsResult
+  }
+  readonly "Storage.clearPrivateVerificationTokens": {
+    readonly params: Storage.ClearPrivateVerificationTokensParams
+    readonly result: Storage.ClearPrivateVerificationTokensResult
+  }
+  readonly "Storage.deletePrivateVerificationToken": {
+    readonly params: Storage.DeletePrivateVerificationTokenParams
+    readonly result: Storage.DeletePrivateVerificationTokenResult
+  }
+  readonly "Storage.setPrivateVerificationTokensTracking": {
+    readonly params: Storage.SetPrivateVerificationTokensTrackingParams
+    readonly result: Storage.SetPrivateVerificationTokensTrackingResult
+  }
   readonly "Storage.setStorageBucketTracking": {
     readonly params: Storage.SetStorageBucketTrackingParams
     readonly result: Storage.SetStorageBucketTrackingResult
@@ -27539,10 +27925,6 @@ export interface Commands {
   readonly "Storage.runBounceTrackingMitigations": {
     readonly params: Storage.RunBounceTrackingMitigationsParams
     readonly result: Storage.RunBounceTrackingMitigationsResult
-  }
-  readonly "Storage.getRelatedWebsiteSets": {
-    readonly params: Storage.GetRelatedWebsiteSetsParams
-    readonly result: Storage.GetRelatedWebsiteSetsResult
   }
   readonly "SystemInfo.getInfo": {
     readonly params: SystemInfo.GetInfoParams
@@ -27951,6 +28333,7 @@ export interface Events {
   readonly "Storage.indexedDBListUpdated": Storage.IndexedDBListUpdatedEvent
   readonly "Storage.storageBucketCreatedOrUpdated": Storage.StorageBucketCreatedOrUpdatedEvent
   readonly "Storage.storageBucketDeleted": Storage.StorageBucketDeletedEvent
+  readonly "Storage.privateVerificationTokensUpdated": Storage.PrivateVerificationTokensUpdatedEvent
   readonly "Target.attachedToTarget": Target.AttachedToTargetEvent
   readonly "Target.detachedFromTarget": Target.DetachedFromTargetEvent
   readonly "Target.receivedMessageFromTarget": Target.ReceivedMessageFromTargetEvent

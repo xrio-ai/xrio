@@ -227,12 +227,14 @@ const readIdentity = Effect.fn("SessionOperatingSystem.readIdentity")(function*(
   return yield* Schema.decodeUnknownEffect(Reading)(result.result.value)
 })
 
-// The three-brand order was measured in headed Chrome 154. Chrome for Testing
-// uses the two-brand Chromium build, so it is not the branding reference.
+// The three brands and their order for 156, from Chromium's
+// GenerateBrandVersionList, which also gave the order measured in headed
+// Chrome 154 for 154. Chrome for Testing uses the two-brand Chromium build, so
+// it is not the branding reference.
 const chromeBrands = (version: string) => [
+  { brand: "Not:A-Brand", version: version.includes(".") ? "8.0.0.0" : "8" },
   { brand: "Chromium", version },
-  { brand: "Google Chrome", version },
-  { brand: "Not A(Brand", version: version.includes(".") ? "99.0.0.0" : "99" }
+  { brand: "Google Chrome", version }
 ]
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session operating system", (it) => {
@@ -254,7 +256,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         const connection = yield* launch(switches, undefined, {}, requestSettings)
         const { product } = yield* connection.send("Browser.getVersion", {})
         const version = product.slice(product.indexOf("/") + 1)
-        assert.strictEqual(version, "154.0.8037.97")
+        assert.strictEqual(version, "156.0.8078.80")
         const site = yield* serve()
         const regular = yield* openRegularPage(connection, `${site.url}/regular/next`)
         const result = yield* regular.send("Runtime.evaluate", {
@@ -279,7 +281,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "154.0.8037.97")
+      assert.strictEqual(version, "156.0.8078.80")
       const site = yield* serve()
       const { persona } = windowsSession(version)
       const pages: Array<Page.Page> = []
@@ -298,7 +300,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         if (resource.stream !== undefined) yield* page.send("IO.close", { handle: resource.stream })
         assert.strictEqual(
           site.headers.get(`127.0.0.1:${site.port}/native-${index}/hints`)?.["user-agent"],
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
         )
       }
       const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {})
@@ -327,7 +329,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             if (received !== undefined) {
               assert.strictEqual(
                 received["user-agent"],
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
               )
             }
             if (resource.success) {
@@ -349,7 +351,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "154.0.8037.97")
+      assert.strictEqual(version, "156.0.8078.80")
       const site = yield* serve()
       const { persona } = windowsSession(version)
       const context = yield* BrowserContext.make(connection, {
@@ -396,7 +398,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       assert.strictEqual(partialHeaders?.["sec-ch-ua-bitness"], "\"32\"")
       assert.strictEqual(
         partialHeaders?.["sec-ch-ua-full-version-list"],
-        "\"Chromium\";v=\"154.0.8037.97\", \"Google Chrome\";v=\"154.0.8037.97\", \"Not A(Brand\";v=\"99.0.0.0\""
+        "\"Not:A-Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"156.0.8078.80\", \"Google Chrome\";v=\"156.0.8078.80\""
       )
       yield* page.send("Emulation.setUserAgentOverride", { userAgent: "FixtureAgent/2.0", platform: "OtherPlatform" })
       yield* Page.navigate(page, `${site.url}/no-metadata/next`, { maxWait: "15 seconds" })
@@ -419,7 +421,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         ])
         const { product } = yield* connection.send("Browser.getVersion", {})
         const version = product.slice(product.indexOf("/") + 1)
-        assert.strictEqual(version, "154.0.8037.97")
+        assert.strictEqual(version, "156.0.8078.80")
         const site = yield* servePrefetch()
         for (let index = 0; index < 2; index++) {
           const { persona } = windowsSession(version)
@@ -450,12 +452,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             assert.strictEqual(request?.["sec-purpose"], "prefetch", `${host}/${path}`)
             assert.strictEqual(
               request?.["user-agent"],
-              `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36`
+              `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36`
             )
             assert.strictEqual(request?.["sec-ch-ua-platform"], JSON.stringify(platform))
             assert.strictEqual(
               request?.["sec-ch-ua"],
-              "\"Chromium\";v=\"154\", \"Google Chrome\";v=\"154\", \"Not A(Brand\";v=\"99\""
+              "\"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\", \"Google Chrome\";v=\"156\""
             )
           }
           const same = site.requests.get(`source.test:${site.port}/${index}/same`)
@@ -475,7 +477,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "154.0.8037.97")
+      assert.strictEqual(version, "156.0.8078.80")
       const site = yield* serve()
       const context = yield* BrowserContext.make(connection, { session: windowsSession(version) })
       const page = yield* Page.open(context)
@@ -625,7 +627,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
-      assert.strictEqual(version, "154.0.8037.97")
+      assert.strictEqual(version, "156.0.8078.80")
       const site = yield* serve()
       const regular = yield* openRegularPage(connection, `${site.url}/regular/next`)
       const before = yield* readIdentity(regular)
@@ -661,10 +663,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
           yield* Page.navigate(page, `${site.url}${prefix}/page`, { maxWait: "15 seconds" })
           const report = yield* readScopes(page)
           const userAgent =
-            `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36`
+            `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36`
           const expected = {
             ...settings.persona.operatingSystem,
-            brands: chromeBrands("154"),
+            brands: chromeBrands("156"),
             fullVersionList: chromeBrands(version),
             mobile: false,
             platform: hint,
@@ -729,12 +731,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             assert.strictEqual(request?.["sec-ch-ua-mobile"], "?0", resource)
             assert.strictEqual(
               request?.["sec-ch-ua"],
-              "\"Chromium\";v=\"154\", \"Google Chrome\";v=\"154\", \"Not A(Brand\";v=\"99\"",
+              "\"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\", \"Google Chrome\";v=\"156\"",
               resource
             )
             assert.strictEqual(
               request?.["sec-ch-ua-full-version-list"],
-              "\"Chromium\";v=\"154.0.8037.97\", \"Google Chrome\";v=\"154.0.8037.97\", \"Not A(Brand\";v=\"99.0.0.0\"",
+              "\"Not:A-Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"156.0.8078.80\", \"Google Chrome\";v=\"156.0.8078.80\"",
               resource
             )
           }

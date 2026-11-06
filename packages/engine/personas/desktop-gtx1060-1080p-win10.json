@@ -2,7 +2,7 @@
   "device": {
     "schemaVersion": 1,
     "id": "desktop-gtx1060-1080p-win10",
-    "browserVersion": "154.0.8037.97",
+    "browserVersion": "156.0.8078.80",
     "operatingSystem": {
       "name": "windows",
       "platformVersion": "10.0.0",
@@ -204,14 +204,14 @@
       "covers": [
         "graphics.webgpu"
       ],
-      "reference": "https://dawn.googlesource.com/dawn/+/38bc7fb0b3a024d05212958ae843e4ddf8c44ff1/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
+      "reference": "https://dawn.googlesource.com/dawn/+/8114a24a35eed1db88d1d897e8bd193a8c334712/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
     },
     {
       "kind": "documented",
       "covers": [
         "media"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/media/gpu/windows/supported_profile_helpers.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/media/gpu/windows/supported_profile_helpers.cc"
     },
     {
       "kind": "judged",
@@ -225,14 +225,14 @@
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/content/browser/cpu_performance/cpu_performance.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/content/browser/cpu_performance/cpu_performance.cc"
     },
     {
       "kind": "documented",
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/third_party/blink/common/device_memory/approximated_device_memory.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
     }
   ]
 }

@@ -103,10 +103,10 @@ index db2e0266aa2200f23d47eba563dac73e96fef1c7..b25bac70b11308bfcdef1fa175190403
    if (!requests_.empty()) {
      switch (requests_.front().request_type()) {
 diff --git a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
-index 65e5129965b59f7946e5b183b0b0ce4a29d29e8f..69ccb1b6d33b9c0053e9a105954915725e8062ea 100644
+index e725d1f277db0004e58a280e62307e4526275064..d1ce0b652ed4f36825b5bbfd927d10ca4e6aae4c 100644
 --- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
 +++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.h
-@@ -343,6 +343,10 @@ class GaiaCookieManagerService
+@@ -340,6 +340,10 @@ class GaiaCookieManagerService
    // Virtual for testing purposes.
    virtual void StartFetchingListAccounts();
  
@@ -117,7 +117,7 @@ index 65e5129965b59f7946e5b183b0b0ce4a29d29e8f..69ccb1b6d33b9c0053e9a10595491572
    // Prepare for logout and then starts fetching logout request.
    // Virtual for testing purpose.
    virtual void StartGaiaLogOut();
-@@ -402,6 +406,10 @@ class GaiaCookieManagerService
+@@ -399,6 +403,10 @@ class GaiaCookieManagerService
  
    bool list_accounts_stale_;
  
@@ -129,10 +129,10 @@ index 65e5129965b59f7946e5b183b0b0ce4a29d29e8f..69ccb1b6d33b9c0053e9a10595491572
  };
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 510891a1551b41281ef59fd41a5c00a99ad64362..e373a5a0d0869d73dc2d7a9f090c6d167f7f1792 100644
+index 30712e7d0b76f954f5c832d9cd456e23eae1eef7..e8adf7a8092b381ed00e2cf21d909795c613034b 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3027,6 +3027,7 @@ test("content_unittests") {
+@@ -3082,6 +3082,7 @@ test("content_unittests") {
      "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
@@ -140,7 +140,7 @@ index 510891a1551b41281ef59fd41a5c00a99ad64362..e373a5a0d0869d73dc2d7a9f090c6d16
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
-@@ -3233,6 +3234,7 @@ test("content_unittests") {
+@@ -3302,6 +3303,7 @@ test("content_unittests") {
      "//components/performance_manager/scenario_api:test_support",
      "//components/permissions:permissions_common",
      "//components/permissions:test_support",
@@ -148,7 +148,7 @@ index 510891a1551b41281ef59fd41a5c00a99ad64362..e373a5a0d0869d73dc2d7a9f090c6d16
      "//components/services/quarantine/public/mojom",
      "//components/services/storage",
      "//components/services/storage:filesystem_proxy_factory",
-@@ -3240,6 +3242,9 @@ test("content_unittests") {
+@@ -3309,6 +3311,9 @@ test("content_unittests") {
      "//components/services/storage/dom_storage/leveldb:local_storage_proto",
      "//components/services/storage/public/cpp",
      "//components/services/storage/service_worker:service_worker_proto",
@@ -158,7 +158,7 @@ index 510891a1551b41281ef59fd41a5c00a99ad64362..e373a5a0d0869d73dc2d7a9f090c6d16
      "//components/system_media_controls:test_support",
      "//components/ukm:test_support",
      "//components/user_prefs/test:test_support",
-@@ -3283,6 +3288,7 @@ test("content_unittests") {
+@@ -3353,6 +3358,7 @@ test("content_unittests") {
      "//device/gamepad:test_helpers",
      "//device/gamepad/public/cpp:shared_with_blink",
      "//gin",
@@ -166,7 +166,7 @@ index 510891a1551b41281ef59fd41a5c00a99ad64362..e373a5a0d0869d73dc2d7a9f090c6d16
      "//gpu:test_support",
      "//gpu/ipc/common:test_support",
      "//gpu/ipc/host",
-@@ -3371,6 +3377,7 @@ test("content_unittests") {
+@@ -3441,6 +3447,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",

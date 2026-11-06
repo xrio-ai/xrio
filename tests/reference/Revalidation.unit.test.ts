@@ -8,7 +8,7 @@ import { expectedRevalidation } from "./Revalidation.ts"
 
 /** A reading of `requests` alone, whose page read nothing. */
 const reading = (requests: ReadonlyArray<RecordedRequest>, proxied: Reading["proxied"] = []): Reading => ({
-  version: "154.0.8037.97",
+  version: "156.0.8078.80",
   report: { results: {} },
   requests,
   network: { hellos: [], http2: [], abandoned: [] },

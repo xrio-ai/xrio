@@ -18,16 +18,16 @@ License: AGPL-3.0-only
 Verified-By: tests/persona/Graphics.test.ts; tests/parity/SessionWebGpu.test.ts
 ---
  gpu/command_buffer/service/BUILD.gn           |  1 +
- .../service/webgpu_decoder_impl.cc            | 44 +++++++++++++++++--
+ .../service/webgpu_decoder_impl.cc            | 50 ++++++++++++++++---
  .../blink/renderer/modules/webgpu/BUILD.gn    |  1 +
- .../blink/renderer/modules/webgpu/gpu.cc      |  8 ++++
- 4 files changed, 50 insertions(+), 4 deletions(-)
+ .../blink/renderer/modules/webgpu/gpu.cc      |  8 +++
+ 4 files changed, 54 insertions(+), 6 deletions(-)
 
 diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
-index e8cb7834e3739d5a8669f99391d0501bd38a971f..680227f80cd3660340100af7da829a065385799b 100644
+index fd3a943c12cdcb1a797d728f61d1bb6f1c2cb43d..d22166053df83ca5689b4ab946945419c9f609f8 100644
 --- a/gpu/command_buffer/service/BUILD.gn
 +++ b/gpu/command_buffer/service/BUILD.gn
-@@ -414,6 +414,7 @@ target(link_target_type, "gles2_sources") {
+@@ -415,6 +415,7 @@ target(link_target_type, "gles2_sources") {
      "//ui/gl:gl_headers",
      "//ui/gl/init",
      "//xrio/gpu:session_webgl",
@@ -36,10 +36,10 @@ index e8cb7834e3739d5a8669f99391d0501bd38a971f..680227f80cd3660340100af7da829a06
    ]
  
 diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
-index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791455f0b60 100644
+index 02a3f6f90b62e0ddae6ee9425e08f9c1410587e7..cbfb6764bc0f6dccf5942d8f2f097e25445dd056 100644
 --- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
 +++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
-@@ -67,6 +67,7 @@
+@@ -68,6 +68,7 @@
  #include "third_party/skia/include/gpu/graphite/Context.h"
  #include "ui/gl/gl_context_egl.h"
  #include "ui/gl/gl_surface_egl.h"
@@ -47,17 +47,17 @@ index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791
  
  #if BUILDFLAG(IS_WIN)
  #include <dawn/native/D3D11Backend.h>
-@@ -431,6 +432,9 @@ class WebGPUDecoderImpl final : public WebGPUDecoder {
-   std::vector<std::string> require_disabled_toggles_;
+@@ -425,6 +426,9 @@ class WebGPUDecoderImpl final : public WebGPUDecoder {
    base::flat_set<std::string> runtime_unsafe_features_;
    bool tiered_adapter_limits_;
-+
+ 
 +  // Presents the Session's adapter to WebGPU contexts its renderer creates.
 +  std::unique_ptr<xrio::SessionWebGpu> session_webgpu_;
-   bool use_spontaneous_wire_server_;
- 
++
    // Isolation key that is necessary for device requests. Optional to
-@@ -1150,6 +1154,10 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
+   // differentiate between an empty isolation key, and an unset one.
+   std::optional<std::string> isolation_key_;
+@@ -1144,6 +1148,10 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
    // adapter_limit_tiers toggle is explicitly disabled.
    tiered_adapter_limits_ = !std::ranges::contains(require_disabled_toggles_,
                                                    "tiered_adapter_limits");
@@ -68,10 +68,10 @@ index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791
  
    DawnProcTable wire_procs = dawn::native::GetProcs();
    wire_procs.createInstance =
-@@ -1182,6 +1190,11 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
+@@ -1175,6 +1183,11 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
+         std::forward<decltype(args)>(args)...);
    };
  
-   use_spontaneous_wire_server_ = features::kWebGPUSpontaneousWireServer.Get();
 +  if (session_webgpu_) {
 +    xrio::SessionWebGpu::PresentProcs(
 +        wire_procs, [] { return parent_decoder->session_webgpu_.get(); });
@@ -80,7 +80,7 @@ index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791
    wire_server_ = DawnWireServer::Create(
        wire_serializer_.get(), memory_transfer_service_.get(), wire_procs);
  
-@@ -1348,10 +1361,14 @@ WGPUFuture WebGPUDecoderImpl::RequestAdapterImpl(
+@@ -1342,10 +1355,14 @@ WGPUFuture WebGPUDecoderImpl::RequestAdapterImpl(
      feature_level = wgpu::FeatureLevel::Compatibility;
    }
  
@@ -99,7 +99,7 @@ index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791
  
    if (adapter == nullptr) {
      // There are no adapters to return since webgpu is not supported here
-@@ -1478,6 +1495,16 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
+@@ -1472,6 +1489,16 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
      }
    }
  
@@ -116,7 +116,7 @@ index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791
    // We need to request internal usage to be able to do operations with internal
    // SharedImage / interop methods that would need specific usages.
    required_features.push_back(wgpu::FeatureName::DawnInternalUsages);
-@@ -1599,6 +1626,9 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
+@@ -1593,6 +1620,9 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
          called = true;
          // Copy the device to save in known_device_metadata_.
          wgpu::Device device_copy = device;
@@ -126,7 +126,7 @@ index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791
          // Forward to the original callback.
          callback_info.callback(
              static_cast<WGPURequestDeviceStatus>(status),
-@@ -1621,6 +1651,12 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
+@@ -1615,6 +1645,12 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
  }
  
  bool WebGPUDecoderImpl::use_blocklist() const {
@@ -139,6 +139,20 @@ index cb99500189bf7fa32052ccb932ac044d2acec11a..f10ca159c51600c396b4230cf2801791
    // Enable the blocklist unless --enable-unsafe-webgpu or
    // --disable-dawn-features=adapter_blocklist
    return !(
+@@ -1628,9 +1664,11 @@ wgpu::Adapter WebGPUDecoderImpl::CreatePreferredAdapter(
+     wgpu::FeatureLevel feature_level,
+     bool webgpu_on_vk_gl_interop) const {
+   // The fallback adapter is SwiftShader, which is only allowed with
+-  // --enable-unsafe-webgpu. Don't make Dawn load it otherwise.
++  // --enable-unsafe-webgpu. Don't make Dawn load it otherwise. A Session whose
++  // Persona has an adapter is given the host's, even a CPU adapter, behind its
++  // Persona's values, as use_blocklist() says.
+   const bool allow_fallback_adapter =
+-      safety_level_ == webgpu::SafetyLevel::kUnsafe;
++      safety_level_ == webgpu::SafetyLevel::kUnsafe || session_webgpu_;
+   if (force_fallback && !allow_fallback_adapter) {
+     return nullptr;
+   }
 diff --git a/third_party/blink/renderer/modules/webgpu/BUILD.gn b/third_party/blink/renderer/modules/webgpu/BUILD.gn
 index f883ab27a40689d27e05d12f3fe45afd47953f4a..616810a2a68bddc9fed7a47e7517ec5ed3752095 100644
 --- a/third_party/blink/renderer/modules/webgpu/BUILD.gn

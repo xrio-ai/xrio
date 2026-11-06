@@ -15,8 +15,10 @@ namespace xrio {
 // its sample rate, channels and engine period. Chrome on Windows also reads
 // the engine's smallest and largest periods; a Persona holds only the
 // default, as on a device whose engine has no other. Outside a Session's
-// renderer, or when the host has no valid device, returns `native`.
+// renderer, when the host has no valid device, or for a sink without an output
+// device, whose parameters Chrome takes from no device, returns `native`.
 media::AudioParameters SessionAudioOutputParameters(
+    const blink::WebAudioSinkDescriptor& sink,
     const media::AudioParameters& native);
 
 // The buffer Chrome on the Session's operating system gives a context with

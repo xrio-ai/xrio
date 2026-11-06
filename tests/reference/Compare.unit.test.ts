@@ -9,7 +9,7 @@ import type { ClientHello } from "./Tls.ts"
 const noNetwork = { hellos: [], http2: [], abandoned: [] }
 
 const reading = (main: object, requests: Reading["requests"] = []): Reading => ({
-  version: "154.0.8037.97",
+  version: "156.0.8078.80",
   report: { results: { main } },
   requests,
   network: noNetwork,
@@ -41,7 +41,7 @@ describe("flatten", () => {
   it("keeps a page's error, rather than comparing nothing", () => {
     assert.strictEqual(
       flatten({
-        version: "154.0.8037.97",
+        version: "156.0.8078.80",
         report: { error: "boom" },
         requests: [],
         network: noNetwork,
@@ -58,7 +58,7 @@ describe("flatten", () => {
 
 // A reading whose connections sent these ClientHellos, told apart by their text alone.
 const withHellos = (hellos: ReadonlyArray<string>): Reading => ({
-  version: "154.0.8037.97",
+  version: "156.0.8078.80",
   report: { results: { main: {} } },
   requests: [],
   network: {
@@ -263,7 +263,7 @@ const answered = (audio: string) => ({ userMedia: { audio, video: "NotFoundError
 
 // A reading with `webdriver` in a page and in a frame.
 const scopes = (main: boolean, frame: boolean): Reading => ({
-  version: "154.0.8037.97",
+  version: "156.0.8078.80",
   report: { results: { main: { identity: { webdriver: main } }, frame: { identity: { webdriver: frame } } } },
   requests: [],
   network: noNetwork,

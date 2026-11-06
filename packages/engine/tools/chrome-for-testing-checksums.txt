@@ -13,6 +13,6 @@
 # REFERENCE_VERSION and REFERENCE_SHA256 in infra/ci-runner/Dockerfile pin;
 # test-fetch-chrome-for-testing.sh checks that both pins name the same archive,
 # and that this file pins browser/chromium_version.txt's version for linux64
-# and mac-arm64. Chrome for Testing 154.0.8037.97 has no mac-x64 archive.
-154.0.8037.97 linux64 487c3b0e89f786d9257a6265a29bacf18b893e90f29c0ef6f7be9706ecc8c7a2
-154.0.8037.97 mac-arm64 6d1b5a3a9d121ae2b59b23169250cb550353977cfd68a23e8c86dfeacfa8a44f
+# and mac-arm64.
+156.0.8078.80 linux64 b711c720f774be355197f32edf37e0651418ba036d92446ee2da19ac017540a7
+156.0.8078.80 mac-arm64 8bc590d1b1acac042a000234c768f31830f25a3983a83ed5e067114c87c4cad1

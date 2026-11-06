@@ -20,10 +20,10 @@ Verified-By: tests/persona/Fonts.test.ts; content_unittests --gtest_filter=Linux
  4 files changed, 16 insertions(+), 2 deletions(-)
 
 diff --git a/components/services/font_data/font_data_service_impl.cc b/components/services/font_data/font_data_service_impl.cc
-index b8500a433425dcd4e2b04069529f48cad64966e9..f2668f11582a32ae160e078ea74c8beef8ccf53f 100644
+index bc194c483d47e75a399d5c6dca1e2b21492f2085..9962137f37d8144e0f1d4123a9ba558f342c81fe 100644
 --- a/components/services/font_data/font_data_service_impl.cc
 +++ b/components/services/font_data/font_data_service_impl.cc
-@@ -96,7 +96,10 @@ FontDataServiceImpl::MappedAsset::MappedAsset(
+@@ -102,7 +102,10 @@ FontDataServiceImpl::MappedAsset::MappedAsset(
  FontDataServiceImpl::MappedAsset::~MappedAsset() = default;
  
  FontDataServiceImpl::FontDataServiceImpl()
@@ -32,14 +32,14 @@ index b8500a433425dcd4e2b04069529f48cad64966e9..f2668f11582a32ae160e078ea74c8bee
 +
 +FontDataServiceImpl::FontDataServiceImpl(sk_sp<SkFontMgr> font_manager)
 +    : font_manager_(std::move(font_manager)),
+       unmatched_families_(kUnmatchedFamilyCacheSize),
        local_font_matcher_(LocalFontMatcher::Create()) {
    CHECK(font_manager_);
- }
 diff --git a/components/services/font_data/font_data_service_impl.h b/components/services/font_data/font_data_service_impl.h
-index db907adff0ccbaf979f96fa7917a2d7369559ccc..22807ffebafec28b0cea7ed3d5564b47e682f8a9 100644
+index de43a7e21e8c4fd6faabeff3dee7cc5476a904b8..a96adb99f479bdad69fac4ced8547422dfc763c8 100644
 --- a/components/services/font_data/font_data_service_impl.h
 +++ b/components/services/font_data/font_data_service_impl.h
-@@ -42,6 +42,8 @@ namespace font_data_service {
+@@ -49,6 +49,8 @@ BASE_DECLARE_FEATURE(kCacheUnmatchedFontFamilies);
  class FontDataServiceImpl : public mojom::FontDataService {
   public:
    FontDataServiceImpl();
@@ -49,10 +49,10 @@ index db907adff0ccbaf979f96fa7917a2d7369559ccc..22807ffebafec28b0cea7ed3d5564b47
    FontDataServiceImpl(const FontDataServiceImpl&) = delete;
    FontDataServiceImpl& operator=(const FontDataServiceImpl&) = delete;
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 69ad762e3b3d2740a2fa01a415f4e4b2c3840ac7..87c28c46bcd03241a604acb421c511c18d0419ed 100644
+index d5e0715ba7b82d51acc0b36130ab10919a1d593c..ab96b564944801a0fd1bb807bd398b8e2601ec40 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2399,6 +2399,10 @@ source_set("browser") {
+@@ -2404,6 +2404,10 @@ source_set("browser") {
  
    # A public browser dependency would cycle back to this implementation.
    sources += [
@@ -63,7 +63,7 @@ index 69ad762e3b3d2740a2fa01a415f4e4b2c3840ac7..87c28c46bcd03241a604acb421c511c1
      "//xrio/browser/session_context.cc",
      "//xrio/browser/session_context_handler.cc",
      "//xrio/browser/session_context_handler.h",
-@@ -2530,8 +2534,12 @@ source_set("browser") {
+@@ -2535,8 +2539,12 @@ source_set("browser") {
      public_deps += [ "//components/services/font/public/mojom" ]
  
      # A Session's renderers bind these in place of the browser's font
@@ -78,10 +78,10 @@ index 69ad762e3b3d2740a2fa01a415f4e4b2c3840ac7..87c28c46bcd03241a604acb421c511c1
        "//xrio/browser/session_font_service.h",
      ]
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 01730aae6495b0afdc00765f4f9e4790501f605c..9599ec67920fed572a8cd663992617de0f41311b 100644
+index f0b61071231e202283fa76aa05cf6bbe139a3c1a..c62699737f8d821f8002eb527d0d4b3d18f2248d 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3029,6 +3029,7 @@ test("content_unittests") {
+@@ -3084,6 +3084,7 @@ test("content_unittests") {
      "../renderer/worker/worker_thread_registry_unittest.cc",
      "//xrio/browser/account_list_unittest.cc",
      "//xrio/browser/field_trial_state_unittest.cc",

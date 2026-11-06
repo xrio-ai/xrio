@@ -104,7 +104,7 @@ class Coverage {
       GUARDED_BY(lock_);
 };
 
-// The font data service of Chrome 154, which every family, character and
+// The font data service of this Chrome, which every family, character and
 // local() lookup of a renderer's font manager goes through.
 class SessionFontDataService final
     : public font_data_service::mojom::FontDataService {
@@ -116,9 +116,26 @@ class SessionFontDataService final
                        font_data_service::mojom::TypefaceStylePtr style,
                        MatchFamilyNameCallback callback) override {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    using font_data_service::mojom::MatchFamilyNameFailure;
+    using font_data_service::mojom::MatchFamilyNameResponse;
     const Face* face = fonts_->MatchFamily(family_name, style->weight,
                                            style->width, IsItalic(*style));
-    std::move(callback).Run(face ? Result(*face) : nullptr);
+    // MatchFamily gives the closest style of a family it has, so no face means
+    // no such family in any style, as Chrome's service reports it.
+    if (!face) {
+      std::move(callback).Run(MatchFamilyNameResponse::NewFailure(
+          family_name.empty() ? MatchFamilyNameFailure::kNoMatch
+                              : MatchFamilyNameFailure::kNoSuchFamily));
+      return;
+    }
+    auto result = Result(*face);
+    if (!result) {
+      std::move(callback).Run(
+          MatchFamilyNameResponse::NewFailure(MatchFamilyNameFailure::kNoMatch));
+      return;
+    }
+    std::move(callback).Run(
+        MatchFamilyNameResponse::NewResult(std::move(result)));
   }
 
   void MatchFamilyNameCharacter(

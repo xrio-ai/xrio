@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/content/browser/preloading/preconnect/preconnect_manager_impl.cc b/content/browser/preloading/preconnect/preconnect_manager_impl.cc
-index f02d06162ba9b37938038fc2371701ef1f0e1b6a..c3ab0edf8a5700b40688a75867d20872c7b79b84 100644
+index c9a914749e0702b212aa24c8d14831c05b8c9eb1..dd03f453adcd7856b884bcf180e23ed125ee8ff5 100644
 --- a/content/browser/preloading/preconnect/preconnect_manager_impl.cc
 +++ b/content/browser/preloading/preconnect/preconnect_manager_impl.cc
 @@ -24,6 +24,8 @@
@@ -33,7 +33,7 @@ index f02d06162ba9b37938038fc2371701ef1f0e1b6a..c3ab0edf8a5700b40688a75867d20872
  
  namespace content {
  
-@@ -332,8 +334,14 @@ void PreconnectManagerImpl::LookupProxyForUrl(
+@@ -334,8 +336,14 @@ void PreconnectManagerImpl::LookupProxyForUrl(
  
    auto* network_context = GetNetworkContext(storage_partition_config);
  

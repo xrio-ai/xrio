@@ -66,8 +66,7 @@ std::unique_ptr<net::URLRequestContext> CookieContext() {
 std::unique_ptr<network::CookieManager> RealCookieManager(
     net::URLRequestContext& context) {
   return std::make_unique<network::CookieManager>(
-      &context, /*first_party_sets_access_delegate=*/nullptr,
-      /*session_cleanup_cookie_store=*/nullptr, /*params=*/nullptr);
+      &context, /*session_cleanup_cookie_store=*/nullptr, /*params=*/nullptr);
 }
 
 // Stores a cookie as a response from `url` sets it, in `partition`.

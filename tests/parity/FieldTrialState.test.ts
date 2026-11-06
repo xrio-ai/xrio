@@ -4,7 +4,6 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
-import { createSocket } from "node:dgram"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
@@ -14,16 +13,13 @@ import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 /**
- * The parity tests for the field-trial state Chrome 154's stable
+ * The parity tests for the field-trial state Chrome 156's stable
  * configuration gives every Windows and Linux user, which Xrio Browser
  * presents itself, and for each Session's `unload` bucket and rollout
  * percent. Each control restores Chromium's default with a launch switch,
  * which keeps precedence over the state, and so shows the test notices it
- * missing. Payment Request's check that its dialog fits the window needs a
- * payment handler and a headed window, so the native unit tests alone read it.
+ * missing.
  */
-
-class FixtureFailure extends Schema.TaggedError<FixtureFailure>()("FixtureFailure", { message: Schema.String }) {}
 
 /** The driver's request settings, with `enabled` and `disabled` added to its feature lists. */
 const withFeatures = (
@@ -63,13 +59,12 @@ const open = Effect.fn("FieldTrialState.open")(function*(
   return yield* openIn(yield* launch(extraSwitches, undefined, {}, settings), url)
 })
 
-const Policy = Schema.Struct({ xslt: Schema.NullOr(Schema.String), page: Schema.Boolean, frame: Schema.Boolean })
+const Policy = Schema.Struct({ page: Schema.Boolean, frame: Schema.Boolean })
 
 /**
  * Serves a page on 127.0.0.1, a host on Chrome's list, which frames one on
- * localhost, a host off it. The page reports the first element of an XSLT
- * result, and whether the permissions policy allows `unload` handlers in
- * itself and in its frame.
+ * localhost, a host off it. The page reports whether the permissions policy
+ * allows `unload` handlers in itself and in its frame.
  */
 const policySite = Effect.fn("FieldTrialState.policySite")(function*() {
   const server = createServer()
@@ -79,15 +74,7 @@ const policySite = Effect.fn("FieldTrialState.policySite")(function*() {
       ? `<!doctype html><script>parent.postMessage(document.featurePolicy.allowsFeature("unload"), "*")</script>`
       : `<!doctype html><script>
 const frame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)));
-const processor = new XSLTProcessor();
-const parser = new DOMParser();
-processor.importStylesheet(parser.parseFromString(
-  '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="html"/>' +
-    '<xsl:template match="/"><html><body><p>result</p></body></html></xsl:template></xsl:stylesheet>',
-  "application/xml"));
-const result = processor.transformToDocument(parser.parseFromString("<root/>", "application/xml"));
 window.report = frame.then((frame) => ({
-  xslt: result.body?.firstElementChild?.localName ?? null,
   page: document.featurePolicy.allowsFeature("unload"),
   frame
 }));
@@ -109,47 +96,35 @@ const launchAndReadPolicy = Effect.fn("FieldTrialState.launchAndReadPolicy")(fun
   return yield* readPolicy(yield* open(yield* policySite(), settings))
 })
 
-/** Port 10080 is on Chromium's list of ports restricted for every scheme, STUN included. */
-const restrictedPort = 10080
-
 /**
- * How many datagrams a STUN server on a restricted port receives while a page
- * gathers ICE candidates with it.
+ * What a page on 127.0.0.1 can see of the state's other features: which of the
+ * APIs it removes exist, and the error text of the XML parser it chooses.
  */
-const stunDatagrams = Effect.fn("FieldTrialState.stunDatagrams")(function*(settings?: Browser.RequestSettings) {
-  const datagrams = createSocket("udp4")
-  let received = 0
-  datagrams.on("message", () => received++)
-  yield* Effect.acquireRelease(
-    Effect.callback<void, FixtureFailure>((resume) => {
-      const onError = (error: Error) => resume(Effect.fail(new FixtureFailure({ message: error.message })))
-      datagrams.once("error", onError)
-      datagrams.bind(restrictedPort, "127.0.0.1", () => {
-        datagrams.removeListener("error", onError)
-        resume(Effect.void)
-      })
-    }),
-    () =>
-      Effect.callback<void>((resume) => {
-        datagrams.close(() => resume(Effect.void))
-      })
-  )
+const PageFeatures = Schema.Struct({
+  hasProtectedAudience: Schema.Boolean,
+  hasTopics: Schema.Boolean,
+  hasAttributionReporting: Schema.Boolean,
+  xmlError: Schema.String
+})
+
+/** What a page reads of those features in a browser started with `settings`. */
+const readPageFeatures = Effect.fn("FieldTrialState.readPageFeatures")(function*(settings?: Browser.RequestSettings) {
   const server = createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><script>
-window.gather = (async () => {
-  const peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${restrictedPort}" }] });
-  peer.createDataChannel("fixture");
-  await peer.setLocalDescription(await peer.createOffer());
-  await new Promise((resolve) => setTimeout(resolve, 2500));
-  peer.close();
-  return true;
-})();
-</script>`)
+    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>")
   })
   const port = yield* listen(server)
   const page = yield* open(`http://127.0.0.1:${port}/`, settings)
-  assert.isTrue(yield* evaluate(page, "window.gather"))
-  return received
+  return yield* Schema.decodeUnknownEffect(PageFeatures)(
+    yield* evaluate(
+      page,
+      `({
+      hasProtectedAudience: "joinAdInterestGroup" in navigator && "runAdAuction" in navigator,
+      hasTopics: "browsingTopics" in document,
+      hasAttributionReporting: "attributionSrc" in HTMLAnchorElement.prototype,
+      xmlError: new DOMParser().parseFromString("<a><b></a>", "text/xml").querySelector("parsererror").textContent
+    })`
+    )
+  )
 })
 
 const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
@@ -199,15 +174,38 @@ window.report = (async () => {
 
 layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (it) => {
   // Patch "Present Chrome stable's field-trial state".
-  it.effect("an XSLT result has no warning banner", () =>
+  it.effect("Protected Audience, Topics and Attribution Reporting are gone from pages", () =>
     Effect.gen(function*() {
-      assert.strictEqual((yield* launchAndReadPolicy()).xslt, "p")
+      const features = yield* readPageFeatures()
+      assert.isFalse(features.hasProtectedAudience)
+      assert.isFalse(features.hasTopics)
+      assert.isFalse(features.hasAttributionReporting)
     }))
 
   // Patch "Present Chrome stable's field-trial state". The control.
-  it.effect("an XSLT result has Chromium's warning banner when the launch turns it back on", () =>
+  it.effect("those APIs are back when the launch turns their features back on", () =>
     Effect.gen(function*() {
-      assert.strictEqual((yield* launchAndReadPolicy(withFeatures(["GenerateXSLTWarningBanner"]))).xslt, "div")
+      const features = yield* readPageFeatures(
+        withFeatures(["AdInterestGroupAPI", "Fledge", "BrowsingTopics", "ConversionMeasurement"])
+      )
+      assert.isTrue(features.hasProtectedAudience)
+      assert.isTrue(features.hasTopics)
+      assert.isTrue(features.hasAttributionReporting)
+    }))
+
+  // Patch "Present Chrome stable's field-trial state". libxml's message, as
+  // Chrome for Testing 156.0.8078.80 gives it with the feature off.
+  it.effect("a page reads libxml's XML errors", () =>
+    Effect.gen(function*() {
+      assert.include((yield* readPageFeatures()).xmlError, "Opening and ending tag mismatch: b line 1 and a")
+    }))
+
+  // Patch "Present Chrome stable's field-trial state". The control: the Rust
+  // parser's message.
+  it.effect("a page reads the Rust parser's XML errors when the launch turns it back on", () =>
+    Effect.gen(function*() {
+      const { xmlError } = yield* readPageFeatures(withFeatures(["XMLRustForNonXslt"]))
+      assert.include(xmlError, "Unexpected closing tag: a != b")
     }))
 
   // Patch "Present Chrome stable's field-trial state". Without a Persona,
@@ -254,18 +252,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
       assert.isFalse(inside.frame, "bucket 0")
       assert.isFalse(withoutPersona.frame, "no Persona")
       for (const policy of [outside, inside, withoutPersona]) assert.isFalse(policy.page, "127.0.0.1, on the list")
-    }))
-
-  // Patch "Present Chrome stable's field-trial state".
-  it.effect("WebRTC reaches a STUN server on a port Chromium restricts", () =>
-    Effect.gen(function*() {
-      assert.isAbove(yield* stunDatagrams(), 0)
-    }))
-
-  // Patch "Present Chrome stable's field-trial state". The control.
-  it.effect("WebRTC sends nothing to a restricted port when the launch enforces the restriction", () =>
-    Effect.gen(function*() {
-      assert.strictEqual(yield* stunDatagrams(withFeatures(["EnforceP2PSocketPortRestrictions"])), 0)
     }))
 
   // Patch "Present Chrome stable's field-trial state".

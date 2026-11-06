@@ -9,7 +9,7 @@ import { makeFakeBrowser } from "./FakeBrowser.ts"
 const persona: Persona = {
   schemaVersion: 1,
   id: "context-test",
-  browserVersion: "154.0.8037.97",
+  browserVersion: "156.0.8078.80",
   operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
   hardware: { concurrency: 8, deviceMemory: 8 },
   display: {

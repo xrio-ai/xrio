@@ -23,10 +23,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 33 insertions(+)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 9f72a8ed0118dfd941101583bf9170bd55d84570..001a37e8f151f2e9e3ba6ab569231faf1bae78ef 100644
+index d77976b78bf1d80a7b1dfd19fea30fad255ca3c3..33205ce4b02b4cd361b4f02098267a31234fed46 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3396,6 +3396,7 @@ test("content_unittests") {
+@@ -3466,6 +3466,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:webgpu_on_software_gl",
@@ -35,7 +35,7 @@ index 9f72a8ed0118dfd941101583bf9170bd55d84570..001a37e8f151f2e9e3ba6ab569231faf
    ]
  
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index f72c24e7aa8ea6ba0fd1740b6676226ffba5c036..4f1b4fda6b4ad3498d4349aaba182104109a4293 100644
+index 052dc743fb761c9dc619fc5359a3cbe45f90026b..4039a807c99753b82284064a294fcb9f2fa0906c 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -444,6 +444,7 @@ component("core") {
@@ -82,10 +82,10 @@ index ab4e6a9bedfed3f638920641bd58b0a2f3b0e15f..abd5b8b52be7475c961b33981ccf6566
        MakeGarbageCollected<FontPlatformData>(*platform_data);
  
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 4f916d71b5e0b69320811bba60536302d1e284ab..d018d2a56cea39bf4ab5e540d3e63af49ee9e19e 100644
+index 2eab4e08b207831ac392b4202cf155ed2c392ed0..0fdd7fbaedd1c9b58d2115798bfe18c3e9f91515 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1880,6 +1880,7 @@ component("platform") {
+@@ -1884,6 +1884,7 @@ component("platform") {
      "//ui/native_theme",
      "//xrio/common:session_audio",
      "//xrio/common:session_fonts",

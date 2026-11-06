@@ -23,6 +23,7 @@ namespace {
 ShCompileOptions Direct3D11Options(const SessionGraphics& graphics,
                                    GLenum shader_type) {
   ShCompileOptions options = WebGlCompileOptions();
+  options.removeInactiveVariables = true;
   options.clampIndirectArrayBounds = true;
   options.expandSelectHLSLIntegerPowExpressions = true;
   options.allowTranslateUniformBlockToStructuredBuffer = true;

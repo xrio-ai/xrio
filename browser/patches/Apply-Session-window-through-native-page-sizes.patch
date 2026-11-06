@@ -20,10 +20,10 @@ Verified-By: tests/parity/SessionWindow.test.ts; tests/persona/Window.test.ts; c
  7 files changed, 20 insertions(+), 6 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 697c8d7f97f78c1cc5a0b1fd65bad986f62dba0f..2755e3542f78894ce2ef83f22f58a46eec6e3fd1 100644
+index 6d54d52d2dd2c6b8e0f7d0e1898e2af54fd5f52f..81a591557c4ef4f07f6bd121ff3ec94a70bb47a7 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2397,7 +2397,10 @@ source_set("browser") {
+@@ -2402,7 +2402,10 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
@@ -35,10 +35,10 @@ index 697c8d7f97f78c1cc5a0b1fd65bad986f62dba0f..2755e3542f78894ce2ef83f22f58a46e
  
    if (is_android) {
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 5d7ac29023337fa551f106c4d41b190d7bc6bf48..5f4b44a0577b9f47cb2ac503ab9c81c3fa93b1ad 100644
+index a5b440dabfdb5ecb65c4b0640920c87c485b2b79..3f52a3352e84ca4bfbceded8e2ce28d283cdf0b0 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -161,6 +161,7 @@
+@@ -166,6 +166,7 @@
  #include "ui/gfx/image/image_skia.h"
  #include "ui/gfx/skbitmap_operations.h"
  #include "ui/snapshot/snapshot.h"
@@ -46,7 +46,7 @@ index 5d7ac29023337fa551f106c4d41b190d7bc6bf48..5f4b44a0577b9f47cb2ac503ab9c81c3
  
  #if BUILDFLAG(IS_ANDROID)
  #include "content/browser/renderer_host/input/fling_scheduler_android.h"
-@@ -659,7 +660,7 @@ void RenderWidgetHostImpl::SendScreenRects() {
+@@ -720,7 +721,7 @@ void RenderWidgetHostImpl::SendScreenRects() {
    if (waiting_for_screen_rects_ack_) {
      return;
    }
@@ -56,10 +56,10 @@ index 5d7ac29023337fa551f106c4d41b190d7bc6bf48..5f4b44a0577b9f47cb2ac503ab9c81c3
      // happens on Win & Mac, and when the view is shown it'll call this again.
      return;
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 3324954f298227456904c4d3cfe9e1e42dcc61af..e9b6596ad635daa34b806fbde994561d78bf2042 100644
+index 6dd861aaf326cd27f822660895e4c426f14fddfd..53731961aac6f186f9559e0fc9efb7a2735d949f 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -113,6 +113,7 @@
+@@ -114,6 +114,7 @@
  #include "ui/wm/public/activation_client.h"
  #include "ui/wm/public/scoped_tooltip_disabler.h"
  #include "ui/wm/public/tooltip_client.h"
@@ -67,7 +67,7 @@ index 3324954f298227456904c4d3cfe9e1e42dcc61af..e9b6596ad635daa34b806fbde994561d
  
  #if BUILDFLAG(IS_WIN)
  #include <windows.h>
-@@ -858,11 +859,12 @@ bool RenderWidgetHostViewAura::ShouldShowStaleContentOnEviction() {
+@@ -860,11 +861,12 @@ bool RenderWidgetHostViewAura::ShouldShowStaleContentOnEviction() {
  }
  
  gfx::Rect RenderWidgetHostViewAura::GetViewBounds() {
@@ -82,7 +82,7 @@ index 3324954f298227456904c4d3cfe9e1e42dcc61af..e9b6596ad635daa34b806fbde994561d
  }
  
  void RenderWidgetHostViewAura::UpdateBackgroundColor() {
-@@ -1311,7 +1313,8 @@ gfx::Rect RenderWidgetHostViewAura::GetBoundsInScreenWithoutTransform() {
+@@ -1358,7 +1360,8 @@ gfx::Rect RenderWidgetHostViewAura::GetBoundsInScreenWithoutTransform() {
  
    aura::Window* top_level = window_->GetToplevelWindow();
    CHECK(top_level);
@@ -93,7 +93,7 @@ index 3324954f298227456904c4d3cfe9e1e42dcc61af..e9b6596ad635daa34b806fbde994561d
  
  void RenderWidgetHostViewAura::WheelEventAck(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index c6d3b300d2d50bb4449a0a9af35565d80bc3b5dd..28b9095357c2dcf7bb33b46f2b5381e4faf037e2 100644
+index f038e08ea02c4f60ccad698018fa7505b3dc10bd..e95d2e98e548a3dbf8b91d463cf685bf2f199b1f 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -239,6 +239,7 @@
@@ -104,7 +104,7 @@ index c6d3b300d2d50bb4449a0a9af35565d80bc3b5dd..28b9095357c2dcf7bb33b46f2b5381e4
  
  #if BUILDFLAG(IS_WIN)
  #include "base/threading/thread_restrictions.h"
-@@ -4947,6 +4948,7 @@ void WebContentsImpl::EnterFullscreenMode(
+@@ -5037,6 +5038,7 @@ void WebContentsImpl::EnterFullscreenMode(
    // or if the site has been granted the Automatic Fullscreen content setting.
    // Note: requests by inactive tabs of multi-tab windows are rejected earlier.
    Activate();
@@ -112,7 +112,7 @@ index c6d3b300d2d50bb4449a0a9af35565d80bc3b5dd..28b9095357c2dcf7bb33b46f2b5381e4
  
    // When WebView is the `delegate_` we can end up with VisualProperties changes
    // synchronously. Notify the view ahead so it can handle the transition.
-@@ -4977,6 +4979,7 @@ void WebContentsImpl::EnterFullscreenMode(
+@@ -5067,6 +5069,7 @@ void WebContentsImpl::EnterFullscreenMode(
  void WebContentsImpl::ExitFullscreenMode(bool will_cause_resize) {
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::ExitFullscreenMode",
                          "will_cause_resize", will_cause_resize);
@@ -120,7 +120,7 @@ index c6d3b300d2d50bb4449a0a9af35565d80bc3b5dd..28b9095357c2dcf7bb33b46f2b5381e4
    // When WebView is the `delegate_` we can end up with VisualProperties changes
    // synchronously. Notify the view ahead so it can handle the transition.
    if (auto* view = GetRenderWidgetHostView()) {
-@@ -11751,7 +11754,7 @@ gfx::Size WebContentsImpl::GetSizeForMainFrame() {
+@@ -11949,7 +11952,7 @@ gfx::Size WebContentsImpl::GetSizeForMainFrame() {
      return device_emulation_size_;
    }
  
@@ -130,7 +130,7 @@ index c6d3b300d2d50bb4449a0a9af35565d80bc3b5dd..28b9095357c2dcf7bb33b46f2b5381e4
  
  void WebContentsImpl::OnFrameTreeNodeDestroyed(FrameTreeNode* node) {
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index 8440d74b39dd30908858322fdc9952b803b4a52f..d1c282ae95355e90babb49c8c1727929b4118a01 100644
+index 9f402051a07f616724783381effacf5016af09db..d3ac11439bb5381e29df26cb1c43e341a2cd8aa0 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
 @@ -91,6 +91,7 @@
@@ -141,7 +141,7 @@ index 8440d74b39dd30908858322fdc9952b803b4a52f..d1c282ae95355e90babb49c8c1727929
  
  namespace content {
  
-@@ -1386,7 +1387,7 @@ void WebContentsViewAura::OnBoundsChanged(const gfx::Rect& old_bounds,
+@@ -1391,7 +1392,7 @@ void WebContentsViewAura::OnBoundsChanged(const gfx::Rect& old_bounds,
                                            const gfx::Rect& new_bounds) {
    RenderWidgetHostView* rwhv = web_contents_->GetRenderWidgetHostView();
    if (rwhv)
@@ -151,20 +151,20 @@ index 8440d74b39dd30908858322fdc9952b803b4a52f..d1c282ae95355e90babb49c8c1727929
    // Constrained web dialogs, need to be kept centered over our content area.
    for (size_t i = 0; i < window_->children().size(); i++) {
 diff --git a/content/browser/web_contents/web_contents_view_aura_unittest.cc b/content/browser/web_contents/web_contents_view_aura_unittest.cc
-index 89f9667696ee80c6488dd074446f9ba259ba1662..1f9fcefa6f709aea4c6ce18c9532cd2d75d3e3d7 100644
+index 267b777502fdce6006940a9caee11289c5a0dd5b..3da71afd3d7aad0aa73d3d6eac919f17cb54387d 100644
 --- a/content/browser/web_contents/web_contents_view_aura_unittest.cc
 +++ b/content/browser/web_contents/web_contents_view_aura_unittest.cc
-@@ -1528,3 +1528,5 @@ TEST_F(WebContentsViewAuraTest, StartDragAllowedByPolicy) {
+@@ -1798,3 +1798,5 @@ TEST_F(WebContentsViewAuraTest, StartDraggingMouseReleasedEndsDrag) {
  }
  
  }  // namespace content
 +
 +#include "xrio/browser/session_window_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 31b9f5314c47b172ef282353d3541f5accd830bb..4856417d50aafa4364f0fe311e0462ea0ba38393 100644
+index aeaf9890f036920abf8c800a53e30cf2da4f9742..e12db78956d3736e1c45bcb50e172f6cf7975804 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3031,6 +3031,7 @@ test("content_unittests") {
+@@ -3086,6 +3086,7 @@ test("content_unittests") {
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",

@@ -15,13 +15,13 @@ Verified-By: tests/parity/SessionDisplay.test.ts
  2 files changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
-index 888e63e18f627b68d117dc4b5d4c7cccf70bf3c0..3c5d4c195c541895fa7b16595f9746cf1a87ea1a 100644
+index 6802dc4c6e66ab81951c8308b5e221a4252edea7..700f8be9d85cc4d2aed4201cbc0cb926938d2260 100644
 --- a/content/browser/client_hints/client_hints.cc
 +++ b/content/browser/client_hints/client_hints.cc
-@@ -257,7 +257,8 @@ void AddDPRHeader(net::HttpRequestHeaders* headers,
+@@ -259,7 +259,8 @@ void AddDPRHeader(net::HttpRequestHeaders* headers,
                    bool use_deprecated_version = false) {
-   DCHECK(headers);
-   DCHECK(context);
+   CHECK(headers, base::NotFatalUntil::M160);
+   CHECK(context, base::NotFatalUntil::M160);
 -  double device_scale_factor = GetDeviceScaleFactor();
 +  double device_scale_factor = xrio::SessionSettings::GetDeviceScaleFactor(
 +      *context, GetDeviceScaleFactor());
@@ -29,10 +29,10 @@ index 888e63e18f627b68d117dc4b5d4c7cccf70bf3c0..3c5d4c195c541895fa7b16595f9746cf
    SetHeaderToDouble(headers,
                      use_deprecated_version ? WebClientHintsType::kDpr_DEPRECATED
 diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
-index e636ae0c6205c03414d562775194deabb7760ad8..30bd58586a99acaea6f2150eea3689d9ef2db37e 100644
+index 0e173defd6266a884ce6704b8f1bdfbd3c1183bd..0d8273453f63d96dde0f3d67fb249b3659656272 100644
 --- a/content/browser/renderer_host/render_widget_host_view_base.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_base.cc
-@@ -56,6 +56,7 @@
+@@ -57,6 +57,7 @@
  #include "ui/gfx/geometry/point_conversions.h"
  #include "ui/gfx/geometry/size_conversions.h"
  #include "ui/gfx/geometry/size_f.h"
@@ -40,7 +40,7 @@ index e636ae0c6205c03414d562775194deabb7760ad8..30bd58586a99acaea6f2150eea3689d9
  
  #if BUILDFLAG(IS_OZONE)
  #include "ui/ozone/public/ozone_platform.h"
-@@ -936,6 +937,10 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
+@@ -988,6 +989,10 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
    // display.
    screen_infos.system_cursor_size = system_cursor_size_;
  

@@ -27,7 +27,7 @@ struct MinimumFontSizes {
 // The minimum sizes for a browser locale, which Chrome's locale settings
 // give alike on Windows and Linux (chrome/app/resources/
 // locale_settings_win.grd and locale_settings_linux.grd, with their
-// translations, at Chrome 154).
+// translations, at Chrome 156).
 MinimumFontSizes MinimumFontSizesFor(std::string_view locale);
 
 }  // namespace xrio

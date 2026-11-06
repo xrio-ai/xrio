@@ -19,7 +19,7 @@ import {
   uncovered
 } from "../src/PersonaLibrary.ts"
 
-const version = "154.0.8037.97"
+const version = "156.0.8078.80"
 
 const windows11 = {
   name: "windows",
@@ -1227,7 +1227,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
     [
       "for another browser version",
       { "test-laptop.json": json(withDevice({ browserVersion: "156.0.7000.0" })) },
-      "for Chrome 156.0.7000.0, not 154.0.8037.97"
+      "for Chrome 156.0.7000.0, not 156.0.8078.80"
     ],
     [
       "with a part no source covers",

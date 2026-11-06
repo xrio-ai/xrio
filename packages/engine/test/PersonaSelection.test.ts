@@ -126,13 +126,13 @@ describe("colorSchemeAt", () => {
 
 describe("fieldTrialsAt", () => {
   it("spreads the unload bucket over 0 to 99", () => {
-    assert.strictEqual(fieldTrialsAt(0, 0.5).unloadBucket, 0)
-    assert.strictEqual(fieldTrialsAt(0.505, 0.5).unloadBucket, 50)
-    assert.strictEqual(fieldTrialsAt(0.999_999, 0.5).unloadBucket, 99)
+    assert.strictEqual(fieldTrialsAt(0).unloadBucket, 0)
+    assert.strictEqual(fieldTrialsAt(0.505).unloadBucket, 50)
+    assert.strictEqual(fieldTrialsAt(0.999_999).unloadBucket, 99)
   })
 
-  it("gives 100% of other hosts to one installation in 10, and 80% to the rest", () => {
-    assert.strictEqual(fieldTrialsAt(0, 0.09).unloadRolloutPercent, 100)
-    assert.strictEqual(fieldTrialsAt(0, 0.1).unloadRolloutPercent, 80)
+  it("gives every installation 100% of other hosts", () => {
+    assert.strictEqual(fieldTrialsAt(0).unloadRolloutPercent, 100)
+    assert.strictEqual(fieldTrialsAt(0.999_999).unloadRolloutPercent, 100)
   })
 })

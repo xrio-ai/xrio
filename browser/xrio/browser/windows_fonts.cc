@@ -1989,7 +1989,7 @@ constexpr WindowsLocalizedFace kWindowsLocalizedFaces[] = {
     {"BIZ UDP明朝", "BIZUDPMincho-Regular"},
 };
 
-// chrome/app/resources/locale_settings_win.grd in Chrome 154, with the
+// chrome/app/resources/locale_settings_win.grd in Chrome 156, with the
 // translations of chrome/app/resources/platform_locale_settings that differ.
 // The fixed family is Consolas: Chrome on Windows replaces Courier New with
 // it while ClearType is on, as it is by default.
@@ -2076,7 +2076,7 @@ constexpr WindowsFontDefault kWindowsFontDefaults[] = {
     {GenericFamily::kCursive, "Zyyy", "DFKai-SB", "zh-TW"},
 };
 
-// The order Chrome 154 on Windows tries families for a character of each
+// The order Chrome 156 on Windows tries families for a character of each
 // script before it asks DirectWrite (third_party/blink/renderer/platform/
 // fonts/win/font_fallback_win.cc), less families no Windows release
 // installs. Zmth and Zsym are the mathematical and other symbols, which

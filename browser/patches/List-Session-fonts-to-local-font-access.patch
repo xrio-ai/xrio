@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/content/browser/font_access/font_access_manager.cc b/content/browser/font_access/font_access_manager.cc
-index 8b0e907a3017e24e3c8c5a8b802b7fa440025ec1..f380b3025ae4e80509c2477c9a4ff7d5ce92d544 100644
+index 256d2221ba806970a1aed13b7e8951c3547bd54b..4ef34923e5ac5693c80afeb900d465dbd93e5147 100644
 --- a/content/browser/font_access/font_access_manager.cc
 +++ b/content/browser/font_access/font_access_manager.cc
 @@ -33,6 +33,7 @@
@@ -26,7 +26,7 @@ index 8b0e907a3017e24e3c8c5a8b802b7fa440025ec1..f380b3025ae4e80509c2477c9a4ff7d5
  
  namespace content {
  
-@@ -94,6 +95,10 @@ void FontAccessManager::EnumerateLocalFonts(
+@@ -95,6 +96,10 @@ void FontAccessManager::EnumerateLocalFonts(
      return;
    }
  

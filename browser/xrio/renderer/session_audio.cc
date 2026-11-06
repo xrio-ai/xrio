@@ -44,9 +44,11 @@ std::optional<std::array<int, 3>> RendererNumbers(const char* name) {
 }  // namespace
 
 media::AudioParameters SessionAudioOutputParameters(
+    const blink::WebAudioSinkDescriptor& sink,
     const media::AudioParameters& native) {
   const auto device = RendererNumbers(kSessionAudioDeviceSwitch);
-  if (!device || !native.IsValid()) {
+  if (!device || !native.IsValid() ||
+      sink.Type() != blink::WebAudioSinkDescriptor::kAudible) {
     return native;
   }
   const auto [sample_rate, channels, period] = *device;

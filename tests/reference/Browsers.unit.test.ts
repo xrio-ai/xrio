@@ -6,7 +6,7 @@ import type { From } from "./Fixture.ts"
 
 /** A reading with one request and one TLS connection to the fixtures, from `from`, and `proxied` to the proxy. */
 const reading = (from: ReadonlyArray<From>, proxied: Reading["proxied"] = []): Reading => ({
-  version: "154.0.8037.97",
+  version: "156.0.8078.80",
   report: {},
   requests: from.map((one) => ({ method: "GET", target: "site/", headers: [], from: one })),
   network: {
@@ -75,10 +75,10 @@ const at = (version: string): Reading => ({ ...reading(["browser"]), version })
 describe("sameVersion", () => {
   it.effect("passes browsers of one version, and fails naming the first of another", () =>
     Effect.gen(function*() {
-      yield* sameVersion([["xrio", at("154.0.8037.97")], ["headful", at("154.0.8037.97")]])
+      yield* sameVersion([["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")]])
       const error = yield* Effect.flip(
-        sameVersion([["xrio", at("154.0.8037.97")], ["headful", at("154.0.8037.97")], ["headless", at("155.0.1.2")]])
+        sameVersion([["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")], ["headless", at("155.0.1.2")]])
       )
-      assert.include(error.message, "xrio is version 154.0.8037.97 and headless 155.0.1.2")
+      assert.include(error.message, "xrio is version 156.0.8078.80 and headless 155.0.1.2")
     }))
 })

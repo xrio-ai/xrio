@@ -36,25 +36,25 @@ require clean exit before demand and during pending initialization.
 License: AGPL-3.0-only
 Verified-By: tests/parity/ComponentUpdate.test.ts
 ---
- ...ization_guide_on_device_model_installer.cc | 24 ++++++++++++++-----
+ ...ization_guide_on_device_model_installer.cc | 23 ++++++++++++++-----
  chrome/browser/optimization_guide/BUILD.gn    |  1 +
  .../manifest_broker/manifest_broker_state.cc  |  4 ++++
  .../manifest_broker/manifest_monitor.h        |  3 +++
- 4 files changed, 26 insertions(+), 6 deletions(-)
+ 4 files changed, 25 insertions(+), 6 deletions(-)
 
 diff --git a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
-index 4e8915c318bece3c1d7c20a339b0561a401095d1..75083bc720054fe04e1190a5d416d01cca19db6a 100644
+index 6ff5dd326e476225cf4de9b8d8a4123bae80ed3d..dfa47fe8dadf663be7d95f451fd18a481786dcf8 100644
 --- a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
 +++ b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
-@@ -45,6 +45,7 @@
+@@ -47,6 +47,7 @@
  #include "components/update_client/update_client_errors.h"
  #include "content/public/browser/browser_thread.h"
  #include "crypto/sha2.h"
 +#include "xrio/browser/model_manifest_update.h"
  
  namespace component_updater {
- namespace {
-@@ -286,6 +287,15 @@ class ManifestAssetManagerDelegateImpl final
+ 
+@@ -372,6 +373,15 @@ class ManifestAssetManagerDelegateImpl final
      return subscription;
    }
  
@@ -70,13 +70,13 @@ index 4e8915c318bece3c1d7c20a339b0561a401095d1..75083bc720054fe04e1190a5d416d01c
    void GetFreeDiskSpace(base::OnceCallback<void(std::optional<base::ByteSize>)>
                              callback) const override {
      GetComponentFreeDiskSpace(GetComponentInstallDirectory(),
-@@ -381,12 +391,13 @@ class ManifestAssetManagerDelegateImpl final
-         std::make_unique<ManifestMonitorInstallerPolicy>(base::BindRepeating(
+@@ -468,12 +478,12 @@ class ManifestAssetManagerDelegateImpl final
+         std::make_unique<ManifestConfigInstallerPolicy>(base::BindRepeating(
              &ManifestAssetManagerDelegateImpl::OnManifestReady,
              weak_ptr_factory_.GetWeakPtr())));
 -    installer->Register(
 -        cus, base::BindOnce([] {
--          OptimizationGuideOnDeviceModelInstallerPolicy::UpdateOnDemand(
+-          OnDeviceModelUpdater::OnDemandInstall(
 -              crx_file::id_util::GenerateIdFromHash(kManifestPublicKeySHA256),
 -              OnDemandUpdater::Priority::FOREGROUND);
 -        }));
@@ -84,13 +84,12 @@ index 4e8915c318bece3c1d7c20a339b0561a401095d1..75083bc720054fe04e1190a5d416d01c
 +        crx_file::id_util::GenerateIdFromHash(kManifestPublicKeySHA256);
 +    manifest_update_ = std::make_unique<xrio::ModelManifestUpdate>(
 +        *cus, installer, identifier,
-+        base::BindOnce(
-+            &OptimizationGuideOnDeviceModelInstallerPolicy::UpdateOnDemand,
-+            identifier, OnDemandUpdater::Priority::FOREGROUND));
++        base::BindOnce(&OnDeviceModelUpdater::OnDemandInstall, identifier,
++                       OnDemandUpdater::Priority::FOREGROUND));
    }
  
    void OnManifestReady(base::FilePath install_dir) {
-@@ -396,6 +407,7 @@ class ManifestAssetManagerDelegateImpl final
+@@ -483,6 +493,7 @@ class ManifestAssetManagerDelegateImpl final
  
    base::FilePath manifest_dir_;
    bool manifest_registered_ = false;
@@ -99,7 +98,7 @@ index 4e8915c318bece3c1d7c20a339b0561a401095d1..75083bc720054fe04e1190a5d416d01c
    base::WeakPtrFactory<ManifestAssetManagerDelegateImpl> weak_ptr_factory_{
        this};
 diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
-index 6c17948b84844cdd6c255674c1d66db5848b99f6..c3fa2d631a45f519c53db71aa0b8674ade3f387b 100644
+index 4729e1faed70c38e9b67f245fe74753d781460b5..768544076420c705701f7c1e2b527894eb76c988 100644
 --- a/chrome/browser/optimization_guide/BUILD.gn
 +++ b/chrome/browser/optimization_guide/BUILD.gn
 @@ -122,6 +122,7 @@ source_set("optimization_guide_on_device_model_installer") {
@@ -111,7 +110,7 @@ index 6c17948b84844cdd6c255674c1d66db5848b99f6..c3fa2d631a45f519c53db71aa0b8674a
  }
  
 diff --git a/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc b/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
-index 6c348e1aa47c33979c63db833e2248c337fd7240..585b0ccadc9016a70f5c552749f32640af487152 100644
+index 0cd4f8e7700c74e1ddf8f6234320cb435a66c3e9..30fc399135e91b2552ba49b8a9dcc8d637c6f601 100644
 --- a/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
 +++ b/components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.cc
 @@ -165,6 +165,7 @@ OnDeviceModelEligibilityReason ManifestBrokerState::GetOnDeviceModelEligibility(

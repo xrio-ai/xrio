@@ -543,29 +543,42 @@ TEST_F(SessionFontServiceTest, ServesTheSessionsFontsOnly) {
   xrio::BindSessionFontDataService(Fonts(persona),
                                    service.BindNewPipeAndPassReceiver());
 
-  base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResultPtr>
+  base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResponsePtr>
       arial;
   service->MatchFamilyName("Arial", Style(400), arial.GetCallback());
-  const auto& result = arial.Get();
-  ASSERT_TRUE(result);
+  ASSERT_TRUE(arial.Get()->is_result());
+  const auto& result = arial.Get()->get_result();
   ASSERT_TRUE(result->typeface_data->is_font_file());
   EXPECT_EQ(result->typeface_data->get_font_file()->file_handle.GetLength(),
             SizeOf("LiberationSans-Regular.ttf"));
   EXPECT_FALSE(result->variation_position);
 
-  base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResultPtr>
+  base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResponsePtr>
       cascadia;
   service->MatchFamilyName("Cascadia Code", Style(700), cascadia.GetCallback());
-  ASSERT_TRUE(cascadia.Get() && cascadia.Get()->variation_position);
-  ASSERT_EQ(cascadia.Get()->variation_position->coordinates.size(), 1u);
-  EXPECT_EQ(cascadia.Get()->variation_position->coordinates[0]->value, 700);
+  ASSERT_TRUE(cascadia.Get()->is_result());
+  const auto& bold = cascadia.Get()->get_result();
+  ASSERT_TRUE(bold->variation_position);
+  ASSERT_EQ(bold->variation_position->coordinates.size(), 1u);
+  EXPECT_EQ(bold->variation_position->coordinates[0]->value, 700);
 
   for (const auto* host : {"DejaVu Sans", "Liberation Sans", "Sans"}) {
-    base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResultPtr>
+    base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResponsePtr>
         missing;
     service->MatchFamilyName(host, Style(400), missing.GetCallback());
-    EXPECT_FALSE(missing.Get()) << host;
+    ASSERT_TRUE(missing.Get()->is_failure()) << host;
+    EXPECT_EQ(missing.Get()->get_failure(),
+              font_data_service::mojom::MatchFamilyNameFailure::kNoSuchFamily)
+        << host;
   }
+
+  // Chrome's service says nothing of other styles for an empty name.
+  base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResponsePtr>
+      unnamed;
+  service->MatchFamilyName("", Style(400), unnamed.GetCallback());
+  ASSERT_TRUE(unnamed.Get()->is_failure());
+  EXPECT_EQ(unnamed.Get()->get_failure(),
+            font_data_service::mojom::MatchFamilyNameFailure::kNoMatch);
 
   base::test::TestFuture<font_data_service::mojom::MatchFamilyNameResultPtr>
       local;

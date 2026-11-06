@@ -21,12 +21,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/profiles/off_the_record_profile_impl.cc b/chrome/browser/profiles/off_the_record_profile_impl.cc
-index 574be54e9b45969fde8c5402fc5762ee562cdcd7..31b7390ed857acf8048f3cb3bbd3a3ece8e0b91d 100644
+index c0a9974ce7b63776d9028b7eee9eb9413838d813..c5396a3382861eb9e17d757e0f3e14d728f26dcd 100644
 --- a/chrome/browser/profiles/off_the_record_profile_impl.cc
 +++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
-@@ -215,7 +215,13 @@ void OffTheRecordProfileImpl::Init() {
-         IncognitoModePrefs::GetAvailability(profile_->GetPrefs()) !=
-             policy::IncognitoModeAvailability::kDisabled);
+@@ -218,7 +218,13 @@ void OffTheRecordProfileImpl::Init() {
+   CHECK(!IsEnterpriseIsolatedModeProfile() ||
+         incognito_type == IncognitoModePrefs::IncognitoModeType::kEnterprise);
  
 -  TrackZoomLevelsFromParent();
 +  // A Session's zoom starts at the default and stays its own, as a fresh

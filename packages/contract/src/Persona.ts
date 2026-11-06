@@ -63,7 +63,7 @@ export type PersonaOperatingSystem = typeof PersonaOperatingSystem.Type
  */
 export const PersonaHardware = Schema.Struct({
   concurrency: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4096 })),
-  // navigator.deviceMemory, in GiB: Chromium 154 desktop rounds and clamps it
+  // navigator.deviceMemory, in GiB: Chromium 156 desktop rounds and clamps it
   // to 2..32. An unavailable API is distinct from a zero or an omitted
   // measurement.
   deviceMemory: Schema.NullOr(Schema.Literals([2, 4, 8, 16, 32])),
@@ -393,8 +393,8 @@ export type PersonaMedia = typeof PersonaMedia.Type
  * can see. Chrome denies `unload` handlers by default on a listed set of
  * hosts for every installation, and on a share of other hosts that depends on
  * the installation: a host is in the share when the hash of it and
- * `unloadBucket` falls below `unloadRolloutPercent`. On Chrome 154, nine
- * installations in ten have 80 and the rest 100, and the bucket is uniform.
+ * `unloadBucket` falls below `unloadRolloutPercent`. On Chrome 156, every
+ * installation has 100, and the bucket is uniform.
  */
 export const PersonaFieldTrials = Schema.Struct({
   unloadBucket: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 99 })),

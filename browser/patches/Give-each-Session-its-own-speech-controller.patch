@@ -16,7 +16,7 @@ Verified-By: tests/parity/SpeechSessions.test.ts; content_unittests --gtest_filt
  3 files changed, 15 insertions(+), 10 deletions(-)
 
 diff --git a/content/browser/speech/speech_synthesis_impl.cc b/content/browser/speech/speech_synthesis_impl.cc
-index 3122b26c31a2e57f2bbd15eec32258591ae3cdc7..760417aacd5890459b5cf1511a00683c6f6ab474 100644
+index 766a22c54cb011713c407bc39b54ff35a015627a..c2cb284d8a30cb6baef8e698c265f489bea4bcd8 100644
 --- a/content/browser/speech/speech_synthesis_impl.cc
 +++ b/content/browser/speech/speech_synthesis_impl.cc
 @@ -12,6 +12,7 @@
@@ -34,8 +34,8 @@ index 3122b26c31a2e57f2bbd15eec32258591ae3cdc7..760417aacd5890459b5cf1511a00683c
 +      controller_(&xrio::SpeechController(*browser_context)),
        web_contents_(WebContents::FromRenderFrameHost((rfh))),
        frame_id_(rfh->GetGlobalId()) {
-   DCHECK(browser_context_);
-   DCHECK(web_contents_);
+   CHECK(browser_context_, base::NotFatalUntil::M159);
+   CHECK(web_contents_, base::NotFatalUntil::M159);
 -  TtsController::GetInstance()->AddVoicesChangedDelegate(this);
 +  controller_->AddVoicesChangedDelegate(this);
  }
@@ -114,10 +114,10 @@ index 3777555052039d58f7c4cf8e2bbf3fc64148365d..4395a878c502d300d3fd0be0ed325eb1
    GlobalRenderFrameHostId frame_id_;
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index aa84dc4b45ceaa58954a1f65f51b1ac6190be8f2..01730aae6495b0afdc00765f4f9e4790501f605c 100644
+index fed69e4a84cdf2b8cd93348a3b1eb8de88ed56ad..f0b61071231e202283fa76aa05cf6bbe139a3c1a 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3037,6 +3037,7 @@ test("content_unittests") {
+@@ -3092,6 +3092,7 @@ test("content_unittests") {
      "//xrio/browser/session_media_unittest.cc",
      "//xrio/browser/session_preferences_unittest.cc",
      "//xrio/browser/session_speech_tests.inc",

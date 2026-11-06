@@ -66,6 +66,7 @@ ShCompileOptions WebGlCompileOptions() {
   options.initSharedVariables = true;
   options.rejectWebglShadersWithLargeVariables = true;
   options.rejectWebglShadersWithUndefinedBehavior = true;
+  options.expandFragmentOutputsToVec4 = true;
   return options;
 }
 

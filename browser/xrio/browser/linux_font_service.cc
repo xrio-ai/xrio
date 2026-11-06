@@ -67,7 +67,7 @@ font_data_service::FontDataServiceImpl* DataService(
   if (inserted) {
     if (scoped_refptr<LinuxFontSet> set = GetLinuxFontSet(font_set)) {
       // skia::DefaultFontMgr on Linux, over the set: fontconfig's interface
-      // with the Fontations scanner, which Chrome 154 always takes there
+      // with the Fontations scanner, which Chrome 156 always takes there
       // (skia/ext/font_utils.cc).
       it->second = std::make_unique<font_data_service::FontDataServiceImpl>(
           SkFontMgr_New_FCI(set->CreateInterface(),

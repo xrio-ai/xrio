@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  1 file changed, 3 deletions(-)
 
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
-index 5d96c604058070930d59de9b0d672cbdb6d32439..66834c8c64514c1710a1846486756369fcdf5475 100644
+index e699a6a394fd7a41b441ff6edeb1a17bfe51bc85..321921da80635748ac4884e5f963394804e7687b 100644
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
 @@ -215,9 +215,6 @@ const blink::UserAgentBrandList GetUserAgentBrandFullVersionListInternal(

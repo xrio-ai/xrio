@@ -31,10 +31,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  8 files changed, 38 insertions(+), 2 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 5e00d46f019928547c930e3f1f134916543edfb6..20d2c5770c6f4f970353c26de2640f2ac0cf111b 100644
+index 05601ab8ee52710576766f27dbc0c883a920e8ad..9cd7d09371b69aa773f2c165686b0bf8a21cf19e 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3057,6 +3057,7 @@ test("content_unittests") {
+@@ -3112,6 +3112,7 @@ test("content_unittests") {
      "//xrio/network/proxied_datagram_socket_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
      "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
@@ -42,7 +42,7 @@ index 5e00d46f019928547c930e3f1f134916543edfb6..20d2c5770c6f4f970353c26de2640f2a
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-@@ -3412,6 +3413,7 @@ test("content_unittests") {
+@@ -3482,6 +3483,7 @@ test("content_unittests") {
      "//xrio/network:proxied_datagram_socket",
      "//xrio/network:proxied_name_resolver",
      "//xrio/renderer:name_refusing_socket_factory",
@@ -51,7 +51,7 @@ index 5e00d46f019928547c930e3f1f134916543edfb6..20d2c5770c6f4f970353c26de2640f2a
      "//xrio/renderer:webgpu_canvas_readback",
    ]
 diff --git a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
-index 1401e99cb9e66f19e1ef8df3380816605b289fec..6016213e0176cd0c89cd5143e2dc6c6f268b7fef 100644
+index 2855559ce5567e3d697ece490b3dc3de0cf18292..a77c51576d8a031373fd734f3fc3ae51eaac749d 100644
 --- a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
 +++ b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
 @@ -70,6 +70,7 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
@@ -63,7 +63,7 @@ index 1401e99cb9e66f19e1ef8df3380816605b289fec..6016213e0176cd0c89cd5143e2dc6c6f
    if (!data.ReadUserAgentOverride(&out->user_agent_override))
      return false;
 diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
-index 336c8061e4251dc355f9480527d03d46506b61c2..b49146d26c304da171151b4113567475cabb69e1 100644
+index 1d2053b4ca19df213184f6000e88fd63df5df3a9..928ed6d388771ce1cb404c401f22a293c88d7bcb 100644
 --- a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
 +++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
 @@ -65,6 +65,8 @@ struct BLINK_COMMON_EXPORT RendererPreferences {
@@ -76,7 +76,7 @@ index 336c8061e4251dc355f9480527d03d46506b61c2..b49146d26c304da171151b4113567475
    std::string accept_languages;
    bool send_subresource_notification{false};
 diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
-index d0279aa1ca30864326c0f20b11dee24730595c36..a3137e033122a3870d388c71e45d5008c6573393 100644
+index 34defa989dfe2be7bd35b29aa45744361e0213e9..0ff2fc98f6d27378784c55bbc0186fd2c8930630 100644
 --- a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
 +++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
 @@ -168,6 +168,11 @@ struct BLINK_COMMON_EXPORT
@@ -92,7 +92,7 @@ index d0279aa1ca30864326c0f20b11dee24730595c36..a3137e033122a3870d388c71e45d5008
        const ::blink::RendererPreferences& data) {
      return data.user_agent_override;
 diff --git a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_party/blink/public/mojom/renderer_preferences.mojom
-index 026d009b9d7280f9e4bd59dee978c4777ffe1f4e..9d399382f4d8ca5b3fe69f9c4021f0f6c5010047 100644
+index c147ff6f38d3bd2e5c39d8879f0288e98f47b688..5a30da02657388d69d25564a4989e4ee31d76767 100644
 --- a/third_party/blink/public/mojom/renderer_preferences.mojom
 +++ b/third_party/blink/public/mojom/renderer_preferences.mojom
 @@ -118,6 +118,11 @@ struct RendererPreferences {
@@ -108,10 +108,10 @@ index 026d009b9d7280f9e4bd59dee978c4777ffe1f4e..9d399382f4d8ca5b3fe69f9c4021f0f6
    // being overridden for the current navigation.
    UserAgentOverride user_agent_override;
 diff --git a/third_party/blink/renderer/modules/peerconnection/BUILD.gn b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
-index 3e23a3f8399d40ff939f4936dfb12d9510a3e2a4..56833d1c0ee706498e8413be0c7ceb957ca0c9b6 100644
+index 519d486fe252a5042089ec0ba3cf15cfde411cf7..7f92bb3d61e8f84691f599df677c441b3b8e73cf 100644
 --- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
 +++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
-@@ -189,6 +189,7 @@ blink_modules_sources("peerconnection") {
+@@ -196,6 +196,7 @@ blink_modules_sources("peerconnection") {
      "//third_party/blink/renderer/modules/permissions",
      "//third_party/blink/renderer/modules/webrtc",
      "//xrio/renderer:name_refusing_socket_factory",
@@ -120,10 +120,10 @@ index 3e23a3f8399d40ff939f4936dfb12d9510a3e2a4..56833d1c0ee706498e8413be0c7ceb95
  
    allow_circular_includes_from =
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-index ad8aec4b1f0fda7771460eafdd9e2f3ca4927106..eb5122ea4c83fde68ce60f25c578232b1fb6f80a 100644
+index 62be0d3207686f14929d231702532f8f9b736ea1..d501a9003d452d1b71bb7d04ac0afeb5aae0a4a1 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-@@ -1074,6 +1074,7 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+@@ -1069,6 +1069,7 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
    // detached, it is impossible for RTCPeerConnectionHandler to outlive the
    // frame. Therefore using a raw pointer of |media_permission| is safe here.
    media::MediaPermission* media_permission = nullptr;
@@ -131,7 +131,7 @@ index ad8aec4b1f0fda7771460eafdd9e2f3ca4927106..eb5122ea4c83fde68ce60f25c578232b
    if (!Platform::Current()->ShouldEnforceWebRTCRoutingPreferences()) {
      port_config.enable_multiple_routes = true;
      port_config.enable_nonproxied_udp = true;
-@@ -1105,7 +1106,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+@@ -1100,7 +1101,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
            break;
          case mojom::blink::WebRtcIpHandlingPolicy::kDisableNonProxiedUdp:
            port_config.enable_multiple_routes = false;
@@ -147,7 +147,7 @@ index ad8aec4b1f0fda7771460eafdd9e2f3ca4927106..eb5122ea4c83fde68ce60f25c578232b
            break;
          case mojom::blink::WebRtcIpHandlingPolicy::kDefault:
            port_config.enable_multiple_routes = true;
-@@ -1128,7 +1136,15 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+@@ -1123,7 +1131,15 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
    }
  
    std::unique_ptr<webrtc::NetworkManager> network_manager;
@@ -165,18 +165,18 @@ index ad8aec4b1f0fda7771460eafdd9e2f3ca4927106..eb5122ea4c83fde68ce60f25c578232b
          network_manager_.get(), media_permission, allow_mdns_obfuscation);
    } else {
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
-index 292e8fd4ba521502159ec1554c69046baa1714bd..07fa9d4f4cff02771d46d67414ffe7471927b302 100644
+index ed9c1ef780b1441b00d03201e603200c8610820d..8591f839ac0a07f8384f54151a54ed0937838a09 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
-@@ -25,6 +25,7 @@
- #include "third_party/blink/renderer/platform/wtf/vector.h"
- #include "third_party/webrtc/api/async_dns_resolver.h"
- #include "third_party/webrtc/api/peer_connection_interface.h"
+@@ -37,6 +37,7 @@
+ #include "third_party/webrtc/api/rtp_parameters.h"
+ #include "third_party/webrtc/api/scoped_refptr.h"
+ #include "third_party/webrtc/p2p/base/port_allocator.h"
 +#include "xrio/renderer/proxied_udp_network.h"
- #include "third_party/webrtc_overrides/metronome_source.h"
  
  namespace base {
-@@ -230,6 +231,9 @@ class MODULES_EXPORT PeerConnectionDependencyFactory
+ class WaitableEvent;
+@@ -243,6 +244,9 @@ class MODULES_EXPORT PeerConnectionDependencyFactory
    // Opens sockets with `socket_factory_` and resolves no name, for the port
    // allocators of a policy without non-proxied UDP.
    std::unique_ptr<webrtc::PacketSocketFactory> name_refusing_socket_factory_;

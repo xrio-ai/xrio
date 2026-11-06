@@ -22,10 +22,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 30 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 889cdfca5cda62cccb84aca3d14b7769e12c4daa..69ad762e3b3d2740a2fa01a415f4e4b2c3840ac7 100644
+index 6f9243df5eb413974e3db3e9833783b3ac91fabd..d5e0715ba7b82d51acc0b36130ab10919a1d593c 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -400,6 +400,7 @@ source_set("browser") {
+@@ -402,6 +402,7 @@ source_set("browser") {
      "//xrio/browser:session_context",
      "//xrio/browser:session_media",
      "//xrio/browser:session_settings",
@@ -34,10 +34,10 @@ index 889cdfca5cda62cccb84aca3d14b7769e12c4daa..69ad762e3b3d2740a2fa01a415f4e4b2
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index ccb60d6b181fa18aba9fa65bda97c806a3a149b0..0295c92101d55e1af93ec67bd46749e86ca69fcc 100644
+index d2a5d60489ff1db094ebff0f7c75cdd6647206de..2ea9dceb6b6dda30f0c3fef2035454f7a868986a 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -8812,7 +8812,7 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps()
+@@ -9001,7 +9001,7 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps()
      forced_colors = ui::ColorProviderKey::ForcedColors::kSystem;
    }
  
@@ -46,7 +46,7 @@ index ccb60d6b181fa18aba9fa65bda97c806a3a149b0..0295c92101d55e1af93ec67bd46749e8
        color_mode_source->GetRendererColorMap(
            ui::ColorProviderKey::ColorMode::kLight,
            ui::ColorProviderKey::ForcedColors::kNone),
-@@ -8821,6 +8821,11 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps()
+@@ -9010,6 +9010,11 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps()
            ui::ColorProviderKey::ForcedColors::kNone),
        forced_colors_source->GetRendererColorMap(
            forced_colors_source->GetColorMode(), forced_colors)};

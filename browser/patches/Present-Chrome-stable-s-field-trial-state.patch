@@ -13,14 +13,14 @@ Verified-By: tests/parity/FieldTrialState.test.ts; tests/reference/Parity.test.t
 ---
  chrome/browser/BUILD.gn                       | 1 +
  chrome/browser/chrome_browser_field_trials.cc | 3 +++
- content/test/BUILD.gn                         | 3 +++
- 3 files changed, 7 insertions(+)
+ content/test/BUILD.gn                         | 2 ++
+ 3 files changed, 6 insertions(+)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 413f4ab10954fad4ca4509db0fed023de09f3597..59b6de0eb58d5a892d5425e48e21fc3381b7b1aa 100644
+index a16d308fa146080878c6a6746ec16fb91985cc74..e1444347f40914f309b8fac2b946e90b5b275fbc 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1269,6 +1269,7 @@ source_set("core") {
+@@ -1263,6 +1263,7 @@ source_set("core") {
      "//ui/webui",
      "//ui/webui:buildflags",
      "//ui/webui/tracked_element",
@@ -29,10 +29,10 @@ index 413f4ab10954fad4ca4509db0fed023de09f3597..59b6de0eb58d5a892d5425e48e21fc33
      "//xrio/browser:session_settings",
    ]
 diff --git a/chrome/browser/chrome_browser_field_trials.cc b/chrome/browser/chrome_browser_field_trials.cc
-index 63e5aff1330e40d38706f7f00d61b2109183e0c6..9c4d33bc87324c3c3f56671dbb0cb832896eba2c 100644
+index bb7f9dd0eb6269ff5f8e179c0b9b4cc28dd34c3c..1a6b38570ec6f4ec7ba2851452cae3e15a663a21 100644
 --- a/chrome/browser/chrome_browser_field_trials.cc
 +++ b/chrome/browser/chrome_browser_field_trials.cc
-@@ -30,6 +30,7 @@
+@@ -29,6 +29,7 @@
  #include "components/variations/feature_overrides.h"
  #include "components/version_info/version_info.h"
  #include "third_party/blink/public/common/features.h"
@@ -50,10 +50,10 @@ index 63e5aff1330e40d38706f7f00d61b2109183e0c6..9c4d33bc87324c3c3f56671dbb0cb832
  
  void ChromeBrowserFieldTrials::RegisterSyntheticTrials() {
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 71898d39f0b5c6842772820d2c9a1f5147caf843..0b8ee366509121cbf5e70a13228ac392fc79aa5c 100644
+index f32fe7064e62f9e5830bc3b9aec136ecb268e3cd..6ed85b2b595343f2fcd5be8629347c8dabadfdbd 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3027,6 +3027,7 @@ test("content_unittests") {
+@@ -3082,6 +3082,7 @@ test("content_unittests") {
      "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
@@ -61,15 +61,7 @@ index 71898d39f0b5c6842772820d2c9a1f5147caf843..0b8ee366509121cbf5e70a13228ac392
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/common/session_hardware_unittest.cc",
-@@ -3209,6 +3210,7 @@ test("content_unittests") {
-     "//components/network_session_configurator/browser",
-     "//components/network_session_configurator/common",
-     "//components/offline_pages/buildflags",
-+    "//components/payments/core",
-     "//components/payments/mojom",
-     "//components/performance_manager/public/mojom",
-     "//components/performance_manager/scenario_api",
-@@ -3353,6 +3355,7 @@ test("content_unittests") {
+@@ -3424,6 +3425,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",

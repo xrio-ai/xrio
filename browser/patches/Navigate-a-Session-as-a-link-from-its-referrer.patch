@@ -29,10 +29,10 @@ Verified-By: tests/parity/SessionReferrer.test.ts, "a Session's navigation given
  1 file changed, 25 insertions(+)
 
 diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
-index 457615a6f2a9c9e2634b34304b3425abed31bf82..b03db9c25529f80401daa85df25da4068baf6b81 100644
+index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..1f9af354a4790850bc6373b73913b09bb43025c8 100644
 --- a/content/browser/devtools/protocol/page_handler.cc
 +++ b/content/browser/devtools/protocol/page_handler.cc
-@@ -88,6 +88,8 @@
+@@ -89,6 +89,8 @@
  #include "content/browser/renderer_host/compositor_impl_android.h"
  #endif
  
@@ -41,7 +41,7 @@ index 457615a6f2a9c9e2634b34304b3425abed31bf82..b03db9c25529f80401daa85df25da406
  namespace content {
  namespace protocol {
  
-@@ -1043,6 +1045,29 @@ void PageHandler::Navigate(const std::string& url,
+@@ -1071,6 +1073,29 @@ void PageHandler::Navigate(const std::string& url,
    params.referrer = Referrer(GURL(referrer.value_or("")), policy);
    params.transition_type = type;
    params.frame_tree_node_id = frame_tree_node->frame_tree_node_id();

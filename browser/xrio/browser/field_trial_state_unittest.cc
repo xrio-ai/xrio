@@ -10,8 +10,7 @@
 #include "base/metrics/field_trial.h"
 #include "base/strings/string_split.h"
 #include "base/test/scoped_feature_list.h"
-#include "components/payments/core/features.h"
-#include "services/network/p2p/socket.h"
+#include "components/attribution_reporting/features.h"
 #include "services/network/public/cpp/features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
@@ -48,12 +47,14 @@ class FieldTrialStateTest : public testing::Test {
 
 TEST_F(FieldTrialStateTest, PresentsChromeStableState) {
   Present();
-  EXPECT_FALSE(base::FeatureList::IsEnabled(
-      blink::features::kGenerateXSLTWarningBanner));
   EXPECT_FALSE(
-      base::FeatureList::IsEnabled(network::kEnforceP2PSocketPortRestrictions));
-  EXPECT_TRUE(base::FeatureList::IsEnabled(
-      payments::features::kPaymentRequestRejectTooSmallWindows));
+      base::FeatureList::IsEnabled(blink::features::kAdInterestGroupAPI));
+  EXPECT_FALSE(base::FeatureList::IsEnabled(blink::features::kFledge));
+  EXPECT_FALSE(base::FeatureList::IsEnabled(network::features::kBrowsingTopics));
+  EXPECT_FALSE(base::FeatureList::IsEnabled(
+      attribution_reporting::features::kConversionMeasurement));
+  EXPECT_FALSE(
+      base::FeatureList::IsEnabled(blink::features::kXMLRustForNonXslt));
   EXPECT_TRUE(base::FeatureList::IsEnabled(
       blink::features::kRestrictBackgroundFetchFromServiceWorker));
   EXPECT_EQ(
@@ -74,13 +75,12 @@ TEST_F(FieldTrialStateTest, PresentsChromeStableState) {
 }
 
 TEST_F(FieldTrialStateTest, LaunchSwitchesKeepPrecedence) {
-  Present("GenerateXSLTWarningBanner", "PaymentRequestRejectTooSmallWindows");
-  EXPECT_TRUE(base::FeatureList::IsEnabled(
-      blink::features::kGenerateXSLTWarningBanner));
-  EXPECT_FALSE(base::FeatureList::IsEnabled(
-      payments::features::kPaymentRequestRejectTooSmallWindows));
+  Present("XMLRustForNonXslt", "DeprecateUnload");
+  EXPECT_TRUE(
+      base::FeatureList::IsEnabled(blink::features::kXMLRustForNonXslt));
   EXPECT_FALSE(
-      base::FeatureList::IsEnabled(network::kEnforceP2PSocketPortRestrictions));
+      base::FeatureList::IsEnabled(network::features::kDeprecateUnload));
+  EXPECT_FALSE(base::FeatureList::IsEnabled(blink::features::kFledge));
   EXPECT_EQ(
       Entries(network::features::kDeprecateUnloadAllowlist.GetWithoutCache()),
       64u);

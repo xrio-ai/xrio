@@ -22,7 +22,7 @@ import {
 const fixture: Persona = {
   schemaVersion: 1,
   id: "test-windows-desktop",
-  browserVersion: "154.0.8037.97",
+  browserVersion: "156.0.8078.80",
   operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
   hardware: { concurrency: 8, deviceMemory: 8, cpuPerformance: 2 },
   display: {
@@ -87,7 +87,7 @@ const fixture: Persona = {
   }
 }
 
-const decode = (input: unknown) => decodePersona(input, "154.0.8037.97")
+const decode = (input: unknown) => decodePersona(input, "156.0.8078.80")
 
 // The desktop of a Linux laptop: Ubuntu 26.04's GNOME on Wayland, Yaru with its orange accent.
 const linuxDesktop: PersonaLinuxDesktop = {
@@ -203,8 +203,8 @@ describe("Persona core", () => {
     ["an empty identifier", { ...fixture, id: "" }],
     ["a path as an identifier", { ...fixture, id: "../../outside" }],
     ["an overlong identifier", { ...fixture, id: "a".repeat(65) }],
-    ["a partial browser version", { ...fixture, browserVersion: "154" }],
-    ["a noncanonical browser version", { ...fixture, browserVersion: "154.00.8037.97" }],
+    ["a partial browser version", { ...fixture, browserVersion: "156" }],
+    ["a noncanonical browser version", { ...fixture, browserVersion: "156.00.8078.80" }],
     ["a noncanonical platform version", {
       ...fixture,
       operatingSystem: { ...fixture.operatingSystem, platformVersion: "019.0.0" }

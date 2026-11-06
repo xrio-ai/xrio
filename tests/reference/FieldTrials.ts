@@ -6,14 +6,14 @@
  * Chromium's defaults, so the reference gets this state by switches, and the
  * harness compares like with like. It is chosen again for each milestone.
  */
-export const fieldTrialMilestone = 154
+export const fieldTrialMilestone = 156
 
 /**
  * The hosts on which every user's Chrome denies `unload` handlers by default,
- * through the permissions policy. Chrome also denies them on a share of other
- * hosts that depends on the installation, which each Persona carries. Without
- * one, Xrio Browser takes the rollout's defaults, which deny them on every
- * host, as for one Chrome installation in ten, and so does the reference.
+ * through the permissions policy. Chrome also denies them on the rollout's
+ * share of other hosts, which each Persona carries and which is every host in
+ * this milestone. Without one, Xrio Browser takes the rollout's defaults, which
+ * deny them on every host too, and so does the reference.
  */
 const unloadHosts = [
   "a.com",
@@ -112,18 +112,23 @@ export const featureParameter = (value: string) =>
   value.replace(/[%:/.,]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
 
 /**
- * The features this state turns off: the warning banner in XSLT results, and
- * the port restrictions on WebRTC connections.
+ * The features this state turns off: Protected Audience, Topics and
+ * Attribution Reporting, and the Rust parser for XML that is not XSLT's.
  */
-const disabledFeatures: ReadonlyArray<string> = ["GenerateXSLTWarningBanner", "EnforceP2PSocketPortRestrictions"]
+const disabledFeatures: ReadonlyArray<string> = [
+  "AdInterestGroupAPI",
+  "Fledge",
+  "BrowsingTopics",
+  "ConversionMeasurement",
+  "XMLRustForNonXslt"
+]
 
 /**
- * The features this state turns on or sets: Payment Request's check that its
- * dialog fits the window, the origins allowed Background Fetch, and `unload`
- * denied on the listed hosts and on the rollout's share of the others.
+ * The features this state turns on or sets: the origins allowed Background
+ * Fetch, and `unload` denied on the listed hosts and on the rollout's share of
+ * the others.
  */
 const enabledFeatures: ReadonlyArray<string> = [
-  "PaymentRequestRejectTooSmallWindows",
   `RestrictBackgroundFetchFromServiceWorker:allowlist/${featureParameter(backgroundFetchOrigins.join(","))}`,
   "DeprecateUnload",
   `DeprecateUnloadByAllowList:allowlist/${featureParameter(unloadHosts.join(","))}`,

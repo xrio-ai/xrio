@@ -62,6 +62,16 @@ TEST_F(SessionWebAudioDeviceTest, PresentsTheSessionsDevice) {
   EXPECT_EQ(webaudio_device_->FramesPerBuffer(), 480);
 }
 
+// Chrome gives a silent sink parameters from no device, so a Session's device
+// does not replace them.
+TEST_F(SessionWebAudioDeviceTest, LeavesASilentSinksParameters) {
+  StartAsSessionRenderer(xrio::kWindowsNavigatorPlatform, "44100,6,441",
+                         "48,40,48");
+  SetupDevice(blink::WebAudioSinkDescriptor(kFrameToken));
+
+  EXPECT_EQ(webaudio_device_->SampleRate(), 48000);
+}
+
 // Windows keeps the period for the balanced hint and rounds 20 ms up to whole
 // periods for playback; Linux uses 10 ms and a power of two.
 TEST_F(SessionWebAudioDeviceTest, SizesBuffersAsChromeOnWindows) {

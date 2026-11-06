@@ -554,7 +554,7 @@ index 852068cade0a9d3f400bd18cce29e909193fc8d6..051c81b5072d0e465e25730a7899499d
  
    configs = [ ":swiftshader_libvulkan_private_config" ]
 diff --git a/src/Vulkan/VkDevice.cpp b/src/Vulkan/VkDevice.cpp
-index cc58b08f3feca86d65f67b1ebc41f2bbbded1fc7..f2bde6a56323949104320995165c64ba52b13a10 100644
+index 6ead9073553ffe928994c353af8bdc29575e13ea..795179ad0f3b056c4c9c12a8567debd0b824ea39 100644
 --- a/src/Vulkan/VkDevice.cpp
 +++ b/src/Vulkan/VkDevice.cpp
 @@ -25,6 +25,7 @@
@@ -668,7 +668,7 @@ index 0d6615cac478d0e15bcde8473ab6ac6f8da9eb6c..26fc7d25bd678420b0953d29f11628d8
  
  // TODO(b/208256248): Avoid exit-time destructor.
 diff --git a/src/Vulkan/VkQueue.cpp b/src/Vulkan/VkQueue.cpp
-index fc329e947e4ad0b4b5f2a09b352b95c41cd30cc9..467166847e95b162358fd4566944bc8bd0b16ae3 100644
+index a0d143d6f4019aa6f6a41977e242322aab26a272..fc9487958609f745e27f591fc32f593bc4f748e7 100644
 --- a/src/Vulkan/VkQueue.cpp
 +++ b/src/Vulkan/VkQueue.cpp
 @@ -22,6 +22,7 @@
@@ -679,7 +679,7 @@ index fc329e947e4ad0b4b5f2a09b352b95c41cd30cc9..467166847e95b162358fd4566944bc8b
  
  #include "marl/defer.h"
  #include "marl/scheduler.h"
-@@ -57,6 +58,12 @@ VkResult Queue::submit(uint32_t submitCount, SubmitInfo *pSubmits, Fence *fence)
+@@ -61,6 +62,12 @@ VkResult Queue::submit(uint32_t submitCount, SubmitInfo *pSubmits, Fence *fence)
  	Task task;
  	task.submitCount = submitCount;
  	task.pSubmits = pSubmits;
@@ -692,7 +692,7 @@ index fc329e947e4ad0b4b5f2a09b352b95c41cd30cc9..467166847e95b162358fd4566944bc8b
  	if(fence)
  	{
  		task.events = fence->getCountedEvent();
-@@ -96,6 +103,8 @@ void Queue::submitQueue(const Task &task)
+@@ -100,6 +107,8 @@ void Queue::submitQueue(const Task &task)
  		}
  
  		{
@@ -702,7 +702,7 @@ index fc329e947e4ad0b4b5f2a09b352b95c41cd30cc9..467166847e95b162358fd4566944bc8b
  			executionState.renderer = renderer.get();
  			executionState.events = task.events.get();
 diff --git a/src/Vulkan/VkQueue.hpp b/src/Vulkan/VkQueue.hpp
-index 569102037e1d9a033f47118da090e96687710c37..c5b46e52e3fd2f155a4fc70d27e9445e37538362 100644
+index 1b145efee7f450560c1a190a9ccc3bf96d39a83d..d9159ff9abf186c838595cd22f100212bb71aa1e 100644
 --- a/src/Vulkan/VkQueue.hpp
 +++ b/src/Vulkan/VkQueue.hpp
 @@ -19,7 +19,9 @@
@@ -726,7 +726,7 @@ index 569102037e1d9a033f47118da090e96687710c37..c5b46e52e3fd2f155a4fc70d27e9445e
  namespace vk {
  
  class Device;
-@@ -66,6 +72,8 @@ private:
+@@ -68,6 +74,8 @@ private:
  	{
  		uint32_t submitCount = 0;
  		SubmitInfo *pSubmits = nullptr;
@@ -816,7 +816,7 @@ index 7c970e31a22e5783cb16fc64a6e5f244663389d9..e571d447b09e180b92bc09377b47ed33
  	{
  		// Keep all arrays 8-byte aligned, so that an odd number of `VkPipelineStageFlags` does not break the
 diff --git a/src/Vulkan/libVulkan.cpp b/src/Vulkan/libVulkan.cpp
-index d6bc854e53ea1f8fb8deebf5fc3ef5c9775238f8..ee4b52e5504678fb69608d812bb185b07059befb 100644
+index 6e4dad027e2b9da127fb9f151e5165bb0667e0a5..ded35905e1099b6c1ecafed553b7e2f2704cd4f6 100644
 --- a/src/Vulkan/libVulkan.cpp
 +++ b/src/Vulkan/libVulkan.cpp
 @@ -51,6 +51,7 @@
@@ -827,7 +827,7 @@ index d6bc854e53ea1f8fb8deebf5fc3ef5c9775238f8..ee4b52e5504678fb69608d812bb185b0
  
  #if defined(VK_USE_PLATFORM_METAL_EXT) || defined(VK_USE_PLATFORM_MACOS_MVK)
  #	include "WSI/MetalSurface.hpp"
-@@ -2401,7 +2402,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(VkDevice device, VkPipe
+@@ -2408,7 +2409,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(VkDevice device, VkPipe
  
  		if(result == VK_SUCCESS)
  		{
@@ -840,7 +840,7 @@ index d6bc854e53ea1f8fb8deebf5fc3ef5c9775238f8..ee4b52e5504678fb69608d812bb185b0
  			if(result != VK_SUCCESS)
  			{
  				vk::destroy(pPipelines[i], pAllocator);
-@@ -2448,7 +2453,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice device, VkPipel
+@@ -2455,7 +2460,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice device, VkPipel
  
  		if(result == VK_SUCCESS)
  		{

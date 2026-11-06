@@ -26,10 +26,10 @@ Verified-By: tests/reference/Parity.test.ts, "finds nothing a page or server see
  1 file changed, 18 insertions(+)
 
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 9b7d10d014da750fbabe12d3e41784e453938bbe..a660dbae70321d7b9dd61d5d3320ef9a7ada0e27 100644
+index bd8f3bea6c8b24c1ee12862b8d5bc2957f6c1c4d..86c4480ab358cced573af290b73b2933a95c416e 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -249,6 +249,7 @@
+@@ -253,6 +253,7 @@
  #include "ui/android/window_android_compositor.h"
  #endif
  
@@ -37,7 +37,7 @@ index 9b7d10d014da750fbabe12d3e41784e453938bbe..a660dbae70321d7b9dd61d5d3320ef9a
  #include "xrio/browser/session_settings.h"
  
  namespace content {
-@@ -2034,6 +2035,23 @@ NavigationRequest::NavigationRequest(
+@@ -2043,6 +2044,23 @@ NavigationRequest::NavigationRequest(
                                  common_params_->navigation_type,
                                  common_params_->method == "POST");
  

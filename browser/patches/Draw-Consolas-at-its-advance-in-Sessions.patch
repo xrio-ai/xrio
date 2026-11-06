@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 7 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index f61935eda5b8e53a78b4d4030c4c0f67100bf3ee..3162cc0113671d71c9003efcd1302da8f2bc177d 100644
+index 5c20f900f3fcf15d62e7a257eec909f5bd5d37c8..e3b9957c5416d6b9ffd2bfce1ac01d8e42dc8c86 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3806,6 +3806,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3817,6 +3817,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                 *command_line);
    xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
                                                   *command_line);
@@ -31,10 +31,10 @@ index f61935eda5b8e53a78b4d4030c4c0f67100bf3ee..3162cc0113671d71c9003efcd1302da8
                                              *command_line);
    xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index ff36753d4cf306db5d5021c3210879dfc016153d..4f916d71b5e0b69320811bba60536302d1e284ab 100644
+index 11e8869fdf49256682d99425f02dee881c77d11a..2eab4e08b207831ac392b4202cf155ed2c392ed0 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1879,6 +1879,7 @@ component("platform") {
+@@ -1883,6 +1883,7 @@ component("platform") {
      "//ui/gl:buildflags",
      "//ui/native_theme",
      "//xrio/common:session_audio",
@@ -43,7 +43,7 @@ index ff36753d4cf306db5d5021c3210879dfc016153d..4f916d71b5e0b69320811bba60536302
    ]
  
 diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
-index 3acdd3d5c3b9687c493014a53d082664683d0d73..e31cd065cd91e1f774895a4875a28857b8c64c48 100644
+index a1db0415e01f3e8939707417ad47198a03b9d9f6..e4de5eca2ba6218287860bf6d43263c8b10dbd27 100644
 --- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
 +++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
 @@ -43,6 +43,7 @@

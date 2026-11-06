@@ -36,10 +36,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  11 files changed, 76 insertions(+), 12 deletions(-)
 
 diff --git a/chrome/browser/ash/nearby/nearby_dependencies_provider.cc b/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
-index b98148a9f0a627e6a0187cdba12f25c719cfbb21..ee9a997b6a3929d2f821493a8640f62c492e3160 100644
+index 0488ab5cbf8912e2bb2556ad12f11023efb2a7f4..2b3f4500068ef22697e0ec0cd0e26c9522a50f78 100644
 --- a/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
 +++ b/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
-@@ -252,7 +252,8 @@ NearbyDependenciesProvider::GetWebRtcDependencies() {
+@@ -226,7 +226,8 @@ NearbyDependenciesProvider::GetWebRtcDependencies() {
        net::NetworkAnonymizationKey::CreateTransient(),
        std::move(socket_manager_client.remote),
        std::move(trusted_socket_manager.receiver),
@@ -96,10 +96,10 @@ index 39677fdd3c93da16bfe7eb373e54a9eafba8ea67..fcdefedcffb5efc8de8340d2bd258dd1
        std::move(pending_trusted_socket_manager));
    if (dump_incoming_rtp_packet_ || dump_outgoing_rtp_packet_) {
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 78de338a38c31a88982b253126c512ff371d75f0..f6f00fa69b52098983db202be798eb1da3d196e0 100644
+index 58df679a7f8e5bddc29016332be72b70f08e6e99..8a3efcb5d4dd5a687b1b4415f7e5a618e9590acc 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3053,6 +3053,7 @@ test("content_unittests") {
+@@ -3108,6 +3108,7 @@ test("content_unittests") {
      "//xrio/gpu/linux_gl_unittest.cc",
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
@@ -107,7 +107,7 @@ index 78de338a38c31a88982b253126c512ff371d75f0..f6f00fa69b52098983db202be798eb1d
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-@@ -3402,6 +3403,7 @@ test("content_unittests") {
+@@ -3472,6 +3473,7 @@ test("content_unittests") {
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
@@ -116,10 +116,10 @@ index 78de338a38c31a88982b253126c512ff371d75f0..f6f00fa69b52098983db202be798eb1d
      "//xrio/renderer:webgpu_canvas_readback",
    ]
 diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
-index dd91e7c38f4afc02875f8f7fda6970edf799f76f..70a9bc2bd8b2940c52e294797a26d0538b851eca 100644
+index 3603695f3e0c381c82589c7a7dfb4b6cfff83d59..bc26785c66ade7614ce983121e1a9b58c9af0bd1 100644
 --- a/services/network/BUILD.gn
 +++ b/services/network/BUILD.gn
-@@ -427,6 +427,7 @@ component("network_service") {
+@@ -426,6 +426,7 @@ component("network_service") {
      deps += [
        "//services/network/public/cpp:cpp_p2p",
        "//third_party/webrtc_overrides:webrtc_component",
@@ -128,10 +128,10 @@ index dd91e7c38f4afc02875f8f7fda6970edf799f76f..70a9bc2bd8b2940c52e294797a26d053
    }
  
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index d737d07d74ecd3c4922e63e6e128ac2d1f87c7c4..51c44320881259c0a67e1fa9980d08d395b69baa 100644
+index 9b176856126b396c47528b9be63cc65b18ee57b6..2cb49b51002d4cad0f173951da8e15ecc7336979 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -2668,14 +2668,15 @@ void NetworkContext::CreateP2PSocketManager(
+@@ -2649,14 +2649,15 @@ void NetworkContext::CreateP2PSocketManager(
      mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
      mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
          trusted_socket_manager,
@@ -150,10 +150,10 @@ index d737d07d74ecd3c4922e63e6e128ac2d1f87c7c4..51c44320881259c0a67e1fa9980d08d3
  }
  #endif  // BUILDFLAG(IS_P2P_ENABLED)
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 03e005550e3de471d13eaf36dd804764d55a8644..a7ca92414f28587c8f17ddf9b13ef7b89bb18589 100644
+index c0640b90d24154832780d9d678f3688ddee9b469..9a905885764406d01f5a781436d220d845bc5948 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -525,7 +525,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -524,7 +524,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
        mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
        mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
            trusted_socket_manager,
@@ -164,10 +164,10 @@ index 03e005550e3de471d13eaf36dd804764d55a8644..a7ca92414f28587c8f17ddf9b13ef7b8
  #endif  // BUILDFLAG(IS_P2P_ENABLED)
    void CreateMdnsResponder(
 diff --git a/services/network/network_context_unittest.cc b/services/network/network_context_unittest.cc
-index 8e3522b77dc82de0b5dbd1b1d2dec811d2e9b81b..d92810ca1ad8e277756e522f319dc432e91e31e3 100644
+index 39cbbb8b635ea792d89ccdcf5ab0f10cae2b34c2..2539256c29470591481c9ff3a01cea5e910f77fd 100644
 --- a/services/network/network_context_unittest.cc
 +++ b/services/network/network_context_unittest.cc
-@@ -2318,7 +2318,8 @@ TEST_F(NetworkContextTest, P2PHostResolution) {
+@@ -2320,7 +2320,8 @@ TEST_F(NetworkContextTest, P2PHostResolution) {
    network_context_remote_->CreateP2PSocketManager(
        network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
        trusted_socket_manager.BindNewPipeAndPassReceiver(),
@@ -177,7 +177,7 @@ index 8e3522b77dc82de0b5dbd1b1d2dec811d2e9b81b..d92810ca1ad8e277756e522f319dc432
  
    base::RunLoop run_loop;
    std::vector<net::IPAddress> results;
-@@ -2390,7 +2391,8 @@ TEST_F(NetworkContextTest, P2PHostResolutionWithFamily) {
+@@ -2392,7 +2393,8 @@ TEST_F(NetworkContextTest, P2PHostResolutionWithFamily) {
    network_context_remote_->CreateP2PSocketManager(
        network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
        trusted_socket_manager.BindNewPipeAndPassReceiver(),
@@ -292,10 +292,10 @@ index 5505f0bb01340cc78ecae6708a3e16d809234ba8..8e4efa7ba0a5691bfed286b77b1bf56a
  
    bool dump_incoming_rtp_packet_ = false;
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index 1a1a8d26a0f7a95361063d8f5a7dc20147a3b51d..4f9b5f9e5a71eeecc9d4621ad6d3590897a21c5b 100644
+index 4a3fe9f97fa2c92997e9e7d54ba7011f8d9f0fba..6749218d270e9b6cd42e6ab401f161e626af9953 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1656,13 +1656,17 @@ interface NetworkContext {
+@@ -1695,13 +1695,17 @@ interface NetworkContext {
    // Creates a P2PSocketManager instance, used for WebRTC.
    // `network_anonymization_key` is the network cache shard to associate with
    // the P2PSocketManager instance, and affects DNS cache shard used and proxy
@@ -316,10 +316,10 @@ index 1a1a8d26a0f7a95361063d8f5a7dc20147a3b51d..4f9b5f9e5a71eeecc9d4621ad6d35908
    // Creates an MdnsResponder instance.
    CreateMdnsResponder(pending_receiver<MdnsResponder> responder_receiver);
 diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
-index 623a9dac8631a1df85dcee54964f71e037448de0..8bed6f2c519676683c4b25ecf138396d61954143 100644
+index 1a75dbf241c47cdd42293c432d7d828d441db473..85bf0b0813c8342809c0318cca9ceed2866fec86 100644
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
-@@ -326,7 +326,8 @@ class TestNetworkContext : public mojom::NetworkContext {
+@@ -328,7 +328,8 @@ class TestNetworkContext : public mojom::NetworkContext {
        mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
        mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
            trusted_socket_manager,

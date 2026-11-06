@@ -28,10 +28,10 @@ Verified-By: tests/persona/Media.test.ts; content_unittests --gtest_filter=Sessi
  10 files changed, 69 insertions(+), 12 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 9496ed9fc621d74f76176f392276287b289628f5..f8f8c66f2885c4b5f22adb8217c0765fb790efb7 100644
+index 91396403a5772a8ecb5ceb7af9473635b8f8d997..f12e13522a7e65931ea5650c7a591ba11c6fecc5 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -397,6 +397,7 @@ source_set("browser") {
+@@ -399,6 +399,7 @@ source_set("browser") {
      "//ui/base/mojom:ui_base_types",
      "//xrio/browser:proxy_lookup",
      "//xrio/browser:session_battery",
@@ -40,10 +40,10 @@ index 9496ed9fc621d74f76176f392276287b289628f5..f8f8c66f2885c4b5f22adb8217c0765f
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 54ea3bc8a1a1a91fe1c1ec217630e82ad2ea2fad..00fa032f3a104570b0ad9b5da7e39618ee3359c5 100644
+index eb6f366a49ec18363655784d47fefd1ea89f5299..7be2889946ed9a108783e1cac5b0a1a00715a7e8 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3806,6 +3806,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3817,6 +3817,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                   *command_line);
    xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
                                                   *command_line);
@@ -53,7 +53,7 @@ index 54ea3bc8a1a1a91fe1c1ec217630e82ad2ea2fad..00fa032f3a104570b0ad9b5da7e39618
                                                *command_line);
  
 diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index 3bd2c53d22e1236cfd9599a88e43dd2e5668be66..6db857342a234c09319a1bfbaf484466bbcb174f 100644
+index f7173dd30bf23fa30662d302b9ecb345f7eb193f..0e84e8bb37d91afeecceb0643f6cfe07685f463b 100644
 --- a/content/renderer/BUILD.gn
 +++ b/content/renderer/BUILD.gn
 @@ -322,6 +322,7 @@ target(link_target_type, "renderer") {
@@ -63,7 +63,7 @@ index 3bd2c53d22e1236cfd9599a88e43dd2e5668be66..6db857342a234c09319a1bfbaf484466
 +    "//xrio/common:session_media",
      "//xrio/renderer:session_locale",
    ]
-   allow_circular_includes_from = []
+ 
 diff --git a/content/renderer/media/render_media_client.cc b/content/renderer/media/render_media_client.cc
 index f53f8ef9401ad0c9367c33a00a3518cadea4a57f..eb2c3a80625d265d6004c8f08179d9ebafad0358 100644
 --- a/content/renderer/media/render_media_client.cc
@@ -132,10 +132,10 @@ index f53f8ef9401ad0c9367c33a00a3518cadea4a57f..eb2c3a80625d265d6004c8f08179d9eb
      media::UpdateDefaultEncoderSupportedVideoProfiles({});
    }
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 973d1d2d76fd94ee3faa778152210fe95040ebb1..1586d0b8b6de06e7dc0d4bed550f8da83fa8042b 100644
+index b76ba0507d883d163d1fe659798e8d3157884c15..99f0feb0cee85be35e259dd707c98f80a6323931 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3031,6 +3031,7 @@ test("content_unittests") {
+@@ -3086,6 +3086,7 @@ test("content_unittests") {
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_media_devices_unittest.cc",
@@ -143,7 +143,7 @@ index 973d1d2d76fd94ee3faa778152210fe95040ebb1..1586d0b8b6de06e7dc0d4bed550f8da8
      "//xrio/browser/session_preferences_unittest.cc",
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/browser/session_voices_tests.inc",
-@@ -3361,6 +3362,7 @@ test("content_unittests") {
+@@ -3431,6 +3432,7 @@ test("content_unittests") {
      "//ui/webui:test_support",
      "//url",
      "//xrio/browser:field_trial_state",
@@ -232,10 +232,10 @@ index b5e7219165ba41a47c049b4e598d7b5c02f8b857..8cc54667de394f6205c9d75f707b2a4f
      support->setSupported(false);
      resolver->Resolve(support);
 diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
-index b0580eb9b94e437c9644c5de20153355a02e3d1b..e7e8a44057e1a024cab221a1fe0affd25c96f071 100644
+index 4b2c52499f562181ae7804500c4bc1291787c40c..d891508710d52c28fc160b235b10852b48b27818 100644
 --- a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
 +++ b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
-@@ -96,6 +96,7 @@
+@@ -99,6 +99,7 @@
  #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
  #include "third_party/blink/renderer/platform/wtf/text/format.h"
  #include "third_party/perfetto/include/perfetto/tracing/track.h"
@@ -243,7 +243,7 @@ index b0580eb9b94e437c9644c5de20153355a02e3d1b..e7e8a44057e1a024cab221a1fe0affd2
  
  #if BUILDFLAG(ENABLE_LIBAOM)
  #include "media/video/av1_video_encoder.h"
-@@ -185,8 +186,11 @@ media::EncoderStatus IsAcceleratedConfigurationSupported(
+@@ -188,8 +189,11 @@ media::EncoderStatus IsAcceleratedConfigurationSupported(
      media::VideoCodecProfile profile,
      const media::VideoEncoder::Options& options,
      media::GpuVideoAcceleratorFactories* gpu_factories,
@@ -257,7 +257,7 @@ index b0580eb9b94e437c9644c5de20153355a02e3d1b..e7e8a44057e1a024cab221a1fe0affd2
      return media::EncoderStatus::Codes::kEncoderAccelerationSupportMissing;
    }
  
-@@ -216,8 +220,10 @@ media::EncoderStatus IsAcceleratedConfigurationSupported(
+@@ -218,8 +222,10 @@ media::EncoderStatus IsAcceleratedConfigurationSupported(
    }
  
    auto supported_profiles =
@@ -270,7 +270,7 @@ index b0580eb9b94e437c9644c5de20153355a02e3d1b..e7e8a44057e1a024cab221a1fe0affd2
  
    if (supported_profiles.empty()) {
      return media::EncoderStatus::Codes::kEncoderAccelerationSupportMissing;
-@@ -716,8 +722,10 @@ VideoEncoder::CreateAcceleratedVideoEncoder(
+@@ -749,8 +755,10 @@ VideoEncoder::CreateAcceleratedVideoEncoder(
      media::GpuVideoAcceleratorFactories* gpu_factories,
      HardwarePreference hw_pref) {
    auto required_encoder_type = GetRequiredEncoderType(profile, hw_pref);
@@ -282,7 +282,7 @@ index b0580eb9b94e437c9644c5de20153355a02e3d1b..e7e8a44057e1a024cab221a1fe0affd2
        !result.is_ok()) {
      return std::move(result);
    }
-@@ -1793,10 +1801,13 @@ static void isConfigSupportedWithHardwareOnly(
+@@ -1849,10 +1857,13 @@ static void isConfigSupportedWithHardwareOnly(
      media::GpuVideoAcceleratorFactories* gpu_factories) {
    auto required_encoder_type =
        GetRequiredEncoderType(config->profile, config->hw_pref);

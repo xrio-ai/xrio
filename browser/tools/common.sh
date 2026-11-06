@@ -12,7 +12,7 @@ die() {
   exit 1
 }
 
-# The Chromium release Xrio Browser is built from, such as 154.0.8037.97.
+# The Chromium release Xrio Browser is built from, such as 156.0.8078.80.
 pinned_version() {
   local version
   version=$(<"$browser_dir/chromium_version.txt")

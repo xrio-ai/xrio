@@ -66,14 +66,13 @@ export const atPoint = <E extends { readonly weight: number }>(
 export const colorSchemeAt = (point: number): Persona["preferences"]["colorScheme"] => point < 0.3 ? "dark" : "light"
 
 /**
- * The field-trial groups of a Chrome installation at `bucket` and `percent`,
- * each from 0 to 1, as Chrome 154's stable configuration draws them: the
- * `unload` bucket uniform, and 100% of other hosts for one installation in
- * ten, else 80%.
+ * The field-trial groups of a Chrome installation at `bucket`, from 0 to 1, as
+ * Chrome 156's stable configuration draws them: the `unload` bucket uniform,
+ * and 100% of other hosts for every installation.
  */
-export const fieldTrialsAt = (bucket: number, percent: number): Persona["fieldTrials"] => ({
+export const fieldTrialsAt = (bucket: number): Persona["fieldTrials"] => ({
   unloadBucket: Math.min(99, Math.floor(bucket * 100)),
-  unloadRolloutPercent: percent < 0.1 ? 100 : 80
+  unloadRolloutPercent: 100
 })
 
 /**
@@ -100,7 +99,7 @@ export const choose = Effect.fn("PersonaSelection.choose")(
       entry.device,
       windowsLocale,
       colorSchemeAt(yield* Random.next),
-      fieldTrialsAt(yield* Random.next, yield* Random.next)
+      fieldTrialsAt(yield* Random.next)
     )
     if (persona === undefined) {
       return yield* new PersonaUnavailable({

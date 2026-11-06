@@ -32,10 +32,10 @@ Verified-By: tests/parity/PrefetchProxyLookup.test.ts
  4 files changed, 24 insertions(+), 10 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 4e9e52469939b99c085984cc7d2a041f395159a4..e8de7c6be8533b096c7839f5b54c3dfa0cfa3ace 100644
+index 3162721b67d5b744c2c1d7021656a862eea2c2c5..a81cab2649a17fecfe84b6eaa92f8aff33f568a6 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -395,6 +395,7 @@ source_set("browser") {
+@@ -397,6 +397,7 @@ source_set("browser") {
      "//ui/base/cursor",
      "//ui/base/dragdrop/mojom:mojom_headers",
      "//ui/base/mojom:ui_base_types",
@@ -44,7 +44,7 @@ index 4e9e52469939b99c085984cc7d2a041f395159a4..e8de7c6be8533b096c7839f5b54c3dfa
  
    sources = [
 diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/browser/preloading/prefetch/prefetch_service.cc
-index 9e5ccf76e31aa63788153ee67aabf14b54d091ca..5b9c81072e6f91c8c729f0ba87bd015bb9108449 100644
+index 38d98ff5c453c091f3f5ceb16dc014805ac8060c..ab74868f15c84bee95e03cd5abdf48928a0cd970 100644
 --- a/content/browser/preloading/prefetch/prefetch_service.cc
 +++ b/content/browser/preloading/prefetch/prefetch_service.cc
 @@ -1233,8 +1233,8 @@ PrefetchService::CheckEligibilityResult PrefetchService::StartProxyLookupCheck(
@@ -59,7 +59,7 @@ index 9e5ccf76e31aa63788153ee67aabf14b54d091ca..5b9c81072e6f91c8c729f0ba87bd015b
  }
  
 diff --git a/content/browser/preloading/proxy_lookup_client_impl.cc b/content/browser/preloading/proxy_lookup_client_impl.cc
-index a8fb09a22e787b5ef9fa7bd6945684d481ce8105..fd7ca013a2c932decc72eb2d192836fba04f25f3 100644
+index 465fb5e996220df4cc73ed28017a60d6688593ff..7bbe1396d3f0a730a7c71afe64ded8b54f308e44 100644
 --- a/content/browser/preloading/proxy_lookup_client_impl.cc
 +++ b/content/browser/preloading/proxy_lookup_client_impl.cc
 @@ -16,8 +16,10 @@
@@ -83,7 +83,7 @@ index a8fb09a22e787b5ef9fa7bd6945684d481ce8105..fd7ca013a2c932decc72eb2d192836fb
 +    network::mojom::NetworkContext* network_context,
 +    xrio::ProxyLookupFailurePolicy failure_policy) {
    CHECK(network_context);
-   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
  
 -  auto client = std::make_unique<ProxyLookupClientImpl>(std::move(callback));
 +  auto client = std::make_unique<ProxyLookupClientImpl>(std::move(callback),

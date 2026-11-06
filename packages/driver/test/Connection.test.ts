@@ -15,9 +15,9 @@ describe("Connection", () => {
       assert.strictEqual(sent.method, "Browser.getVersion")
       assert.deepStrictEqual(sent.params, {})
       assert.isUndefined(sent.sessionId)
-      yield* browser.reply({ id: sent.id, result: { product: "Chrome/154.0.8037.97" } })
+      yield* browser.reply({ id: sent.id, result: { product: "Chrome/156.0.8078.80" } })
       const version = yield* Fiber.join(fiber)
-      assert.strictEqual(version.product, "Chrome/154.0.8037.97")
+      assert.strictEqual(version.product, "Chrome/156.0.8078.80")
     }))
 
   it.effect("routes a command to an attached target and matches answers by id", () =>

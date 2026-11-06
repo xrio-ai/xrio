@@ -6,8 +6,7 @@
 #include "base/feature_list.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_params.h"
-#include "components/payments/core/features.h"
-#include "services/network/p2p/socket.h"
+#include "components/attribution_reporting/features.h"
 #include "services/network/public/cpp/features.h"
 #include "third_party/blink/public/common/features.h"
 
@@ -71,25 +70,29 @@ void Register(base::FeatureList& feature_list,
 }  // namespace
 
 void RegisterFieldTrialState(base::FeatureList& feature_list) {
-  // No warning banner in XSLT results.
-  Register(feature_list, blink::features::kGenerateXSLTWarningBanner,
+  // Protected Audience, Topics and Attribution Reporting are gone from pages.
+  Register(feature_list, blink::features::kAdInterestGroupAPI,
            base::FeatureList::OVERRIDE_DISABLE_FEATURE);
-  // WebRTC may reach the ports Chromium restricts for STUN.
-  Register(feature_list, network::kEnforceP2PSocketPortRestrictions,
+  Register(feature_list, blink::features::kFledge,
            base::FeatureList::OVERRIDE_DISABLE_FEATURE);
-  // Payment Request refuses a window too small for its dialog.
+  Register(feature_list, network::features::kBrowsingTopics,
+           base::FeatureList::OVERRIDE_DISABLE_FEATURE);
   Register(feature_list,
-           payments::features::kPaymentRequestRejectTooSmallWindows,
-           base::FeatureList::OVERRIDE_ENABLE_FEATURE);
+           attribution_reporting::features::kConversionMeasurement,
+           base::FeatureList::OVERRIDE_DISABLE_FEATURE);
+  // DOMParser and SVG images parse XML with libxml, whose error messages pages
+  // can read, rather than the Rust parser.
+  Register(feature_list, blink::features::kXMLRustForNonXslt,
+           base::FeatureList::OVERRIDE_DISABLE_FEATURE);
   Register(
       feature_list, blink::features::kRestrictBackgroundFetchFromServiceWorker,
       base::FeatureList::OVERRIDE_ENABLE_FEATURE,
       {{blink::features::kBackgroundFetchFromServiceWorkerAllowListStr.name,
         kBackgroundFetchOrigins}});
-  // `unload` handlers are denied on the listed hosts, and on a share of the
-  // others that depends on Chrome's installation, which each Session takes
-  // from its Persona. Without one, the parameters' defaults deny them on every
-  // host, as for one Chrome installation in ten.
+  // `unload` handlers are denied on the listed hosts, and on the rollout's
+  // share of the others, which each Session takes from its Persona. Without
+  // one, the parameters' defaults deny them on every host, as Chrome 156's
+  // stable seed does for every installation.
   Register(feature_list, network::features::kDeprecateUnload,
            base::FeatureList::OVERRIDE_ENABLE_FEATURE);
   Register(feature_list, network::features::kDeprecateUnloadByAllowList,

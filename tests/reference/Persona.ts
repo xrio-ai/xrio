@@ -29,14 +29,15 @@ const structural = [
 export const personaCovers = (path: string) => structural.some((pattern) => pattern.test(path))
 
 /**
- * Google Chrome's brands, in the order measured in headed Chrome 154, which
- * a Persona Session reports. Chrome for Testing is the unbranded Chromium
- * build, with two brands, so it is not the branding reference.
+ * Google Chrome's brands, in the order Chromium's GenerateBrandVersionList
+ * gives for 156, which a Persona Session reports. Chrome for Testing is the
+ * unbranded Chromium build, with two brands, so it is not the branding
+ * reference.
  */
 const chromeBrands = (version: string) => [
+  { brand: "Not:A-Brand", version: version.includes(".") ? "8.0.0.0" : "8" },
   { brand: "Chromium", version },
-  { brand: "Google Chrome", version },
-  { brand: "Not A(Brand", version: version.includes(".") ? "99.0.0.0" : "99" }
+  { brand: "Google Chrome", version }
 ]
 
 /** Brands as the `Sec-CH-UA` headers send them. */

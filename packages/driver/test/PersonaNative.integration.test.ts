@@ -64,7 +64,7 @@ const native = Effect.fn("PersonaNativeTest.native")(function*(inputs: ReadonlyA
 const fixture: Persona = {
   schemaVersion: 1,
   id: "native-control",
-  browserVersion: "154.0.8037.97",
+  browserVersion: "156.0.8078.80",
   operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
   hardware: { concurrency: 8, deviceMemory: 8 },
   display: {
@@ -274,7 +274,7 @@ it.live.skipIf(validatorPath === "")(
         [field]: null
       })),
       ...["", "../outside", "A", "a".repeat(65), "valid\n", "\u00e9", "a\u0000"].map((id) => ({ ...fixture, id })),
-      ...["154", "154.00.8037.97", "154.0.8037.97\n"].map((browserVersion) => ({ ...fixture, browserVersion })),
+      ...["156", "156.00.8078.80", "156.0.8078.80\n"].map((browserVersion) => ({ ...fixture, browserVersion })),
       ...[0, 1.5, 4097, "8"].map((concurrency) => ({ ...fixture, hardware: { ...fixture.hardware, concurrency } })),
       { ...fixture, hardware: { ...fixture.hardware, cpuPerformance: 5 } },
       { ...fixture, hardware: { ...fixture.hardware, deviceMemory: 3 } },

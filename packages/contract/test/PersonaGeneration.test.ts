@@ -25,7 +25,7 @@ import {
 const fixture: Persona = {
   schemaVersion: 1,
   id: "generation-control",
-  browserVersion: "154.0.8037.97",
+  browserVersion: "156.0.8078.80",
   operatingSystem: { name: "windows", platformVersion: "19.0.0", architecture: "x86", bitness: "64", wow64: false },
   hardware: { concurrency: 8, deviceMemory: 8 },
   display: {
@@ -130,7 +130,7 @@ describe("Persona JSON Schema generation", () => {
     { ...fixture, hardware: { ...fixture.hardware, deviceMemory: 3 } },
     { ...fixture, operatingSystem: { ...fixture.operatingSystem, architecture: "arm", wow64: true } },
     { ...fixture, id: "../outside" },
-    { ...fixture, browserVersion: "154.00.8037.97" },
+    { ...fixture, browserVersion: "156.00.8078.80" },
     { ...fixture, input: { maxTouchPoints: 0, pointer: "none", hover: true } },
     { ...fixture, credentials: "not-device-data" },
     { ...fixture, operatingSystem: { ...fixture.operatingSystem, undeclared: true } },

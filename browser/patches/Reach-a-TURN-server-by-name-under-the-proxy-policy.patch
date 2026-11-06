@@ -31,10 +31,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 18 insertions(+), 1 deletion(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index f6f00fa69b52098983db202be798eb1da3d196e0..5435dcfa3bb0268e9fdd8f270201da22de976f41 100644
+index 8a3efcb5d4dd5a687b1b4415f7e5a618e9590acc..596cd023a0e0bd1d3ef4931f5d215ac3a731e2d7 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3054,6 +3054,7 @@ test("content_unittests") {
+@@ -3109,6 +3109,7 @@ test("content_unittests") {
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
@@ -42,7 +42,7 @@ index f6f00fa69b52098983db202be798eb1da3d196e0..5435dcfa3bb0268e9fdd8f270201da22
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-@@ -3404,6 +3405,7 @@ test("content_unittests") {
+@@ -3474,6 +3475,7 @@ test("content_unittests") {
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
      "//xrio/network:proxied_name_resolver",
@@ -51,10 +51,10 @@ index f6f00fa69b52098983db202be798eb1da3d196e0..5435dcfa3bb0268e9fdd8f270201da22
      "//xrio/renderer:webgpu_canvas_readback",
    ]
 diff --git a/third_party/blink/renderer/modules/peerconnection/BUILD.gn b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
-index 626cedd0595705251dc1668557d5e5391ccc859b..3e23a3f8399d40ff939f4936dfb12d9510a3e2a4 100644
+index 0feea6e564b94b879c95ebc040d1b9a98098a18b..519d486fe252a5042089ec0ba3cf15cfde411cf7 100644
 --- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
 +++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
-@@ -188,6 +188,7 @@ blink_modules_sources("peerconnection") {
+@@ -195,6 +195,7 @@ blink_modules_sources("peerconnection") {
      "//third_party/blink/renderer/modules/mediastream",
      "//third_party/blink/renderer/modules/permissions",
      "//third_party/blink/renderer/modules/webrtc",
@@ -63,10 +63,10 @@ index 626cedd0595705251dc1668557d5e5391ccc859b..3e23a3f8399d40ff939f4936dfb12d95
  
    allow_circular_includes_from =
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-index 929877a6cd4404370db0377249452eee1d6d8737..ad8aec4b1f0fda7771460eafdd9e2f3ca4927106 100644
+index b7b7c5a581dcbac01a9fba39c6a8d9ed82a75d51..62be0d3207686f14929d231702532f8f9b736ea1 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-@@ -106,6 +106,7 @@
+@@ -134,6 +134,7 @@
  #include "third_party/webrtc_overrides/environment.h"
  #include "third_party/webrtc_overrides/metronome_source.h"
  #include "third_party/webrtc_overrides/timer_based_tick_provider.h"
@@ -74,7 +74,7 @@ index 929877a6cd4404370db0377249452eee1d6d8737..ad8aec4b1f0fda7771460eafdd9e2f3c
  
  namespace blink {
  
-@@ -905,6 +906,8 @@ void PeerConnectionDependencyFactory::InitializeSignalingThread(
+@@ -901,6 +902,8 @@ void PeerConnectionDependencyFactory::InitializeSignalingThread(
            WrapCrossThreadWeakPersistent(this)),
        p2p_socket_dispatcher_.Get(), traffic_annotation, /*batch_udp_packets=*/
        false);
@@ -83,7 +83,7 @@ index 929877a6cd4404370db0377249452eee1d6d8737..ad8aec4b1f0fda7771460eafdd9e2f3c
  
    gpu_factories_ = gpu_factories;
    // WrapCrossThreadWeakPersistent is safe below, because
-@@ -1133,8 +1136,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+@@ -1128,8 +1131,14 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
          std::make_unique<blink::EmptyNetworkManager>(network_manager_.get());
    }
  
@@ -99,7 +99,7 @@ index 929877a6cd4404370db0377249452eee1d6d8737..ad8aec4b1f0fda7771460eafdd9e2f3c
        std::make_unique<LocalNetworkAccessPermissionFactory>(this));
    if (IsValidPortRange(min_port, max_port))
      port_allocator->SetPortRange(min_port, max_port);
-@@ -1224,6 +1233,7 @@ void PeerConnectionDependencyFactory::ContextDestroyed() {
+@@ -1219,6 +1228,7 @@ void PeerConnectionDependencyFactory::ContextDestroyed() {
  void PeerConnectionDependencyFactory::CleanupPeerConnectionFactory() {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    DVLOG(1) << "PeerConnectionDependencyFactory::CleanupPeerConnectionFactory()";
@@ -108,10 +108,10 @@ index 929877a6cd4404370db0377249452eee1d6d8737..ad8aec4b1f0fda7771460eafdd9e2f3c
    // Not obtaining `signaling_thread` using GetWebRtcSignalingTaskRunner()
    // because that method triggers EnsureInitialized() and we're trying to
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
-index fdd4003869443683a022a429a20ae53d7a44c21e..292e8fd4ba521502159ec1554c69046baa1714bd 100644
+index 3454302eb7534f37f2323946296b764d826dd1ee..ed9c1ef780b1441b00d03201e603200c8610820d 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h
-@@ -42,6 +42,7 @@ class ColorSpace;
+@@ -53,6 +53,7 @@ class ColorSpace;
  
  namespace webrtc {
  class LocalNetworkAccessPermissionFactoryInterface;
@@ -119,7 +119,7 @@ index fdd4003869443683a022a429a20ae53d7a44c21e..292e8fd4ba521502159ec1554c69046b
  }
  
  namespace blink {
-@@ -226,6 +227,9 @@ class MODULES_EXPORT PeerConnectionDependencyFactory
+@@ -239,6 +240,9 @@ class MODULES_EXPORT PeerConnectionDependencyFactory
    // uses |p2p_socket_dispatcher_|.
    std::unique_ptr<IpcNetworkManager> network_manager_;
    std::unique_ptr<IpcPacketSocketFactory> socket_factory_;

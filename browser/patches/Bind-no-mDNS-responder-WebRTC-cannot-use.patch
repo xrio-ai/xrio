@@ -23,10 +23,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 13 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 035639846958cf41eac2427365e2b491537a1d01..0c5372e130c18cc7f5faa724b0e19ee599d277a9 100644
+index 410948963a049c056bc605867a9fa5866347c435..fb8525ce3038d9494c33606f3994c8a97246a325 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -306,6 +306,7 @@
+@@ -305,6 +305,7 @@
  #include "third_party/blink/public/common/permissions/permission_utils.h"
  #include "third_party/blink/public/common/permissions_policy/document_policy.h"
  #include "third_party/blink/public/common/permissions_policy/policy_helper_public.h"
@@ -34,7 +34,7 @@ index 035639846958cf41eac2427365e2b491537a1d01..0c5372e130c18cc7f5faa724b0e19ee5
  #include "third_party/blink/public/common/runtime_feature_state/runtime_feature_state_context.h"
  #include "third_party/blink/public/common/scheduler/web_scheduler_tracked_feature.h"
  #include "third_party/blink/public/common/storage_key/storage_key.h"
-@@ -324,6 +325,7 @@
+@@ -323,6 +324,7 @@
  #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom.h"
  #include "third_party/blink/public/mojom/opengraph/metadata.mojom.h"
  #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
@@ -42,7 +42,7 @@ index 035639846958cf41eac2427365e2b491537a1d01..0c5372e130c18cc7f5faa724b0e19ee5
  #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom.h"
  #include "third_party/blink/public/mojom/storage_key/ancestor_chain_bit.mojom.h"
  #include "third_party/blink/public/mojom/timing/resource_timing.mojom.h"
-@@ -19916,6 +19918,17 @@ RenderFrameHostImpl::CreateDeviceBoundSessionObserver() {
+@@ -19806,6 +19808,17 @@ RenderFrameHostImpl::CreateDeviceBoundSessionObserver() {
  #if BUILDFLAG(ENABLE_MDNS)
  void RenderFrameHostImpl::CreateMdnsResponder(
      mojo::PendingReceiver<network::mojom::MdnsResponder> receiver) {

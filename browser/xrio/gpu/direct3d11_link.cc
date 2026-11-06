@@ -33,7 +33,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to C++ in Chromium from the HLSL generation of ANGLE's Direct3D
-// link step, in Chromium 154's third_party/angle: libANGLE/renderer/d3d/
+// link step, in Chromium 156's third_party/angle: libANGLE/renderer/d3d/
 // DynamicHLSL.cpp and ProgramD3D.cpp, libANGLE/VaryingPacking.cpp and
 // ProgramExecutable.cpp, common/utilities.cpp, and the translator's
 // hlsl/OutputHLSL.cpp. The port keeps ANGLE's order and text exactly for

@@ -25,10 +25,10 @@ Verified-By: tests/parity/GpuRoutines.test.ts; content_unittests --gtest_filter=
  5 files changed, 23 insertions(+), 5 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 5435dcfa3bb0268e9fdd8f270201da22de976f41..0557bb5f104bd37ab0a0a9e82a402dcd349d1ef3 100644
+index 596cd023a0e0bd1d3ef4931f5d215ac3a731e2d7..78985f26783ae0a35bdcc7f2f8f5285ef6ef9732 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3052,6 +3052,7 @@ test("content_unittests") {
+@@ -3107,6 +3107,7 @@ test("content_unittests") {
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
      "//xrio/gpu/shader_cache_unittest.cc",
@@ -36,7 +36,7 @@ index 5435dcfa3bb0268e9fdd8f270201da22de976f41..0557bb5f104bd37ab0a0a9e82a402dcd
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
      "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
-@@ -3401,6 +3402,7 @@ test("content_unittests") {
+@@ -3471,6 +3472,7 @@ test("content_unittests") {
      "//xrio/common:session_platform",
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",
@@ -45,7 +45,7 @@ index 5435dcfa3bb0268e9fdd8f270201da22de976f41..0557bb5f104bd37ab0a0a9e82a402dcd
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
 diff --git a/gpu/ipc/service/gles2_command_buffer_stub.cc b/gpu/ipc/service/gles2_command_buffer_stub.cc
-index 89d0453406bad2d6fd8353595d8c582587a8d476..403746816c63992088e63f9139c352c2c1b615a8 100644
+index b5f5bc191c03e7adb9f7e13e274e63bccf6e3614..c24f56cc31655d152e5b42ebfd821f9327bc6ec4 100644
 --- a/gpu/ipc/service/gles2_command_buffer_stub.cc
 +++ b/gpu/ipc/service/gles2_command_buffer_stub.cc
 @@ -47,6 +47,7 @@
@@ -78,10 +78,10 @@ index 89d0453406bad2d6fd8353595d8c582587a8d476..403746816c63992088e63f9139c352c2
        // TODO(piman): This might not be fatal, we could recurse into
        // CreateGLContext to get more info, tho it should be exceedingly
 diff --git a/ui/gl/BUILD.gn b/ui/gl/BUILD.gn
-index 49511ee30d9b66631696fae87d910091783d0ae3..4df41223d8b49f46089ab05345149bc8ccdb06c1 100644
+index e08b17f1e76fe1d942ba608db158491e0501f7ea..be1ec64d583c96fc1a73ffa6f395d63d4676595a 100644
 --- a/ui/gl/BUILD.gn
 +++ b/ui/gl/BUILD.gn
-@@ -207,6 +207,7 @@ component("gl") {
+@@ -208,6 +208,7 @@ component("gl") {
      "//mojo/public/cpp/bindings",
      "//ui/base:ozone_buildflags",
      "//ui/gfx/mojom",

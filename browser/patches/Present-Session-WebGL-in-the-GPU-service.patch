@@ -36,10 +36,10 @@ Verified-By: tests/parity/SessionGraphics.test.ts; content_unittests --gtest_fil
  9 files changed, 232 insertions(+), 14 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index c4f9631586d30e192cd94dd957ed1a8c1b443ddc..45e6ecb3d2f0f47074750c3bdd9f66f4b2ae1ab6 100644
+index fc0c244545c2628b5edad7830f2744a74e2618d6..c5dd7aeb081fb6627b76407ab09fb10e85242593 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3037,8 +3037,13 @@ test("content_unittests") {
+@@ -3092,8 +3092,13 @@ test("content_unittests") {
      "//xrio/browser/session_speech_tests.inc",
      "//xrio/browser/session_voices_tests.inc",
      "//xrio/browser/session_window_tests.inc",
@@ -53,7 +53,7 @@ index c4f9631586d30e192cd94dd957ed1a8c1b443ddc..45e6ecb3d2f0f47074750c3bdd9f66f4
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
      "test_render_frame_host_unittest.cc",
-@@ -3367,9 +3372,11 @@ test("content_unittests") {
+@@ -3437,9 +3442,11 @@ test("content_unittests") {
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
@@ -66,10 +66,10 @@ index c4f9631586d30e192cd94dd957ed1a8c1b443ddc..45e6ecb3d2f0f47074750c3bdd9f66f4
  
    if (is_chromeos) {
 diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
-index bb100551a746e401db4b3bc263c5620ed9a0abbc..e8cb7834e3739d5a8669f99391d0501bd38a971f 100644
+index d18cf63b4cbf776e747f143bb3781c0f140d6227..fd3a943c12cdcb1a797d728f61d1bb6f1c2cb43d 100644
 --- a/gpu/command_buffer/service/BUILD.gn
 +++ b/gpu/command_buffer/service/BUILD.gn
-@@ -413,6 +413,7 @@ target(link_target_type, "gles2_sources") {
+@@ -414,6 +414,7 @@ target(link_target_type, "gles2_sources") {
      "//ui/gl:buildflags",
      "//ui/gl:gl_headers",
      "//ui/gl/init",
@@ -78,10 +78,10 @@ index bb100551a746e401db4b3bc263c5620ed9a0abbc..e8cb7834e3739d5a8669f99391d0501b
    ]
  
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-index 6ab5e19cf709504f4f1a35ede2cb6376c1b6de83..14435800838502407e2d7a298b33a45d82465590 100644
+index d3c67fde6946c1ff5d7db9c437ddf26896c3bb5c..69b9333b2baf406724bee1e7139dac85740d43c3 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-@@ -995,6 +995,11 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
+@@ -1059,6 +1059,11 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
        << "validation is a security risk";
    DCHECK(context->IsCurrent(surface.get()));
    api_ = gl::g_current_gl_context;
@@ -93,7 +93,7 @@ index 6ab5e19cf709504f4f1a35ede2cb6376c1b6de83..14435800838502407e2d7a298b33a45d
    // Take ownership of the context and surface. The surface can be replaced
    // with SetSurface.
    context_ = context;
-@@ -1483,6 +1488,9 @@ gpu::GLCapabilities GLES2DecoderPassthroughImpl::GetGLCapabilities() {
+@@ -1535,6 +1540,9 @@ gpu::GLCapabilities GLES2DecoderPassthroughImpl::GetGLCapabilities() {
                   feature_info_->workarounds().webgl_or_caps_max_texture_size);
    }
    caps.sync_query = feature_info_->feature_flags().chromium_sync_query;
@@ -103,7 +103,7 @@ index 6ab5e19cf709504f4f1a35ede2cb6376c1b6de83..14435800838502407e2d7a298b33a45d
  
    return caps;
  }
-@@ -2163,6 +2171,35 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
+@@ -2210,6 +2218,35 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
    return true;
  }
  
@@ -139,7 +139,7 @@ index 6ab5e19cf709504f4f1a35ede2cb6376c1b6de83..14435800838502407e2d7a298b33a45d
  void GLES2DecoderPassthroughImpl::InsertError(GLenum error,
                                                const std::string& message) {
    errors_.insert(error);
-@@ -2297,6 +2334,10 @@ void GLES2DecoderPassthroughImpl::BuildRequestableExtensionString() {
+@@ -2344,6 +2381,10 @@ void GLES2DecoderPassthroughImpl::BuildRequestableExtensionString() {
      }
    }
  
@@ -150,7 +150,7 @@ index 6ab5e19cf709504f4f1a35ede2cb6376c1b6de83..14435800838502407e2d7a298b33a45d
    requestable_extension_string_ =
        gfx::MakeExtensionString(requestable_extensions_);
  }
-@@ -2365,7 +2406,8 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
+@@ -2412,7 +2453,8 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
  
        case GL_PROGRAM_COMPLETION_QUERY_CHROMIUM:
          GLint status;
@@ -161,18 +161,18 @@ index 6ab5e19cf709504f4f1a35ede2cb6376c1b6de83..14435800838502407e2d7a298b33a45d
          } else {
            api()->glGetProgramivFn(query.program_service_id,
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
-index 85238a0106062ce9c343abcf59944aa8c830b1fc..0e3370af830683a2e65d8f180ab77b64d7f13253 100644
+index 75172439b536b900807dd4b0ccd189efdf7ebd2a..12fcfc61747fff351f666e0542ec878cd6dd1360 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
-@@ -36,6 +36,7 @@
+@@ -35,6 +35,7 @@
+ #include "ui/gl/gl_context.h"
  #include "ui/gl/gl_fence.h"
  #include "ui/gl/gl_surface.h"
- #include "ui/gl/gpu_switching_observer.h"
 +#include "xrio/gpu/session_webgl.h"
  
  namespace gl {
  class GLFence;
-@@ -363,9 +364,7 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+@@ -357,9 +358,7 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
    void SetCopyTexImageBlitterForTest(
        CopyTexImageResourceManager* copy_tex_image_blit) override;
  
@@ -183,7 +183,7 @@ index 85238a0106062ce9c343abcf59944aa8c830b1fc..0e3370af830683a2e65d8f180ab77b64
  
    class ScopedPixelLocalStorageInterrupt {
     public:
-@@ -390,6 +389,10 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+@@ -384,6 +383,10 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
                                  GLsizei* length,
                                  T* params,
                                  GLGetFunction get_call) {
@@ -194,7 +194,7 @@ index 85238a0106062ce9c343abcf59944aa8c830b1fc..0e3370af830683a2e65d8f180ab77b64
      get_call(pname, bufsize, length, params);
  
      // Update the results of the query, if needed
-@@ -423,6 +426,15 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+@@ -417,6 +420,15 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
        GLuint* params);
  
    void InsertError(GLenum error, const std::string& message);
@@ -210,7 +210,7 @@ index 85238a0106062ce9c343abcf59944aa8c830b1fc..0e3370af830683a2e65d8f180ab77b64
    GLenum PopError();
    bool FlushErrors();
  
-@@ -769,6 +781,12 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+@@ -764,6 +776,12 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
    bool reset_by_robustness_extension_;
    bool lose_context_when_out_of_memory_;
  
@@ -566,7 +566,7 @@ index 4aeff350172a90c2db85a4fedf4f6811ec0ca026..c2285b0898c58d669650c6de4837fcde
    return error::kNoError;
  }
 diff --git a/gpu/ipc/service/gles2_command_buffer_stub.cc b/gpu/ipc/service/gles2_command_buffer_stub.cc
-index c831f2f8f5082eebc51510bcba45e9b7418a8b57..89d0453406bad2d6fd8353595d8c582587a8d476 100644
+index fafc2d9ec209882d20f6b2e849c7fc75cd9b9c37..b5f5bc191c03e7adb9f7e13e274e63bccf6e3614 100644
 --- a/gpu/ipc/service/gles2_command_buffer_stub.cc
 +++ b/gpu/ipc/service/gles2_command_buffer_stub.cc
 @@ -102,8 +102,10 @@ gpu::ContextResult GLES2CommandBufferStub::Initialize(
@@ -595,10 +595,10 @@ index d6112079449f9ee9f75565297e79aef4eddc2045..201af59c152a893894f44d6143d74f01
    if (use_static_angle) {
      deps += [ "//third_party/angle:libGLESv2_thin_static" ]
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index 26c0a088cc1ab42c97f8024fd59fe1bbb481b228..3579ec33677aeda820420fd46d906f45bdf2d10f 100644
+index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..673d254d066cf76d80a0f149e677110f947c5428 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -168,7 +168,7 @@
+@@ -169,7 +169,7 @@
  #include "third_party/skia/include/core/SkImage.h"
  #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
  #include "ui/gfx/geometry/size.h"
@@ -607,7 +607,7 @@ index 26c0a088cc1ab42c97f8024fd59fe1bbb481b228..3579ec33677aeda820420fd46d906f45
  
  // Populates parameters from texImage2D except for border, width, height, and
  // depth (which are not present for all texImage2D functions).
-@@ -3866,6 +3866,11 @@ WebGLExtension* WebGLRenderingContextBase::EnableExtensionIfSupported(
+@@ -3882,6 +3882,11 @@ WebGLExtension* WebGLRenderingContextBase::EnableExtensionIfSupported(
  }
  
  bool WebGLRenderingContextBase::TimerQueryExtensionsEnabled() {
@@ -620,10 +620,10 @@ index 26c0a088cc1ab42c97f8024fd59fe1bbb481b228..3579ec33677aeda820420fd46d906f45
            drawing_buffer_->ContextProvider()
                ->GetGpuFeatureInfo()
 diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
-index e28fe2355934b28710f2c780ed5d8749af500e90..48a40bb5ae4e7b21752c883eb3f3482a3e454dbc 100644
+index fc6e8d9cc203fb68141c8c0bd87132c78f120ba4..07e4b43163a3e5cd9c19301391fb33710b4d2c48 100644
 --- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
 +++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
-@@ -969,6 +969,13 @@ bool DrawingBuffer::Initialize(const gfx::Size& size, bool use_multisampling) {
+@@ -973,6 +973,13 @@ bool DrawingBuffer::Initialize(const gfx::Size& size, bool use_multisampling) {
    }
  
    gl_->GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size_);

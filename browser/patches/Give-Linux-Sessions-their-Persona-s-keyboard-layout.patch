@@ -17,10 +17,10 @@ Verified-By: tests/persona/Input.test.ts
  2 files changed, 8 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 87c28c46bcd03241a604acb421c511c18d0419ed..21f7901a079eda646b9d5ba3ef8838e9f42ecfd2 100644
+index ab96b564944801a0fd1bb807bd398b8e2601ec40..79ca1fe2f26a73a6c7e3282f301349370f7316ef 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2403,6 +2403,8 @@ source_set("browser") {
+@@ -2408,6 +2408,8 @@ source_set("browser") {
      "//xrio/browser/font_preferences.h",
      "//xrio/browser/linux_fonts.cc",
      "//xrio/browser/linux_fonts.h",
@@ -30,10 +30,10 @@ index 87c28c46bcd03241a604acb421c511c18d0419ed..21f7901a079eda646b9d5ba3ef8838e9
      "//xrio/browser/session_context_handler.cc",
      "//xrio/browser/session_context_handler.h",
 diff --git a/content/browser/renderer_host/page_impl.cc b/content/browser/renderer_host/page_impl.cc
-index 0de7267549746d754c586eab29da5e9d2c040833..8a91e61b91763007d78b882d00560e5b7a72e1b8 100644
+index c79023439af008145422475e0e2a9d162ad56205..b492d04f1506d2bde0d83c97b1b58482b4c699a6 100644
 --- a/content/browser/renderer_host/page_impl.cc
 +++ b/content/browser/renderer_host/page_impl.cc
-@@ -30,6 +30,7 @@
+@@ -31,6 +31,7 @@
  #include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
  #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
  #include "third_party/perfetto/include/perfetto/tracing/traced_value.h"
@@ -41,7 +41,7 @@ index 0de7267549746d754c586eab29da5e9d2c040833..8a91e61b91763007d78b882d00560e5b
  
  namespace content {
  
-@@ -364,6 +365,11 @@ void PageImpl::SetVirtualKeyboardMode(ui::mojom::VirtualKeyboardMode mode) {
+@@ -365,6 +366,11 @@ void PageImpl::SetVirtualKeyboardMode(ui::mojom::VirtualKeyboardMode mode) {
  }
  
  base::flat_map<std::string, std::string> PageImpl::GetKeyboardLayoutMap() {

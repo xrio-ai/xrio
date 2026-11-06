@@ -20,10 +20,10 @@ Verified-By: pnpm test:persona (SessionContext); pnpm test:parity (SessionContex
  8 files changed, 24 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 89f1a0bb91dc5f2f934007b66bc89adcce7ff349..04bc2ec1e16385021a778cd29b4099a7423ea764 100644
+index 2e37595c253520d188c72ea94d04dcee517834a8..00127a35f766c6b27fbcc2baf5df62ee831b53f8 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -396,6 +396,7 @@ source_set("browser") {
+@@ -398,6 +398,7 @@ source_set("browser") {
      "//ui/base/dragdrop/mojom:mojom_headers",
      "//ui/base/mojom:ui_base_types",
      "//xrio/browser:proxy_lookup",
@@ -31,7 +31,7 @@ index 89f1a0bb91dc5f2f934007b66bc89adcce7ff349..04bc2ec1e16385021a778cd29b4099a7
    ]
  
    sources = [
-@@ -461,6 +462,8 @@ source_set("browser") {
+@@ -465,6 +466,8 @@ source_set("browser") {
      "$target_gen_dir/devtools/protocol/tracing.h",
      "$target_gen_dir/devtools/protocol/web_mcp.cc",
      "$target_gen_dir/devtools/protocol/web_mcp.h",
@@ -40,7 +40,7 @@ index 89f1a0bb91dc5f2f934007b66bc89adcce7ff349..04bc2ec1e16385021a778cd29b4099a7
      "about_url_loader_factory.cc",
      "about_url_loader_factory.h",
      "accessibility/accessibility_tree_formatter_blink.cc",
-@@ -2380,6 +2383,10 @@ source_set("browser") {
+@@ -2385,6 +2388,10 @@ source_set("browser") {
  
    # A public browser dependency would cycle back to this implementation.
    sources += [
@@ -52,10 +52,10 @@ index 89f1a0bb91dc5f2f934007b66bc89adcce7ff349..04bc2ec1e16385021a778cd29b4099a7
      "//xrio/browser/session_speech.h",
    ]
 diff --git a/content/browser/devtools/BUILD.gn b/content/browser/devtools/BUILD.gn
-index 28c88bf4c17c8b211b79a94260e321055cd94dc2..3abfd172be0f8b8023c2a3cb0e7cf79c859f2d73 100644
+index 87ef4a2cfc4b59f0b75de911f05a55c377265755..8c8547b38755da0edf1d84533b76388199f4397b 100644
 --- a/content/browser/devtools/BUILD.gn
 +++ b/content/browser/devtools/BUILD.gn
-@@ -166,6 +166,8 @@ inspector_protocol_generate("protocol_sources") {
+@@ -170,6 +170,8 @@ inspector_protocol_generate("protocol_sources") {
      "protocol/tracing.h",
      "protocol/web_mcp.cc",
      "protocol/web_mcp.h",
@@ -65,7 +65,7 @@ index 28c88bf4c17c8b211b79a94260e321055cd94dc2..3abfd172be0f8b8023c2a3cb0e7cf79c
      "protocol/web_authn.h",
    ]
 diff --git a/content/browser/devtools/browser_devtools_agent_host.cc b/content/browser/devtools/browser_devtools_agent_host.cc
-index 74c5da008596406618be2c6213f2a1d38c98c3ed..a4cb46040871b37738fbe7514050c64df9b1680a 100644
+index 639deec455d9db1bd63803a8d3316d51ff8aac54..f308edfe9529e32dc4944a34293281751fb05875 100644
 --- a/content/browser/devtools/browser_devtools_agent_host.cc
 +++ b/content/browser/devtools/browser_devtools_agent_host.cc
 @@ -32,6 +32,7 @@
@@ -76,7 +76,7 @@ index 74c5da008596406618be2c6213f2a1d38c98c3ed..a4cb46040871b37738fbe7514050c64d
  
  #ifdef ENABLE_BLUETOOTH_EMULATION
  #include "content/browser/devtools/protocol/bluetooth_emulation_handler.h"
-@@ -231,6 +232,8 @@ bool BrowserDevToolsAgentHost::AttachSession(DevToolsSession* session) {
+@@ -233,6 +234,8 @@ bool BrowserDevToolsAgentHost::AttachSession(DevToolsSession* session) {
    if (only_discovery_)
      return true;
  
@@ -96,10 +96,10 @@ index 719a5c9ad689706b0c1c447e08c6743e8e34d4bb..aa79b27cfee846d81dcdf590ce171a80
 +
 +#include "xrio/browser/session_context_tests.inc"
 diff --git a/content/browser/devtools/protocol_config.json b/content/browser/devtools/protocol_config.json
-index b2ad87773a02b5617351840d51826749739d60f6..33cf0b02014633010668ee3ab9db61e42eb5f3ab 100644
+index d5ffdcfd662a795102ffe0e0f830305292a7a8ca..6b5984403312fb9203016c385d23cfc571a94daa 100644
 --- a/content/browser/devtools/protocol_config.json
 +++ b/content/browser/devtools/protocol_config.json
-@@ -194,6 +194,10 @@
+@@ -200,6 +200,10 @@
                  "include": ["getInfo", "getProcessInfo", "getFeatureState"],
                  "async": ["getInfo", "getProcessInfo"]
              },
@@ -111,10 +111,10 @@ index b2ad87773a02b5617351840d51826749739d60f6..33cf0b02014633010668ee3ab9db61e4
                  "domain": "Target",
                  "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated", "exposeDevToolsProtocol" ]
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 68ca209654c5a74d95526ef4c5ac37450af23a3a..bd22593c28acec9aab218e200583e99828a92f28 100644
+index 910c07439720342be4375cdd3226a1923e1f8b48..50ad8cfcc49739c6f74b091fee8f46b41edf03e6 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3027,6 +3027,7 @@ test("content_unittests") {
+@@ -3082,6 +3082,7 @@ test("content_unittests") {
      "../renderer/skia_benchmarking_extension_unittest.cc",
      "../renderer/v8_value_converter_impl_unittest.cc",
      "../renderer/worker/worker_thread_registry_unittest.cc",
@@ -122,7 +122,7 @@ index 68ca209654c5a74d95526ef4c5ac37450af23a3a..bd22593c28acec9aab218e200583e998
      "//xrio/browser/session_speech_tests.inc",
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
-@@ -3225,6 +3226,7 @@ test("content_unittests") {
+@@ -3295,6 +3296,7 @@ test("content_unittests") {
      "//components/variations",
      "//components/variations:test_support",
      "//components/variations/net",
@@ -130,7 +130,7 @@ index 68ca209654c5a74d95526ef4c5ac37450af23a3a..bd22593c28acec9aab218e200583e998
      "//components/viz/client",
      "//components/viz/common",
      "//components/viz/host",
-@@ -3349,6 +3351,7 @@ test("content_unittests") {
+@@ -3420,6 +3422,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
@@ -139,10 +139,10 @@ index 68ca209654c5a74d95526ef4c5ac37450af23a3a..bd22593c28acec9aab218e200583e998
  
    if (is_chromeos) {
 diff --git a/third_party/blink/public/devtools_protocol/BUILD.gn b/third_party/blink/public/devtools_protocol/BUILD.gn
-index accd4d91cf3d65ccc0339848ba31f64e25c38e63..0df7eb47c1b62dd3c5e57bdf61eec4f255c280b3 100644
+index 4a061691cbc677243444491ab9d1faf85fb71b61..22a021d9b2ad808d673bb17a9ae59bf0200a2126 100644
 --- a/third_party/blink/public/devtools_protocol/BUILD.gn
 +++ b/third_party/blink/public/devtools_protocol/BUILD.gn
-@@ -5,6 +5,7 @@ _inspector_protocol_dir = "//third_party/inspector_protocol"
+@@ -6,6 +6,7 @@ _inspector_protocol_dir = "//third_party/inspector_protocol"
  _protocol_out_dir = "$root_gen_dir/third_party/blink/public/devtools_protocol"
  
  domains = [
@@ -151,7 +151,7 @@ index accd4d91cf3d65ccc0339848ba31f64e25c38e63..0df7eb47c1b62dd3c5e57bdf61eec4f2
    "domains/Ads.pdl",
    "domains/Animation.pdl",
 diff --git a/third_party/blink/public/devtools_protocol/browser_protocol.pdl b/third_party/blink/public/devtools_protocol/browser_protocol.pdl
-index 18484072a76f3f73f7540dff954e568d4461dba6..0b31c99f527d5b1b9142747a018e675108f53619 100644
+index 654548318335d4d8d9ed2709bdb451f95605e868..e7d785d4edfd406cb8ef83bb4aa20d8004f46f85 100644
 --- a/third_party/blink/public/devtools_protocol/browser_protocol.pdl
 +++ b/third_party/blink/public/devtools_protocol/browser_protocol.pdl
 @@ -8,6 +8,8 @@ version

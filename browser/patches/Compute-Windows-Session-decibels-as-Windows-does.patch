@@ -17,10 +17,10 @@ Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=Windo
  3 files changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 57714621ab72fffd297562beddf7540b4c3ac408..273edf61079384334b0efb3275e9cd8be4429245 100644
+index d161cf82c6d7fa00e5c0d1086cb5e1598fcd9559..ccb59494d2f5bd77638938acce763e084b63a72b 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3041,6 +3041,7 @@ test("content_unittests") {
+@@ -3096,6 +3096,7 @@ test("content_unittests") {
      "//xrio/common/session_graphics_unittest.cc",
      "//xrio/common/session_hardware_unittest.cc",
      "//xrio/common/session_hardware_validation_unittest.cc",
@@ -28,7 +28,7 @@ index 57714621ab72fffd297562beddf7540b4c3ac408..273edf61079384334b0efb3275e9cd8b
      "//xrio/gpu/direct3d11_hlsl_unittest.cc",
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
-@@ -3381,6 +3382,7 @@ test("content_unittests") {
+@@ -3451,6 +3452,7 @@ test("content_unittests") {
      "//xrio/common:session_hardware_validation",
      "//xrio/common:session_media_devices",
      "//xrio/common:session_platform",
@@ -37,10 +37,10 @@ index 57714621ab72fffd297562beddf7540b4c3ac408..273edf61079384334b0efb3275e9cd8b
    ]
  
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 233618cf12e7b1516151780748d8fed164f3c0fd..79ef28cc54fddc9e08d174eba64ce48fb94a14de 100644
+index 6101076273a181fea07fe49ade81946eca6a9b69..770773afb28e09cb5939a785423bd21cc6001d7d 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1878,6 +1878,7 @@ component("platform") {
+@@ -1882,6 +1882,7 @@ component("platform") {
      "//ui/gfx/mojom",
      "//ui/gl:buildflags",
      "//ui/native_theme",

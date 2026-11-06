@@ -14,10 +14,10 @@ Verified-By: tests/parity/SpeechConnection.test.ts
  2 files changed, 3 insertions(+), 4 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 0e46745ed51399d561b0542153f0b801e05bb569..aba4548d37877be7688c8142930c1669de4bf2b2 100644
+index e06803c9445dae56bad338e42ff41e498a6181de..a42b771f843f4144ec12d76d39e4e17b53318d05 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2395,6 +2395,7 @@ source_set("browser") {
+@@ -2400,6 +2400,7 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
@@ -26,7 +26,7 @@ index 0e46745ed51399d561b0542153f0b801e05bb569..aba4548d37877be7688c8142930c1669
  
    if (is_android) {
 diff --git a/content/browser/speech/tts_linux.cc b/content/browser/speech/tts_linux.cc
-index dcfb2d419ccbaca3387672247643952c1a1708ef..b7c94e18c658602a547df238f962d4df0a5bafa0 100644
+index f613b03e89176f6124f84f6e1c885e2cb4119be9..5765a1b1413602d12d0d13e24020e514373e1906 100644
 --- a/content/browser/speech/tts_linux.cc
 +++ b/content/browser/speech/tts_linux.cc
 @@ -27,6 +27,7 @@

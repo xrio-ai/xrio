@@ -13,10 +13,10 @@ Verified-By: content_unittests --gtest_filter=FontDataManagerUnitTest.*
  2 files changed, 21 insertions(+), 1 deletion(-)
 
 diff --git a/content/child/font_data/font_data_manager.cc b/content/child/font_data/font_data_manager.cc
-index 9b4c502d9e053cb7170bb9da3de61792abddf7ab..b0fbd6084b93c611d17ee04fdf0f3e1c055f30d3 100644
+index 6f09e9a1d59e28d22e66564c86f35b18b920c781..5d5117c7d3b65102c8ec83522162319ee24b8cca 100644
 --- a/content/child/font_data/font_data_manager.cc
 +++ b/content/child/font_data/font_data_manager.cc
-@@ -325,13 +325,20 @@ sk_sp<SkTypeface> FontDataManager::onLegacyMakeTypeface(
+@@ -329,13 +329,20 @@ sk_sp<SkTypeface> FontDataManager::onLegacyMakeTypeface(
    style->slant = ConvertToMojomFontStyle(requested_style.slant());
  
    mojom::MatchFamilyNameResultPtr match_result;
@@ -39,10 +39,10 @@ index 9b4c502d9e053cb7170bb9da3de61792abddf7ab..b0fbd6084b93c611d17ee04fdf0f3e1c
    auto typeface = CreateTypefaceFromMatchResult(std::move(match_result));
    // Update the cache with the resulting typeface even in case of a failure to
 diff --git a/content/child/font_data/font_data_manager_unittest.cc b/content/child/font_data/font_data_manager_unittest.cc
-index 9ff1ff3329ef8b89c8b800081c03419ecb812c25..cfbdc543d2746ff46b6ca1fbccbd30488da77235 100644
+index 5db4176fa3dd8da6239ec73d6d288cbad4e4c41e..80787d4ba265a4fb66a599cdecf2de8e358218a2 100644
 --- a/content/child/font_data/font_data_manager_unittest.cc
 +++ b/content/child/font_data/font_data_manager_unittest.cc
-@@ -44,6 +44,8 @@ class TestFontServiceApp : public font_data_service::mojom::FontDataService {
+@@ -45,6 +45,8 @@ class TestFontServiceApp : public font_data_service::mojom::FontDataService {
      return proxy;
    }
  
@@ -51,7 +51,7 @@ index 9ff1ff3329ef8b89c8b800081c03419ecb812c25..cfbdc543d2746ff46b6ca1fbccbd3048
    void MatchFamilyName(const std::string& family_name,
                         font_data_service::mojom::TypefaceStylePtr style,
                         MatchFamilyNameCallback callback) override {
-@@ -441,6 +443,17 @@ TEST_F(FontDataManagerUnitTest, LegacyMakeTypefaceNullFamilyName) {
+@@ -549,6 +551,17 @@ TEST_F(FontDataManagerUnitTest, LegacyMakeTypefaceNullFamilyName) {
    EXPECT_EQ(test_font_data_service_app_.legacy_make_typeface_call_count(), 1u);
  }
  

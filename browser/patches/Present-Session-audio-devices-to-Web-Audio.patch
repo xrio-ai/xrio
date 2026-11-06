@@ -12,20 +12,20 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
 Verified-By: tests/persona/Audio.test.ts; content_unittests --gtest_filter=SessionWebAudioDeviceTest.*
 ---
- content/browser/BUILD.gn                             |  1 +
- .../renderer_host/render_process_host_impl.cc        |  2 ++
- content/renderer/BUILD.gn                            |  1 +
- .../renderer/media/renderer_webaudiodevice_impl.cc   | 12 ++++++++++++
- .../renderer/media/renderer_webaudiodevice_impl.h    |  6 ++++++
- .../media/renderer_webaudiodevice_impl_unittest.cc   |  2 ++
- content/test/BUILD.gn                                |  3 +++
- 7 files changed, 27 insertions(+)
+ content/browser/BUILD.gn                            |  1 +
+ .../renderer_host/render_process_host_impl.cc       |  2 ++
+ content/renderer/BUILD.gn                           |  1 +
+ .../renderer/media/renderer_webaudiodevice_impl.cc  | 13 ++++++++++++-
+ .../renderer/media/renderer_webaudiodevice_impl.h   |  5 +++++
+ .../media/renderer_webaudiodevice_impl_unittest.cc  |  2 ++
+ content/test/BUILD.gn                               |  3 +++
+ 7 files changed, 26 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index d296533397dacbd2805bcf9e7d8181720f2132b0..5cf82782fbfa4fa10f0d1a7160fd5967d7c048a1 100644
+index 88486f60de1e5cc24f25969c535057419b31f026..aedc43cdd1c318ee8b205c94d1a328f5debfe447 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -401,6 +401,7 @@ source_set("browser") {
+@@ -403,6 +403,7 @@ source_set("browser") {
      "//xrio/browser:session_media",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",
@@ -34,10 +34,10 @@ index d296533397dacbd2805bcf9e7d8181720f2132b0..5cf82782fbfa4fa10f0d1a7160fd5967
      "//xrio/common:session_graphics",
      "//xrio/common:session_hardware",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 7f0ca33464df404a46691ad2696ee5f9e495e8cc..f61935eda5b8e53a78b4d4030c4c0f67100bf3ee 100644
+index d7fb00385d3920d9df7c4db98c4841348d00fac7..5c20f900f3fcf15d62e7a257eec909f5bd5d37c8 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3806,6 +3806,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3817,6 +3817,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                 *command_line);
    xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
                                                   *command_line);
@@ -47,7 +47,7 @@ index 7f0ca33464df404a46691ad2696ee5f9e495e8cc..f61935eda5b8e53a78b4d4030c4c0f67
                                                   *command_line);
    xrio::SessionSettings::AppendMediaSwitches(*GetBrowserContext(),
 diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index 6db857342a234c09319a1bfbaf484466bbcb174f..2c9f448eb5ef2bbce32cbe9de0086023c797b01c 100644
+index 0e84e8bb37d91afeecceb0643f6cfe07685f463b..abe12a12529c6bc090a0f0dcb364ee0c6029dc07 100644
 --- a/content/renderer/BUILD.gn
 +++ b/content/renderer/BUILD.gn
 @@ -323,6 +323,7 @@ target(link_target_type, "renderer") {
@@ -57,20 +57,20 @@ index 6db857342a234c09319a1bfbaf484466bbcb174f..2c9f448eb5ef2bbce32cbe9de0086023
 +    "//xrio/renderer:session_audio",
      "//xrio/renderer:session_locale",
    ]
-   allow_circular_includes_from = []
+ 
 diff --git a/content/renderer/media/renderer_webaudiodevice_impl.cc b/content/renderer/media/renderer_webaudiodevice_impl.cc
-index 9625297a42b7018c16cdfedbda8e95d1a3f4ecec..24458b6f494b7af277fb6059b284e2ac15be1a70 100644
+index db0ff7e39c44167c08830cf4ae3c4c6dfb070021..44e9689a5f1f24f298f30329ded5d0d9e7121d13 100644
 --- a/content/renderer/media/renderer_webaudiodevice_impl.cc
 +++ b/content/renderer/media/renderer_webaudiodevice_impl.cc
-@@ -43,6 +43,7 @@
+@@ -41,6 +41,7 @@
+ #include "third_party/blink/public/web/modules/media/audio/audio_device_factory.h"
  #include "third_party/blink/public/web/web_local_frame.h"
  #include "third_party/blink/public/web/web_local_frame_client.h"
- #include "third_party/blink/public/web/web_view.h"
 +#include "xrio/renderer/session_audio.h"
  
  using blink::AudioDeviceFactory;
- using blink::WebAudioDevice;
-@@ -188,6 +189,10 @@ int RendererWebAudioDeviceImpl::GetOutputBufferSize(
+ using blink::WebAudioLatencyHint;
+@@ -211,6 +212,10 @@ int RendererWebAudioDeviceImpl::GetOutputBufferSize(
      case WebAudioLatencyHint::kLastValue:
        NOTREACHED();
    }
@@ -81,26 +81,27 @@ index 9625297a42b7018c16cdfedbda8e95d1a3f4ecec..24458b6f494b7af277fb6059b284e2ac
  
    CHECK(output_buffer_size != -1)
        << "RendererWebAudioDeviceImpl::GetOutputBufferSize: Output buffer size "
-@@ -216,6 +221,8 @@ RendererWebAudioDeviceImpl::RendererWebAudioDeviceImpl(
-     CreateSilentSinkCallback create_silent_sink_cb)
+@@ -240,6 +245,8 @@ RendererWebAudioDeviceImpl::RendererWebAudioDeviceImpl(
+     scoped_refptr<base::SingleThreadTaskRunner> silent_sink_task_runner)
      : sink_descriptor_(sink_descriptor),
        latency_hint_(latency_hint),
 +      session_output_latency_(
 +          xrio::SessionAudioOutputLatency(sink_descriptor, latency_hint)),
        webaudio_callback_(callback),
-       frame_token_(sink_descriptor.Token()),
-       main_thread_task_runner_(
-@@ -239,6 +246,9 @@ RendererWebAudioDeviceImpl::RendererWebAudioDeviceImpl(
- 
-   original_sink_params_ =
-       std::move(device_params_cb).Run(frame_token_, device_id);
+       silent_sink_task_runner_(std::move(silent_sink_task_runner)),
+       main_thread_task_runner_(std::move(main_thread_task_runner)),
+@@ -273,7 +280,9 @@ void RendererWebAudioDeviceImpl::HandleDeviceStatus(
+     media::OutputDeviceInfo device_info) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   media::OutputDeviceStatus status = device_info.device_status();
+-  original_sink_params_ = device_info.output_params();
 +  // A Session's frames see its own device in place of the host's.
-+  original_sink_params_ =
-+      xrio::SessionAudioOutputParameters(original_sink_params_);
++  original_sink_params_ = xrio::SessionAudioOutputParameters(
++      sink_descriptor_, device_info.output_params());
  
    // On systems without audio hardware the returned parameters may be invalid.
    // In which case just choose whatever we want for the fake device.
-@@ -400,6 +410,8 @@ int RendererWebAudioDeviceImpl::Render(
+@@ -472,6 +481,8 @@ int RendererWebAudioDeviceImpl::Render(
                                        __func__, dest->frames()));
      is_rendering_ = true;
    }
@@ -110,25 +111,18 @@ index 9625297a42b7018c16cdfedbda8e95d1a3f4ecec..24458b6f494b7af277fb6059b284e2ac
    int frames_filled =
        webaudio_callback_->Render(delay, delay_timestamp, glitch_info, dest);
 diff --git a/content/renderer/media/renderer_webaudiodevice_impl.h b/content/renderer/media/renderer_webaudiodevice_impl.h
-index aaad7afa1aa11bf71786b76c9357399fe7762ca2..6747c28b5e441dce9a471e9f3042d60b080a74ee 100644
+index 58eac05f68b84eccf4fb627956667e64c8e4c1fb..40ae13cffbd5ce0b0fc64c1d3198c621272b3b77 100644
 --- a/content/renderer/media/renderer_webaudiodevice_impl.h
 +++ b/content/renderer/media/renderer_webaudiodevice_impl.h
-@@ -8,12 +8,14 @@
- #include <stdint.h>
- 
- #include <memory>
-+#include <optional>
- #include <string>
- 
- #include "base/gtest_prod_util.h"
- #include "base/memory/raw_ptr.h"
+@@ -14,6 +14,7 @@
  #include "base/memory/scoped_refptr.h"
- #include "base/threading/thread_checker.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/sequence_checker.h"
 +#include "base/time/time.h"
  #include "content/common/content_export.h"
  #include "media/base/audio_parameters.h"
  #include "media/base/audio_renderer_sink.h"
-@@ -138,6 +140,10 @@ class CONTENT_EXPORT RendererWebAudioDeviceImpl
+@@ -148,6 +149,10 @@ class CONTENT_EXPORT RendererWebAudioDeviceImpl
  
    const blink::WebAudioLatencyHint latency_hint_;
  
@@ -140,20 +134,20 @@ index aaad7afa1aa11bf71786b76c9357399fe7762ca2..6747c28b5e441dce9a471e9f3042d60b
    const raw_ptr<media::AudioRendererSink::RenderCallback> webaudio_callback_;
  
 diff --git a/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc b/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc
-index 94b2d7f4d1173526078851cab45163bf927168e4..505afa62052418a6a7b40c2d7d823b4d08b0409c 100644
+index 07fd641c87af974e8b90047098cf2695ec4f0be3..57367f21bf95c27641ca965482036ade311ade40 100644
 --- a/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc
 +++ b/content/renderer/media/renderer_webaudiodevice_impl_unittest.cc
-@@ -771,3 +771,5 @@ INSTANTIATE_TEST_SUITE_P(
-         testing::Values(0, 16000, 44100, 48000, 96000)));
+@@ -990,3 +990,5 @@ INSTANTIATE_TEST_SUITE_P(
+     GetInitTestParamName);
  
  }  // namespace content
 +
 +#include "xrio/renderer/session_audio_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 592dd472a5e32cc7c2786f2dcc83826bc16f65fb..57714621ab72fffd297562beddf7540b4c3ac408 100644
+index 6152d92d8e58a1ce445d694b8a204e076e29d033..d161cf82c6d7fa00e5c0d1086cb5e1598fcd9559 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3045,6 +3045,7 @@ test("content_unittests") {
+@@ -3100,6 +3100,7 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
@@ -161,7 +155,7 @@ index 592dd472a5e32cc7c2786f2dcc83826bc16f65fb..57714621ab72fffd297562beddf7540b
      "navigation_simulator_unittest.cc",
      "test_page_unittest.cc",
      "test_render_frame_host_unittest.cc",
-@@ -3373,11 +3374,13 @@ test("content_unittests") {
+@@ -3443,11 +3444,13 @@ test("content_unittests") {
      "//xrio/browser:session_media",
      "//xrio/browser:session_settings",
      "//xrio/common:persona",

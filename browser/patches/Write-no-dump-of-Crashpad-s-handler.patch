@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 7 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/app/chrome_crash_reporter_client.cc b/chrome/app/chrome_crash_reporter_client.cc
-index 64912e538f3b0b4acfbb21e0cd94a27b4329c7a2..c63e3574f2350135f54403bb2b45d86c4910fdd1 100644
+index fb679c183b368391bc90fcb429e365f17f5b893c..d1c34659955099d3f0ef4d1c1f9646d0567bf6eb 100644
 --- a/chrome/app/chrome_crash_reporter_client.cc
 +++ b/chrome/app/chrome_crash_reporter_client.cc
-@@ -212,10 +212,13 @@ bool ChromeCrashReporterClient::GetCollectStatsConsent() {
+@@ -220,10 +220,13 @@ bool ChromeCrashReporterClient::GetCollectStatsConsent() {
  
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
  bool ChromeCrashReporterClient::ShouldMonitorCrashHandlerExpensively() {

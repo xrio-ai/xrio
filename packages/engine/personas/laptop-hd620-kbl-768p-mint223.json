@@ -2,7 +2,7 @@
   "device": {
     "schemaVersion": 1,
     "id": "laptop-hd620-kbl-768p-mint223",
-    "browserVersion": "154.0.8037.97",
+    "browserVersion": "156.0.8078.80",
     "operatingSystem": {
       "name": "linux",
       "platformVersion": "",
@@ -103,14 +103,14 @@
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/content/browser/cpu_performance/cpu_performance.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/content/browser/cpu_performance/cpu_performance.cc"
     },
     {
       "kind": "documented",
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.97/third_party/blink/common/device_memory/approximated_device_memory.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
     },
     {
       "kind": "measured",

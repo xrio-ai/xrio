@@ -18,10 +18,10 @@ Verified-By: content_unittests --gtest_filter=SessionDecodeHistoryTest.*
  2 files changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
-index 2954f9764d1ed85cae07a0866d2a8696e80c6f8e..bc6f97719172be916da1e79fecb5c8447920259c 100644
+index bbcd45565f6d1cd998adfb07726068dd887c4368..cddcd89f926f5f854978e24d5fd88811a0f78be4 100644
 --- a/content/browser/browser_context_impl.cc
 +++ b/content/browser/browser_context_impl.cc
-@@ -41,6 +41,8 @@
+@@ -42,6 +42,8 @@
  #include "media/mojo/services/video_decode_perf_history.h"
  #include "media/mojo/services/webrtc_video_perf_history.h"
  #include "third_party/perfetto/include/perfetto/tracing/track.h"
@@ -30,8 +30,8 @@ index 2954f9764d1ed85cae07a0866d2a8696e80c6f8e..bc6f97719172be916da1e79fecb5c844
  
  #if BUILDFLAG(IS_ANDROID)
  #include "content/browser/renderer_host/navigation_transitions/navigation_transition_config.h"
-@@ -228,7 +230,10 @@ media::VideoDecodePerfHistory* BrowserContextImpl::GetVideoDecodePerfHistory() {
-   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+@@ -233,7 +235,10 @@ media::VideoDecodePerfHistory* BrowserContextImpl::GetVideoDecodePerfHistory() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
  
    if (!video_decode_perf_history_) {
 -    video_decode_perf_history_ = self_->CreateVideoDecodePerfHistory();
@@ -43,10 +43,10 @@ index 2954f9764d1ed85cae07a0866d2a8696e80c6f8e..bc6f97719172be916da1e79fecb5c844
  
    return video_decode_perf_history_.get();
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 1586d0b8b6de06e7dc0d4bed550f8da83fa8042b..c4f9631586d30e192cd94dd957ed1a8c1b443ddc 100644
+index 99f0feb0cee85be35e259dd707c98f80a6323931..fc0c244545c2628b5edad7830f2744a74e2618d6 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3030,6 +3030,7 @@ test("content_unittests") {
+@@ -3085,6 +3085,7 @@ test("content_unittests") {
      "//xrio/browser/field_trial_state_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",

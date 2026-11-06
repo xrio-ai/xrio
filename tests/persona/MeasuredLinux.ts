@@ -15,7 +15,7 @@ import type { PersonaLinuxDesktop } from "@xrio/contract"
 //   and a 44-pixel panel at the bottom of its virtual 1920x1080 monitor at
 //   100%.
 //
-// Chrome for Testing 154.0.8037.97, the running browser's version, gave the
+// Chrome for Testing 154.0.8037.97, the version Xrio Browser ran then, gave the
 // same values as Google Chrome 155 wherever both ran, except for what Google
 // Chrome alone has (its brand, Widevine and its network voices) and for the
 // warning bar Chrome for Testing shows above the page. The values that depend

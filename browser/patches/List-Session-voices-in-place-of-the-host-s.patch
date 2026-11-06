@@ -17,10 +17,10 @@ Verified-By: tests/persona/Speech.test.ts; content_unittests --gtest_filter=TtsC
  4 files changed, 11 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 70118d2515058161c97dc7c5bc7372d31bab94d0..9496ed9fc621d74f76176f392276287b289628f5 100644
+index 5912665de5a0ea2de703700d07f8e748b9895794..91396403a5772a8ecb5ceb7af9473635b8f8d997 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2398,6 +2398,8 @@ source_set("browser") {
+@@ -2403,6 +2403,8 @@ source_set("browser") {
      "//xrio/browser/session_settings.cc",
      "//xrio/browser/session_speech.cc",
      "//xrio/browser/session_speech.h",
@@ -30,7 +30,7 @@ index 70118d2515058161c97dc7c5bc7372d31bab94d0..9496ed9fc621d74f76176f392276287b
      "//xrio/browser/session_window.h",
      "//xrio/browser/speech_connection.h",
 diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
-index 9576a32499ce6e533bb195c417ac37e57921feb6..6a3908fbf95a0a12ba9f71ad45d766bfc3c76332 100644
+index c54bc385dffb57fb77fae9cbf703f01b39629f13..641150ef2c944af8f7bde3141c40bfe634395b7e 100644
 --- a/content/browser/speech/tts_controller_impl.cc
 +++ b/content/browser/speech/tts_controller_impl.cc
 @@ -33,6 +33,7 @@
@@ -40,8 +40,8 @@ index 9576a32499ce6e533bb195c417ac37e57921feb6..6a3908fbf95a0a12ba9f71ad45d766bf
 +#include "xrio/browser/session_voices.h"
  
  #if BUILDFLAG(IS_CHROMEOS)
- #include "content/public/browser/tts_controller_delegate.h"
-@@ -394,6 +395,12 @@ void TtsControllerImpl::OnTtsUtteranceBecameInvalid(int utterance_id) {
+ #include "content/public/browser/tts_controller_delegate_chromeos.h"
+@@ -459,6 +460,12 @@ void TtsControllerImpl::OnTtsUtteranceBecameInvalid(int utterance_id) {
  void TtsControllerImpl::GetVoices(BrowserContext* browser_context,
                                    const GURL& source_url,
                                    std::vector<VoiceData>* out_voices) {
@@ -55,19 +55,19 @@ index 9576a32499ce6e533bb195c417ac37e57921feb6..6a3908fbf95a0a12ba9f71ad45d766bf
    // if necessary.
    TtsPlatform* tts_platform = GetTtsPlatform();
 diff --git a/content/browser/speech/tts_controller_unittest.cc b/content/browser/speech/tts_controller_unittest.cc
-index 8217c717d269ba423d2151f7a30eabdd967a8a4f..99a953a3386e3af6ee2a6e435b2c095437dcc6aa 100644
+index 364f5dd9b4651d5aaa0897737a8fc1532787e9ef..3a5634a7c66ceeed8058a3c254d82edc1598fcfe 100644
 --- a/content/browser/speech/tts_controller_unittest.cc
 +++ b/content/browser/speech/tts_controller_unittest.cc
-@@ -1142,3 +1142,4 @@ TEST_F(TtsControllerTest, SpeakWhenLoadingBuiltInEngine) {
+@@ -1449,3 +1449,4 @@ TEST_F(TtsControllerTest, SpeakWhenLoadingBuiltInEngine) {
  }  // namespace content
  
  #include "xrio/browser/session_speech_tests.inc"
 +#include "xrio/browser/session_voices_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 162033d10ece3eb8625828a521c41738a14f5dae..298914964fe95bfd733f44c96c6c10ed359ed1f4 100644
+index b01ac20bd3065dbb61e1064ff080ac2307d1aa0e..4632e2c1207eed2e9edfbf0327ebbcab0fd8d2d9 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3032,6 +3032,7 @@ test("content_unittests") {
+@@ -3087,6 +3087,7 @@ test("content_unittests") {
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_media_devices_unittest.cc",
      "//xrio/browser/session_speech_tests.inc",

@@ -21,10 +21,10 @@ Verified-By: tests/persona/Locale.test.ts; tests/parity/SessionTimezone.test.ts
  4 files changed, 12 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 04bc2ec1e16385021a778cd29b4099a7423ea764..3a090917af39fe1aacfb42eb1b0db51e85b53923 100644
+index 00127a35f766c6b27fbcc2baf5df62ee831b53f8..818cf14869bbd5bc7443dc1445b308249c0cf1d3 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -397,6 +397,8 @@ source_set("browser") {
+@@ -399,6 +399,8 @@ source_set("browser") {
      "//ui/base/mojom:ui_base_types",
      "//xrio/browser:proxy_lookup",
      "//xrio/common:persona",
@@ -34,10 +34,10 @@ index 04bc2ec1e16385021a778cd29b4099a7423ea764..3a090917af39fe1aacfb42eb1b0db51e
  
    sources = [
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index f699995053dc7b022eb3855b6d30891223f7d814..926b6daaeb3a97dae721bce270f1b37161999ce5 100644
+index 04e3a9f3a65a39815ddc6750ba550e91c54665b2..bbe7908c424ee2cd13c63e5bf68b5e94a4d882d8 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -221,6 +221,7 @@
+@@ -223,6 +223,7 @@
  #include "ui/gl/gl_switches.h"
  #include "url/gurl.h"
  #include "url/origin.h"
@@ -45,7 +45,7 @@ index f699995053dc7b022eb3855b6d30891223f7d814..926b6daaeb3a97dae721bce270f1b371
  
  #if BUILDFLAG(IS_ANDROID)
  #include "base/android/child_process_binding_types.h"
-@@ -3793,6 +3794,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3804,6 +3805,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  
@@ -56,7 +56,7 @@ index f699995053dc7b022eb3855b6d30891223f7d814..926b6daaeb3a97dae721bce270f1b371
    const std::string locale =
        GetContentClient()->browser()->GetApplicationLocale();
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 86d0cefd4c815d1da2f4bf6e06b5657c1ce04784..c9bb5a863b968aa972e66528b7fc5aa4a472ec22 100644
+index 056bd22809479eac64251cfc67f37336c4438424..5e0c46cff0da82faa5b1906b0430ece9ad589d76 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -444,6 +444,7 @@ component("core") {

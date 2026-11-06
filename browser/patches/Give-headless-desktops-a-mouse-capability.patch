@@ -13,19 +13,19 @@ Verified-By: tests/parity/DesktopInput.test.ts
  2 files changed, 6 insertions(+)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index f261c72029a989e0fc0cdf0f7042b1bc12b84e07..875a6a988bd96245fefba3664b7340f729962c00 100644
+index 5aa5b0447d68508bd5224b84ec040617c9a136ac..a53e68dded8bbe8b56daf7188db4ed6800e2cdd0 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1269,6 +1269,7 @@ source_set("core") {
+@@ -1263,6 +1263,7 @@ source_set("core") {
      "//ui/webui",
      "//ui/webui:buildflags",
      "//ui/webui/tracked_element",
 +    "//xrio/browser:input_preferences",
    ]
  
-   if (!is_android) {
+   if (enable_webui_ntp) {
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 033f22b4146513c92f89eaa26bffc0366d7c9f19..7ab5a2154411cc8d9a9ab34af7ea640227f52239 100644
+index aa8b16f4672e959e35facc0796b1502d7bc1536b..288ec495354ff2cd39c0c879ea6f7b0333e83dcf 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -457,6 +457,7 @@
@@ -36,7 +36,7 @@ index 033f22b4146513c92f89eaa26bffc0366d7c9f19..7ab5a2154411cc8d9a9ab34af7ea6402
  #include "url/third_party/mozilla/url_parse.h"
  #include "url/url_constants.h"
  
-@@ -4848,6 +4849,10 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+@@ -4970,6 +4971,10 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
        prefs->GetBoolean(prefs::kWebXRImmersiveArEnabled);
  #endif
  

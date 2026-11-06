@@ -45,10 +45,10 @@ Verified-By: tests/parity/ShaderCache.test.ts, "keeps one BrowserContext's progr
  14 files changed, 74 insertions(+)
 
 diff --git a/components/viz/host/gpu_host_impl.cc b/components/viz/host/gpu_host_impl.cc
-index 3b65e20027f3621f013eced9b413a564e0ab5c69..84b53f0a21447f12029ae50f6f10a44e425cee38 100644
+index 0c150438f546aa271a84d45d63923b53e82b2f93..92a1333827f69d605033c404353e7ed5a267e4d2 100644
 --- a/components/viz/host/gpu_host_impl.cc
 +++ b/components/viz/host/gpu_host_impl.cc
-@@ -404,6 +404,12 @@ void GpuHostImpl::CloseChannel(int client_id) {
+@@ -400,6 +400,12 @@ void GpuHostImpl::CloseChannel(int client_id) {
    channel_requests_.erase(client_id);
  }
  
@@ -62,10 +62,10 @@ index 3b65e20027f3621f013eced9b413a564e0ab5c69..84b53f0a21447f12029ae50f6f10a44e
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
    CHECK(channel_requests_.contains(client_id));
 diff --git a/components/viz/host/gpu_host_impl.h b/components/viz/host/gpu_host_impl.h
-index 885b59c1a5c5472332d97dddbb435caefd1cba83..e4c75bd89398c82061be5c2c0cb001d8268912d1 100644
+index 4f71dfa3a25646a6df29e82109ef15ba714a7c4b..aadefef38bd0b149cf9c8f4b7eabfb7cf0904ff6 100644
 --- a/components/viz/host/gpu_host_impl.h
 +++ b/components/viz/host/gpu_host_impl.h
-@@ -229,6 +229,7 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
+@@ -203,6 +203,7 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
                                   const gpu::GpuDiskCacheHandle& handle);
    void RemoveChannelDiskCacheHandles(int client_id);
    void CloseChannel(int client_id);
@@ -74,10 +74,10 @@ index 885b59c1a5c5472332d97dddbb435caefd1cba83..e4c75bd89398c82061be5c2c0cb001d8
  
  #if BUILDFLAG(USE_VIZ_DEBUGGER)
 diff --git a/components/viz/service/gl/gpu_service_impl.cc b/components/viz/service/gl/gpu_service_impl.cc
-index cb26c613392657ff73a6881f78f7b4295a9bdf2d..cf529880aec0f7f8fd4988c259b010abb7641df0 100644
+index 1902eb1c7d1956cca37ce7e686ae07cb8d6dccce..3530406393aff89cfd14c5147faf486be805749f 100644
 --- a/components/viz/service/gl/gpu_service_impl.cc
 +++ b/components/viz/service/gl/gpu_service_impl.cc
-@@ -1023,6 +1023,18 @@ void GpuServiceImpl::CloseChannel(int32_t client_id) {
+@@ -1045,6 +1045,18 @@ void GpuServiceImpl::CloseChannel(int32_t client_id) {
    gpu_channel_manager_->RemoveChannel(client_id);
  }
  
@@ -97,10 +97,10 @@ index cb26c613392657ff73a6881f78f7b4295a9bdf2d..cf529880aec0f7f8fd4988c259b010ab
    wake_up_closure_ = std::move(closure);
  }
 diff --git a/components/viz/service/gl/gpu_service_impl.h b/components/viz/service/gl/gpu_service_impl.h
-index 26e42195cfb033a7731d2b48335e7dd8969fa0ec..9d203a84e5aadcd480d8cdc3da7481f4779d18c6 100644
+index cb544379bdcb42f7534becafff9c3f8b545ca198..56d1a88666f57af5e39e3ddc377b6c9ce79717fa 100644
 --- a/components/viz/service/gl/gpu_service_impl.h
 +++ b/components/viz/service/gl/gpu_service_impl.h
-@@ -182,6 +182,8 @@ class VIZ_SERVICE_EXPORT GpuServiceImpl
+@@ -194,6 +194,8 @@ class VIZ_SERVICE_EXPORT GpuServiceImpl
    void OnDiskCacheHandleDestoyed(
        const gpu::GpuDiskCacheHandle& handle) override;
    void CloseChannel(int32_t client_id) override;
@@ -110,7 +110,7 @@ index 26e42195cfb033a7731d2b48335e7dd8969fa0ec..9d203a84e5aadcd480d8cdc3da7481f4
    void CreateJpegDecodeAccelerator(
        mojo::PendingReceiver<chromeos_camera::mojom::MjpegDecodeAccelerator>
 diff --git a/components/viz/test/stub_gpu_service.cc b/components/viz/test/stub_gpu_service.cc
-index 7cea410b424a6da6930c20d2ba48a46105ec4ddf..f0b31d7cb593758c21f9deacf92a1b445edaf870 100644
+index 839c7ff72f1452c94bec659cc14f2735c9ae7c59..5dd85358236cf39deb011ab6f5d06681143a59ee 100644
 --- a/components/viz/test/stub_gpu_service.cc
 +++ b/components/viz/test/stub_gpu_service.cc
 @@ -40,6 +40,9 @@ void StubGpuService::OnDiskCacheHandleDestoyed(
@@ -124,7 +124,7 @@ index 7cea410b424a6da6930c20d2ba48a46105ec4ddf..f0b31d7cb593758c21f9deacf92a1b44
  
  void StubGpuService::GetPeakMemoryUsage(uint32_t sequence_num,
 diff --git a/components/viz/test/stub_gpu_service.h b/components/viz/test/stub_gpu_service.h
-index f7ed3ea92c38b4e9f9a3759100ce057ff9d8df9d..d64d3fb28b7d5921e6499f7bada9d7270220cbe8 100644
+index 8c5ccb1319ea07c8277ea0d359cd815b6e863205..f4531ad85295ea4e0eee915ab3359dc0622b682b 100644
 --- a/components/viz/test/stub_gpu_service.h
 +++ b/components/viz/test/stub_gpu_service.h
 @@ -44,6 +44,8 @@ class StubGpuService : public mojom::GpuService {
@@ -137,7 +137,7 @@ index f7ed3ea92c38b4e9f9a3759100ce057ff9d8df9d..d64d3fb28b7d5921e6499f7bada9d727
    void GetPeakMemoryUsage(uint32_t sequence_num,
                            GetPeakMemoryUsageCallback callback) override;
 diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
-index bc6f97719172be916da1e79fecb5c8447920259c..52f507646381342754f80bb316230522421853c5 100644
+index cddcd89f926f5f854978e24d5fd88811a0f78be4..4706f2a81c685cd700a5a0d5217dfdc4b2421de8 100644
 --- a/content/browser/browser_context_impl.cc
 +++ b/content/browser/browser_context_impl.cc
 @@ -16,10 +16,12 @@
@@ -153,7 +153,7 @@ index bc6f97719172be916da1e79fecb5c8447920259c..52f507646381342754f80bb316230522
  #include "content/browser/in_memory_federated_permission_context.h"
  #include "content/browser/permissions/permission_controller_impl.h"
  #include "content/browser/preloading/prefetch/prefetch_service.h"
-@@ -153,6 +155,13 @@ BrowserContextImpl::~BrowserContextImpl() {
+@@ -154,6 +156,13 @@ BrowserContextImpl::~BrowserContextImpl() {
  
    TtsControllerImpl::GetInstance()->OnBrowserContextDestroyed(self_);
  
@@ -168,10 +168,10 @@ index bc6f97719172be916da1e79fecb5c8447920259c..52f507646381342754f80bb316230522
    TRACE_EVENT_END("shutdown", perfetto::Track::FromPointer(this),
                    "browser_context_impl", static_cast<void*>(this));
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 9599ec67920fed572a8cd663992617de0f41311b..78de338a38c31a88982b253126c512ff371d75f0 100644
+index c62699737f8d821f8002eb527d0d4b3d18f2248d..58df679a7f8e5bddc29016332be72b70f08e6e99 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3051,6 +3051,7 @@ test("content_unittests") {
+@@ -3106,6 +3106,7 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
@@ -179,7 +179,7 @@ index 9599ec67920fed572a8cd663992617de0f41311b..78de338a38c31a88982b253126c512ff
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
-@@ -3399,6 +3400,7 @@ test("content_unittests") {
+@@ -3469,6 +3470,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",
      "//xrio/gpu:session_webgl",
@@ -188,7 +188,7 @@ index 9599ec67920fed572a8cd663992617de0f41311b..78de338a38c31a88982b253126c512ff
      "//xrio/renderer:session_local_fonts",
      "//xrio/renderer:webgpu_canvas_readback",
 diff --git a/gpu/command_buffer/service/passthrough_program_cache.cc b/gpu/command_buffer/service/passthrough_program_cache.cc
-index 4e5e46d99cde4ab2ec5a5916f64bfd86467bb7dc..cf00a7a4036c51a29d313518a74bcaac6fa8732a 100644
+index 7f5e565465d1ed71c4eeca90ba80f4b476aa1ff7..1898eb6a7dddebfa9fa2208dd26697db3683bb4e 100644
 --- a/gpu/command_buffer/service/passthrough_program_cache.cc
 +++ b/gpu/command_buffer/service/passthrough_program_cache.cc
 @@ -23,6 +23,7 @@
@@ -220,7 +220,7 @@ index 4e5e46d99cde4ab2ec5a5916f64bfd86467bb7dc..cf00a7a4036c51a29d313518a74bcaac
      return;
    }
  
-   int limit = memory_limit();
+   base::MemoryLimit limit = memory_limit();
    if (limit <= base::kCriticalMemoryPressureThreshold) {
      TrimLocked(0);
 +    xrio::BrowserContextShaders::Get().Trim(0);
@@ -258,7 +258,7 @@ index 2035ca6d60302071dd65dce88fb50ea5988ff97d..1a7824203ede0876bd968531b128f94c
    libs = []
    ldflags = []
 diff --git a/gpu/ipc/service/gpu_channel_manager.cc b/gpu/ipc/service/gpu_channel_manager.cc
-index 3b9644399957d65be5fc432578e236a3c5861b09..48763a19826c35daec7886e442dc595bf47d06fe 100644
+index 661ec6c7216e9f34649b211854d0f8eecfdb631d..71e1099c5861902919c77e04c60ea11830444460 100644
 --- a/gpu/ipc/service/gpu_channel_manager.cc
 +++ b/gpu/ipc/service/gpu_channel_manager.cc
 @@ -59,6 +59,7 @@
@@ -269,7 +269,7 @@ index 3b9644399957d65be5fc432578e236a3c5861b09..48763a19826c35daec7886e442dc595b
  
  #if BUILDFLAG(USE_DAWN)
  #include "gpu/command_buffer/service/dawn_caching_interface.h"
-@@ -482,13 +483,22 @@ void GpuChannelManager::RemoveChannel(int client_id) {
+@@ -486,13 +487,22 @@ void GpuChannelManager::RemoveChannel(int client_id) {
    // avoid reentrancy problems from the GpuChannel destructor.
    std::unique_ptr<GpuChannel> channel = std::move(it->second);
    gpu_channels_.erase(it);
@@ -292,7 +292,7 @@ index 3b9644399957d65be5fc432578e236a3c5861b09..48763a19826c35daec7886e442dc595b
  GpuChannel* GpuChannelManager::LookupChannel(int32_t client_id) const {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
  
-@@ -663,7 +673,10 @@ void GpuChannelManager::DestroyAllChannels() {
+@@ -669,7 +679,10 @@ void GpuChannelManager::DestroyAllChannels() {
    // destructor.
    auto gpu_channels = std::move(gpu_channels_);
    gpu_channels_.clear();
@@ -304,10 +304,10 @@ index 3b9644399957d65be5fc432578e236a3c5861b09..48763a19826c35daec7886e442dc595b
  
  void GpuChannelManager::GetVideoMemoryUsageStats(
 diff --git a/gpu/ipc/service/gpu_channel_manager.h b/gpu/ipc/service/gpu_channel_manager.h
-index caf38710724061427aaa2d928b83288b04223fab..1b22472c2c6039d725f01c9e104002fddc144d04 100644
+index 300d8d3ab9f2199df139e889cf4cfc2b513277bc..f4aa1d46c9013f9fa13748671e7663da5ae3fc1b 100644
 --- a/gpu/ipc/service/gpu_channel_manager.h
 +++ b/gpu/ipc/service/gpu_channel_manager.h
-@@ -139,6 +139,10 @@ class GPU_IPC_SERVICE_EXPORT GpuChannelManager
+@@ -138,6 +138,10 @@ class GPU_IPC_SERVICE_EXPORT GpuChannelManager
    // Remove the channel for a particular renderer.
    void RemoveChannel(int client_id);
  
@@ -319,7 +319,7 @@ index caf38710724061427aaa2d928b83288b04223fab..1b22472c2c6039d725f01c9e104002fd
                       bool synthetic_loss,
                       error::ContextLostReason context_lost_reason);
 diff --git a/services/viz/privileged/mojom/gl/gpu_service.mojom b/services/viz/privileged/mojom/gl/gpu_service.mojom
-index c3f507473673ac490843a55bc677dfae209de121..98b0aa8f19c7a9acef92cf6263cce9ebda3b0c64 100644
+index 4d15654d53777b24e49b943ed6c982fa3ca8c843..8a3c2ca741edfe08912a15ed45aa30131ad0c4bb 100644
 --- a/services/viz/privileged/mojom/gl/gpu_service.mojom
 +++ b/services/viz/privileged/mojom/gl/gpu_service.mojom
 @@ -112,6 +112,11 @@ interface GpuService {

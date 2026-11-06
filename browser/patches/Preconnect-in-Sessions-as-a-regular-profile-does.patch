@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 24 insertions(+), 5 deletions(-)
 
 diff --git a/chrome/browser/predictors/BUILD.gn b/chrome/browser/predictors/BUILD.gn
-index cc771a480cd03380ec188bff0275580ba3c12012..c1952db910dba51219af1c947a83625cda172f37 100644
+index e859129ed2a202279eb3ab087e8a8ca77c421726..ff09d0f89a0c69ab8e80b5fe8d1a5640f5783c97 100644
 --- a/chrome/browser/predictors/BUILD.gn
 +++ b/chrome/browser/predictors/BUILD.gn
 @@ -23,6 +23,7 @@ source_set("config") {

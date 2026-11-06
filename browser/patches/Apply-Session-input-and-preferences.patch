@@ -14,10 +14,10 @@ Co-Authored-By: Codex <noreply@openai.com>
  2 files changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index f3416a6a51bcd38248d314774b8698b4a5479e2c..50626f563b0b66f8a5c81e6cc59a5b4c0f23ae75 100644
+index f812b1ff4308b3c7cf2c5674a74c48f7ddc6c814..d89a0d9ea2459eddfa5acc4e7cdfb4740e905493 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -4045,7 +4045,11 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
+@@ -4133,7 +4133,11 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
        }
      }
    }
@@ -30,7 +30,7 @@ index f3416a6a51bcd38248d314774b8698b4a5479e2c..50626f563b0b66f8a5c81e6cc59a5b4c
  }
  
  std::optional<SkColor> GetRootScrollbarThemeColor(WebContents* web_contents) {
-@@ -4853,6 +4857,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+@@ -4975,6 +4979,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
    if (headless::IsHeadlessMode()) {
      xrio::ApplyHeadlessDesktopInput(*web_prefs);
    }
@@ -40,10 +40,10 @@ index f3416a6a51bcd38248d314774b8698b4a5479e2c..50626f563b0b66f8a5c81e6cc59a5b4c
    web_prefs->touch_drag_drop_enabled =
        base::FeatureList::IsEnabled(features::kTouchDragAndDrop);
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 298914964fe95bfd733f44c96c6c10ed359ed1f4..973d1d2d76fd94ee3faa778152210fe95040ebb1 100644
+index 4632e2c1207eed2e9edfbf0327ebbcab0fd8d2d9..b76ba0507d883d163d1fe659798e8d3157884c15 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3031,6 +3031,7 @@ test("content_unittests") {
+@@ -3086,6 +3086,7 @@ test("content_unittests") {
      "//xrio/browser/session_battery_unittest.cc",
      "//xrio/browser/session_context_tests.inc",
      "//xrio/browser/session_media_devices_unittest.cc",

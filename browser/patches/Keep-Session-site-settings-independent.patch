@@ -26,10 +26,10 @@ Verified-By: tests/parity/SessionPermissions.test.ts, "a regular-page notificati
  2 files changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
-index 2122b050eddef482f820dc1c8b2fd8ffc2e84aef..1d52d7ff985f6c2d8435ddf18f1dbd19b4ca01e2 100644
+index 831aaa964eab5ee4d7fb40c60a101dcb4083478d..62128e041b63135cf0ca629375151bad2de73552 100644
 --- a/chrome/browser/prefs/BUILD.gn
 +++ b/chrome/browser/prefs/BUILD.gn
-@@ -532,6 +532,7 @@ source_set("util_impl") {
+@@ -538,6 +538,7 @@ source_set("util_impl") {
      "//components/sync_preferences",
      "//components/ukm",
      "//components/url_formatter",
