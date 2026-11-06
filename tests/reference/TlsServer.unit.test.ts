@@ -5,7 +5,20 @@ import { Duration, Effect, Schedule } from "effect"
 import { connect as connectHttp2 } from "node:http2"
 import { connect } from "node:net"
 import { connect as connectTls } from "node:tls"
+import { ReferenceSetupError } from "./Setup.ts"
 import { serveTls } from "./TlsServer.ts"
+
+const preface = Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "latin1")
+const settings = Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0])
+/** GET https / for localhost, from HPACK's static table and one literal. */
+const headerBlock = [0x82, 0x87, 0x84, 0x41, 9, ...Buffer.from("localhost", "latin1")]
+/** A HEADERS frame on stream 1 that carries that block and ends the stream. */
+const headersFrame = Buffer.from([0, 0, headerBlock.length, 1, 0x05, 0, 0, 0, 1, ...headerBlock])
+/** RST_STREAM for stream 1 with PROTOCOL_ERROR. */
+const reset = Buffer.from([0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 1])
+
+/** Whether what the fixture recorded of a connection's start is its first frames, not an error. */
+const isFirstFrames = (start: unknown) => typeof start === "object" && start !== null && "frames" in start
 
 layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
   it.effect("records a connection that closes partway through its ClientHello, by the time it counts as closed", () =>
@@ -111,16 +124,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       yield* settled
       // A connection whose first HEADERS frame holds a header block no decoder can read.
       yield* Effect.callback<void>((resume) => {
-        const preface = Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "latin1")
-        const settings = Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0])
-        const headers = Buffer.from([0, 0, 5, 1, 0x05, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0x0f])
+        const undecodable = Buffer.from([0, 0, 5, 1, 0x05, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0x0f])
         const bad = connectTls({
           port: server.port,
           host: "127.0.0.1",
           servername: "localhost",
           ALPNProtocols: ["h2"],
           rejectUnauthorized: false
-        }, () => bad.write(Buffer.concat([preface, settings, headers])))
+        }, () => bad.write(Buffer.concat([preface, settings, undecodable])))
         bad.resume()
         bad.on("error", () => bad.destroy())
         bad.on("close", () => resume(Effect.void))
@@ -146,20 +157,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         request: (request) => requests.push(request)
       })
       yield* Effect.callback<void>((resume) => {
-        const preface = Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "latin1")
-        const settings = Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0])
-        // GET https / for localhost, from HPACK's static table and one literal.
-        const block = [0x82, 0x87, 0x84, 0x41, 9, ...Buffer.from("localhost", "latin1")]
-        const headers = Buffer.from([0, 0, block.length, 1, 0x05, 0, 0, 0, 1, ...block])
-        // RST_STREAM for stream 1 with PROTOCOL_ERROR.
-        const reset = Buffer.from([0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 1])
         const client = connectTls({
           port: server.port,
           host: "127.0.0.1",
           servername: "localhost",
           ALPNProtocols: ["h2"],
           rejectUnauthorized: false
-        }, () => client.end(Buffer.concat([preface, settings, headers, reset])))
+        }, () => client.end(Buffer.concat([preface, settings, headersFrame, reset])))
         client.resume()
         client.on("error", () => client.destroy())
         client.on("close", () => resume(Effect.void))
@@ -247,9 +251,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         abandoned: (when) => abandoned.push(when),
         request: () => {}
       })
-      // As Chrome ends a preconnected connection it does not need. A session
-      // started at once failed one of Node's internal assertions here, which
-      // Vitest reports as an unhandled error.
+      // As Chrome ends a preconnected connection it does not need.
       yield* Effect.callback<void>((resume) => {
         const client = connectTls({
           port: server.port,
@@ -269,6 +271,94 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       assert.deepStrictEqual(abandoned, ["after its TLS handshake, before HTTP/2"])
       assert.deepStrictEqual(starts, [])
     }))
+
+  // Over a stream with no native handle, HTTP/2 wraps it in a JSStreamSocket,
+  // whose writes during its shutdown fail an internal assertion, which Vitest
+  // reports as an unhandled error. A client's end starts that shutdown as HTTP/2
+  // answers it, and the race is lost on a few connections in a hundred, hence
+  // this many, with the end at different moments around the response.
+  it.effect("serves clients that end right after their frames, and closes with no error", () =>
+    Effect.gen(function*() {
+      const clients = [
+        {
+          name: "preface and SETTINGS",
+          frames: Buffer.concat([preface, settings]),
+          requested: false,
+          expectedError: undefined
+        },
+        {
+          name: "a request",
+          frames: Buffer.concat([preface, settings, headersFrame]),
+          requested: true,
+          expectedError: undefined
+        },
+        {
+          name: "a request and its reset",
+          frames: Buffer.concat([preface, settings, headersFrame, reset]),
+          requested: true,
+          expectedError: "An HTTP/2 stream failed"
+        }
+      ]
+      const connectionsOfEach = 60
+      const endAfterMillis = [undefined, 0, 1, 2]
+      for (const { expectedError, frames, name, requested } of clients) {
+        const starts: Array<unknown> = []
+        const requests: Array<unknown> = []
+        yield* Effect.scoped(Effect.gen(function*() {
+          const server = yield* serveTls({
+            hello: () => {},
+            http2Start: (start) => starts.push(start),
+            abandoned: () => {},
+            request: (request) => requests.push(request)
+          })
+          for (let connection = 0; connection < connectionsOfEach; connection += 1) {
+            const after = endAfterMillis[connection % endAfterMillis.length]
+            yield* Effect.callback<void, ReferenceSetupError>((resume) => {
+              const client = connectTls({
+                port: server.port,
+                host: "127.0.0.1",
+                servername: "localhost",
+                ALPNProtocols: ["h2"],
+                rejectUnauthorized: false
+              }, () => {
+                if (after === undefined) client.end(frames)
+                else client.write(frames, () => setTimeout(() => client.end(), after))
+              })
+              client.resume()
+              client.on(
+                "error",
+                (error) =>
+                  resume(Effect.fail(new ReferenceSetupError({ message: `A client failed: ${error.message}` })))
+              )
+              client.on("close", () => resume(Effect.void))
+            })
+            yield* Effect.sync(server.open).pipe(
+              Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("1 millis") })
+            )
+          }
+        }))
+        assert.lengthOf(requests, requested ? connectionsOfEach : 0, name)
+        const recorded = JSON.stringify(starts)
+        const first = starts.filter(isFirstFrames)
+        assert.lengthOf(first, connectionsOfEach, `${name}: ${recorded}`)
+        assert.isTrue(
+          first.every((start) => "requested" in start && start.requested === requested),
+          `${name}: ${recorded}`
+        )
+        // Anything else recorded would make a parity run read its capture as failed.
+        assert.isTrue(
+          starts.filter((start) => !isFirstFrames(start)).every((start) =>
+            expectedError !== undefined && typeof start === "object" && start !== null && "error" in start &&
+            String(start.error).startsWith(expectedError)
+          ),
+          `${name}: ${recorded}`
+        )
+      }
+    }), {
+    // It takes about a second. A busy runner has stalled the TLS case in
+    // Fixture.unit.test.ts, which takes 0.6 seconds, past Vitest's default of 5.
+    timeout: 30_000
+  })
 
   it.effect("closes when its scope does, even with a connection stuck partway through its ClientHello", () =>
     Effect.gen(function*() {

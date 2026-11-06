@@ -4,7 +4,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, createPublicKey } from "node:crypto"
 import { createServer as createHttp2Server } from "node:http2"
 import { createServer as createTcpServer, type Socket } from "node:net"
-import { Duplex } from "node:stream"
 import { createSecureContext, TLSSocket } from "node:tls"
 import { type Ends, endsOf } from "./Connection.ts"
 import { ReferenceSetupError } from "./Setup.ts"
@@ -100,69 +99,14 @@ const makeCertificate = Effect.fn("TlsServer.makeCertificate")(function*() {
 }, Effect.scoped)
 
 /**
- * Hands TLS a stream that first replays `head`, the bytes already read off
- * `socket` to find the ClientHello, then the rest of the socket's. TLSSocket
- * reads a net.Socket's native handle directly, which would lose `head`.
- */
-const replaying = (socket: Socket, head: Buffer) => {
-  const stream = new Duplex({
-    read() {
-      socket.resume()
-    },
-    write(chunk: Buffer, _encoding, done) {
-      socket.write(chunk, done)
-    },
-    final(done) {
-      socket.end(done)
-    },
-    destroy(error, done) {
-      socket.destroy()
-      done(error)
-    }
-  })
-  stream.push(head)
-  socket.on("data", (chunk: Buffer) => {
-    if (!stream.push(chunk)) socket.pause()
-  })
-  socket.on("end", () => stream.push(null))
-  socket.on("error", (error) => stream.destroy(error))
-  return stream
-}
-
-/**
- * Passes a TLS connection's decrypted bytes on to HTTP/2, copying what the
- * client sent to `seen` on the way.
- */
-const tapped = (inner: TLSSocket, seen: (chunk: Buffer) => void) => {
-  const stream = new Duplex({
-    read() {
-      inner.resume()
-    },
-    write(chunk: Buffer, _encoding, done) {
-      inner.write(chunk, done)
-    },
-    final(done) {
-      inner.end(done)
-    },
-    destroy(error, done) {
-      inner.destroy()
-      done(error)
-    }
-  })
-  inner.on("data", (chunk: Buffer) => {
-    seen(chunk)
-    if (!stream.push(chunk)) inner.pause()
-  })
-  inner.on("end", () => stream.push(null))
-  inner.on("error", (error) => stream.destroy(error))
-  return stream
-}
-
-/**
  * Serves HTTPS on a free port of 127.0.0.1 while the scope is open, with a
- * certificate for localhost, HTTP/2 only. It reads each connection's
- * ClientHello before TLS starts, and each HTTP/2 connection's first frames
- * after, and answers every request with an empty page. It answers each
+ * certificate for localhost, HTTP/2 only: a client that offers no ALPN is
+ * recorded, then refused. It reads each connection's ClientHello before TLS
+ * starts, and each HTTP/2 connection's first frames after, and answers every
+ * request with an empty page. HTTP/2 starts once the client's first HEADERS
+ * frame arrives, so the server's SETTINGS follow that frame: HTTP/2 lets a
+ * client send its first frames without waiting for them, as Chrome does, and
+ * a client that waits would wait until the scope closes. It answers each
  * ClientHello `answerAfter` after reading it, as a distant server would
  * answer; a connection the client closes meanwhile is abandoned during its
  * handshake.
@@ -250,7 +194,13 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(
       let answered = false
       const answer = () => {
         answered = true
-        const tls = new TLSSocket(replaying(socket, head), { isServer: true, secureContext, ALPNProtocols: ["h2"] })
+        // TLS starts with what is back in the socket's buffer, then reads the
+        // socket's native handle, as HTTP/2 does TLS's. Over any other stream,
+        // Node would wrap each in a JSStreamSocket, whose writes during its
+        // shutdown fail an internal assertion, and a client's end starts that
+        // shutdown as HTTP/2 answers it.
+        socket.unshift(head)
+        const tls = new TLSSocket(socket, { isServer: true, secureContext, ALPNProtocols: ["h2"] })
         closing += 1
         tls.once("close", finished)
         // What TLS failed with, if it did: a connection the browser simply
@@ -260,8 +210,6 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(
           failure = error.message
           tls.destroy()
         })
-        // TLS reads the socket through a stream of its own, which does not close it when the socket does.
-        socket.once("close", () => tls.destroy())
         // A handshake that fails after the ClientHello is recorded too, or a
         // failed connection with the same ClientHello as a good one would vanish.
         let secured = false
@@ -278,25 +226,25 @@ export const serveTls = Effect.fn("TlsServer.serveTls")(function*(
             Effect.runSync(
               parseHttp2Start(sent, closed).pipe(Effect.catch((error) => Effect.succeed({ error: error.message })))
             )
-          // HTTP/2 starts on the client's first bytes. A session started at
-          // once would send its SETTINGS to a client that may close without a
-          // word, as Chrome closes a preconnected connection it does not need,
-          // and Node's HTTP/2 over a stream can then write while that stream is
-          // shutting down, which fails one of Node's internal assertions.
-          let session = false
-          const stream = tapped(tls, (data) => {
-            if (!session) {
-              session = true
-              peerOfNext = peer
-              http2.emit("connection", stream)
-            }
-            if (started) return
+          // HTTP/2 takes the connection over once its first frames are read, as
+          // from then on it reads TLS's native handle, out of this code's sight.
+          const readFrames = (data: Buffer) => {
             sent = Buffer.concat([sent, data])
             const start = startOf(false)
             if (start === undefined) return
             started = true
             events.http2Start(start, peer)
-          })
+            tls.off("data", readFrames)
+            tls.pause()
+            tls.unshift(sent)
+            peerOfNext = peer
+            http2.emit("connection", tls)
+            // HTTP/2 waits for this on a TLS socket whose `secureConnecting` is
+            // set, and only Node's own TLS server clears that on a server's
+            // socket. The handshake is done by now.
+            tls.emit("secureConnect")
+          }
+          tls.on("data", readFrames)
           // A connection that closes before its first request still sent its
           // first frames, or failed to, unless it sent nothing at all.
           tls.once("close", () => {
