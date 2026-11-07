@@ -146,7 +146,13 @@ export type Launched = Effect.Success<ReturnType<typeof launch>>
 /** Closes a browser `launch` started, which must then exit cleanly. */
 export const closeBrowser = Effect.fn("Launch.closeBrowser")(function*(browser: Launched) {
   yield* browser.send("Browser.close", {}).pipe(Effect.ignore)
-  assert.strictEqual(yield* browser.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+  // An exit takes a median of 100 to 400 ms, but a loaded host slows it far more
+  // than it slows a page. Measured in SessionPermissions' browsers in CI's runner
+  // image in November 2026, an exit passed 10 seconds from a host load of 50, on
+  // about 9 of 100 exits at loads above 100, and took up to 85 seconds, so this
+  // allows 90. A case with less than 90 seconds of its limit left fails on that
+  // limit instead.
+  assert.strictEqual(yield* browser.exitCode.pipe(Effect.timeout("90 seconds")), 0)
 })
 
 /**

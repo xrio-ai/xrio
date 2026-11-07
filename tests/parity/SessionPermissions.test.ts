@@ -246,7 +246,11 @@ const denied = (names: ReadonlyArray<string>) => Object.fromEntries(names.map((n
 
 /**
  * The script that asks the queries of the page, or of its frame, and publishes
- * their states as the report's attribute `report`.
+ * their states as the report's attribute `report`. It asks each again every half
+ * second until it is answered: on a busy host, Chromium, Chrome for Testing
+ * included, sometimes never answers a query a child frame asks as it starts,
+ * though it answers the same question asked later. The stall was only ever seen
+ * in the child frame; the page's own queries share this script.
  */
 const askQueries = (report: string, frame: boolean) => {
   const descriptors = Object.fromEntries(
@@ -256,9 +260,17 @@ const askQueries = (report: string, frame: boolean) => {
   )
   return `
     const descriptors = ${JSON.stringify(descriptors)};
+    const askUntilAnswered = descriptor => {
+      let retry;
+      return new Promise((resolve, reject) => {
+        const ask = () => navigator.permissions.query(descriptor).then(resolve, reject);
+        ask();
+        retry = setInterval(ask, 500);
+      }).finally(() => clearInterval(retry));
+    };
     Promise.all(Object.entries(descriptors).map(([name, descriptor]) => {
       if ('requestedOrigin' in descriptor) descriptor.requestedOrigin = location.origin;
-      return navigator.permissions.query(descriptor).then(status => [name, status.state]);
+      return askUntilAnswered(descriptor).then(status => [name, status.state]);
     })).then(states => parent.document.querySelector('#report')
       .setAttribute('${report}', JSON.stringify(Object.fromEntries(states))));`
 }
