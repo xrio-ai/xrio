@@ -28,6 +28,7 @@ export type Surface =
   | "languages"
   | "fieldTrials"
   | "lineEndings"
+  | "webAuthn"
   | "linuxIdentity"
   | "linuxHardware"
   | "linuxWindow"

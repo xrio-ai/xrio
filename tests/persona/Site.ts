@@ -263,6 +263,21 @@ export const SystemColorsReport = Schema.Struct({
 })
 
 /**
+ * What one window reads of WebAuthn's client capabilities: every key
+ * `PublicKeyCredential.getClientCapabilities()` answers, and whether a
+ * user-verifying platform authenticator and conditional mediation are
+ * available.
+ */
+const WebAuthnScopeReport = Schema.Struct({
+  capabilities: Schema.Record(Schema.String, Schema.Boolean),
+  userVerifyingPlatformAuthenticatorAvailable: Schema.Boolean,
+  conditionalMediationAvailable: Schema.Boolean
+})
+
+/** What the WebAuthn page and its cross-site frame read; workers have no `PublicKeyCredential`. */
+export const WebAuthnReport = Schema.Struct({ page: WebAuthnScopeReport, frame: WebAuthnScopeReport })
+
+/**
  * The media types, decoder codecs and sizes, and encoder codecs and modes the
  * media probe asks about: those of the Windows capture, so its answers compare.
  */
@@ -1246,6 +1261,20 @@ function readSystemColors() {
   return { schemes, offscreenCanvas }
 }`
 
+/**
+ * Reads WebAuthn's client capabilities in a window, asking the three
+ * questions at once, as a page does, so that an answer that waits holds back
+ * none of the others.
+ */
+const readWebAuthn = `async function readWebAuthn() {
+  const [capabilities, userVerifyingPlatformAuthenticatorAvailable, conditionalMediationAvailable] = await Promise.all([
+    PublicKeyCredential.getClientCapabilities(),
+    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+    PublicKeyCredential.isConditionalMediationAvailable()
+  ])
+  return { capabilities, userVerifyingPlatformAuthenticatorAvailable, conditionalMediationAvailable }
+}`
+
 const files = (port: number): Readonly<Record<string, { readonly type: string; readonly body: string }>> => ({
   "/": { type: "text/html", body: page(port) },
   "/hints": { type: "text/plain", body: "" },
@@ -1330,6 +1359,23 @@ window.report = (async () => ({ page: readSystemColors(), frame: await fromFrame
   "/system-colors-worker.js": {
     type: "text/javascript",
     body: `${readSystemColors}\npostMessage(readSystemColors())`
+  },
+  // A page whose window.report resolves to what it and its cross-site frame
+  // read of WebAuthn's client capabilities.
+  "/webauthn": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body><script>${readWebAuthn}
+const fromFrame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)))
+const frame = document.createElement("iframe")
+frame.src = "http://localhost:${port}/webauthn-frame" + location.search
+document.body.append(frame)
+window.report = (async () => ({ page: await readWebAuthn(), frame: await fromFrame }))()
+</script>`
+  },
+  "/webauthn-frame": {
+    type: "text/html",
+    body:
+      `<!DOCTYPE html><script>${readWebAuthn}\nreadWebAuthn().then((report) => parent.postMessage(report, "*"))</script>`
   },
   "/media-worker.js": {
     type: "text/javascript",

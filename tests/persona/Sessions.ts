@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Persona } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
-import { Effect, Schema } from "effect"
+import { type Duration, Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
 import { implemented } from "./implemented.ts"
 import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
@@ -16,7 +16,8 @@ import {
   SoundReport,
   SystemColorsReport,
   TextScaledReport,
-  ViewportReport
+  ViewportReport,
+  WebAuthnReport
 } from "./Site.ts"
 
 /**
@@ -157,9 +158,11 @@ const readReport = Effect.fn("Sessions.readReport")(function*<A>(
     readonly schema: Schema.Codec<A>
     readonly expression?: string
     readonly userGesture?: boolean
+    /** How long the page's report may take; the driver's default for a command otherwise. */
+    readonly timeout?: Duration.Input
   }
 ) {
-  const { path, name, schema, expression = "window.report", userGesture } = probe
+  const { path, name, schema, expression = "window.report", userGesture, timeout } = probe
   const context = yield* BrowserContext.make(browser.connection, session === undefined ? {} : { session })
   const page = yield* Page.open(context)
   yield* Page.navigate(page, pageUrl(site, session, path), { maxWait: "30 seconds" })
@@ -168,7 +171,7 @@ const readReport = Effect.fn("Sessions.readReport")(function*<A>(
     awaitPromise: true,
     returnByValue: true,
     ...(userGesture === undefined ? {} : { userGesture })
-  })
+  }, timeout === undefined ? undefined : { timeout })
   if (evaluation.exceptionDetails !== undefined) {
     return yield* new AcceptanceError({
       message: `The ${name} page failed: ${evaluation.exceptionDetails.exception?.description ?? "no description"}`
@@ -310,6 +313,26 @@ export const readSystemColors = Effect.fn("Sessions.readSystemColors")(function*
     path: "/system-colors",
     name: "system colors",
     schema: SystemColorsReport
+  })
+  return report
+}, Effect.scoped)
+
+/**
+ * Reads, in a new BrowserContext, created with `session` when given, what
+ * the WebAuthn page and its cross-site frame read of WebAuthn's client
+ * capabilities, given `timeout` to answer.
+ */
+export const readWebAuthn = Effect.fn("Sessions.readWebAuthn")(function*(
+  browser: Browser.Browser,
+  site: Site,
+  session: BrowserContext.SessionSettings | undefined,
+  timeout: Duration.Input
+) {
+  const { report } = yield* readReport(browser, site, session, {
+    path: "/webauthn",
+    name: "WebAuthn",
+    schema: WebAuthnReport,
+    timeout
   })
   return report
 }, Effect.scoped)

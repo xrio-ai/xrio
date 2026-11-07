@@ -30,8 +30,10 @@ const integrationTest = {
 // it, and other browsers fail them. Persona tests check what Xrio Browser
 // applies of a Session's Persona; each surface's tests run once the browser
 // implements it (tests/persona/implemented.ts), on a host whose browser reports
-// at least 10 processors and memory bucket 16. The parity harness compares
-// Xrio Browser with Chrome for Testing of the same version, named by
+// at least 10 processors and memory bucket 16, and that has no Bluetooth
+// adapter, since a BrowserContext without a Persona gives the host's WebAuthn
+// answers and the tests expect those of a host without one. The parity harness
+// compares Xrio Browser with Chrome for Testing of the same version, named by
 // XRIO_REFERENCE_PATH, in a network namespace with loopback alone
 // (tests/reference/isolated.sh). The leak tests and the check that the
 // browser contacts no host but its pages' run on Linux, each in a network
