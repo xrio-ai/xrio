@@ -2,10 +2,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, Schema, Scope } from "effect"
-import { connect, type Socket } from "node:net"
 import { connect as connectTls, type ConnectionOptions } from "node:tls"
 import { proxyTarget, serve } from "./Fixture.ts"
-import { ReferenceSetupError } from "./Setup.ts"
+import { answered, ReferenceSetupError } from "./Setup.ts"
 
 // A DNS label: a letter, then letters and digits, each a digit of base 36.
 const Label = Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 35 }))).check(
@@ -101,23 +100,11 @@ const handshake = Effect.fn("Fixture.handshake")(function*(options: ConnectionOp
 })
 
 /** A tunnel to the TLS site at localhost through the upstream proxy at `proxyPort`, once the proxy answers. */
-const tunnel = Effect.fn("Fixture.tunnel")(function*(proxyPort: number, tlsPort: number) {
-  return yield* Effect.callback<Socket, ReferenceSetupError>((resume) => {
-    const socket = connect(proxyPort, "127.0.0.1", () => {
-      socket.write(`CONNECT localhost:${tlsPort} HTTP/1.1\r\nHost: localhost:${tlsPort}\r\n\r\n`)
-    })
-    const fail = (why: string) => resume(Effect.fail(new ReferenceSetupError({ message: `The tunnel ${why}` })))
-    const onError = (error: Error) => fail(`failed: ${error.message}`)
-    const onClose = () => fail("closed before the proxy answered")
-    socket.once("error", onError)
-    socket.once("close", onClose)
-    socket.once("data", () => {
-      socket.off("error", onError)
-      socket.off("close", onClose)
-      resume(Effect.succeed(socket))
-    })
-  })
-})
+const tunnel = (proxyPort: number, tlsPort: number) =>
+  answered(
+    { port: proxyPort, host: "127.0.0.1" },
+    `CONNECT localhost:${tlsPort} HTTP/1.1\r\nHost: localhost:${tlsPort}\r\n\r\n`
+  )
 
 layer(NodeServices.layer, { excludeTestServices: true })("serve", (it) => {
   // Telling this process's connections from a browser's reads Linux's /proc.
@@ -154,15 +141,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("serve", (it) => {
         const site = new URL(fixture.url("socket"))
         // Half open, as a stuck client leaves it: the fixture ends its side after
         // the handshake, and this client never ends its own.
-        const client = yield* Effect.callback<Socket>((resume) => {
-          const socket = connect({ host: site.hostname, port: Number(site.port), allowHalfOpen: true }, () =>
-            socket.write(
-              `GET /socket?run=socket HTTP/1.1\r\nHost: ${site.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
-                + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-            ))
-          socket.once("data", () =>
-            resume(Effect.succeed(socket)))
-        })
+        const client = yield* answered(
+          { host: site.hostname, port: Number(site.port), allowHalfOpen: true },
+          `GET /socket?run=socket HTTP/1.1\r\nHost: ${site.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
+            + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
         yield* Scope.close(scope, Exit.void)
         assert.isFalse(client.destroyed)
         client.destroy()

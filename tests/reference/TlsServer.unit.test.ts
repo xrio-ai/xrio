@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Schedule } from "effect"
+import { Deferred, Duration, Effect, Schedule } from "effect"
 import { connect as connectHttp2 } from "node:http2"
 import { connect } from "node:net"
 import { connect as connectTls } from "node:tls"
-import { ReferenceSetupError } from "./Setup.ts"
+import { clientFailed, type ReferenceSetupError } from "./Setup.ts"
 import { serveTls } from "./TlsServer.ts"
 
 const preface = Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "latin1")
@@ -20,6 +20,25 @@ const reset = Buffer.from([0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 1])
 /** Whether what the fixture recorded of a connection's start is its first frames, not an error. */
 const isFirstFrames = (start: unknown) => typeof start === "object" && start !== null && "frames" in start
 
+/** Options to connect to the fixture's TLS site on `port`, offering HTTP/2. */
+const tlsSiteOptions = (port: number) => ({
+  port,
+  host: "127.0.0.1",
+  servername: "localhost",
+  ALPNProtocols: ["h2"],
+  rejectUnauthorized: false
+})
+
+/**
+ * The time for a case that waits out the fixture's answer. In the 507 runs of
+ * CI's `check` job from October 14, when the 300 ms case was added, to November
+ * 6, 2026, it took at most 386 ms. It took 361 and 339 ms in the two runs where
+ * the TLS case in Fixture.unit.test.ts hit its limit of 5 seconds then. The case
+ * whose client leaves after 50 ms never reached 300 ms, from where Vitest prints
+ * a case's time. This is more than ten times the slowest.
+ */
+const answerWaitTimeout = 5_000
+
 layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
   it.effect("records a connection that closes partway through its ClientHello, by the time it counts as closed", () =>
     Effect.gen(function*() {
@@ -31,8 +50,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         request: () => {}
       })
       // A TLS record header and the start of a ClientHello that says it is longer.
-      yield* Effect.callback<void>((resume) => {
+      yield* Effect.callback<void, ReferenceSetupError>((resume) => {
         const socket = connect(server.port, "127.0.0.1", () => socket.end(Buffer.from([22, 3, 1, 0, 200, 1, 0, 0])))
+        socket.on("error", (error) => resume(clientFailed(error.message)))
         socket.on("close", () => resume(Effect.void))
       })
       yield* Effect.sync(server.open).pipe(
@@ -60,19 +80,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") })
       )
       // A connection that completes its handshake, then closes.
-      yield* Effect.callback<void>((resume) => {
-        const good = connectTls({
-          port: server.port,
-          host: "127.0.0.1",
-          servername: "localhost",
-          ALPNProtocols: ["h2"],
-          rejectUnauthorized: false
-        }, () => good.destroy())
+      yield* Effect.callback<void, ReferenceSetupError>((resume) => {
+        const good = connectTls(tlsSiteOptions(server.port), () => good.destroy())
+        good.on("error", (error) => resume(clientFailed(error.message)))
         good.on("close", () => resume(Effect.void))
       })
       yield* settled
       // Another that sends the same ClientHello, then a record no handshake accepts.
-      yield* Effect.callback<void>((resume) => {
+      yield* Effect.callback<void, ReferenceSetupError>((resume) => {
         const garbage = Buffer.from([22, 3, 3, 0, 4, 99, 0, 0, 0])
         const failing = connect(
           server.port,
@@ -81,6 +96,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         )
         // Reads and drops the server's reply, without which the socket never sees the end and closes.
         failing.resume()
+        failing.on("error", (error) => resume(clientFailed(error.message)))
         failing.on("close", () => resume(Effect.void))
       })
       yield* settled
@@ -111,27 +127,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") })
       )
       // A good connection, which makes its request.
-      yield* Effect.callback<void>((resume) => {
+      yield* Effect.callback<void, ReferenceSetupError>((resume) => {
         const client = connectHttp2(`https://127.0.0.1:${server.port}`, {
           servername: "localhost",
           rejectUnauthorized: false
         })
         const request = client.request({ ":path": "/tls" })
         request.resume()
-        request.on("end", () => client.close())
+        request.on("close", () => client.close())
+        request.on("error", (error) => resume(clientFailed(error.message)))
+        client.on("error", (error) => resume(clientFailed(error.message)))
         client.on("close", () => resume(Effect.void))
       })
       yield* settled
       // A connection whose first HEADERS frame holds a header block no decoder can read.
       yield* Effect.callback<void>((resume) => {
         const undecodable = Buffer.from([0, 0, 5, 1, 0x05, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0x0f])
-        const bad = connectTls({
-          port: server.port,
-          host: "127.0.0.1",
-          servername: "localhost",
-          ALPNProtocols: ["h2"],
-          rejectUnauthorized: false
-        }, () => bad.write(Buffer.concat([preface, settings, undecodable])))
+        const bad = connectTls(
+          tlsSiteOptions(server.port),
+          () => bad.write(Buffer.concat([preface, settings, undecodable]))
+        )
         bad.resume()
         bad.on("error", () => bad.destroy())
         bad.on("close", () => resume(Effect.void))
@@ -157,13 +172,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
         request: (request) => requests.push(request)
       })
       yield* Effect.callback<void>((resume) => {
-        const client = connectTls({
-          port: server.port,
-          host: "127.0.0.1",
-          servername: "localhost",
-          ALPNProtocols: ["h2"],
-          rejectUnauthorized: false
-        }, () => client.end(Buffer.concat([preface, settings, headersFrame, reset])))
+        const client = connectTls(
+          tlsSiteOptions(server.port),
+          () => client.end(Buffer.concat([preface, settings, headersFrame, reset]))
+        )
         client.resume()
         client.on("error", () => client.destroy())
         client.on("close", () => resume(Effect.void))
@@ -180,66 +192,63 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       )
     }))
 
-  it.effect("records each ClientHello at once and answers it only after the time it is given", () =>
-    Effect.gen(function*() {
-      const answerAfter = Duration.millis(300)
-      const hellos: Array<number> = []
-      const server = yield* serveTls({
-        hello: () => hellos.push(performance.now()),
-        http2Start: () => {},
-        abandoned: () => {},
-        request: () => {}
-      }, answerAfter)
-      const secured = yield* Effect.callback<number>((resume) => {
-        const client = connectTls({
-          port: server.port,
-          host: "127.0.0.1",
-          servername: "localhost",
-          ALPNProtocols: ["h2"],
-          rejectUnauthorized: false
-        }, () => {
-          resume(Effect.succeed(performance.now()))
-          client.destroy()
+  it.effect(
+    "records each ClientHello at once and answers it only after the time it is given",
+    () =>
+      Effect.gen(function*() {
+        const answerAfter = Duration.millis(300)
+        const hellos: Array<number> = []
+        const server = yield* serveTls({
+          hello: () => hellos.push(performance.now()),
+          http2Start: () => {},
+          abandoned: () => {},
+          request: () => {}
+        }, answerAfter)
+        const secured = yield* Effect.callback<number, ReferenceSetupError>((resume) => {
+          const client = connectTls(tlsSiteOptions(server.port), () => {
+            resume(Effect.succeed(performance.now()))
+            client.destroy()
+          })
+          client.on("error", (error) => resume(clientFailed(error.message)))
+          client.on("close", () => resume(clientFailed("it closed before its handshake was done")))
         })
-      })
-      const [hello] = hellos
-      assert.isDefined(hello)
-      // A timer may fire up to a millisecond early, as Node rounds it.
-      assert.isAtLeast(secured - hello, Duration.toMillis(answerAfter) - 1)
-    }))
+        const [hello] = hellos
+        assert.isDefined(hello)
+        // A timer may fire up to a millisecond early, as Node rounds it.
+        assert.isAtLeast(secured - hello, Duration.toMillis(answerAfter) - 1)
+      }),
+    answerWaitTimeout
+  )
 
-  it.effect("records a connection the client closes while its answer waits as abandoned during its handshake", () =>
-    Effect.gen(function*() {
-      const hellos: Array<unknown> = []
-      const starts: Array<unknown> = []
-      const abandoned: Array<string> = []
-      const server = yield* serveTls({
-        hello: (hello) => hellos.push(hello),
-        http2Start: (start) => starts.push(start),
-        abandoned: (when) => abandoned.push(when),
-        request: () => {}
-      }, Duration.millis(300))
-      yield* Effect.callback<void>((resume) => {
-        const client = connectTls({
-          port: server.port,
-          host: "127.0.0.1",
-          servername: "localhost",
-          ALPNProtocols: ["h2"],
-          rejectUnauthorized: false
+  it.effect(
+    "records a connection the client closes while its answer waits as abandoned during its handshake",
+    () =>
+      Effect.gen(function*() {
+        const hellos: Array<unknown> = []
+        const starts: Array<unknown> = []
+        const abandoned: Array<string> = []
+        const server = yield* serveTls({
+          hello: (hello) => hellos.push(hello),
+          http2Start: (start) => starts.push(start),
+          abandoned: (when) => abandoned.push(when),
+          request: () => {}
+        }, Duration.millis(300))
+        yield* Effect.callback<void>((resume) => {
+          const client = connectTls(tlsSiteOptions(server.port))
+          client.on("error", () => client.destroy())
+          client.on("close", () => resume(Effect.void))
+          setTimeout(() => client.destroy(), 50)
         })
-        client.on("error", () => client.destroy())
-        client.on("close", () => resume(Effect.void))
-        setTimeout(() => client.destroy(), 50)
-      })
-      yield* Effect.sync(server.open).pipe(
-        Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") }),
-        Effect.timeout("5 seconds")
-      )
-      assert.lengthOf(hellos, 1)
-      // Once, though both the close and the answer could record it.
-      assert.deepStrictEqual(abandoned, ["during its TLS handshake"])
-      assert.deepStrictEqual(starts, [])
-    }))
+        yield* Effect.sync(server.open).pipe(
+          Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") })
+        )
+        assert.lengthOf(hellos, 1)
+        // Once, though both the close and the answer could record it.
+        assert.deepStrictEqual(abandoned, ["during its TLS handshake"])
+        assert.deepStrictEqual(starts, [])
+      }),
+    answerWaitTimeout
+  )
 
   it.effect("starts no HTTP/2 session for a connection the client ends right after its handshake", () =>
     Effect.gen(function*() {
@@ -253,20 +262,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
       })
       // As Chrome ends a preconnected connection it does not need.
       yield* Effect.callback<void>((resume) => {
-        const client = connectTls({
-          port: server.port,
-          host: "127.0.0.1",
-          servername: "localhost",
-          ALPNProtocols: ["h2"],
-          rejectUnauthorized: false
-        }, () => client.end())
+        const client = connectTls(tlsSiteOptions(server.port), () => client.end())
         client.resume()
         client.on("error", () => client.destroy())
         client.on("close", () => resume(Effect.void))
       })
       yield* Effect.sync(server.open).pipe(
-        Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") }),
-        Effect.timeout("5 seconds")
+        Effect.repeat({ until: (open) => open === 0, schedule: Schedule.spaced("20 millis") })
       )
       assert.deepStrictEqual(abandoned, ["after its TLS handshake, before HTTP/2"])
       assert.deepStrictEqual(starts, [])
@@ -314,22 +316,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
           for (let connection = 0; connection < connectionsOfEach; connection += 1) {
             const after = endAfterMillis[connection % endAfterMillis.length]
             yield* Effect.callback<void, ReferenceSetupError>((resume) => {
-              const client = connectTls({
-                port: server.port,
-                host: "127.0.0.1",
-                servername: "localhost",
-                ALPNProtocols: ["h2"],
-                rejectUnauthorized: false
-              }, () => {
+              const client = connectTls(tlsSiteOptions(server.port), () => {
                 if (after === undefined) client.end(frames)
                 else client.write(frames, () => setTimeout(() => client.end(), after))
               })
               client.resume()
-              client.on(
-                "error",
-                (error) =>
-                  resume(Effect.fail(new ReferenceSetupError({ message: `A client failed: ${error.message}` })))
-              )
+              client.on("error", (error) => resume(clientFailed(error.message)))
               client.on("close", () => resume(Effect.void))
             })
             yield* Effect.sync(server.open).pipe(
@@ -362,7 +354,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
 
   it.effect("closes when its scope does, even with a connection stuck partway through its ClientHello", () =>
     Effect.gen(function*() {
-      const socketClosed = yield* Effect.scoped(Effect.gen(function*() {
+      const closed = yield* Deferred.make<void, ReferenceSetupError>()
+      yield* Effect.scoped(Effect.gen(function*() {
         const server = yield* serveTls({
           hello: () => {},
           http2Start: () => {},
@@ -370,15 +363,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("serveTls", (it) => {
           request: () => {}
         })
         const socket = connect(server.port, "127.0.0.1", () => socket.write(Buffer.from([22, 3, 1, 0, 200, 1])))
-        const closed = Effect.callback<void>((resume) => {
-          socket.on("close", () => resume(Effect.void))
+        // The server destroying the connection as its scope closes resets it if
+        // its bytes are still unread, which closes it as well.
+        socket.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ECONNRESET") Deferred.doneUnsafe(closed, clientFailed(error.message))
         })
+        socket.on("close", () => Deferred.doneUnsafe(closed, Effect.void))
         yield* Effect.sync(server.open).pipe(
-          Effect.repeat({ until: (open) => open === 1, schedule: Schedule.spaced("20 millis") })
+          Effect.repeat({ until: (open) => open === 1, schedule: Schedule.spaced("20 millis") }),
+          // Closing before the server holds it would leave nothing stuck for the scope to close.
+          Effect.raceFirst(
+            Deferred.await(closed).pipe(Effect.andThen(clientFailed("it closed before the server held it")))
+          )
         )
-        return closed
-      })).pipe(Effect.timeout("5 seconds"))
+      }))
       // The server destroyed the stuck connection as it closed.
-      yield* socketClosed.pipe(Effect.timeout("5 seconds"))
+      yield* Deferred.await(closed)
     }))
 })

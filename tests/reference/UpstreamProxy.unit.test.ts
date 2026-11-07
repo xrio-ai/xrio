@@ -4,6 +4,7 @@ import { Effect, Schedule, Schema } from "effect"
 import { Agent, createServer as createHttpServer, request as httpRequest } from "node:http"
 import { connect, createServer, type Server, type Socket } from "node:net"
 import { type Ends, endsOf, key } from "./Connection.ts"
+import { answered, clientFailed, type ReferenceSetupError } from "./Setup.ts"
 import { authority, serveProxy } from "./UpstreamProxy.ts"
 
 // A DNS label: a letter, then letters and digits, each a digit of base 36.
@@ -58,18 +59,22 @@ describe("serveProxy", () => {
         sockets.push(socket)
         socket.resume()
       })
-      yield* Effect.addFinalizer(() => Effect.sync(() => sockets.forEach((socket) => socket.destroy())))
       const port = yield* listening(server)
+      // After listening, so that it runs first: closing the server waits for its connections.
+      yield* Effect.addFinalizer(() => Effect.sync(() => sockets.forEach((socket) => socket.destroy())))
       // Through the proxy, once it has answered the CONNECT.
-      const tunnel = yield* Effect.callback<Socket>((resume) => {
-        const socket = connect(proxy.port, "127.0.0.1", () => {
-          socket.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`)
-        })
-        socket.once("data", () => resume(Effect.succeed(socket)))
-      })
+      const tunnel = yield* answered(
+        { port: proxy.port, host: "127.0.0.1" },
+        `CONNECT 127.0.0.1:${port} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`
+      )
       // Straight to the server.
-      const direct = yield* Effect.callback<Socket>((resume) => {
-        const socket = connect(port, "127.0.0.1", () => resume(Effect.succeed(socket)))
+      const direct = yield* Effect.callback<Socket, ReferenceSetupError>((resume) => {
+        const onError = (error: Error) => resume(clientFailed(error.message))
+        const socket = connect(port, "127.0.0.1", () => {
+          socket.off("error", onError)
+          resume(Effect.succeed(socket))
+        })
+        socket.once("error", onError)
       })
       yield* until(() => seen.length === 2)
       const directEnds = key(endsOf(direct, "client"))
@@ -95,15 +100,11 @@ describe("serveProxy", () => {
       const port = yield* listening(server)
       // Two requests, which the proxy may send over one connection kept alive.
       for (const path of ["/first", "/second"]) {
-        yield* Effect.callback<void>((resume) => {
-          const socket = connect(proxy.port, "127.0.0.1", () => {
-            socket.write(`GET http://127.0.0.1:${port}${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`)
-          })
-          socket.once("data", () => {
-            socket.destroy()
-            resume(Effect.void)
-          })
-        })
+        const socket = yield* answered(
+          { port: proxy.port, host: "127.0.0.1" },
+          `GET http://127.0.0.1:${port}${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`
+        )
+        socket.destroy()
       }
       assert.deepStrictEqual(known, [true, true])
     }))
@@ -123,14 +124,16 @@ describe("serveProxy", () => {
       yield* Effect.addFinalizer(() => Effect.sync(() => agent.destroy()))
       // More requests than Node's default limit of ten listeners an event.
       for (let index = 0; index < 12; index++) {
-        yield* Effect.callback<void>((resume) => {
+        yield* Effect.callback<void, ReferenceSetupError>((resume) => {
           httpRequest(
             { host: "127.0.0.1", port: proxy.port, path: `http://127.0.0.1:${port}/${index}`, agent },
             (answer) => {
               answer.resume()
               answer.on("end", () => resume(Effect.void))
+              answer.on("error", (error) => resume(clientFailed(error.message)))
+              answer.on("close", () => resume(clientFailed("its answer closed before its end")))
             }
-          ).end()
+          ).on("error", (error) => resume(clientFailed(error.message))).end()
         })
       }
       // Node emits its warnings on the next turn.
