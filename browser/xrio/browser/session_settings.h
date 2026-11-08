@@ -14,6 +14,7 @@
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/supports_user_data.h"
+#include "base/time/time.h"
 #include "content/common/content_export.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-shared.h"
@@ -202,6 +203,9 @@ class CONTENT_EXPORT SessionSettings final
   // its own address: under a WebRTC IP handling policy without non-proxied
   // UDP, the Session's pages then send WebRTC's UDP through it.
   const bool proxy_carries_udp;
+  // When the Session began, which a Linux Session's WebAuthn capabilities
+  // wait on.
+  const base::TimeTicks created = base::TimeTicks::Now();
 
  private:
   const base::ScopedPlatformFile locale_pack_;

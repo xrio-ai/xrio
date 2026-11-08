@@ -71,3 +71,4 @@ Send-WebRTC-s-UDP-through-a-proxy-that-carries-it.patch
 Gather-WebRTC-s-UDP-through-a-proxy-that-carries-it.patch
 Send-a-Session-s-languages-on-isolated-prefetch.patch
 Navigate-a-Session-as-a-link-from-its-referrer.patch
+Answer-WebAuthn-capability-checks-per-Session.patch

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 7 Nov 2026 10:17:08 +0000
+Subject: Answer WebAuthn capability checks per Session
+
+A Session answers WebAuthn's client capability checks as Chrome on its
+operating system does, whatever the host has: a Windows Session has a
+user-verifying platform authenticator and the hybrid transport, and a
+Linux Session neither. Chrome on Windows answered its first
+getClientCapabilities() in 0.4 to 2.2 seconds on the device measured,
+and a Windows Session takes the longest. Chrome on a Linux desktop
+whose Bluetooth service never starts answers only once the system bus
+gives up starting it, 25 seconds after the browser starts, so a Linux
+Session answers once it is that old. A BrowserContext without a Persona
+keeps Chromium's answers.
+
+License: AGPL-3.0-only
+Verified-By: tests/persona/WebAuthn.test.ts; tests/parity/SessionWebAuthn.test.ts; content_unittests --gtest_filter=SessionWebAuthnTest.*
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/browser/BUILD.gn                       |  2 ++
+ .../webauth/authenticator_common_impl.cc       | 18 ++++++++++++++++++
+ content/test/BUILD.gn                          |  1 +
+ 3 files changed, 21 insertions(+)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 79ca1fe2f26a73a6c7e3282f301349370f7316ef..273469628c99dcc16cf55e35739d560bc5efde16 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2420,6 +2420,8 @@ source_set("browser") {
+     "//xrio/browser/session_speech.h",
+     "//xrio/browser/session_voices.cc",
+     "//xrio/browser/session_voices.h",
++    "//xrio/browser/session_webauthn.cc",
++    "//xrio/browser/session_webauthn.h",
+     "//xrio/browser/session_window.cc",
+     "//xrio/browser/session_window.h",
+     "//xrio/browser/speech_connection.h",
+diff --git a/content/browser/webauth/authenticator_common_impl.cc b/content/browser/webauth/authenticator_common_impl.cc
+index 2a61a295d8a3f8492fd6ab6244d1da6aaa890c2d..3b0ae4e2f7393217abc94d7258d48d809ee67387 100644
+--- a/content/browser/webauth/authenticator_common_impl.cc
++++ b/content/browser/webauth/authenticator_common_impl.cc
+@@ -125,6 +125,8 @@
+ #include "content/browser/webauth/is_uvpaa.h"
+ #endif
+ 
++#include "xrio/browser/session_webauthn.h"
++
+ namespace content {
+ 
+ // RequestExtension is a type of extension in a WebAuthn request that might
+@@ -2177,6 +2179,9 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterIsUvpaaOverrideCheck(
+ void AuthenticatorCommonImpl::GetClientCapabilities(
+     url::Origin caller_origin,
+     blink::mojom::Authenticator::GetClientCapabilitiesCallback callback) {
++  // A Session answers when Chrome on its operating system does.
++  callback = xrio::HoldSessionCapabilities(*GetBrowserContext(),
++                                          std::move(callback));
+   // IsPPAA is computed based on the results of IsUVPAA and HybridTransport.
+   auto completion_callback =
+       base::BindOnce(&InsertIsPPAACapability).Then(std::move(callback));
+@@ -2229,6 +2234,12 @@ void AuthenticatorCommonImpl::GetClientCapabilities(
+ 
+ void AuthenticatorCommonImpl::IsHybridTransportSupported(
+     base::OnceCallback<void(bool)> callback) {
++  // A Session answers as Chrome on its operating system does, not the host.
++  if (const std::optional<bool> supported =
++          xrio::SessionHybridTransportSupported(*GetBrowserContext())) {
++    std::move(callback).Run(*supported);
++    return;
++  }
+   if (!device::BluetoothAdapterFactory::Get()->IsLowEnergySupported()) {
+     std::move(callback).Run(false);
+     return;
+@@ -2296,6 +2307,13 @@ void AuthenticatorCommonImpl::ContinueIsUvpaaAfterOverrideCheck(
+               return available;
+             }).Then(std::move(callback));
+ 
++  // A Session answers as Chrome on its operating system does, not the host.
++  if (const std::optional<bool> available =
++          xrio::SessionPlatformAuthenticatorAvailable(*GetBrowserContext())) {
++    std::move(uma_decorated_callback).Run(*available);
++    return;
++  }
++
+ #if BUILDFLAG(IS_MAC)
+   IsUVPlatformAuthenticatorAvailable(GetBrowserContext(),
+                                      std::move(uma_decorated_callback));
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 9cd7d09371b69aa773f2c165686b0bf8a21cf19e..d4feab1e92e69e6163fe0ee686ead5a287c01adf 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3096,6 +3096,7 @@ test("content_unittests") {
+     "//xrio/browser/session_speech_unittest.cc",
+     "//xrio/browser/session_storage_unittest.cc",
+     "//xrio/browser/session_voices_tests.inc",
++    "//xrio/browser/session_webauthn_unittest.cc",
+     "//xrio/browser/session_window_tests.inc",
+     "//xrio/common/session_graphics_unittest.cc",
+     "//xrio/common/session_hardware_unittest.cc",

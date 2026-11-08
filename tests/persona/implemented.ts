@@ -79,6 +79,7 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "fonts",
   "systemColors",
   "lineEndings",
+  "webAuthn",
   "linuxIdentity",
   "linuxHardware",
   "linuxAudio",
