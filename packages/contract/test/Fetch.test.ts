@@ -54,6 +54,11 @@ describe("FetchRequest", () => {
       assert.strictEqual(request.timeoutMs, 5_000)
     }))
 
+  it.effect("takes null for a request that arrives from no page", () =>
+    Effect.gen(function*() {
+      assert.isNull((yield* decode({ url: "https://example.com/", referer: null })).referer)
+    }))
+
   it.effect("accepts the timeout bounds", () =>
     Effect.gen(function*() {
       assert.strictEqual((yield* decode({ url: "https://example.com/", timeoutMs: 1_000 })).timeoutMs, 1_000)

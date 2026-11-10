@@ -33,8 +33,12 @@ const fetchFlags = {
   referer: Flag.String("referer").pipe(
     Flag.optional,
     Flag.withDescription(
-      "The page the fetch arrives from, such as a search's results, as a link on it opened in a new tab; needs Xrio Browser"
+      "The page the fetch arrives from, such as a search's results, as a link on it opened in a new tab; needs Xrio Browser. By default, in Xrio Browser, Google's results"
     )
+  ),
+  noReferer: Flag.Boolean("no-referer").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Arrive from no page, with no referer, in any browser")
   ),
   timeout: Flag.Int("timeout").pipe(
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300 }))),
@@ -77,6 +81,9 @@ const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): strin
 const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   const requestId = randomUUID()
   const refuse = (error: XrioError) => failWith(error, requestId, input.json)
+  if (input.noReferer && Option.isSome(input.referer)) {
+    return yield* refuse(new InvalidRequest({ message: "Give --referer or --no-referer, not both" }))
+  }
   const request = yield* Schema.decodeUnknownEffect(FetchRequest)({
     url: input.url,
     ...(input.format.length === 0 ? {} : { formats: input.format }),
@@ -85,7 +92,10 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     timeoutMs: input.timeout * 1000,
     ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
     ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) }),
-    ...Option.match(input.referer, { onNone: () => ({}), onSome: (referer) => ({ referer }) })
+    ...Option.match(input.referer, {
+      onNone: () => input.noReferer ? { referer: null } : {},
+      onSome: (referer) => ({ referer })
+    })
   }).pipe(Effect.catch((error) => refuse(new InvalidRequest({ message: error.message }))))
   const [format, ...more] = request.formats
   if (more.length > 0 && !input.json) {

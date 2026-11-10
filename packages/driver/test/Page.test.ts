@@ -192,13 +192,21 @@ describe("Page.navigate", () => {
       })
     }))
 
-  it.effect("gives the browser the page a navigation arrives from, and no referrer without one", () =>
+  it.effect("gives the browser the page a navigation arrives from and its policy, and no referrer without one", () =>
     Effect.gen(function*() {
       const { browser, page } = yield* openPage({})
       yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait, referrer: "https://b.test/results" }))
       assert.deepStrictEqual((yield* browser.waitFor("Page.navigate")).params, {
         url: "https://a.test/",
         referrer: "https://b.test/results"
+      })
+      yield* Effect.forkChild(
+        Page.navigate(page, "http://a.test/", { maxWait, referrer: "https://b.test/", referrerPolicy: "origin" })
+      )
+      assert.deepStrictEqual((yield* browser.waitFor("Page.navigate")).params, {
+        url: "http://a.test/",
+        referrer: "https://b.test/",
+        referrerPolicy: "origin"
       })
       yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
       assert.deepStrictEqual((yield* browser.waitFor("Page.navigate")).params, { url: "https://a.test/" })

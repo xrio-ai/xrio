@@ -124,13 +124,22 @@ export const osRefused = (error: OsUnavailable) =>
   new InvalidRequest({ message: `Cannot present ${error.os}: ${error.reason}` })
 
 /**
+ * Where a Fetch arrives from when its caller names nothing: a link on
+ * Google's results. That is a common way to reach a page for the first time,
+ * where a first visit with no referer reads as an address typed in or opened
+ * from outside the browser. The results page's policy, `origin`, sends its
+ * origin alone, to an http page too.
+ */
+const defaultArrival = { referrer: "https://www.google.com/", referrerPolicy: "origin" } as const
+
+/**
  * Refuses a referer the browser would send unlike any visit from a link:
  * only Xrio Browser's Sessions arrive from a referrer as a link on the
  * referring page does, and any other Chrome sends it with
  * `Sec-Fetch-Site: none`.
  */
 const checkReferer = (request: FetchRequest, pool: SessionPool["Service"]) =>
-  request.referer === undefined || pool.xrioBrowser
+  request.referer === undefined || request.referer === null || pool.xrioBrowser
     ? Effect.void
     : Effect.fail(
       new InvalidRequest({
@@ -138,8 +147,21 @@ const checkReferer = (request: FetchRequest, pool: SessionPool["Service"]) =>
       })
     )
 
-/** How to navigate to the request's URL, from its referer if it has one. */
-const navigateOptions = (request: FetchRequest) => request.referer === undefined ? {} : { referrer: request.referer }
+/**
+ * Where the navigation to the request's URL arrives from: no page, when the
+ * caller asks for none; the caller's referer; or, when it names nothing,
+ * {@link defaultArrival} in Xrio Browser, the one browser that arrives from a
+ * referrer as a link does. Every Fetch's page is its Fresh Session's first
+ * visit to the Site, which is where the default belongs.
+ */
+const navigateOptions = (
+  request: FetchRequest,
+  pool: SessionPool["Service"]
+): Pick<Page.NavigateOptions, "referrer" | "referrerPolicy"> => {
+  if (request.referer === null) return {}
+  if (request.referer !== undefined) return { referrer: request.referer }
+  return pool.xrioBrowser ? defaultArrival : {}
+}
 
 /** The browser's error name without its `net::` prefix, as the contract writes it. */
 const errorName = (reason: string) => reason.replace(/^net::/, "")
@@ -359,7 +381,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       // The time left read now, once the page is open, so that the navigation ends by `deadline`.
       const navigation = yield* Page.navigate(page, request.url, {
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
-        ...navigateOptions(request)
+        ...navigateOptions(request, pool)
       }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
       return { page, snapshot, navigation }
     }
@@ -510,7 +532,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
             const navigated = yield* Page.navigate(page, request.url, {
               maxWait: Duration.millis(loadBudget),
               until: "load",
-              ...navigateOptions(request)
+              ...navigateOptions(request, pool)
             }).pipe(
               Effect.map((navigation) => ({ navigation, error: undefined, failure: undefined })),
               Effect.catchTags({

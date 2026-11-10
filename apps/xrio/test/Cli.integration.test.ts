@@ -20,12 +20,21 @@ const pages: Readonly<Record<string, readonly [status: number, type: string, bod
   "/refused": [403, "text/html", "<!DOCTYPE html><h1>Access denied</h1>"]
 }
 
-/** A local site serving `pages`, and `/never`, which never answers, until the scope closes. */
+/**
+ * A local site serving `pages`; `/arrival`, which says what referer its
+ * request sent; and `/never`, which never answers, until the scope closes.
+ */
 const site = Effect.acquireRelease(
   Effect.callback<{ readonly origin: string; readonly close: () => void }>((resume) => {
     const server = createServer((req, res) => {
       // Never answered, so that a fetch of it runs out of time.
       if (req.url === "/never") return
+      if (req.url === "/arrival") {
+        const sent = req.headers.referer === undefined ? "no referer" : `the referer ${req.headers.referer}`
+        res.writeHead(200, { "content-type": "text/html" })
+        res.end(`<!DOCTYPE html><title>Arrival</title><h1>Arrival</h1><p>Its request sent ${sent}.</p>`)
+        return
+      }
       const [status, type, body] = pages[req.url ?? ""] ?? [404, "text/plain", "not found"]
       res.writeHead(status, { "content-type": type })
       res.end(body)
@@ -102,6 +111,15 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(ran.code, exitCodes.blocked)
       assert.strictEqual(ran.stdout, "")
       assert.match(ran.stderr, /^xrio: blocked: The site refused .* \(trying again may work\)\n$/m)
+    }))
+
+  it.effect("arrives from no page with --no-referer, in any browser", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      // Without the flag, Xrio Browser would arrive from Google's results.
+      const ran = yield* xrio(["fetch", `${origin}/arrival`, "--no-referer", "-f", "text", ...settings(origin)])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, "Its request sent no referer.")
     }))
 
   it.effect("exits with the code of a timeout when the page does not answer in time, and says so", () =>

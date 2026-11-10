@@ -75,9 +75,9 @@ export interface NavigateOptions {
   readonly until?: "load" | "networkQuiet"
   /**
    * The page the navigation arrives from. The request's `Referer` and the
-   * page's `document.referrer` hold what Chrome's default referrer policy
-   * keeps of it: the origin alone for another origin, the whole URL for the
-   * same origin, and nothing for an http page from an https one. In a
+   * page's `document.referrer` hold what `referrerPolicy` keeps of it, by
+   * default Chrome's: the origin alone for another origin, the whole URL for
+   * the same origin, and nothing for an http page from an https one. In a
    * Session of Xrio Browser, a navigation to an http or https page from an
    * http or https referrer starts from the referring page: its requests carry
    * the `Sec-Fetch-Site` of a visit from that page. In a tab that has shown
@@ -88,6 +88,12 @@ export interface NavigateOptions {
    * opened in a new tab sends.
    */
   readonly referrer?: string
+  /**
+   * The referring page's referrer policy, which a link on that page follows
+   * unless it sets one of its own: `origin` sends the referrer's origin
+   * alone, to an http page too. Without one, Chrome's default.
+   */
+  readonly referrerPolicy?: PageDomain.ReferrerPolicy
 }
 
 /**
@@ -243,10 +249,14 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const startedAt = yield* Clock.currentTimeMillis
 
     // Bounded by `maxWait`, not by a timeout of its own.
-    const { referrer } = options
+    const { referrer, referrerPolicy } = options
     const answer = yield* page.send(
       "Page.navigate",
-      referrer === undefined ? { url } : { url, referrer },
+      {
+        url,
+        ...(referrer === undefined ? {} : { referrer }),
+        ...(referrerPolicy === undefined ? {} : { referrerPolicy })
+      },
       { timeout: Duration.infinity }
     ).pipe(
       Effect.timeoutOption(options.maxWait)

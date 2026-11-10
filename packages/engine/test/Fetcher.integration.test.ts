@@ -72,7 +72,7 @@ const site = makeTextSite({
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
   // Pages that say what their scripts read of how they were reached, one for each test that reads its request.
-  ...Object.fromEntries(["/arrival-asked", "/arrival-diagnosed", "/arrival-unasked"].map((path) => [path, arrival])),
+  ...Object.fromEntries(["/arrival-asked", "/arrival-diagnosed", "/arrival-default"].map((path) => [path, arrival])),
   "/diagnostic-refusal": html(403, page("<h1>Request refused</h1>")),
   "/diagnostic-late-redirect": html(
     403,
@@ -320,14 +320,21 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
-      it.effect("sends no referer unless asked", () =>
+      it.effect("arrives from Google's results at an http page too, under the results page's policy, in Xrio Browser alone", () =>
         Effect.gen(function*() {
           const { received } = yield* Site
-          const fetched = yield* fetchPath("/arrival-unasked", { formats: ["text"], fullPage: true })
-          assert.include(fetched.data.text, "Arrived from () as page 2 of its tab")
-          const headers = headersOf(received, "/arrival-unasked")
-          assert.isUndefined(headers.find((header) => header.startsWith("referer:")))
-          assert.include(headers, "sec-fetch-site: none")
+          const fetched = yield* fetchPath("/arrival-default", { formats: ["text"], fullPage: true })
+          // Google's results page sends its origin alone, to an http page too,
+          // where Chrome's default policy, from an https page, sends nothing.
+          const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "")
+          assert.include(
+            fetched.data.text,
+            xrioBrowser
+              ? "Arrived from (https://www.google.com/) as page 1 of its tab"
+              : "Arrived from () as page 2 of its tab"
+          )
+          const referer = headersOf(received, "/arrival-default").find((header) => header.startsWith("referer:"))
+          assert.strictEqual(referer, xrioBrowser ? "referer: https://www.google.com/" : undefined)
         }))
 
       it.effect("does not retain completed cross-site frame requests in the main-frame idle counter", () =>
@@ -817,6 +824,63 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([meta.status, meta.session.exitCountry], [200, undefined])
         assert.isBelow(meta.timingsMs.total, timeoutMs)
       }))
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a site over HTTPS", (it) => {
+    it.effect.skipIf(process.platform === "win32")(
+      "arrives from Google's results unless asked otherwise, in Xrio Browser alone",
+      () =>
+        Effect.gen(function*() {
+          const httpsSite = yield* makeTlsTextSite({
+            "/trace": { status: 200, body: "ip=93.184.216.34\n" },
+            ...Object.fromEntries(
+              ["/arrival-default", "/arrival-diagnosed", "/arrival-none"].map((path) => [path, arrival])
+            )
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${httpsSite.pin}`
+            ]),
+            echoEndpoint: `${httpsSite.origin}/trace`
+          }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const textOf = Effect.fn("test.textOf")(function*(fields: Readonly<Record<string, unknown>>) {
+            const { data } = yield* fetcher.fetch(yield* request({ formats: ["text"], fullPage: true, ...fields }))
+            return data.text ?? ""
+          })
+          const asDefault = yield* textOf({ url: `${httpsSite.origin}/arrival-default` })
+          const { html: diagnosed } = yield* fetcher.diagnose(
+            yield* request({ url: `${httpsSite.origin}/arrival-diagnosed` }),
+            yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
+              loadTimeoutMs: 5_000,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: 0
+            })
+          )
+          const asNone = yield* textOf({ url: `${httpsSite.origin}/arrival-none`, referer: null })
+
+          // Asked for none, any browser arrives from no page, as before.
+          assert.include(asNone, "Arrived from () as page 2 of its tab")
+          const none = headersOf(httpsSite.received, "/arrival-none")
+          assert.isUndefined(none.find((header) => header.startsWith("referer:")))
+          assert.include(none, "sec-fetch-site: none")
+
+          const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "")
+          // Google's results send their origin alone; any other Chrome would
+          // send it with `Sec-Fetch-Site: none`, so it sends nothing there.
+          const read = xrioBrowser
+            ? "Arrived from (https://www.google.com/) as page 1 of its tab"
+            : "Arrived from () as page 2 of its tab"
+          assert.include(asDefault, read)
+          assert.include(diagnosed, read)
+          for (const path of ["/arrival-default", "/arrival-diagnosed"]) {
+            const headers = headersOf(httpsSite.received, path)
+            const referer = headers.find((header) => header.startsWith("referer:"))
+            assert.strictEqual(referer, xrioBrowser ? "referer: https://www.google.com/" : undefined, path)
+            assert.include(headers, xrioBrowser ? "sec-fetch-site: cross-site" : "sec-fetch-site: none", path)
+          }
+        })
+    )
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a Proxy Source", (it) => {

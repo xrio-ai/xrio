@@ -39,10 +39,17 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * the whole URL for the same origin, and nothing for an http `url` from an
    * https page. For an https `url`, name a page whose own policy sends its
    * origin alone, as some search engines' results do, by that origin. Only
-   * Xrio Browser arrives that way, so with another browser the request
-   * fails. Without one, the Fetch sends no referer.
+   * Xrio Browser arrives that way, so with another browser a referer named
+   * here fails the request.
+   *
+   * Without one, the Fetch arrives from Google's results as a click on one
+   * of them does: under the results page's policy, its `Referer` is
+   * `https://www.google.com/`, for an http `url` too. Each Fetch runs in a
+   * Fresh Session, so its page is the Session's first visit to the Site. In
+   * any browser other than Xrio Browser it sends no referer. With `null`, it
+   * arrives from no page and sends no referer, in any browser.
    */
-  referer: Schema.optionalKey(HttpUrl),
+  referer: Schema.optionalKey(Schema.NullOr(HttpUrl)),
   /** Markdown and text of the whole page instead of its main content. */
   fullPage: Schema.Boolean.pipe(
     Schema.withDecodingDefault(defaultFullPage),
