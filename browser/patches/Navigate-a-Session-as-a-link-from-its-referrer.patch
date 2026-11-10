@@ -11,25 +11,26 @@ counts the blank page its tab opened with in its history.
 
 Give a Session's navigation from DevTools to an http or https page that
 names an http or https referrer the referrer's origin as its initiator,
-as Chrome's "Open link in new tab" gives the page it was opened on: its
-request then carries what a click on a link on that page sends, header
-for header, but for the revalidation a Session's navigations from
-DevTools ask for, which it keeps, since it stays browser-initiated. In
-a tab that has shown only the blank page it opened with, the main
-frame's navigation takes that page's place, so that the page reads the
-history length and navigation type of a link opened in a new tab. Other
+as Chrome's "Open link in new tab" gives the page it was opened on, and
+leave out the revalidation a Session's other navigations from DevTools
+ask for, which a click does not send: its request then carries what a
+click on a link on that page sends, header for header. In a tab that
+has shown only the blank page it opened with, the main frame's
+navigation takes that page's place, so that the page reads the history
+length and navigation type of a link opened in a new tab. Other
 navigations, and the regular profile's, stay as Chrome's.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: tests/parity/SessionReferrer.test.ts, "a Session's navigation given a referrer sends a click's request on its link but for revalidation, and reads as the link opened in a new tab"
+Verified-By: tests/parity/SessionReferrer.test.ts, "a Session's navigation given a referrer sends a click's request on its link, and reads as the link opened in a new tab"
 Verified-By: tests/parity/SessionReferrer.test.ts, "a Session's navigation given a referrer in a tab that has shown a page adds to its history, and going back keeps its Sec-Fetch-Site"
 ---
- .../browser/devtools/protocol/page_handler.cc | 25 +++++++++++++++++++
- 1 file changed, 25 insertions(+)
+ .../browser/devtools/protocol/page_handler.cc | 26 +++++++++++++++++++
+ .../renderer_host/navigation_request.cc       |  6 ++++-
+ 2 files changed, 31 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
-index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..1f9af354a4790850bc6373b73913b09bb43025c8 100644
+index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..696a78c78ccd1ec17b7a1259123b6149ed2d7d9f 100644
 --- a/content/browser/devtools/protocol/page_handler.cc
 +++ b/content/browser/devtools/protocol/page_handler.cc
 @@ -89,6 +89,8 @@
@@ -41,7 +42,7 @@ index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..1f9af354a4790850bc6373b73913b09b
  namespace content {
  namespace protocol {
  
-@@ -1071,6 +1073,29 @@ void PageHandler::Navigate(const std::string& url,
+@@ -1071,6 +1073,30 @@ void PageHandler::Navigate(const std::string& url,
    params.referrer = Referrer(GURL(referrer.value_or("")), policy);
    params.transition_type = type;
    params.frame_tree_node_id = frame_tree_node->frame_tree_node_id();
@@ -53,11 +54,12 @@ index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..1f9af354a4790850bc6373b73913b09b
 +  // takes the initiator for the same reason. In a tab that has shown only the
 +  // blank page it was opened with, the main frame's navigation takes that
 +  // page's place, as a new tab's first page does. It stays browser-initiated,
-+  // as "Open link in new tab" is, so that it keeps the revalidation a
-+  // Session's navigations from DevTools ask for. Only an http or https page
-+  // arrives this way, so that no document, such as a blank page, takes the
-+  // referrer's origin as its own. Other navigations, and the regular
-+  // profile's, are Chrome's.
++  // as "Open link in new tab" is; having an initiator, it leaves out the
++  // revalidation a Session's other navigations from DevTools ask for, which a
++  // click does not send (in NavigationRequest's constructor). Only an http or
++  // https page arrives this way, so that no document, such as a blank page,
++  // takes the referrer's origin as its own. Other navigations, and the
++  // regular profile's, are Chrome's.
 +  NavigationControllerImpl& controller =
 +      frame_tree_node->navigator().controller();
 +  if (gurl.SchemeIsHTTPOrHTTPS() && params.referrer.url.SchemeIsHTTPOrHTTPS() &&
@@ -71,3 +73,24 @@ index c750e9a4e2fb64cbf98e5969948a92e8e41b7896..1f9af354a4790850bc6373b73913b09b
    if (navigation_initiator_origin_.has_value()) {
      // When this agent has an initiator origin defined, ensure that its
      // navigations are considered renderer-initiated by that origin, such that
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 86c4480ab358cced573af290b73b2933a95c416e..32e03162b368066632f5c1dbcdb83ce02d63798d 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -2051,11 +2051,15 @@ NavigationRequest::NavigationRequest(
+   // request of the navigation, including its redirects, carries a reload's
+   // `Cache-Control: max-age=0`, and a service worker that controls the page
+   // sees the cache mode a reload gives it. The page's own requests and
+-  // navigations, and history navigations, cache as Chrome's do.
++  // navigations, and history navigations, cache as Chrome's do. One that
++  // starts from a page's origin, as one given an http or https referrer does
++  // (in PageHandler::Navigate), arrives as a click on a link on that page,
++  // whose request does not revalidate.
+   if (browser_initiated && frame_tree_node->IsOutermostMainFrame() &&
+       (common_params_->transition & ui::PAGE_TRANSITION_FROM_API) &&
+       common_params_->navigation_type ==
+           blink::mojom::NavigationType::DIFFERENT_DOCUMENT &&
++      !common_params_->initiator_origin.has_value() &&
+       xrio::IsSessionContext(
+           *frame_tree_node->navigator().controller().GetBrowserContext())) {
+     begin_params_->load_flags |= net::LOAD_VALIDATE_CACHE;

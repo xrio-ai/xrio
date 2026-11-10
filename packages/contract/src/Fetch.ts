@@ -33,15 +33,14 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   /**
    * The page the Fetch arrives from, such as a search's results. The Session
    * then reaches `url` as a link on that page opened in a new tab: its
-   * request is a click's on the link, but for the revalidation every
-   * Session's navigation from DevTools asks for (`Cache-Control: max-age=0`).
-   * Its `Referer`, which the page reads as `document.referrer`, is what
-   * Chrome's default referrer policy keeps of this URL: the origin alone for
-   * another origin, the whole URL for the same origin, and nothing for an
-   * http `url` from an https page. For an https `url`, name a page whose
-   * own policy sends its origin alone, as some search engines' results do,
-   * by that origin. Only Xrio Browser arrives that way, so with another
-   * browser the request fails. Without one, the Fetch sends no referer.
+   * request is a click's on the link, header for header. Its `Referer`,
+   * which the page reads as `document.referrer`, is what Chrome's default
+   * referrer policy keeps of this URL: the origin alone for another origin,
+   * the whole URL for the same origin, and nothing for an http `url` from an
+   * https page. For an https `url`, name a page whose own policy sends its
+   * origin alone, as some search engines' results do, by that origin. Only
+   * Xrio Browser arrives that way, so with another browser the request
+   * fails. Without one, the Fetch sends no referer.
    */
   referer: Schema.optionalKey(HttpUrl),
   /** Markdown and text of the whole page instead of its main content. */

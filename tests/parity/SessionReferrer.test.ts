@@ -118,10 +118,6 @@ const click = Effect.fn("SessionReferrer.click")(function*(page: Page.Page, butt
   }
 })
 
-/** Headers without `name`, names and values alternating. */
-const without = (headers: ReadonlyArray<string>, name: string) =>
-  headers.filter((_, index) => headers[index - (index % 2)]?.toLowerCase() !== name)
-
 /** Checks that no request the fixture received sent a referer with `Sec-Fetch-Site: none`. */
 const noRefererWithNone = (received: ReadonlyArray<Received>) => {
   for (const { target, headers } of received) {
@@ -133,7 +129,7 @@ const noRefererWithNone = (received: ReadonlyArray<Received>) => {
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it) => {
   it.effect(
-    "a Session's navigation given a referrer sends a click's request on its link but for revalidation, and reads as the link opened in a new tab",
+    "a Session's navigation given a referrer sends a click's request on its link, and reads as the link opened in a new tab",
     () =>
       Effect.gen(function*() {
         const served = yield* fixture()
@@ -169,14 +165,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
 
           assert.strictEqual(headerValue(request, "sec-fetch-site"), kind, kind)
           assert.strictEqual(headerValue(request, "referer"), refererFrom(referred.referring), kind)
-          // A click's request, header for header and in order, but for the
-          // validation a Session's navigations from DevTools ask for, where a
-          // reload of the clicked page puts it; and its reload is that reload.
-          assert.strictEqual(headerValue(request, "cache-control"), "max-age=0", kind)
-          assert.isUndefined(headerValue(byClick, "cache-control"), kind)
-          assert.deepStrictEqual(without(request, "cache-control"), byClick, kind)
+          // A click's request, header for header and in order, without the
+          // validation a Session's other navigations from DevTools ask for;
+          // and its reload is the clicked page's.
+          assert.isUndefined(headerValue(request, "cache-control"), kind)
+          assert.deepStrictEqual(request, byClick, kind)
           assert.deepStrictEqual(byNewTab, byClick, kind)
-          assert.deepStrictEqual(request, byClickReload, kind)
           assert.deepStrictEqual(reload, byClickReload, kind)
           // What its page reads of how it was reached is a new tab's.
           assert.deepStrictEqual(view, inNewTab, kind)
