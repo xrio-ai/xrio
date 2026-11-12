@@ -1480,6 +1480,9 @@
               },
               {
                 "const": "texture-formats-tier2"
+              },
+              {
+                "const": "texture-compression-unaligned"
               }
             ]
           },
@@ -1488,7 +1491,7 @@
               "uniqueItems": true
             },
             {
-              "maxItems": 6
+              "maxItems": 7
             }
           ]
         }

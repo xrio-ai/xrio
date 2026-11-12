@@ -39,9 +39,14 @@ constexpr std::array<int, 4> kMaxSamples = {4, 8, 16, 32};
 
 constexpr std::array<int, 7> kSubgroupSizes = {0, 4, 8, 16, 32, 64, 128};
 
-constexpr std::array<std::string_view, 6> kOptionalFeatures = {
-    "timestamp-query",       "shader-f16",         "subgroups",
-    "subgroup-size-control", "bgra8unorm-storage", "texture-formats-tier2"};
+constexpr std::array<std::string_view, 7> kOptionalFeatures = {
+    "timestamp-query",
+    "shader-f16",
+    "subgroups",
+    "subgroup-size-control",
+    "bgra8unorm-storage",
+    "texture-formats-tier2",
+    "texture-compression-unaligned"};
 
 // Commas would split ANGLE's renderer string, and only printable ASCII fits
 // the 127 bytes ANGLE copies, so the Persona's description holds neither.

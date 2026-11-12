@@ -267,8 +267,9 @@ export const PersonaGraphics = Schema.Struct({
         "subgroups",
         "subgroup-size-control",
         "bgra8unorm-storage",
-        "texture-formats-tier2"
-      ])).check(Schema.isUnique(), Schema.isMaxLength(6))
+        "texture-formats-tier2",
+        "texture-compression-unaligned"
+      ])).check(Schema.isUnique(), Schema.isMaxLength(7))
     }).check(
       propertyRelations([{ left: "subgroupMinSize", operator: "atMost", right: "subgroupMaxSize" }]).annotate({
         identifier: "xrio/PersonaGraphicsWebgpu/coherence"

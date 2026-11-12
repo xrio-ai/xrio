@@ -335,6 +335,17 @@ describe("check", () => {
       "webgpuSupport"
     ],
     [
+      "texture-compression-unaligned on a Fermi GPU",
+      withDevice({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x0dc4, description: "NVIDIA GeForce GTS 450" },
+          webgl: { maxSamples: 8 },
+          webgpu: { subgroupMinSize: 32, subgroupMaxSize: 32, optionalFeatures: ["texture-compression-unaligned"] }
+        }
+      }),
+      "webgpuSupport"
+    ],
+    [
       "64 threads with Intel UHD Graphics 620",
       withDevice({
         hardware: { ...device.hardware, concurrency: 64 },

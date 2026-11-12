@@ -26,9 +26,14 @@ constexpr std::array<uint32_t, 4> kVendorIds = {0x10de, 0x1002, 0x8086,
 constexpr std::array<int, 4> kMaxSamples = {4, 8, 16, 32};
 constexpr std::array<int, 7> kSubgroupSizes = {0, 4, 8, 16, 32, 64, 128};
 constexpr std::array<const char*, 2> kDisplayServerNames = {"wayland", "x11"};
-constexpr std::array<const char*, 6> kOptionalFeatures = {
-    "timestamp-query",       "shader-f16",         "subgroups",
-    "subgroup-size-control", "bgra8unorm-storage", "texture-formats-tier2"};
+constexpr std::array<const char*, 7> kOptionalFeatures = {
+    "timestamp-query",
+    "shader-f16",
+    "subgroups",
+    "subgroup-size-control",
+    "bgra8unorm-storage",
+    "texture-formats-tier2",
+    "texture-compression-unaligned"};
 
 SessionGraphics Nvidia() {
   return {.operating_system = SessionGraphics::OperatingSystem::kWindows,
@@ -298,7 +303,7 @@ SessionGraphics Admitted(Generator& random) {
   webgpu.subgroup_min_size = min_size;
   webgpu.subgroup_max_size = max_size;
   // A subset, in any order.
-  std::array<const char*, 6> features = kOptionalFeatures;
+  auto features = kOptionalFeatures;
   for (size_t i = features.size() - 1; i > 0; --i) {
     std::swap(features[i], features[random.Below(i + 1)]);
   }
@@ -413,7 +418,8 @@ void PushOutOfBounds(base::DictValue& object, Generator& random) {
     case 15: {
       base::ListValue* features = webgpu->FindList("optionalFeatures");
       if (features->empty()) {
-        features->Append(kOptionalFeatures[random.Below(6)]);
+        features->Append(
+            kOptionalFeatures[random.Below(kOptionalFeatures.size())]);
       }
       features->Append((*features)[random.Below(features->size())].Clone());
       break;

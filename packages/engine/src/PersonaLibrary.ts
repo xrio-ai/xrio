@@ -322,6 +322,10 @@ const geForceArchitecture = (description: string): string | undefined => {
  * than every architecture there, appear in none of its reports, so no feature
  * is plausible on them; nor is `shader-f16`, which needs native 16-bit
  * arithmetic, on Fermi (https://developer.nvidia.com/blog/mixed-precision-programming-cuda-8/).
+ * Read on 2026-11-12, the other architectures barred for the other features
+ * have shares from 0% to 0.55%. For `texture-compression-unaligned` the
+ * lowest, AMD's GCN 3 at 4.11% and Intel's Gen 8 at 14.55%, are far above
+ * that, so its set holds only the architectures in no report.
  */
 const unreported = ["fermi", "terascale-2"]
 const featureAbsentOn: ReadonlyMap<string, ReadonlySet<string>> = new Map([
@@ -330,7 +334,8 @@ const featureAbsentOn: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["subgroup-size-control", new Set([...unreported, "kepler", "gcn-2", "gcn-3", "gen-8"])],
   ["bgra8unorm-storage", new Set([...unreported, "gen-8"])],
   ["texture-formats-tier2", new Set([...unreported, "kepler", "gen-8"])],
-  ["timestamp-query", new Set(unreported)]
+  ["timestamp-query", new Set(unreported)],
+  ["texture-compression-unaligned", new Set(unreported)]
 ])
 
 /**

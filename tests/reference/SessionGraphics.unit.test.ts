@@ -10,9 +10,9 @@ import { readFileSync } from "node:fs"
 // and stops the GPU process.
 const source = readFileSync(new URL("../../browser/xrio/common/session_graphics.cc", import.meta.url), "utf8")
 
-/** The initializer of a C++ `constexpr std::array` named `name`, as written. */
-const initializer = (name: string) => {
-  const body = new RegExp(`constexpr std::array<[^;]*> ${name} = \\{([^;]*)\\};`).exec(source)?.[1]
+/** The initializer of a C++ `constexpr std::array` named `name` in `text`, as written. */
+const initializer = (name: string, text = source) => {
+  const body = new RegExp(`constexpr std::array<[^;]*>\\s+${name} = \\{([^;]*)\\};`).exec(text)?.[1]
   assert.isDefined(body, name)
   return body
 }
@@ -49,5 +49,23 @@ describe("Session graphics", () => {
     assert.deepStrictEqual(sorted(numbers("kSubgroupSizes")), sorted(adapter.fields.subgroupMinSize.literals))
     assert.deepStrictEqual(sorted(numbers("kSubgroupSizes")), sorted(adapter.fields.subgroupMaxSize.literals))
     assert.deepStrictEqual(sorted(strings("kOptionalFeatures")), sorted(adapter.fields.optionalFeatures.value.literals))
+  })
+
+  // The adapter presents an optional feature only through its own table of
+  // names and Dawn's features, which leaves out, without an error, any feature
+  // the decoder admits and the table lacks.
+  it("presents on the adapter each optional feature the Persona schema admits, as Dawn names it", () => {
+    const presenting = readFileSync(new URL("../../browser/xrio/gpu/session_webgpu.cc", import.meta.url), "utf8")
+    const rows = [...initializer("kOptionalFeatures", presenting).matchAll(/\{"([^"]+)",\s*WGPUFeatureName_(\w+)\}/g)]
+      .map(([, name, feature]) => ({
+        name: name ?? "",
+        feature: feature ?? ""
+      }))
+    const [adapter] = webgpu.members
+    assert.deepStrictEqual(sorted(rows.map(({ name }) => name)), sorted(adapter.fields.optionalFeatures.value.literals))
+    // Dawn's enumerator spells the WebGPU name without its hyphens.
+    for (const { name, feature } of rows) {
+      assert.strictEqual(feature.toLowerCase(), name.replaceAll("-", ""), name)
+    }
   })
 })

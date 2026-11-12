@@ -47,7 +47,7 @@ constexpr std::array<WGPUFeatureName, 14> kDirect3D12Features = {
 
 // The features that differ between Direct3D 12 adapters, which a Persona
 // holds.
-constexpr std::array<std::pair<std::string_view, WGPUFeatureName>, 6>
+constexpr std::array<std::pair<std::string_view, WGPUFeatureName>, 7>
     kOptionalFeatures = {{
         {"timestamp-query", WGPUFeatureName_TimestampQuery},
         {"shader-f16", WGPUFeatureName_ShaderF16},
@@ -55,6 +55,8 @@ constexpr std::array<std::pair<std::string_view, WGPUFeatureName>, 6>
         {"subgroup-size-control", WGPUFeatureName_SubgroupSizeControl},
         {"bgra8unorm-storage", WGPUFeatureName_BGRA8UnormStorage},
         {"texture-formats-tier2", WGPUFeatureName_TextureFormatsTier2},
+        {"texture-compression-unaligned",
+         WGPUFeatureName_TextureCompressionUnaligned},
     }};
 
 // Compressed formats Direct3D 12 lacks, which other platforms report.
