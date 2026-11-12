@@ -62,7 +62,8 @@
           "subgroups",
           "subgroup-size-control",
           "bgra8unorm-storage",
-          "texture-formats-tier2"
+          "texture-formats-tier2",
+          "texture-compression-unaligned"
         ]
       }
     },

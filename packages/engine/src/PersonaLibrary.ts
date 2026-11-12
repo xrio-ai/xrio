@@ -122,6 +122,7 @@ const hardRuleNames = [
   "gpuArm",
   "webgpuFeatures",
   "webgpuArchitecture",
+  "windowsWebgpu",
   "colorDepth",
   "highDynamicRange",
   "taskbar",
@@ -150,7 +151,8 @@ const windowsOnly: ReadonlySet<RuleName> = new Set([
   "taskbar",
   "h264Decoder",
   "extraFamilies",
-  "webgpuSupport"
+  "webgpuSupport",
+  "windowsWebgpu"
 ])
 const linuxOnly: ReadonlySet<RuleName> = new Set([
   "linuxArchitecture",
@@ -487,6 +489,20 @@ const rules: { readonly [Name in RuleName]: Rule } = {
       return "Dawn reports a smallest subgroup of at most 8 on Intel Gen 12 LP"
     }
     return undefined
+  },
+  windowsWebgpu: (device) => {
+    const { webgpu } = device.graphics
+    // Dawn reads `texture-compression-unaligned` from Direct3D 12's OPTIONS8 query
+    // (https://dawn.googlesource.com/dawn/+/8114a24a35eed1db88d1d897e8bd193a8c334712/src/dawn/native/d3d12/D3D12Info.cpp),
+    // which Windows' own runtime answers from Windows 11 on
+    // (https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_feature).
+    // Dawn's option for the Agility SDK, which brings a newer runtime, is off by default
+    // (https://dawn.googlesource.com/dawn/+/8114a24a35eed1db88d1d897e8bd193a8c334712/scripts/dawn_features.gni),
+    // and Chromium leaves it off.
+    return webgpu !== null && windowsMajor(device) <= 10 &&
+        webgpu.optionalFeatures.includes("texture-compression-unaligned")
+      ? "Chrome on Windows 10 cannot read texture-compression-unaligned: Windows 10's own Direct3D 12 runtime does not answer the query Dawn reads it from"
+      : undefined
   },
   colorDepth: ({ display }) =>
     display.colorDepth === (display.highDynamicRange ? 30 : 24)

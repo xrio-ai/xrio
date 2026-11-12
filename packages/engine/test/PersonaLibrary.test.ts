@@ -238,6 +238,18 @@ describe("check", () => {
       "webgpuFeatures"
     ],
     [
+      "texture-compression-unaligned on Windows 10",
+      withDevice({
+        operatingSystem: onWindows10,
+        display: { ...device.display, availableHeight: 824 },
+        graphics: {
+          ...device.graphics,
+          webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["texture-compression-unaligned"] }
+        }
+      }),
+      "windowsWebgpu"
+    ],
+    [
       "subgroups without their sizes",
       withDevice({
         graphics: {
@@ -757,6 +769,15 @@ describe("check", () => {
     ],
     ["no WebGPU adapter", withDevice({ graphics: { ...device.graphics, webgpu: null } })],
     [
+      "texture-compression-unaligned on Windows 11",
+      withDevice({
+        graphics: {
+          ...device.graphics,
+          webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["texture-compression-unaligned"] }
+        }
+      })
+    ],
+    [
       "an adapter without subgroups",
       withDevice({
         graphics: { ...device.graphics, webgpu: { subgroupMinSize: 0, subgroupMaxSize: 0, optionalFeatures: [] } }
@@ -990,6 +1011,16 @@ describe("check", () => {
     [
       "a frame exactly as tall as Chrome's below the page",
       withLinux({ linuxDesktop: { ...ubuntuWayland, frame: { width: 20, height: 13 } } })
+    ],
+    [
+      "texture-compression-unaligned on Linux, whose platform version is no Windows release",
+      withLinux({
+        graphics: {
+          gpu: { vendorId: 0x10de, deviceId: 0x1c03, description: "NVIDIA GeForce GTX 1060 6GB/PCIe/SSE2" },
+          webgl: { maxSamples: 8 },
+          webgpu: { ...adapter, optionalFeatures: ["texture-compression-unaligned"] }
+        }
+      })
     ],
     [
       "shader-f16 on a Pascal GPU under Wayland, which Windows' shares do not judge",
