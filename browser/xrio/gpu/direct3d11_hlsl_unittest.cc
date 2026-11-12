@@ -69,6 +69,15 @@ SessionGraphics IntelUhdGraphics() {
           .max_samples = 8};
 }
 
+// An RTX 4070 Laptop GPU (0x2860), on which Chrome 156 gave the same text as
+// on the Intel UHD Graphics above.
+SessionGraphics Rtx4070LaptopGpu() {
+  return {.vendor = SessionGraphics::Vendor::kNvidia,
+          .device_id = 0x2860,
+          .description = "NVIDIA GeForce RTX 4070 Laptop GPU",
+          .max_samples = 8};
+}
+
 std::string Translate(const SessionGraphics& graphics,
                       GLenum shader_type,
                       bool webgl2,
@@ -81,8 +90,8 @@ std::string Translate(const SessionGraphics& graphics,
                 : std::string();
 }
 
-// The extensions the probe enables before it compiles, as WebGL requests
-// them from ANGLE.
+// The extensions the acceptance tests' probe page enables before it compiles,
+// as WebGL requests them from ANGLE.
 gfx::ExtensionSet ProbeExtensions() {
   return gfx::MakeExtensionSet(
       "GL_ANGLE_instanced_arrays GL_EXT_blend_minmax GL_EXT_clip_control "
@@ -115,6 +124,189 @@ TEST(Direct3D11HlslTest, TranslatesAsChromeOnWindowsDoesForACachedProgram) {
   }
 }
 
+// The translator probe: fragment shaders that reach both of ANGLE's Chrome 156
+// changes to Direct3D 11 translation. In WebGL 1 and 2, an inactive struct
+// uniform holding a sampler, which compiles on Direct3D 11 only once the
+// translator removes inactive variables. In WebGL 2, an output narrower than
+// vec4, which a hardened context widens to vec4, beside an inactive one.
+constexpr char kTranslatorProbeWebGl1[] =
+    "precision highp float;struct Inactive{vec4 value;sampler2D image;};"
+    "uniform Inactive inactiveStruct;uniform vec4 used;"
+    "void main(){gl_FragColor=used;}";
+constexpr char kTranslatorProbeWebGl2[] =
+    "#version 300 es\n"
+    "precision highp float;struct Inactive{vec4 value;sampler2D image;};"
+    "uniform Inactive inactiveStruct;uniform vec4 used;"
+    "layout(location=0)out vec3 color;"
+    "layout(location=1)out vec2 inactiveOutput;"
+    "void main(){color=used.rgb;}";
+
+// What Chrome 156 on Windows 11 gave for those shaders, in programs it loaded
+// from its program cache, on an Intel UHD Graphics (0x4688) and an RTX 4070
+// Laptop GPU alike.
+constexpr char kTranslatorProbeCachedWebGl1[] = R"hlsl(// INITIAL HLSL BEGIN
+
+#pragma warning( disable: 3081 3556 3557 3571 )
+struct ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct rm_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_fp_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_fp_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+// Uniforms
+
+uniform float4 _used : register(c0);
+#ifdef ANGLE_ENABLE_LOOP_FLATTEN
+#define LOOP [loop]
+#define FLATTEN [flatten]
+#else
+#define LOOP
+#define FLATTEN
+#endif
+// Varyings
+
+static float4 gl_Color[1] =
+{
+    float4(0, 0, 0, 0)
+};
+
+cbuffer DriverConstants : register(b1)
+{
+    uint dx_Misc : packoffset(c2.w);
+};
+
+#define GL_USES_FRAG_COLOR
+;
+@@ PIXEL OUTPUT @@
+
+PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
+@@ MAIN PROLOGUE @@
+(gl_Color[0] = _used);
+return generateOutput();
+}
+
+// INITIAL HLSL END
+
+
+
+// FRAGMENT SHADER END
+)hlsl";
+constexpr char kTranslatorProbeCachedWebGl2[] = R"hlsl(// INITIAL HLSL BEGIN
+
+#pragma warning( disable: 3081 3556 3557 3571 )
+struct ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct rm_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_fp_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_fp_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+// Uniforms
+
+uniform float4 _used : register(c0);
+#ifdef ANGLE_ENABLE_LOOP_FLATTEN
+#define LOOP [loop]
+#define FLATTEN [flatten]
+#else
+#define LOOP
+#define FLATTEN
+#endif
+// Varyings
+
+static float4 out_color = {0, 0, 0, 0};
+
+cbuffer DriverConstants : register(b1)
+{
+    uint dx_Misc : packoffset(c2.w);
+};
+
+;
+static float3 sbc0 = {0, 0, 0};
+@@ PIXEL OUTPUT @@
+
+PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
+@@ MAIN PROLOGUE @@
+(sbc0 = _used.xyz);
+{
+(out_color.xyz = sbc0);
+(out_color.w = 0.0);
+}
+return generateOutput();
+}
+
+// INITIAL HLSL END
+
+
+
+// FRAGMENT SHADER END
+)hlsl";
+
+TEST(Direct3D11HlslTest,
+     GivesWhatChrome156OnWindowsGivesForTheTranslatorProbe) {
+  for (const SessionGraphics& graphics :
+       {IntelUhdGraphics(), Rtx4070LaptopGpu()}) {
+    for (const auto& extensions : {gfx::ExtensionSet(), ProbeExtensions()}) {
+      EXPECT_EQ(Translate(graphics, GL_FRAGMENT_SHADER, false,
+                          kTranslatorProbeWebGl1, extensions),
+                kTranslatorProbeCachedWebGl1)
+          << graphics.description << " with " << extensions.size()
+          << " extensions";
+      EXPECT_EQ(Translate(graphics, GL_FRAGMENT_SHADER, true,
+                          kTranslatorProbeWebGl2, extensions),
+                kTranslatorProbeCachedWebGl2)
+          << graphics.description << " with " << extensions.size()
+          << " extensions";
+    }
+  }
+}
+
 TEST(Direct3D11HlslTest, MarksFragmentShadersAsSuch) {
   const std::string translated = Translate(
       IntelUhdGraphics(), GL_FRAGMENT_SHADER, false,
@@ -127,12 +319,10 @@ TEST(Direct3D11HlslTest, MarksFragmentShadersAsSuch) {
 TEST(Direct3D11HlslTest, AppliesTheVendorsWorkarounds) {
   constexpr char kUniformShader[] =
       "uniform vec4 u;void main(){gl_Position=u;}";
-  SessionGraphics nvidia = IntelUhdGraphics();
-  nvidia.vendor = SessionGraphics::Vendor::kNvidia;
-  nvidia.device_id = 0x2860;
   EXPECT_NE(Translate(IntelUhdGraphics(), GL_VERTEX_SHADER, false,
                       kUniformShader, {}),
-            Translate(nvidia, GL_VERTEX_SHADER, false, kUniformShader, {}));
+            Translate(Rtx4070LaptopGpu(), GL_VERTEX_SHADER, false,
+                      kUniformShader, {}));
 }
 
 TEST(Direct3D11HlslTest, GivesNothingForAShaderThatDoesNotCompile) {

@@ -187,6 +187,349 @@ TEST(Direct3D11LinkTest, GivesWhatChromeOnWindowsGivesForAProgramItLinks) {
   }
 }
 
+// The translator probe: fragment shaders that reach both of ANGLE's Chrome 156
+// changes to Direct3D 11 translation. In WebGL 1 and 2, an inactive struct
+// uniform holding a sampler, which compiles on Direct3D 11 only once the
+// translator removes inactive variables. In WebGL 2, an output narrower than
+// vec4, which a hardened context widens to vec4, beside an inactive one.
+constexpr char kTranslatorProbeWebGl1[] =
+    "precision highp float;struct Inactive{vec4 value;sampler2D image;};"
+    "uniform Inactive inactiveStruct;uniform vec4 used;"
+    "void main(){gl_FragColor=used;}";
+constexpr char kTranslatorProbeWebGl2[] =
+    "#version 300 es\n"
+    "precision highp float;struct Inactive{vec4 value;sampler2D image;};"
+    "uniform Inactive inactiveStruct;uniform vec4 used;"
+    "layout(location=0)out vec3 color;"
+    "layout(location=1)out vec2 inactiveOutput;"
+    "void main(){color=used.rgb;}";
+constexpr char kTranslatorProbeVertexWebGl2[] =
+    "#version 300 es\nin vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
+
+// What Chrome 156 on Windows 11 gave for those fragment shaders on an
+// Intel UHD Graphics (0x4688), once it compiled and linked them. The WebGL 2
+// link still declares the narrower output's render target as ANGLE collected
+// it, before the translator widened it.
+constexpr char kTranslatorProbeLinkedWebGl1[] = R"hlsl(// INITIAL HLSL BEGIN
+
+#pragma warning( disable: 3081 3556 3557 3571 )
+struct ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct rm_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_fp_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_fp_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+// Uniforms
+
+uniform float4 _used : register(c0);
+#ifdef ANGLE_ENABLE_LOOP_FLATTEN
+#define LOOP [loop]
+#define FLATTEN [flatten]
+#else
+#define LOOP
+#define FLATTEN
+#endif
+// Varyings
+
+static float4 gl_Color[1] =
+{
+    float4(0, 0, 0, 0)
+};
+
+cbuffer DriverConstants : register(b1)
+{
+    uint dx_Misc : packoffset(c2.w);
+};
+
+#define GL_USES_FRAG_COLOR
+;
+@@ PIXEL OUTPUT @@
+
+PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
+@@ MAIN PROLOGUE @@
+(gl_Color[0] = _used);
+return generateOutput();
+}
+
+// INITIAL HLSL END
+
+
+// COMPILER INPUT HLSL BEGIN
+
+struct PS_INPUT
+{
+    float4 dx_Position : SV_Position;
+    float4 gl_Position : TEXCOORD0;
+};
+
+#pragma warning( disable: 3081 3556 3557 3571 )
+struct ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct rm_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_fp_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_fp_ss3006_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+// Uniforms
+
+uniform float4 _used : register(c0);
+#ifdef ANGLE_ENABLE_LOOP_FLATTEN
+#define LOOP [loop]
+#define FLATTEN [flatten]
+#else
+#define LOOP
+#define FLATTEN
+#endif
+// Varyings
+
+static float4 gl_Color[1] =
+{
+    float4(0, 0, 0, 0)
+};
+
+cbuffer DriverConstants : register(b1)
+{
+    uint dx_Misc : packoffset(c2.w);
+};
+
+#define GL_USES_FRAG_COLOR
+;
+struct PS_OUTPUT
+{
+    float4 gl_Color0 : SV_TARGET0;
+};
+
+PS_OUTPUT generateOutput()
+{
+    PS_OUTPUT output;
+    output.gl_Color0 = gl_Color[0];
+    return output;
+}
+
+
+PS_OUTPUT main(PS_INPUT input){
+
+(gl_Color[0] = _used);
+return generateOutput();
+}
+
+// COMPILER INPUT HLSL END
+
+// FRAGMENT SHADER END
+)hlsl";
+constexpr char kTranslatorProbeLinkedWebGl2[] = R"hlsl(// INITIAL HLSL BEGIN
+
+#pragma warning( disable: 3081 3556 3557 3571 )
+struct ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct rm_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_fp_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_fp_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+// Uniforms
+
+uniform float4 _used : register(c0);
+#ifdef ANGLE_ENABLE_LOOP_FLATTEN
+#define LOOP [loop]
+#define FLATTEN [flatten]
+#else
+#define LOOP
+#define FLATTEN
+#endif
+// Varyings
+
+static float4 out_color = {0, 0, 0, 0};
+
+cbuffer DriverConstants : register(b1)
+{
+    uint dx_Misc : packoffset(c2.w);
+};
+
+;
+static float3 sbc0 = {0, 0, 0};
+@@ PIXEL OUTPUT @@
+
+PS_OUTPUT main(@@ PIXEL MAIN PARAMETERS @@){
+@@ MAIN PROLOGUE @@
+(sbc0 = _used.xyz);
+{
+(out_color.xyz = sbc0);
+(out_color.w = 0.0);
+}
+return generateOutput();
+}
+
+// INITIAL HLSL END
+
+
+// COMPILER INPUT HLSL BEGIN
+
+struct PS_INPUT
+{
+    float4 dx_Position : SV_Position;
+    float4 gl_Position : TEXCOORD0;
+};
+
+#pragma warning( disable: 3081 3556 3557 3571 )
+struct ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct rm_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+struct std_fp_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(row_major)
+struct std_rm_fp_ss3010_Inactive_0
+{
+    float4 _value;
+};
+#pragma pack_matrix(column_major)
+// Uniforms
+
+uniform float4 _used : register(c0);
+#ifdef ANGLE_ENABLE_LOOP_FLATTEN
+#define LOOP [loop]
+#define FLATTEN [flatten]
+#else
+#define LOOP
+#define FLATTEN
+#endif
+// Varyings
+
+static float4 out_color = {0, 0, 0, 0};
+
+cbuffer DriverConstants : register(b1)
+{
+    uint dx_Misc : packoffset(c2.w);
+};
+
+;
+static float3 sbc0 = {0, 0, 0};
+struct PS_OUTPUT
+{
+    float3 out_color : SV_TARGET0;
+};
+
+PS_OUTPUT generateOutput()
+{
+    PS_OUTPUT output;
+    output.out_color = out_color;
+    return output;
+}
+
+
+PS_OUTPUT main(PS_INPUT input){
+
+(sbc0 = _used.xyz);
+{
+(out_color.xyz = sbc0);
+(out_color.w = 0.0);
+}
+return generateOutput();
+}
+
+// COMPILER INPUT HLSL END
+
+// FRAGMENT SHADER END
+)hlsl";
+
+TEST(Direct3D11LinkTest,
+     GivesWhatChrome156OnWindowsGivesForTheTranslatorProbe) {
+  EXPECT_EQ(Link(kProbeVertexShader, kTranslatorProbeWebGl1, false).fragment,
+            kTranslatorProbeLinkedWebGl1);
+  EXPECT_EQ(
+      Link(kTranslatorProbeVertexWebGl2, kTranslatorProbeWebGl2, true).fragment,
+      kTranslatorProbeLinkedWebGl2);
+}
+
 TEST(Direct3D11LinkTest, PassesVaryingsThroughPackedRegisters) {
   const Linked linked = Link(
       "attribute vec4 a;varying vec2 uv;varying float fog;"
