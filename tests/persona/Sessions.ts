@@ -425,7 +425,9 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
     window: { state: "maximized", bookmarksBar: false },
     preferences: { colorScheme: "light", reducedMotion: false, reducedTransparency: false },
     fonts: { packs: [], extraFamilies: [] },
-    // The Intel GPU measured on a Windows 11 laptop.
+    // The Intel GPU measured on a Windows 11 laptop. Its optional WebGPU
+    // features are Chrome 156's there, which read the base features, WGSL
+    // features and limits in Measured.ts as Chrome 154 had.
     graphics: {
       gpu: { vendorId: 0x8086, deviceId: 0x4688, description: "Intel(R) UHD Graphics" },
       webgl: { maxSamples: 8 },
@@ -438,7 +440,8 @@ export const windowsSession = (browserVersion: string): BrowserContext.SessionSe
           "subgroups",
           "subgroup-size-control",
           "bgra8unorm-storage",
-          "texture-formats-tier2"
+          "texture-formats-tier2",
+          "texture-compression-unaligned"
         ]
       }
     },
@@ -788,6 +791,10 @@ export const graphicsSessionsFor = (version: string): ReadonlyArray<BrowserConte
   const windows = windowsSession(version)
   return [
     windows,
+    // The same laptop's NVIDIA GPU, whose identity and subgroup sizes it
+    // takes, with `texture-compression-unaligned` as Chrome 156 read it there.
+    // Its other values differ from the Intel Session's on purpose: Chrome read
+    // `maxSamples` 8 and `texture-formats-tier2` on this GPU too.
     variant(windows, "acceptance-windows-nvidia", (persona) => ({
       ...persona,
       graphics: {
@@ -801,7 +808,8 @@ export const graphicsSessionsFor = (version: string): ReadonlyArray<BrowserConte
             "shader-f16",
             "subgroups",
             "subgroup-size-control",
-            "bgra8unorm-storage"
+            "bgra8unorm-storage",
+            "texture-compression-unaligned"
           ]
         }
       }
