@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona } from "@xrio/contract"
+import type { Persona, PersonaLinuxDesktop } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { type Duration, Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
@@ -1306,10 +1306,45 @@ const linuxFontSetSessionsFor = (version: string): ReadonlyArray<BrowserContext.
   linuxDebianSession(version)
 ]
 
-/** The Linux Sessions: those with Ubuntu 26.04's fonts, and once their font sets are presented, the four others. */
+/**
+ * A Session with its window maximized, as a person's Chrome reopens a window
+ * they left maximized, and under Wayland the compositor's work area that
+ * window fills.
+ */
+const maximized = (
+  session: BrowserContext.SessionSettings,
+  waylandWorkArea?: PersonaLinuxDesktop["waylandWorkArea"]
+): BrowserContext.SessionSettings =>
+  variant(session, `${session.persona.id}-maximized`, (persona) => ({
+    ...persona,
+    window: { state: "maximized", bookmarksBar: false },
+    linuxDesktop: { ...persona.linuxDesktop!, ...(waylandWorkArea === undefined ? {} : { waylandWorkArea }) }
+  }))
+
+/**
+ * The laptop and the four desktops above maximized: GNOME Shell keeps
+ * Ubuntu's top bar and dock and Debian 13's top bar from the window, and
+ * under X11 the window fills the work area the display reports.
+ */
+const linuxMaximizedSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  maximized(linuxSession(version), { width: 1469, height: 832 }),
+  maximized(linuxUbuntu2404Session(version), { width: 1854, height: 1048 }),
+  maximized(linuxUbuntu2404XorgSession(version)),
+  maximized(linuxMintSession(version)),
+  maximized(linuxDebianSession(version), { width: 1920, height: 1048 })
+]
+
+/**
+ * The Linux Sessions: those with Ubuntu 26.04's fonts, once their font sets
+ * are presented the four others, and once a maximized window is presented
+ * the laptop and those four maximized.
+ */
 export const linuxSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
   ...ubuntu2604SessionsFor(version),
-  ...(implemented.has("linuxFontSets") ? linuxFontSetSessionsFor(version) : [])
+  ...(implemented.has("linuxFontSets") ? linuxFontSetSessionsFor(version) : []),
+  ...(implemented.has("linuxFontSets") && implemented.has("linuxMaximizedWindow")
+    ? linuxMaximizedSessionsFor(version)
+    : [])
 ]
 
 /** The laptop reporting its own memory, 8 GB, which the operating system gives as 7,278,104,576 bytes. */
@@ -1325,11 +1360,12 @@ export const linuxHardwareSessionsFor = (version: string): ReadonlyArray<Browser
   linuxMemorySession(version)
 ]
 
-/** Every Linux Session modeled on a measured desktop, whether or not the browser presents its font set yet. */
+/** Every Linux Session modeled on a measured desktop, whether or not the browser presents its font set or window yet. */
 export const measuredLinuxSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
   ...ubuntu2604SessionsFor(version),
   linuxMemorySession(version),
-  ...linuxFontSetSessionsFor(version)
+  ...linuxFontSetSessionsFor(version),
+  ...linuxMaximizedSessionsFor(version)
 ]
 
 /** Reads the Linux Sessions at once. */

@@ -27,6 +27,8 @@ import type { PersonaLinuxDesktop } from "@xrio/contract"
 // GNOME 46 on Wayland and on Xorg, Linux Mint 22.3's Cinnamon 6.6 and Debian
 // 13's GNOME 48 on Wayland. They gave their windows, system colors and fonts;
 // the Sessions modeled on them take every other value from the two machines.
+// Their maximized windows came later, from the same containers with Google
+// Chrome 157.0.8103.78, and the laptop's from its Google Chrome 155.
 // Mint's container holds the font packages and fontconfig configuration of
 // Mint's image. An install from that image has them less
 // language-selector-common, which Mint's installer removes, so Mint's script
@@ -4260,6 +4262,51 @@ export const linuxMedia = {
 } as const
 
 /**
+ * Windows maximized, as a person's Chrome reopens a window they left
+ * maximized: the laptop's in Google Chrome 155 under GNOME 50 on Wayland at
+ * its own 125%, and the four desktops' in Google Chrome 157 in the containers
+ * the header describes, three times each. Chrome draws no frame around a
+ * maximized window, which fills the work area, and the page is the window
+ * less its 87 DIPs of toolbars. Under X11 the work area is the one a page
+ * reads, the window at its corner; under Wayland it is GNOME Shell's, which
+ * Chrome is not told, the window at 0,0: on Ubuntu the screen less its top bar
+ * and dock, on Debian 13 less its top bar. At 125% the page's device pixels
+ * enclose its DIPs, so its visual viewport and inner size read as more than
+ * the window less the toolbars. Each page was loaded from `about:blank` by
+ * DevTools, as a Session's page is. Under X11 a page that reads while it
+ * parses right after launch can still get the restored frame's shadows around
+ * the maximized window, in 5 of 18 reads, so these are the values Chrome
+ * settles on, which a Session presents from its first read.
+ */
+const maximizedLinuxWindows = {
+  wayland: {
+    geometry: { screenX: 0, screenY: 0, outerWidth: 1469, outerHeight: 832, innerWidth: 1470, innerHeight: 746 },
+    viewport: { width: 1469.5999755859375, height: 745.5999755859375 },
+    scrolledViewport: { width: 1454.4000244140625, height: 745.5999755859375 }
+  },
+  ubuntu2404Wayland: {
+    geometry: { screenX: 0, screenY: 0, outerWidth: 1854, outerHeight: 1048, innerWidth: 1854, innerHeight: 961 },
+    viewport: { width: 1854, height: 961 },
+    scrolledViewport: { width: 1839, height: 961 }
+  },
+  ubuntu2404Xorg: {
+    geometry: { screenX: 66, screenY: 32, outerWidth: 1854, outerHeight: 1048, innerWidth: 1854, innerHeight: 961 },
+    viewport: { width: 1854, height: 961 },
+    scrolledViewport: { width: 1839, height: 961 }
+  },
+  mint768: {
+    geometry: { screenX: 0, screenY: 0, outerWidth: 1366, outerHeight: 728, innerWidth: 1366, innerHeight: 641 },
+    viewport: { width: 1366, height: 641 },
+    scrolledViewport: { width: 1351, height: 641 }
+  },
+  debianWayland: {
+    geometry: { screenX: 0, screenY: 0, outerWidth: 1920, outerHeight: 1048, innerWidth: 1920, innerHeight: 961 },
+    viewport: { width: 1920, height: 961 },
+    scrolledViewport: { width: 1905, height: 961 }
+  }
+} as const
+
+/**
  * Each desktop's first window, as a new Chrome profile opens it, with what
  * its page read: GNOME on Wayland reports no work area and no window
  * position, and on X11 Plasma, GNOME and Cinnamon their panels and where
@@ -4337,14 +4384,16 @@ export interface LinuxMeasured {
   /** The desktop's scale, at which its window and its scripts' widths were measured. */
   readonly scale: number
   readonly graphics: (typeof linuxGraphics)["wayland" | "x11" | "nvidiaX11"]
-  readonly window: (typeof linuxWindows)[keyof typeof linuxWindows]
+  readonly window:
+    | (typeof linuxWindows)[keyof typeof linuxWindows]
+    | (typeof maximizedLinuxWindows)[keyof typeof maximizedLinuxWindows]
   readonly theme: (typeof linuxThemeColors)[keyof typeof linuxThemeColors]
   /** The scripts' fallback widths, at the desktop's own scale; not measured on the Plasma machine. */
   readonly scripts?: Readonly<Record<keyof typeof linuxFonts.scripts, number>>
   readonly heapLimit: number
 }
 
-/** The laptop under Wayland, which two Sessions share with different reported memory. */
+/** The laptop under Wayland, which three Sessions share: with the representative memory, with its own, and maximized. */
 const laptop = {
   fontSet: "ubuntu-26.04" as const,
   scale: 1.25,
@@ -4354,13 +4403,51 @@ const laptop = {
   scripts: linuxFonts.scripts
 }
 
+// The four desktops with their own distributions' fonts, each with a GPU measured under its display server,
+// and its first window.
+const ubuntu2404: LinuxMeasured = {
+  fontSet: "ubuntu-24.04",
+  scale: 1,
+  graphics: linuxGraphics.wayland,
+  window: linuxWindows.ubuntu2404Wayland,
+  theme: linuxThemeColors.yaru,
+  scripts: linuxScripts.ubuntu2404,
+  heapLimit: largestHeapLimit
+}
+const ubuntu2404Xorg: LinuxMeasured = {
+  fontSet: "ubuntu-24.04",
+  scale: 1,
+  graphics: linuxGraphics.nvidiaX11,
+  window: linuxWindows.ubuntu2404Xorg,
+  theme: linuxThemeColors.yaruX11,
+  scripts: linuxScripts.ubuntu2404,
+  heapLimit: largestHeapLimit
+}
+const mint: LinuxMeasured = {
+  fontSet: "mint-22.3",
+  scale: 1,
+  graphics: linuxGraphics.x11,
+  window: linuxWindows.mint768,
+  theme: linuxThemeColors.mintYAqua,
+  scripts: linuxScripts.mint,
+  heapLimit: largestHeapLimit
+}
+const debian: LinuxMeasured = {
+  fontSet: "debian-13-gnome",
+  scale: 1,
+  graphics: linuxGraphics.wayland,
+  window: linuxWindows.debianWayland,
+  theme: linuxThemeColors.adwaita,
+  scripts: linuxScripts.debian,
+  heapLimit: largestHeapLimit
+}
+
 /**
  * Each Linux acceptance Session's desktop, by the Session's id: the laptop
- * under Wayland, with the representative memory or its own, the Plasma
- * machine under X11 with its NVIDIA GPU or with the laptop's Intel GPU,
- * which the laptop measured under XWayland, and four desktops with their
- * own distributions' fonts, each with a GPU measured under its display
- * server.
+ * under Wayland, with the representative memory, with its own or maximized,
+ * the Plasma machine under X11 with its NVIDIA GPU or with the laptop's Intel
+ * GPU, which the laptop measured under XWayland, and four desktops with their
+ * own distributions' fonts, each with its first window and maximized.
  */
 const linuxMeasured: ReadonlyMap<string, LinuxMeasured> = new Map<string, LinuxMeasured>([
   ["acceptance-linux", { ...laptop, heapLimit: largestHeapLimit }],
@@ -4381,42 +4468,15 @@ const linuxMeasured: ReadonlyMap<string, LinuxMeasured> = new Map<string, LinuxM
     theme: linuxThemeColors.breeze,
     heapLimit: largestHeapLimit
   }],
-  ["acceptance-linux-ubuntu-24.04", {
-    fontSet: "ubuntu-24.04",
-    scale: 1,
-    graphics: linuxGraphics.wayland,
-    window: linuxWindows.ubuntu2404Wayland,
-    theme: linuxThemeColors.yaru,
-    scripts: linuxScripts.ubuntu2404,
-    heapLimit: largestHeapLimit
-  }],
-  ["acceptance-linux-ubuntu-24.04-xorg", {
-    fontSet: "ubuntu-24.04",
-    scale: 1,
-    graphics: linuxGraphics.nvidiaX11,
-    window: linuxWindows.ubuntu2404Xorg,
-    theme: linuxThemeColors.yaruX11,
-    scripts: linuxScripts.ubuntu2404,
-    heapLimit: largestHeapLimit
-  }],
-  ["acceptance-linux-mint", {
-    fontSet: "mint-22.3",
-    scale: 1,
-    graphics: linuxGraphics.x11,
-    window: linuxWindows.mint768,
-    theme: linuxThemeColors.mintYAqua,
-    scripts: linuxScripts.mint,
-    heapLimit: largestHeapLimit
-  }],
-  ["acceptance-linux-debian", {
-    fontSet: "debian-13-gnome",
-    scale: 1,
-    graphics: linuxGraphics.wayland,
-    window: linuxWindows.debianWayland,
-    theme: linuxThemeColors.adwaita,
-    scripts: linuxScripts.debian,
-    heapLimit: largestHeapLimit
-  }]
+  ["acceptance-linux-ubuntu-24.04", ubuntu2404],
+  ["acceptance-linux-ubuntu-24.04-xorg", ubuntu2404Xorg],
+  ["acceptance-linux-mint", mint],
+  ["acceptance-linux-debian", debian],
+  ["acceptance-linux-maximized", { ...laptop, heapLimit: largestHeapLimit, window: maximizedLinuxWindows.wayland }],
+  ["acceptance-linux-ubuntu-24.04-maximized", { ...ubuntu2404, window: maximizedLinuxWindows.ubuntu2404Wayland }],
+  ["acceptance-linux-ubuntu-24.04-xorg-maximized", { ...ubuntu2404Xorg, window: maximizedLinuxWindows.ubuntu2404Xorg }],
+  ["acceptance-linux-mint-maximized", { ...mint, window: maximizedLinuxWindows.mint768 }],
+  ["acceptance-linux-debian-maximized", { ...debian, window: maximizedLinuxWindows.debianWayland }]
 ])
 
 /** The ids of the Linux acceptance Sessions a desktop was measured for. */

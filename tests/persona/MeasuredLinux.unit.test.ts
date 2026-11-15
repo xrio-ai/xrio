@@ -61,15 +61,24 @@ describe("the Linux measurements", () => {
       const { unmaskedRenderer } = measured.graphics
       assert.include(unmaskedRenderer, `, ${persona.graphics.gpu.description}, `, persona.id)
       assert.strictEqual(unmaskedRenderer.endsWith(", OpenGL ES 3.2)"), desktop.displayServer === "wayland", persona.id)
-      const { window } = persona
-      assert.strictEqual(window.state, "normal", persona.id)
-      if (window.state !== "normal") continue
+      // A maximized window under Wayland fills the compositor's work area, which only such a Session holds.
+      const { window, display } = persona
+      const wayland = desktop.displayServer === "wayland"
+      const workArea = desktop.waylandWorkArea
+      assert.strictEqual(workArea !== undefined, window.state === "maximized" && wayland, persona.id)
+      assert.isFalse(window.bookmarksBar, persona.id)
+      // A restored window is where the Persona places it; a maximized one fills the work area, the
+      // compositor's under Wayland at 0,0 and the display's under X11.
+      let placed = {
+        x: display.availableLeft,
+        y: display.availableTop,
+        width: display.availableWidth,
+        height: display.availableHeight
+      }
+      if (window.state === "normal") placed = { x: window.x, y: window.y, width: window.width, height: window.height }
+      else if (workArea !== undefined) placed = { x: 0, y: 0, ...workArea }
       const { screenX, screenY, outerWidth, outerHeight } = measured.window.geometry
-      assert.deepStrictEqual(
-        { x: screenX, y: screenY, width: outerWidth, height: outerHeight },
-        { x: window.x, y: window.y, width: window.width, height: window.height },
-        persona.id
-      )
+      assert.deepStrictEqual({ x: screenX, y: screenY, width: outerWidth, height: outerHeight }, placed, persona.id)
       // The laptop's heap limit is its reported memory's; without one, V8's largest.
       const { physicalMemory } = persona.hardware
       if (physicalMemory !== undefined) assert.strictEqual(physicalMemory, laptopPhysicalMemory, persona.id)

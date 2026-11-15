@@ -32,6 +32,7 @@ export type Surface =
   | "linuxIdentity"
   | "linuxHardware"
   | "linuxWindow"
+  | "linuxMaximizedWindow"
   | "linuxKeyboard"
   | "linuxFonts"
   | "linuxFontSets"
@@ -55,7 +56,8 @@ export type Surface =
  * measured in Chrome on Linux desktops: each is listed by the pull request
  * that delivers it for Linux. `linuxFontSets` adds four desktops with Ubuntu
  * 24.04's, Linux Mint 22.3's and Debian 13's font sets to every Linux case;
- * other distributions' sets come with gates of their own.
+ * other distributions' sets come with gates of their own. `linuxMaximizedWindow`
+ * adds the laptop and those four desktops with their windows maximized.
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",
