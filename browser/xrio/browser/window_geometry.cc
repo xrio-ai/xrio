@@ -15,7 +15,8 @@ namespace {
 
 // Chrome's toolbars above the page in its default layout, in DIPs: the tab
 // strip, the toolbar and the separator below them, and the bookmarks bar when
-// it shows. Chrome on Windows measured the same at 100%, 125% and 150%.
+// it shows. Chrome on Windows measured the same at 100%, 125% and 150%, and
+// Chrome on Linux above a maximized window's page under GNOME and Cinnamon.
 constexpr int kToolbarsHeight = 87;
 constexpr int kBookmarksBarHeight = 34;
 
@@ -93,48 +94,92 @@ gfx::Rect ToRect(double x, double y, double width, double height) {
 // give 16 DIPs at each side and 32 below (GetRestoredFrameBorderInsetsLinux).
 // That split was not measured, and the one above is presented there too.
 //
+// A maximized window fills the work area, and Chrome draws no frame around it:
+// the page is the window less the toolbars, as Chrome under GNOME on Wayland at
+// scales of 1 and 1.25, and under Xorg and Cinnamon at 1, showed. Under X11 the
+// work area is the display's, which pages read, and the window is at its
+// corner; under Wayland it is the compositor's, which Wayland tells Chrome
+// neither of, so the window is at 0,0 with the size the Persona's desktop
+// holds. Under X11 it is refused at other scales, which were not measured;
+// under Wayland other scales are laid out by the same rule, as a restored
+// window's are, which is assumed, not measured. Its desktop's frame is checked
+// as a restored window's is: it is the theme's, which the Persona holds
+// whatever its window, and a frame Chrome was not measured with is not
+// presented.
+//
 // Fullscreen was not measured on Linux. The window is the screen, as a
 // compositor sizes a fullscreen window under Wayland and a window manager
 // under X11, and the page is the window, as Chrome hides its frame and
 // toolbars there on every system, which Windows Sessions measured.
 base::expected<SessionWindowGeometry, std::string_view> LinuxSessionWindow(
     const Persona& persona) {
-  const auto* normal = std::get_if<PersonaWindowNormal>(&persona.window);
-  if (!normal) {
-    return base::unexpected(
-        "window: Chrome's window on Linux is measured restored only");
-  }
-  if (normal->bookmarks_bar) {
+  if (std::visit([](const auto& window) { return window.bookmarks_bar; },
+                 persona.window)) {
     return base::unexpected(
         "window/bookmarksBar: Chrome's bookmarks bar on Linux is not "
         "measured");
   }
   // ValidateOperatingSystem has made sure a Linux Persona holds its desktop.
   CHECK(persona.linux_desktop);
+  const PersonaLinuxDesktop& desktop = *persona.linux_desktop;
   const PersonaDisplay& display = persona.display;
-  const PersonaLinuxDesktopFrame& frame = persona.linux_desktop->frame;
-  const bool wayland = persona.linux_desktop->display_server == "wayland";
+  const bool wayland = desktop.display_server == "wayland";
+  const auto& work_area = desktop.wayland_work_area;
+  const bool maximized =
+      std::holds_alternative<PersonaWindowMaximized>(persona.window);
+  if (!wayland && maximized && display.device_pixel_ratio != 1) {
+    return base::unexpected(
+        "display/devicePixelRatio: Chrome's maximized window under X11 is "
+        "measured at a scale of 1 only");
+  }
   if (!wayland && display.device_pixel_ratio != 1 &&
       display.device_pixel_ratio != 2) {
     return base::unexpected(
         "display/devicePixelRatio: Chrome's window under X11 is measured at "
         "scales 1 and 2 only");
   }
+  const PersonaLinuxDesktopFrame& frame = desktop.frame;
   const int frame_width = static_cast<int>(frame.width);
   if (frame_width == 0 || frame_width % 2 != 0) {
     return base::unexpected(
         "linuxDesktop/frame: Chrome's frame on Linux is measured with sides "
         "of equal, nonzero width only");
   }
-  const gfx::Rect bounds =
-      ToRect(wayland ? 0 : normal->x, wayland ? 0 : normal->y, normal->width,
-             normal->height);
   const int side = frame_width / 2;
   const int below = side + kLinuxFrameDropBelowPage;
   if (static_cast<int>(frame.height) < below) {
     return base::unexpected(
         "linuxDesktop/frame: is shorter than Chrome's frame below the page");
   }
+  const gfx::Rect screen = ToRect(0, 0, display.width, display.height);
+  const WindowGeometry fullscreen = {.bounds = screen, .page = screen};
+
+  if (maximized) {
+    if (wayland && !work_area) {
+      return base::unexpected(
+          "linuxDesktop/waylandWorkArea: a maximized window under Wayland "
+          "fills the compositor's work area, which the Persona must hold");
+    }
+    const gfx::Rect bounds =
+        wayland ? ToRect(0, 0, work_area->width, work_area->height)
+                : ToRect(display.available_left, display.available_top,
+                         display.available_width, display.available_height);
+    gfx::Rect page = bounds;
+    page.Inset(gfx::Insets::TLBR(kToolbarsHeight, 0, 0, 0));
+    if (page.IsEmpty()) {
+      return base::unexpected(
+          "window: leaves no room for the page below Chrome's toolbars");
+    }
+    return SessionWindowGeometry{
+        .windowed = {.bounds = bounds, .page = page},
+        .fullscreen = fullscreen,
+    };
+  }
+
+  const auto& normal = std::get<PersonaWindowNormal>(persona.window);
+  const gfx::Rect bounds =
+      ToRect(wayland ? 0 : normal.x, wayland ? 0 : normal.y, normal.width,
+             normal.height);
   const gfx::Rect page(bounds.x() + side,
                        bounds.y() + static_cast<int>(frame.height) - below,
                        bounds.width() - frame_width,
@@ -143,10 +188,9 @@ base::expected<SessionWindowGeometry, std::string_view> LinuxSessionWindow(
     return base::unexpected(
         "window: leaves no room for the page inside Chrome's frame");
   }
-  const gfx::Rect screen = ToRect(0, 0, display.width, display.height);
   return SessionWindowGeometry{
       .windowed = {.bounds = bounds, .page = page},
-      .fullscreen = {.bounds = screen, .page = screen},
+      .fullscreen = fullscreen,
   };
 }
 

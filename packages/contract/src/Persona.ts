@@ -157,7 +157,7 @@ export type PersonaInput = typeof PersonaInput.Type
  * the work area, with no decorations at its sides or below it: under X11 the
  * work area the display reports, at its corner; under Wayland, which tells
  * Chrome no work area, the compositor's (`linuxDesktop.waylandWorkArea`), at
- * 0,0. Until the browser presents a maximized Linux window, it refuses one.
+ * 0,0.
  */
 export const PersonaWindow = Schema.Union([
   Schema.Struct({ state: Schema.Literal("maximized"), bookmarksBar: Schema.Boolean }).annotate({

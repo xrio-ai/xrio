@@ -161,20 +161,33 @@ std::optional<std::string_view> ValidateLinuxFonts(const Persona& persona) {
   return std::nullopt;
 }
 
-// A Linux Persona's screen as Chrome there reports it: Wayland tells Chrome
-// no work area, so its whole screen is available. ValidateOperatingSystem
-// has made sure a Linux Persona holds its desktop.
+// A Linux Persona's screen and work area as Chrome there reports them: under
+// X11 the work area is the display's; Wayland tells Chrome no work area, so
+// its whole screen is available, and only the compositor keeps one, inside
+// the screen, which a maximized window fills. ValidateOperatingSystem has
+// made sure a Linux Persona holds its desktop.
 std::optional<std::string_view> ValidateLinuxDisplay(const Persona& persona) {
-  if (persona.operating_system.name != "linux" ||
-      persona.linux_desktop->display_server != "wayland") {
+  if (persona.operating_system.name != "linux") {
     return std::nullopt;
   }
   const PersonaDisplay& display = persona.display;
+  const auto& work_area = persona.linux_desktop->wayland_work_area;
+  if (persona.linux_desktop->display_server != "wayland") {
+    if (work_area) {
+      return "linuxDesktop/waylandWorkArea: under X11 the display holds the "
+             "work area";
+    }
+    return std::nullopt;
+  }
   if (display.available_width != display.width ||
       display.available_height != display.height ||
       display.available_left != 0 || display.available_top != 0) {
     return "display: Chrome under Wayland reports no work area, so its whole "
            "screen is available";
+  }
+  if (work_area && (work_area->width > display.width ||
+                    work_area->height > display.height)) {
+    return "linuxDesktop/waylandWorkArea: lies outside the screen";
   }
   return std::nullopt;
 }

@@ -289,7 +289,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }).pipe(Effect.scoped))
   }
 
-  it.effect("refuses a Linux Persona whose window or screen Chrome on Linux was not measured in, or without room for the page, before allocation", () =>
+  it.effect("refuses a Linux Persona whose window or screen Chrome on Linux was not measured in, without room for the page, or with the compositor's work area missing under Wayland, held under X11 or larger than the screen, before allocation", () =>
     Effect.gen(function*() {
       const connection = yield* launch()
       const sessions = linuxSessionsFor(yield* versionOf(connection))
@@ -298,9 +298,36 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const restored = { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 844 } as const
       const cases = [
         {
-          name: "a maximized window",
+          name: "a maximized window under Wayland without the compositor's work area",
           persona: { ...persona, window: { state: "maximized", bookmarksBar: false } as const },
-          reason: "window: Chrome's window on Linux is measured restored only"
+          reason:
+            "linuxDesktop/waylandWorkArea: a maximized window under Wayland fills the compositor's work area, which the Persona must hold"
+        },
+        {
+          name: "the compositor's work area under X11",
+          persona: { ...x11, linuxDesktop: { ...x11.linuxDesktop!, waylandWorkArea: { width: 1854, height: 1048 } } },
+          reason: "linuxDesktop/waylandWorkArea: under X11 the display holds the work area"
+        },
+        {
+          name: "a compositor's work area larger than the screen",
+          persona: {
+            ...persona,
+            window: { state: "maximized", bookmarksBar: false } as const,
+            linuxDesktop: {
+              ...persona.linuxDesktop!,
+              waylandWorkArea: { width: persona.display.width + 1, height: persona.display.height }
+            }
+          },
+          reason: "linuxDesktop/waylandWorkArea: lies outside the screen"
+        },
+        {
+          name: "a maximized window under X11 at a scale it was not measured at",
+          persona: {
+            ...x11,
+            display: { ...x11.display, devicePixelRatio: 2 },
+            window: { state: "maximized", bookmarksBar: false } as const
+          },
+          reason: "display/devicePixelRatio: Chrome's maximized window under X11 is measured at a scale of 1 only"
         },
         {
           name: "the bookmarks bar",

@@ -78,8 +78,9 @@ struct MeasuredWindow {
   gfx::Rect bounds;
   // The page on the screen. Its size in DIPs is the whole part of the
   // measured visual viewport of a page that does not scroll, its device
-  // pixels over the scale. Its origin, below the toolbars at the client
-  // area's, follows from the same arithmetic but was not measured.
+  // pixels over the scale. On Windows, its origin, below the toolbars at the
+  // client area's, follows from the same arithmetic but was not measured; on
+  // Linux a mouse event measured it.
   gfx::Rect page;
 };
 
@@ -229,6 +230,83 @@ TEST(SessionWindowGeometryTest, LaysOutWindowsAsChromeOnLinuxReportedThem) {
   EXPECT_EQ(xwayland->windowed.page, gfx::Rect(99, 148, 1006, 681));
 }
 
+// One of the desktops Chrome on Linux was measured maximized on, at a scale
+// of 1: its screen, and the work area a maximized window filled, which pages
+// read as the display's under X11, and which only the compositor knows under
+// Wayland.
+xrio::Persona MaximizedLinuxPersona(std::string display_server,
+                                    gfx::Size screen,
+                                    gfx::Rect work_area) {
+  const bool wayland = display_server == "wayland";
+  xrio::Persona persona =
+      LinuxPersona(std::move(display_server), Maximized(false));
+  const gfx::Rect available = wayland ? gfx::Rect(screen) : work_area;
+  persona.display.width = screen.width();
+  persona.display.height = screen.height();
+  persona.display.available_left = available.x();
+  persona.display.available_top = available.y();
+  persona.display.available_width = available.width();
+  persona.display.available_height = available.height();
+  persona.display.device_pixel_ratio = 1;
+  if (wayland) {
+    persona.linux_desktop->wayland_work_area = {
+        .width = static_cast<double>(work_area.width()),
+        .height = static_cast<double>(work_area.height())};
+  }
+  return persona;
+}
+
+// The maximized windows Chrome opened on GNOME under Wayland and Xorg and on
+// Cinnamon, as their pages read them, and where a mouse event put each page:
+// no frame at its sides or below it, the toolbars above it. Each was measured
+// three times, Cinnamon at 1920x1080 with the others, though the acceptance
+// tests leave it out, as none of its tall pages read a settled viewport.
+TEST(SessionWindowGeometryTest, LaysOutMaximizedWindowsAsChromeOnLinuxDid) {
+  const MeasuredWindow measured[] = {
+      {"Ubuntu 24.04 on Wayland, its top bar and dock",
+       MaximizedLinuxPersona("wayland", gfx::Size(1920, 1080),
+                             gfx::Rect(66, 32, 1854, 1048)),
+       gfx::Rect(0, 0, 1854, 1048), gfx::Rect(0, 87, 1854, 961)},
+      {"Ubuntu 24.04 on Xorg",
+       MaximizedLinuxPersona("x11", gfx::Size(1920, 1080),
+                             gfx::Rect(66, 32, 1854, 1048)),
+       gfx::Rect(66, 32, 1854, 1048), gfx::Rect(66, 119, 1854, 961)},
+      {"Debian 13 on Wayland, its top bar",
+       MaximizedLinuxPersona("wayland", gfx::Size(1920, 1080),
+                             gfx::Rect(0, 32, 1920, 1048)),
+       gfx::Rect(0, 0, 1920, 1048), gfx::Rect(0, 87, 1920, 961)},
+      {"Cinnamon at 1920x1080",
+       MaximizedLinuxPersona("x11", gfx::Size(1920, 1080),
+                             gfx::Rect(0, 0, 1920, 1040)),
+       gfx::Rect(0, 0, 1920, 1040), gfx::Rect(0, 87, 1920, 953)},
+      {"Cinnamon at 1366x768",
+       MaximizedLinuxPersona("x11", gfx::Size(1366, 768),
+                             gfx::Rect(0, 0, 1366, 728)),
+       gfx::Rect(0, 0, 1366, 728), gfx::Rect(0, 87, 1366, 641)},
+  };
+  // The Ubuntu 26.04 laptop's GNOME 50 at 125%, in Chrome 155: its page's
+  // device pixels enclose these DIPs, which pages read as 1469.6x745.6.
+  xrio::Persona laptop = LinuxPersona("wayland", Maximized(false));
+  laptop.linux_desktop->wayland_work_area = {.width = 1469, .height = 832};
+  const auto at_125 = xrio::ComputeSessionWindow(laptop);
+  ASSERT_TRUE(at_125.has_value()) << at_125.error();
+  EXPECT_EQ(at_125->windowed,
+            (xrio::WindowGeometry{gfx::Rect(0, 0, 1469, 832),
+                                  gfx::Rect(0, 87, 1469, 745)}));
+  for (const auto& window : measured) {
+    SCOPED_TRACE(window.name);
+    const auto geometry = xrio::ComputeSessionWindow(window.persona);
+    ASSERT_TRUE(geometry.has_value()) << geometry.error();
+    EXPECT_EQ(geometry->windowed,
+              (xrio::WindowGeometry{window.bounds, window.page}));
+    // Fullscreen is the screen, from a maximized window as from a restored one.
+    const gfx::Rect screen(0, 0,
+                           static_cast<int>(window.persona.display.width),
+                           static_cast<int>(window.persona.display.height));
+    EXPECT_EQ(geometry->fullscreen, (xrio::WindowGeometry{screen, screen}));
+  }
+}
+
 // Chrome on Linux in fullscreen was not measured. The window is the screen,
 // as a compositor or window manager sizes a fullscreen window, and the page
 // is the window, as Chrome hides its frame and toolbars there.
@@ -263,9 +341,24 @@ TEST(SessionWindowGeometryTest, RefusesLinuxWindowsItCannotLayOutExactly) {
   xrio::Persona short_frame =
       LinuxPersona("wayland", Restored(0, 0, 1050, 844));
   short_frame.linux_desktop->frame = {.width = 24, .height = 14};
+  xrio::Persona x11_at_2 = LinuxPersona("x11", Maximized(false));
+  x11_at_2.display.device_pixel_ratio = 2;
+  xrio::Persona no_room = MaximizedLinuxPersona(
+      "x11", gfx::Size(1920, 1080), gfx::Rect(0, 0, 1920, 87));
   const Refusal refusals[] = {
-      {"maximized", LinuxPersona("wayland", Maximized(false)),
-       "window: Chrome's window on Linux is measured restored only"},
+      {"maximized under Wayland without the compositor's work area",
+       LinuxPersona("wayland", Maximized(false)),
+       "linuxDesktop/waylandWorkArea: a maximized window under Wayland "
+       "fills the compositor's work area, which the Persona must hold"},
+      {"maximized under X11 at 2", x11_at_2,
+       "display/devicePixelRatio: Chrome's maximized window under X11 is "
+       "measured at a scale of 1 only"},
+      {"maximized with the bookmarks bar",
+       LinuxPersona("wayland", Maximized(true)),
+       "window/bookmarksBar: Chrome's bookmarks bar on Linux is not "
+       "measured"},
+      {"maximized in a work area no taller than the toolbars", no_room,
+       "window: leaves no room for the page below Chrome's toolbars"},
       {"bookmarks bar", LinuxPersona("x11", Restored(10, 10, 945, 1016, true)),
        "window/bookmarksBar: Chrome's bookmarks bar on Linux is not "
        "measured"},
