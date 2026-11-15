@@ -60,7 +60,6 @@
           "timestamp-query",
           "shader-f16",
           "subgroups",
-          "subgroup-size-control",
           "bgra8unorm-storage",
           "texture-formats-tier2"
         ]

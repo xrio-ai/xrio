@@ -59,7 +59,6 @@
         "optionalFeatures": [
           "timestamp-query",
           "subgroups",
-          "subgroup-size-control",
           "bgra8unorm-storage",
           "texture-formats-tier2"
         ]

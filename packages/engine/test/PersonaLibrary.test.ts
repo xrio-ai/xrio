@@ -84,6 +84,20 @@ const withDisplay = (changes: Partial<Device["display"]>) => withDevice({ displa
 const withGpu = (changes: Partial<Device["graphics"]["gpu"]>) =>
   withDevice({ graphics: { ...device.graphics, gpu: { ...device.graphics.gpu, ...changes } } })
 const onWindows10 = { ...windows11, platformVersion: "10.0.0" }
+/**
+ * The fixture on Windows 10, which breaks no rule: with Windows 10's 40-pixel
+ * taskbar, and without the `subgroup-size-control` its Chrome cannot read.
+ */
+const withWindows10 = (changes: Partial<Device>): Entry =>
+  withDevice({
+    operatingSystem: onWindows10,
+    display: { ...device.display, availableHeight: 824 },
+    graphics: {
+      ...device.graphics,
+      webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["subgroups"] }
+    },
+    ...changes
+  })
 
 const linux = { name: "linux", platformVersion: "", architecture: "x86", bitness: "64", wow64: false } as const
 
@@ -179,10 +193,7 @@ describe("check", () => {
     ],
     [
       "Windows 8.1, which Chrome no longer supports",
-      withDevice({
-        operatingSystem: { ...windows11, platformVersion: "0.3.0" },
-        display: { ...device.display, availableHeight: 824 }
-      }),
+      withWindows10({ operatingSystem: { ...onWindows10, platformVersion: "0.3.0" } }),
       "windowsRelease"
     ],
     ...["11.0.0", "12.0.0"].map((platformVersion): readonly [string, Entry, RuleName] => [
@@ -239,12 +250,20 @@ describe("check", () => {
     ],
     [
       "texture-compression-unaligned on Windows 10",
-      withDevice({
-        operatingSystem: onWindows10,
-        display: { ...device.display, availableHeight: 824 },
+      withWindows10({
         graphics: {
           ...device.graphics,
           webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["texture-compression-unaligned"] }
+        }
+      }),
+      "windowsWebgpu"
+    ],
+    [
+      "subgroup-size-control on Windows 10",
+      withWindows10({
+        graphics: {
+          ...device.graphics,
+          webgpu: { subgroupMinSize: 8, subgroupMaxSize: 16, optionalFeatures: ["subgroups", "subgroup-size-control"] }
         }
       }),
       "windowsWebgpu"
@@ -277,7 +296,7 @@ describe("check", () => {
       withDisplay({ availableHeight: 864, availableWidth: 1474, availableLeft: 62 }),
       "taskbar"
     ],
-    ["Windows 10 with a 48-pixel taskbar", withDevice({ operatingSystem: onWindows10 }), "taskbar"],
+    ["Windows 10 with a 48-pixel taskbar", withWindows10({ display: device.display }), "taskbar"],
     [
       "no audio output, with a device's own period",
       withDevice({
@@ -728,23 +747,21 @@ describe("check", () => {
   it.each<readonly [string, Entry]>([
     [
       "Windows 10 with a 40-pixel taskbar",
-      withDevice({ operatingSystem: onWindows10, display: { ...device.display, availableHeight: 824 } })
+      withWindows10({})
     ],
     [
       "Windows 10 with small taskbar buttons",
-      withDevice({ operatingSystem: onWindows10, display: { ...device.display, availableHeight: 834 } })
+      withWindows10({ display: { ...device.display, availableHeight: 834 } })
     ],
     [
       "Windows 10 with its taskbar at the top",
-      withDevice({
-        operatingSystem: onWindows10,
+      withWindows10({
         display: { ...device.display, availableHeight: 824, availableTop: 40 }
       })
     ],
     [
       "Windows 10 with its taskbar at the left",
-      withDevice({
-        operatingSystem: onWindows10,
+      withWindows10({
         display: { ...device.display, availableHeight: 864, availableWidth: 1474, availableLeft: 62 }
       })
     ],
@@ -821,10 +838,7 @@ describe("check", () => {
     ],
     [
       "32-bit Windows 10",
-      withDevice({
-        operatingSystem: { ...onWindows10, bitness: "32", wow64: false },
-        display: { ...device.display, availableHeight: 824 }
-      })
+      withWindows10({ operatingSystem: { ...onWindows10, bitness: "32", wow64: false } })
     ],
     [
       "an H.264 decoder of 1920x1088",
@@ -909,9 +923,7 @@ describe("check", () => {
     ],
     [
       "Cascadia Code as an extra family on Windows 10",
-      withDevice({
-        operatingSystem: onWindows10,
-        display: { ...device.display, availableHeight: 824 },
+      withWindows10({
         fonts: { extraFamilies: ["Cascadia Code"] }
       })
     ],

@@ -60,7 +60,6 @@
           "timestamp-query",
           "shader-f16",
           "subgroups",
-          "subgroup-size-control",
           "bgra8unorm-storage",
           "texture-formats-tier2"
         ]
@@ -194,13 +193,6 @@
         "graphics.webgl"
       ],
       "reference": "https://web3dsurvey.com/webgl2/parameters/MAX_SAMPLES"
-    },
-    {
-      "kind": "documented",
-      "covers": [
-        "graphics.webgpu"
-      ],
-      "reference": "https://web3dsurvey.com/webgpu/features/subgroup-size-control/platform/Windows"
     },
     {
       "kind": "documented",
