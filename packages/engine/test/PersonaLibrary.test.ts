@@ -1295,6 +1295,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
     ],
     ["breaking a rule", { "test-laptop.json": json(withGpu({ deviceId: 0x19a49 })) }, "gpuDeviceId:"],
     [
+      "presenting Windows 10, though it breaks no rule",
+      { "test-laptop.json": json(withWindows10({})) },
+      "Windows 11 only"
+    ],
+    [
       "whose measured graphics come from two captures",
       {
         "test-laptop.json": json({

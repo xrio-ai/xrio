@@ -1,25 +1,25 @@
 {
   "device": {
     "schemaVersion": 1,
-    "id": "laptop-irisxe-tgl-1080p-win10",
+    "id": "laptop-uhd620-kbl-1080p-win11",
     "browserVersion": "156.0.8078.80",
     "operatingSystem": {
       "name": "windows",
-      "platformVersion": "10.0.0",
+      "platformVersion": "19.0.0",
       "architecture": "x86",
       "bitness": "64",
       "wow64": false
     },
     "hardware": {
       "concurrency": 8,
-      "deviceMemory": 16,
+      "deviceMemory": 8,
       "cpuPerformance": 3
     },
     "display": {
       "width": 1536,
       "height": 864,
       "availableWidth": 1536,
-      "availableHeight": 824,
+      "availableHeight": 816,
       "colorDepth": 24,
       "pixelDepth": 24,
       "devicePixelRatio": 1.25,
@@ -47,21 +47,21 @@
     "graphics": {
       "gpu": {
         "vendorId": 32902,
-        "deviceId": 39497,
-        "description": "Intel(R) Iris(R) Xe Graphics"
+        "deviceId": 22807,
+        "description": "Intel(R) UHD Graphics 620"
       },
       "webgl": {
-        "maxSamples": 8
+        "maxSamples": 16
       },
       "webgpu": {
-        "subgroupMinSize": 8,
+        "subgroupMinSize": 16,
         "subgroupMaxSize": 16,
         "optionalFeatures": [
           "timestamp-query",
           "shader-f16",
-          "subgroups",
           "bgra8unorm-storage",
-          "texture-formats-tier2"
+          "texture-formats-tier2",
+          "texture-compression-unaligned"
         ]
       }
     },
@@ -98,11 +98,6 @@
           "portrait": false
         },
         {
-          "profile": "av1Main",
-          "maxResolution": "16384x16384",
-          "portrait": false
-        },
-        {
           "profile": "hevcMain",
           "maxResolution": "16384x16384",
           "portrait": false
@@ -111,33 +106,37 @@
           "profile": "hevcMain10",
           "maxResolution": "16384x16384",
           "portrait": false
-        },
-        {
-          "profile": "hevcRangeExtensions",
-          "maxResolution": "16384x16384",
-          "portrait": false
         }
       ],
       "videoEncoders": []
     }
   },
-  "weight": 10,
-  "model": "Laptop with a Core i5-1135G7 (4 cores, 8 threads) and its Iris Xe graphics, 16 GB in two channels and a 1920x1080 panel at 125%, on Windows 10 22H2",
-  "commonness": "Iris Xe with eight threads on a 1920x1080 panel at 125% is among the most common laptop configurations in reference statistics of Windows Chrome devices, and Steam's Hardware Survey still lists Intel Iris Xe Graphics among its top GPUs (1.52%, September 2026)",
+  "weight": 5,
+  "model": "Laptop with a Core i5-8250U (4 cores, 8 threads) and its UHD Graphics 620, 8 GB in one channel and a 1920x1080 panel at 125%, on Windows 11",
+  "commonness": "Intel Gen 9 with eight threads on a 1920x1080 panel at 125% is among the most common combinations on Windows 11 in reference statistics of Windows Chrome devices, and Steam's Hardware Survey still lists the UHD Graphics 620 (0.44%, October 2026)",
   "sources": [
     {
       "kind": "documented",
       "covers": [
         "graphics.gpu"
       ],
-      "reference": "https://dgpu-docs.intel.com/overview/supported-hardware/i915-driver-gpus.html"
+      "reference": "https://github.com/ruffle-rs/ruffle/issues/23088"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu",
+        "graphics.webgl",
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=1513"
     },
     {
       "kind": "judged",
       "covers": [
         "graphics.webgl"
       ],
-      "reason": "Intel's Gen 12 LP drivers from 32.0.101.5972 allow at most 8 samples for every format in their Direct3D 12 reports, where older ones allowed 16, and the Windows reference device's Gen 12 LP GPU reported 8 with Chrome 154"
+      "reason": "Intel's Direct3D 12 report for the UHD Graphics 620 with driver 31.0.101.2141, of the legacy branch Intel still updates for Gen 9, allows 16 samples for every format WebGL needs, and ANGLE reports the smallest maximum among them"
     },
     {
       "kind": "documented",
@@ -151,35 +150,21 @@
       "covers": [
         "media"
       ],
-      "reference": "https://github.com/Scirra/Construct-bugs/issues/8626"
-    },
-    {
-      "kind": "documented",
-      "covers": [
-        "media"
-      ],
       "reference": "https://github.com/intel/media-driver"
     },
     {
-      "kind": "documented",
+      "kind": "judged",
       "covers": [
-        "graphics.gpu"
+        "media"
       ],
-      "reference": "https://github.com/ruffle-rs/ruffle/issues/24020"
-    },
-    {
-      "kind": "documented",
-      "covers": [
-        "graphics.webgpu"
-      ],
-      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=959"
+      "reason": "VP9 and HEVC at 16384x16384 and H.264 at 4096x4096, as Chrome 154 measured on the Windows reference device's Intel Gen 12 LP GPU, whose driver Intel's Gen 9 driver branched from; no published capture gives Gen 9's largest sizes"
     },
     {
       "kind": "documented",
       "covers": [
         "hardware"
       ],
-      "reference": "https://www.intel.com/content/www/us/en/products/sku/208658/intel-core-i51135g7-processor-8m-cache-up-to-4-20-ghz/specifications.html"
+      "reference": "https://www.intel.com/content/www/us/en/products/sku/124967/intel-core-i58250u-processor-6m-cache-up-to-3-40-ghz/specifications.html"
     },
     {
       "kind": "documented",
@@ -187,7 +172,7 @@
         "hardware",
         "display"
       ],
-      "reference": "https://psref.lenovo.com/syspool/Sys/PDF/IdeaPad/IdeaPad_5_14ITL05/IdeaPad_5_14ITL05_Spec.pdf"
+      "reference": "https://psref.lenovo.com/syspool/Sys/PDF/ThinkPad/ThinkPad_T480/ThinkPad_T480_Spec.PDF"
     },
     {
       "kind": "judged",
@@ -195,7 +180,7 @@
         "operatingSystem",
         "display"
       ],
-      "reason": "Windows 10 22H2, platform version 10, with its 40-pixel taskbar at the bottom of the 1920x1080 panel at 125%, the scale most such laptops use"
+      "reason": "Windows 11 24H2 or later, platform version 19 as measured on the Windows reference device, with its 48-pixel taskbar at the bottom of the 1920x1080 panel at 125%"
     },
     {
       "kind": "judged",

@@ -123,9 +123,9 @@
       "videoEncoders": []
     }
   },
-  "weight": 6,
+  "weight": 7,
   "model": "Desktop with a Core i5-12400F (6 cores, 12 threads), a GeForce RTX 4060, 16 GB and a 1920x1080 monitor at 100%, on Windows 11",
-  "commonness": "The RTX 4060 is among the five most common GPUs in Steam's Hardware Survey (3.89%, September 2026), sold in prebuilt desktops with a twelve-thread Core i5 and a 1920x1080 monitor; an architecture newer than the reference statistics, so its commonness rests on current aggregates",
+  "commonness": "The RTX 4060 is among the five most common GPUs in Steam's Hardware Survey (3.51%, October 2026), sold in prebuilt desktops with a twelve-thread Core i5 and a 1920x1080 monitor; an architecture newer than the reference statistics, so its commonness rests on current aggregates",
   "sources": [
     {
       "kind": "documented",

@@ -221,6 +221,7 @@ const linuxVendorNames: ReadonlyMap<number, RegExp> = new Map([
  * (https://learn.microsoft.com/en-us/microsoft-edge/web-platform/how-to-detect-win11).
  */
 const windowsMajor = (device: Device) => Number(device.operatingSystem.platformVersion.split(".")[0])
+const onWindows11 = (device: Device) => windowsMajor(device) >= 13
 
 /**
  * The architecture WebGPU's adapter info reports for a GPU, such as
@@ -475,7 +476,7 @@ const rules: { readonly [Name in RuleName]: Rule } = {
     const major = windowsMajor(device)
     // Windows 11 is 64-bit only:
     // https://support.microsoft.com/en-us/windows/32-bit-and-64-bit-windows-frequently-asked-questions-c6ca9541-8dce-4d48-0415-94a3faa2e13d
-    if (major >= 13) return device.operatingSystem.bitness === "64" ? undefined : "Windows 11 is 64-bit only"
+    if (onWindows11(device)) return device.operatingSystem.bitness === "64" ? undefined : "Windows 11 is 64-bit only"
     return major >= 1 && major <= 10
       ? undefined
       : "Chrome runs on Windows 10, whose platform versions are 1 to 10, and Windows 11, from 13"
@@ -536,7 +537,7 @@ const rules: { readonly [Name in RuleName]: Rule } = {
     const { display } = device
     const heightLost = display.height - display.availableHeight
     const widthLost = display.width - display.availableWidth
-    if (windowsMajor(device) >= 13) {
+    if (onWindows11(device)) {
       return [0, 48].includes(heightLost) && widthLost === 0 && display.availableLeft === 0 &&
           display.availableTop === 0
         ? undefined
@@ -573,7 +574,7 @@ const rules: { readonly [Name in RuleName]: Rule } = {
     if (new Set(extras).size !== extras.length) {
       return "CSS matches font families regardless of case, so two names that differ only in case are one family"
     }
-    const own = windowsMajor(device) >= 13 ? windows11Own : windows10Own
+    const own = onWindows11(device) ? windows11Own : windows10Own
     const repeated = device.fonts.extraFamilies.find((family) => own.has(family.toLowerCase()))
     return repeated === undefined ? undefined : `${repeated} comes with Windows or one of its font packs`
   },
@@ -798,12 +799,24 @@ export const read = Effect.fn("PersonaLibrary.read")(function*(directory: string
   return entries
 })
 
+/**
+ * Whether a device presents a Windows release before Windows 11, which the
+ * library does not ship: no capture shows what Chrome reports on Windows 10 at
+ * the library's version. Chrome runs there, so `load` refuses such a device
+ * rather than `check`, which keeps judging a Windows 10 device by the Windows
+ * 10 rules above.
+ */
+const beforeWindows11 = (device: Device) => device.operatingSystem.name === "windows" && !onWindows11(device)
+
 /** Why an entry, read from the file `name`, cannot be used with the browser at `browserVersion`. */
 const reasons = (name: string, entry: Entry, browserVersion: string): ReadonlyArray<string> => [
   ...(name === `${entry.device.id}.json` ? [] : [`the file is not named after the device's id, ${entry.device.id}`]),
   ...(entry.device.browserVersion === browserVersion
     ? []
     : [`the device is for Chrome ${entry.device.browserVersion}, not ${browserVersion}`]),
+  ...(beforeWindows11(entry.device)
+    ? ["the library presents Windows 11 only: no capture shows what Chrome on Windows 10 reports at this version"]
+    : []),
   ...uncovered(entry).map((part) => `no source covers ${part}`),
   ...(gpuIdentityDocumented(entry) ? [] : ["only judgment covers graphics.gpu, which needs a document or a capture"]),
   ...(graphicsFromOneCapture(entry) ? [] : ["the measured graphics values come from more than one capture"]),
@@ -812,9 +825,9 @@ const reasons = (name: string, entry: Entry, browserVersion: string): ReadonlyAr
 
 /**
  * Reads every entry in a directory and checks it: its structure, its file
- * name, its browser version against `browserVersion`, its sources and its
- * rules. Fails on the first entry that does not pass, with every reason it
- * does not.
+ * name, its browser version against `browserVersion`, its Windows release,
+ * its sources and its rules. Fails on the first entry that does not pass,
+ * with every reason it does not.
  */
 export const load = Effect.fn("PersonaLibrary.load")(function*(directory: string, browserVersion: string) {
   const entries = yield* read(directory)

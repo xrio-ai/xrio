@@ -1,28 +1,28 @@
 {
   "device": {
     "schemaVersion": 1,
-    "id": "desktop-gtx1060-1080p-win10",
+    "id": "laptop-irisxe-tgl-1080p-win11",
     "browserVersion": "156.0.8078.80",
     "operatingSystem": {
       "name": "windows",
-      "platformVersion": "10.0.0",
+      "platformVersion": "19.0.0",
       "architecture": "x86",
       "bitness": "64",
       "wow64": false
     },
     "hardware": {
-      "concurrency": 12,
+      "concurrency": 8,
       "deviceMemory": 16,
-      "cpuPerformance": 4
+      "cpuPerformance": 3
     },
     "display": {
-      "width": 1920,
-      "height": 1080,
-      "availableWidth": 1920,
-      "availableHeight": 1040,
+      "width": 1536,
+      "height": 864,
+      "availableWidth": 1536,
+      "availableHeight": 816,
       "colorDepth": 24,
       "pixelDepth": 24,
-      "devicePixelRatio": 1,
+      "devicePixelRatio": 1.25,
       "availableLeft": 0,
       "availableTop": 0,
       "colorGamut": "srgb",
@@ -46,21 +46,24 @@
     },
     "graphics": {
       "gpu": {
-        "vendorId": 4318,
-        "deviceId": 7171,
-        "description": "NVIDIA GeForce GTX 1060 6GB"
+        "vendorId": 32902,
+        "deviceId": 39497,
+        "description": "Intel(R) Iris(R) Xe Graphics"
       },
       "webgl": {
         "maxSamples": 8
       },
       "webgpu": {
-        "subgroupMinSize": 32,
-        "subgroupMaxSize": 32,
+        "subgroupMinSize": 8,
+        "subgroupMaxSize": 16,
         "optionalFeatures": [
           "timestamp-query",
+          "shader-f16",
           "subgroups",
+          "subgroup-size-control",
           "bgra8unorm-storage",
-          "texture-formats-tier2"
+          "texture-formats-tier2",
+          "texture-compression-unaligned"
         ]
       }
     },
@@ -75,8 +78,8 @@
       }
     },
     "mediaDevices": {
-      "audioInput": false,
-      "videoInput": false,
+      "audioInput": true,
+      "videoInput": true,
       "audioOutput": true
     },
     "media": {
@@ -88,83 +91,105 @@
         },
         {
           "profile": "vp9Profile0",
-          "maxResolution": "8192x8192",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile2",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "av1Main",
+          "maxResolution": "16384x16384",
           "portrait": false
         },
         {
           "profile": "hevcMain",
-          "maxResolution": "8192x8192",
+          "maxResolution": "16384x16384",
           "portrait": false
         },
         {
           "profile": "hevcMain10",
-          "maxResolution": "8192x8192",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcRangeExtensions",
+          "maxResolution": "16384x16384",
           "portrait": false
         }
       ],
       "videoEncoders": []
     }
   },
-  "weight": 2,
-  "model": "Desktop with a Core i5-10400F (6 cores, 12 threads), a GeForce GTX 1060 6GB, 16 GB and a 1920x1080 monitor at 100%, on Windows 10 22H2",
-  "commonness": "Pascal with twelve threads on a 1920x1080 monitor at 100% is the most common combination in reference statistics of Windows Chrome devices, and Steam's Hardware Survey still lists the GTX 1060 (1.34%, September 2026)",
+  "weight": 10,
+  "model": "Laptop with a Core i5-1135G7 (4 cores, 8 threads) and its Iris Xe graphics, 16 GB in two channels and a 1920x1080 panel at 125%, on Windows 11",
+  "commonness": "Iris Xe with eight threads on a 1920x1080 panel at 125% is among the most common laptop configurations on Windows 11 in reference statistics of Windows Chrome devices, and Iris Xe is the most common Intel GPU in Steam's Hardware Survey (1.78%, October 2026)",
   "sources": [
     {
       "kind": "documented",
       "covers": [
         "graphics.gpu"
       ],
-      "reference": "https://download.nvidia.com/XFree86/Linux-x86_64/580.178.04/README/supportedchips.html"
-    },
-    {
-      "kind": "documented",
-      "covers": [
-        "graphics.gpu"
-      ],
-      "reference": "https://github.com/Scirra/Construct-bugs/issues/8272"
-    },
-    {
-      "kind": "documented",
-      "covers": [
-        "graphics.gpu",
-        "graphics.webgpu"
-      ],
-      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=1145"
+      "reference": "https://dgpu-docs.intel.com/overview/supported-hardware/i915-driver-gpus.html"
     },
     {
       "kind": "judged",
       "covers": [
         "graphics.webgl"
       ],
-      "reason": "NVIDIA's Direct3D 12 capability reports allow at most 8 samples for every format WebGL needs, and ANGLE reports the smallest maximum among them"
+      "reason": "Intel's Gen 12 LP drivers from 32.0.101.5972 allow at most 8 samples for every format in their Direct3D 12 reports, where older ones allowed 16, and the Windows reference device's Gen 12 LP GPU reported 8 with Chrome 154"
     },
     {
       "kind": "documented",
       "covers": [
-        "graphics.webgl"
+        "graphics.webgpu"
       ],
-      "reference": "https://web3dsurvey.com/webgl2/parameters/MAX_SAMPLES"
-    },
-    {
-      "kind": "documented",
-      "covers": [
-        "media"
-      ],
-      "reference": "https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new"
+      "reference": "https://dawn.googlesource.com/dawn/+/8114a24a35eed1db88d1d897e8bd193a8c334712/src/dawn/native/Adapter.cpp"
     },
     {
       "kind": "documented",
       "covers": [
         "media"
       ],
-      "reference": "https://issues.chromium.org/issues/418938025"
+      "reference": "https://github.com/Scirra/Construct-bugs/issues/8626"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://github.com/intel/media-driver"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://github.com/ruffle-rs/ruffle/issues/24020"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=959"
     },
     {
       "kind": "documented",
       "covers": [
         "hardware"
       ],
-      "reference": "https://www.intel.com/content/www/us/en/products/sku/199278/intel-core-i510400f-processor-12m-cache-up-to-4-30-ghz/specifications.html"
+      "reference": "https://www.intel.com/content/www/us/en/products/sku/208658/intel-core-i51135g7-processor-8m-cache-up-to-4-20-ghz/specifications.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware",
+        "display"
+      ],
+      "reference": "https://psref.lenovo.com/syspool/Sys/PDF/IdeaPad/IdeaPad_5_14ITL05/IdeaPad_5_14ITL05_Spec.pdf"
     },
     {
       "kind": "judged",
@@ -172,7 +197,7 @@
         "operatingSystem",
         "display"
       ],
-      "reason": "Windows 10 22H2, platform version 10, with its 40-pixel taskbar at the bottom of a 1920x1080 monitor at 100%"
+      "reason": "Windows 11 24H2 or later, platform version 19 as measured on the Windows reference device, with its 48-pixel taskbar at the bottom of the 1920x1080 panel at 125%"
     },
     {
       "kind": "judged",
@@ -182,7 +207,7 @@
         "preferences",
         "fonts"
       ],
-      "reason": "A stock desktop with a mouse and no touch screen, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
+      "reason": "A laptop without a touch screen used with its touchpad, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
     },
     {
       "kind": "judged",
@@ -196,7 +221,7 @@
       "covers": [
         "mediaDevices"
       ],
-      "reason": "A desktop with speakers or a headset for output and no microphone or camera"
+      "reason": "A laptop's built-in microphone, camera and speakers"
     },
     {
       "kind": "documented",

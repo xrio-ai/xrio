@@ -125,7 +125,7 @@
   },
   "weight": 8,
   "model": "14-inch business laptop with a Core i5-1240P (12 cores, 16 threads) and its Iris Xe graphics, 16 GB in two channels and a 1920x1080 panel at 125%, on Windows 11",
-  "commonness": "Iris Xe with sixteen threads on a 1920x1080 panel at 125% is common in reference statistics of Windows Chrome devices, and Iris Xe is the most common Intel GPU in Steam's Hardware Survey (1.52%, September 2026)",
+  "commonness": "Iris Xe with sixteen threads on a 1920x1080 panel at 125% is common in reference statistics of Windows Chrome devices, and Iris Xe is the most common Intel GPU in Steam's Hardware Survey (1.78%, October 2026)",
   "sources": [
     {
       "kind": "documented",

@@ -1,11 +1,11 @@
 {
   "device": {
     "schemaVersion": 1,
-    "id": "desktop-gtx1650-1080p-win10",
+    "id": "desktop-gtx1660super-1080p-win11",
     "browserVersion": "156.0.8078.80",
     "operatingSystem": {
       "name": "windows",
-      "platformVersion": "10.0.0",
+      "platformVersion": "19.0.0",
       "architecture": "x86",
       "bitness": "64",
       "wow64": false
@@ -19,7 +19,7 @@
       "width": 1920,
       "height": 1080,
       "availableWidth": 1920,
-      "availableHeight": 1040,
+      "availableHeight": 1032,
       "colorDepth": 24,
       "pixelDepth": 24,
       "devicePixelRatio": 1,
@@ -47,8 +47,8 @@
     "graphics": {
       "gpu": {
         "vendorId": 4318,
-        "deviceId": 8066,
-        "description": "NVIDIA GeForce GTX 1650"
+        "deviceId": 8644,
+        "description": "NVIDIA GeForce GTX 1660 SUPER"
       },
       "webgl": {
         "maxSamples": 8
@@ -60,8 +60,10 @@
           "timestamp-query",
           "shader-f16",
           "subgroups",
+          "subgroup-size-control",
           "bgra8unorm-storage",
-          "texture-formats-tier2"
+          "texture-formats-tier2",
+          "texture-compression-unaligned"
         ]
       }
     },
@@ -116,9 +118,9 @@
       "videoEncoders": []
     }
   },
-  "weight": 4,
-  "model": "Desktop with a Core i5-10400F (6 cores, 12 threads), a GeForce GTX 1650, 16 GB and a 1920x1080 monitor at 100%, on Windows 10 22H2",
-  "commonness": "The GTX 1650 is among the ten most common GPUs in Steam's Hardware Survey (2.19%, September 2026), mostly in budget desktops with a six-core, twelve-thread CPU and a 1920x1080 monitor, the most common screen; checked against reference statistics of Windows Chrome devices at review",
+  "weight": 2,
+  "model": "Desktop with a Core i5-10400F (6 cores, 12 threads), a GeForce GTX 1660 SUPER, 16 GB and a 1920x1080 monitor at 100%, on Windows 11",
+  "commonness": "Turing with twelve threads on a 1920x1080 monitor at 100% is among the most common combinations on Windows 11 in reference statistics of Windows Chrome devices, and the GTX 1660 SUPER is the most common GeForce GTX 16 card in Steam's Hardware Survey after the GTX 1650 (1.39%, October 2026)",
   "sources": [
     {
       "kind": "documented",
@@ -130,16 +132,10 @@
     {
       "kind": "documented",
       "covers": [
-        "graphics.gpu"
-      ],
-      "reference": "https://github.com/ruffle-rs/ruffle/issues/24144"
-    },
-    {
-      "kind": "documented",
-      "covers": [
+        "graphics.gpu",
         "graphics.webgpu"
       ],
-      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=605"
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=1158"
     },
     {
       "kind": "documented",
@@ -154,7 +150,7 @@
         "operatingSystem",
         "display"
       ],
-      "reason": "Windows 10 22H2, platform version 10, with its 40-pixel taskbar at the bottom of a 1920x1080 monitor at 100%"
+      "reason": "Windows 11 24H2 or later, platform version 19 as measured on the Windows reference device, with its 48-pixel taskbar at the bottom of a 1920x1080 monitor at 100%"
     },
     {
       "kind": "judged",

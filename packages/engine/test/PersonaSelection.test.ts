@@ -33,6 +33,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona fro
       assert.deepStrictEqual(eligible(entries, { ...server, architecture: "arm" }), [])
     }))
 
+  it.effect("has a Windows device and a Linux device for a machine with 8 threads", () =>
+    Effect.gen(function*() {
+      const systems = eligible(yield* library, { ...server, threads: 8 }).map((entry) =>
+        entry.device.operatingSystem.name
+      )
+      assert.include(systems, "windows")
+      assert.include(systems, "linux")
+    }))
+
   it.effect("draws a Windows device and completes it for the Session's Windows", () =>
     Effect.gen(function*() {
       const entries = (yield* library).filter((entry) => entry.device.operatingSystem.name === "windows")

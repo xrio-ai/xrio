@@ -123,9 +123,9 @@
       "videoEncoders": []
     }
   },
-  "weight": 7,
+  "weight": 8,
   "model": "Desktop with a Ryzen 5 7600 (6 cores, 12 threads), a GeForce RTX 5070, 32 GB and a 2560x1440 monitor at 100%, on Windows 11",
-  "commonness": "The RTX 5070 is the most common GPU in Steam's Hardware Survey (6.15%, September 2026), where 2560x1440 is the second most common resolution (27.04%) and 32 GB the most common memory (42.22%); prebuilt desktops pair it with a twelve-thread Ryzen 5; an architecture newer than the reference statistics, so its commonness rests on current aggregates",
+  "commonness": "The RTX 5070 is level with the RTX 3060 as the most common GPU in Steam's Hardware Survey (3.78%, October 2026), where 2560x1440 is the second most common resolution (21.82%) and 32 GB the second most common memory (37.06%); prebuilt desktops pair it with a twelve-thread Ryzen 5; an architecture newer than the reference statistics, so its commonness rests on current aggregates",
   "sources": [
     {
       "kind": "documented",

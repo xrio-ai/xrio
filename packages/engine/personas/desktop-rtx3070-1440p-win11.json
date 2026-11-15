@@ -125,7 +125,7 @@
   },
   "weight": 3,
   "model": "Desktop with a Ryzen 7 5800X (8 cores, 16 threads), a GeForce RTX 3070 (LHR), 16 GB and a 2560x1440 monitor at 100%, on Windows 11",
-  "commonness": "Ampere with sixteen threads on a 2560x1440 monitor at 100% appears in reference statistics of Windows Chrome devices; Steam's Hardware Survey lists the RTX 3070 at 1.97% and 2560x1440 as the second most common resolution (27.04%, September 2026)",
+  "commonness": "Ampere with sixteen threads on a 2560x1440 monitor at 100% appears in reference statistics of Windows Chrome devices; Steam's Hardware Survey lists the RTX 3070 at 1.98% and 2560x1440 as the second most common resolution (21.82%, October 2026)",
   "sources": [
     {
       "kind": "documented",
