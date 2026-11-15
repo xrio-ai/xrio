@@ -34,12 +34,8 @@
       "hover": true
     },
     "window": {
-      "state": "normal",
-      "bookmarksBar": false,
-      "x": 76,
-      "y": 42,
-      "width": 912,
-      "height": 1028
+      "state": "maximized",
+      "bookmarksBar": false
     },
     "preferences": {
       "reducedMotion": false,
@@ -149,7 +145,14 @@
         "preferences",
         "fonts"
       ],
-      "reason": "No touch screen, Chrome's first window as it opens it, restored, without the bookmarks bar, the desktop's default preferences, and no fonts beyond the distribution's set"
+      "reason": "No touch screen, no bookmarks bar, the desktop's default preferences, and no fonts beyond the distribution's set"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "window"
+      ],
+      "reason": "Maximized, the window Chrome on Linux most often has: in a public model of observed Chrome fingerprints, read on 2026-11-09, 185 of 360 records of desktop Chrome on Linux (51.4%) are maximized, none of them the size of the screen or larger, and 3 (0.8%) a new profile's first window; of its 9 with Ubuntu's Xorg work area, 1854x1048 at 66,32, 7 are maximized and none at 912x1028"
     },
     {
       "kind": "documented",
@@ -205,10 +208,16 @@
       "kind": "measured",
       "covers": [
         "display",
-        "window",
         "linuxDesktop"
       ],
       "capture": "Google Chrome 155.0.8059.84 on Ubuntu 24.04's GNOME 46 on Xorg at 1920x1080, run headless in a container of its default installation on 2026-10-19, as the acceptance tests record it"
+    },
+    {
+      "kind": "measured",
+      "covers": [
+        "window"
+      ],
+      "capture": "Google Chrome 157.0.8103.78 on Ubuntu 24.04's GNOME 46 on Xorg at 1920x1080, its window maximized as a saved placement reopens it, run headless in a container of its default installation on 2026-11-15: the window, as the acceptance tests record it"
     },
     {
       "kind": "documented",

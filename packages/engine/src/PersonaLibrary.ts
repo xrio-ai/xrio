@@ -281,7 +281,8 @@ const windowsScales = new Set([1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5])
 // turned on, and 1 and 2 are the common ones.
 const waylandScales = new Set([1, 1.25, 1.5, 1.75, 2])
 const x11Scales = new Set([1, 2])
-// The scales at which the browser presents Chrome's window under X11.
+// The scales at which the browser presents Chrome's restored window under X11;
+// a maximized one it presents at 1 only, which was measured.
 const presentedX11Scales = new Set([1, 2])
 
 // GNOME and Cinnamon offer no scale that leaves the panel a logical area
@@ -460,6 +461,9 @@ const hasHevc = (gpu: Device["graphics"]["gpu"], architecture: string) =>
 // integrated GPUs, which share at least as much.
 const recentDiscrete = new Set(["turing", "ampere", "lovelace", "blackwell", "rdna-1", "rdna-2", "rdna-3", "rdna-4"])
 
+// The height of Chrome's toolbars above a maximized Linux window's page, in DIPs.
+const linuxToolbarsHeight = 87
+
 // Windows draws invisible resize borders around a normal window, 8 pixels at
 // 100% and fewer than that times the scale above it, so its rectangle may
 // reach that far past the work area.
@@ -608,24 +612,41 @@ const rules: { readonly [Name in RuleName]: Rule } = {
       : "the work area lies inside the screen"
   },
   linuxWindow: ({ display, linuxDesktop, window }) => {
-    if (window.state === "maximized") return "the browser presents Chrome's window on Linux restored only"
     if (window.bookmarksBar) return "the browser presents Chrome's window on Linux without the bookmarks bar only"
     const wayland = linuxDesktop?.displayServer === "wayland"
-    if (wayland && (window.x !== 0 || window.y !== 0)) {
-      return "Chrome under Wayland gets no position, so its window is at 0,0"
-    }
     if (!wayland && !presentedX11Scales.has(display.devicePixelRatio)) {
       return "the browser presents Chrome's window under X11 at scales 1 and 2 only"
     }
     if (linuxDesktop === undefined) return undefined
-    // The browser places the page half the frame's width in from each side,
-    // and that plus 3 DIPs above the frame's bottom.
+    // The browser places a restored window's page half the frame's width in
+    // from each side, and that plus 3 DIPs above the frame's bottom. A
+    // maximized window's desktop is held to the same frames: the frame is the
+    // theme's, which the device holds whatever its window, and the browser
+    // presents none Chrome was not measured with.
     const { frame } = linuxDesktop
     if (frame.width === 0 || frame.width % 2 !== 0) {
       return "the browser presents Chrome's frame on Linux with sides of equal, nonzero width only"
     }
     if (frame.height < frame.width / 2 + 3) {
       return "the frame is shorter than the part of it Chrome draws below the page"
+    }
+    // A maximized window fills the work area with no frame, its page below
+    // Chrome's toolbars: the compositor's work area under Wayland, the
+    // display's under X11.
+    if (window.state === "maximized") {
+      if (!wayland && display.devicePixelRatio !== 1) {
+        return "the browser presents a maximized window under X11 at a scale of 1 only"
+      }
+      const height = wayland ? linuxDesktop.waylandWorkArea?.height : display.availableHeight
+      if (height === undefined) {
+        return "a maximized window under Wayland fills the compositor's work area, which the device must hold"
+      }
+      return height > linuxToolbarsHeight
+        ? undefined
+        : "the work area leaves no room for the page below Chrome's toolbars"
+    }
+    if (wayland && (window.x !== 0 || window.y !== 0)) {
+      return "Chrome under Wayland gets no position, so its window is at 0,0"
     }
     return window.width > frame.width && window.height > frame.height
       ? undefined

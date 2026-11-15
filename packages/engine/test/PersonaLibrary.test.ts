@@ -19,6 +19,9 @@ import {
   uncovered
 } from "../src/PersonaLibrary.ts"
 
+/** A maximized window without the bookmarks bar, as every library device has. */
+const maximized = { state: "maximized", bookmarksBar: false } as const
+
 const version = "156.0.8078.80"
 
 const windows11 = {
@@ -50,7 +53,7 @@ const device: Device = {
     highDynamicRange: false
   },
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
-  window: { state: "maximized", bookmarksBar: false },
+  window: maximized,
   preferences: { reducedMotion: false, reducedTransparency: false },
   fonts: { extraFamilies: [] },
   graphics: {
@@ -182,10 +185,10 @@ describe("check", () => {
     assert.deepStrictEqual(check(linuxEntry), [])
     assert.deepStrictEqual(check({ ...linuxEntry, device: linuxX11 }), [])
     // Ubuntu's top bar and dock, which its compositor keeps from a maximized window.
-    assert.deepStrictEqual(
-      check(withLinux({ linuxDesktop: { ...ubuntuWayland, waylandWorkArea: { width: 1854, height: 1048 } } })),
-      []
-    )
+    const ubuntuWorkArea = { ...ubuntuWayland, waylandWorkArea: { width: 1854, height: 1048 } }
+    assert.deepStrictEqual(check(withLinux({ linuxDesktop: ubuntuWorkArea })), [])
+    assert.deepStrictEqual(check(withLinux({ window: maximized, linuxDesktop: ubuntuWorkArea })), [])
+    assert.deepStrictEqual(check(withLinuxX11({ window: maximized })), [])
   })
 
   it.each<readonly [string, Entry, RuleName]>([
@@ -608,7 +611,35 @@ describe("check", () => {
       withLinux({ window: { state: "normal", bookmarksBar: false, x: 100, y: 10, width: 945, height: 1060 } }),
       "linuxWindow"
     ],
-    ["a maximized window on Linux", withLinux({ window: { state: "maximized", bookmarksBar: false } }), "linuxWindow"],
+    [
+      "a maximized window under Wayland without the compositor's work area",
+      withLinux({ window: maximized }),
+      "linuxWindow"
+    ],
+    [
+      "a maximized window under X11 at a scale of 2",
+      withLinuxX11({
+        display: { ...linuxX11.display, devicePixelRatio: 2 },
+        window: maximized
+      }),
+      "linuxWindow"
+    ],
+    [
+      "a maximized window in a compositor's work area no taller than Chrome's toolbars",
+      withLinux({
+        window: maximized,
+        linuxDesktop: { ...ubuntuWayland, waylandWorkArea: { width: 1854, height: 87 } }
+      }),
+      "linuxWindow"
+    ],
+    [
+      "a maximized window in an X11 work area no taller than Chrome's toolbars",
+      withLinuxX11({
+        display: { ...linuxX11.display, availableHeight: 87 },
+        window: maximized
+      }),
+      "linuxWindow"
+    ],
     [
       "the bookmarks bar on Linux",
       withLinux({ window: { state: "normal", bookmarksBar: true, x: 0, y: 0, width: 945, height: 1060 } }),
