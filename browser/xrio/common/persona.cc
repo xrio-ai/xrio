@@ -3792,7 +3792,66 @@ base::Value Encode264(const PersonaLinuxDesktopFrame& value) {
   return base::Value(std::move(object));
 }
 
-base::expected<std::string, PersonaValidationError> Decode268(const base::Value& input, const std::string& path) {
+base::expected<double, PersonaValidationError> Decode268(const base::Value& input, const std::string& path) {
+  if (!input.is_int() && !input.is_double()) return base::unexpected(PersonaValidationError{path, "Expected a number"});
+  const double value = input.GetDouble();
+  if (!std::isfinite(value)) return base::unexpected(PersonaValidationError{path, "Expected a finite number"});
+  if (std::floor(value) != value) return base::unexpected(PersonaValidationError{path, "Expected an integer"});
+  if (value < 1.0) return base::unexpected(PersonaValidationError{path, "The number is below its minimum"});
+  if (value > 32768.0) return base::unexpected(PersonaValidationError{path, "The number exceeds its maximum"});
+  return value;
+}
+
+base::Value Encode268(const double& value) {
+  return base::Value(value);
+}
+
+base::expected<double, PersonaValidationError> Decode269(const base::Value& input, const std::string& path) {
+  if (!input.is_int() && !input.is_double()) return base::unexpected(PersonaValidationError{path, "Expected a number"});
+  const double value = input.GetDouble();
+  if (!std::isfinite(value)) return base::unexpected(PersonaValidationError{path, "Expected a finite number"});
+  if (std::floor(value) != value) return base::unexpected(PersonaValidationError{path, "Expected an integer"});
+  if (value < 1.0) return base::unexpected(PersonaValidationError{path, "The number is below its minimum"});
+  if (value > 32768.0) return base::unexpected(PersonaValidationError{path, "The number exceeds its maximum"});
+  return value;
+}
+
+base::Value Encode269(const double& value) {
+  return base::Value(value);
+}
+
+base::expected<PersonaLinuxDesktopWaylandWorkArea, PersonaValidationError> Decode267(const base::Value& input, const std::string& path) {
+  if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
+  const auto& object = input.GetDict();
+  for (const auto entry : object) {
+    if (entry.first != "width" && entry.first != "height") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
+  }
+  PersonaLinuxDesktopWaylandWorkArea value{};
+  const auto* field_width = object.Find("width");
+  if (field_width == nullptr) return base::unexpected(PersonaValidationError{path + "/width", "A required property is absent"});
+  if (field_width != nullptr) {
+    auto decoded = Decode268(*field_width, path + "/width");
+    if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
+    value.width = std::move(*decoded);
+  }
+  const auto* field_height = object.Find("height");
+  if (field_height == nullptr) return base::unexpected(PersonaValidationError{path + "/height", "A required property is absent"});
+  if (field_height != nullptr) {
+    auto decoded = Decode269(*field_height, path + "/height");
+    if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
+    value.height = std::move(*decoded);
+  }
+  return value;
+}
+
+base::Value Encode267(const PersonaLinuxDesktopWaylandWorkArea& value) {
+  base::DictValue object;
+  object.Set("width", Encode268(value.width));
+  object.Set("height", Encode269(value.height));
+  return base::Value(std::move(object));
+}
+
+base::expected<std::string, PersonaValidationError> Decode271(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^#[0-9a-f]{6}$", PatternOptions());
@@ -3801,11 +3860,11 @@ base::expected<std::string, PersonaValidationError> Decode268(const base::Value&
   return value;
 }
 
-base::Value Encode268(const std::string& value) {
+base::Value Encode271(const std::string& value) {
   return base::Value(value);
 }
 
-base::expected<std::string, PersonaValidationError> Decode269(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode272(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   static const base::NoDestructor<re2::RE2> pattern0("^#[0-9a-f]{6}$", PatternOptions());
@@ -3814,11 +3873,11 @@ base::expected<std::string, PersonaValidationError> Decode269(const base::Value&
   return value;
 }
 
-base::Value Encode269(const std::string& value) {
+base::Value Encode272(const std::string& value) {
   return base::Value(value);
 }
 
-base::expected<PersonaLinuxDesktopSelection, PersonaValidationError> Decode267(const base::Value& input, const std::string& path) {
+base::expected<PersonaLinuxDesktopSelection, PersonaValidationError> Decode270(const base::Value& input, const std::string& path) {
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
@@ -3828,35 +3887,35 @@ base::expected<PersonaLinuxDesktopSelection, PersonaValidationError> Decode267(c
   const auto* field_background = object.Find("background");
   if (field_background == nullptr) return base::unexpected(PersonaValidationError{path + "/background", "A required property is absent"});
   if (field_background != nullptr) {
-    auto decoded = Decode268(*field_background, path + "/background");
+    auto decoded = Decode271(*field_background, path + "/background");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.background = std::move(*decoded);
   }
   const auto* field_foreground = object.Find("foreground");
   if (field_foreground == nullptr) return base::unexpected(PersonaValidationError{path + "/foreground", "A required property is absent"});
   if (field_foreground != nullptr) {
-    auto decoded = Decode269(*field_foreground, path + "/foreground");
+    auto decoded = Decode272(*field_foreground, path + "/foreground");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.foreground = std::move(*decoded);
   }
   return value;
 }
 
-base::Value Encode267(const PersonaLinuxDesktopSelection& value) {
+base::Value Encode270(const PersonaLinuxDesktopSelection& value) {
   base::DictValue object;
-  object.Set("background", Encode268(value.background));
-  object.Set("foreground", Encode269(value.foreground));
+  object.Set("background", Encode271(value.background));
+  object.Set("foreground", Encode272(value.foreground));
   return base::Value(std::move(object));
 }
 
-base::expected<std::string, PersonaValidationError> Decode270(const base::Value& input, const std::string& path) {
+base::expected<std::string, PersonaValidationError> Decode273(const base::Value& input, const std::string& path) {
   if (!input.is_string()) return base::unexpected(PersonaValidationError{path, "Expected a string"});
   const auto& value = input.GetString();
   if (value != std::string_view("us", 2)) return base::unexpected(PersonaValidationError{path, "Expected the declared string value"});
   return value;
 }
 
-base::Value Encode270(const std::string& value) {
+base::Value Encode273(const std::string& value) {
   return base::Value(value);
 }
 
@@ -3864,7 +3923,7 @@ base::expected<PersonaLinuxDesktop, PersonaValidationError> Decode251(const base
   if (!input.is_dict()) return base::unexpected(PersonaValidationError{path, "Expected a closed object"});
   const auto& object = input.GetDict();
   for (const auto entry : object) {
-    if (entry.first != "displayServer" && entry.first != "fontSet" && entry.first != "systemUiFamily" && entry.first != "frame" && entry.first != "selection" && entry.first != "keyboardLayout") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
+    if (entry.first != "displayServer" && entry.first != "fontSet" && entry.first != "systemUiFamily" && entry.first != "frame" && entry.first != "waylandWorkArea" && entry.first != "selection" && entry.first != "keyboardLayout") return base::unexpected(PersonaValidationError{path, "An undeclared property is present"});
   }
   PersonaLinuxDesktop value{};
   const auto* field_display_server = object.Find("displayServer");
@@ -3895,17 +3954,23 @@ base::expected<PersonaLinuxDesktop, PersonaValidationError> Decode251(const base
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.frame = std::move(*decoded);
   }
+  const auto* field_wayland_work_area = object.Find("waylandWorkArea");
+  if (field_wayland_work_area != nullptr) {
+    auto decoded = Decode267(*field_wayland_work_area, path + "/waylandWorkArea");
+    if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
+    value.wayland_work_area = std::move(*decoded);
+  }
   const auto* field_selection = object.Find("selection");
   if (field_selection == nullptr) return base::unexpected(PersonaValidationError{path + "/selection", "A required property is absent"});
   if (field_selection != nullptr) {
-    auto decoded = Decode267(*field_selection, path + "/selection");
+    auto decoded = Decode270(*field_selection, path + "/selection");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.selection = std::move(*decoded);
   }
   const auto* field_keyboard_layout = object.Find("keyboardLayout");
   if (field_keyboard_layout == nullptr) return base::unexpected(PersonaValidationError{path + "/keyboardLayout", "A required property is absent"});
   if (field_keyboard_layout != nullptr) {
-    auto decoded = Decode270(*field_keyboard_layout, path + "/keyboardLayout");
+    auto decoded = Decode273(*field_keyboard_layout, path + "/keyboardLayout");
     if (!decoded.has_value()) return base::unexpected(std::move(decoded.error()));
     value.keyboard_layout = std::move(*decoded);
   }
@@ -3918,8 +3983,9 @@ base::Value Encode251(const PersonaLinuxDesktop& value) {
   object.Set("fontSet", Encode255(value.font_set));
   object.Set("systemUiFamily", Encode263(value.system_ui_family));
   object.Set("frame", Encode264(value.frame));
-  object.Set("selection", Encode267(value.selection));
-  object.Set("keyboardLayout", Encode270(value.keyboard_layout));
+  if (value.wayland_work_area.has_value()) object.Set("waylandWorkArea", Encode267(*value.wayland_work_area));
+  object.Set("selection", Encode270(value.selection));
+  object.Set("keyboardLayout", Encode273(value.keyboard_layout));
   return base::Value(std::move(object));
 }
 
@@ -4076,5 +4142,5 @@ base::Value Encode0(const Persona& value) {
 }  // namespace
 base::expected<Persona, PersonaValidationError> DecodePersona(const base::Value& input) { return Decode0(input, "$"); }
 base::Value EncodePersona(const Persona& value) { return Encode0(value); }
-std::string_view PersonaSchemaIdentity() { return "65e1ae55bf1f26145b5c7251ee8908c8c3eced212240e0c92c90bc22b0c586a8"; }
+std::string_view PersonaSchemaIdentity() { return "1e185e9b52dce739ca5d06a0d1eef9726f4a0c1fd4438ef79081d1c0c2c3039d"; }
 }  // namespace xrio

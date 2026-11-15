@@ -141,6 +141,14 @@ describe("Persona core", () => {
         }
       } as const
       assert.deepStrictEqual(yield* decode(x11), x11)
+      // Ubuntu 24.04's work area at 1920x1080, the screen less its top bar and dock, on this desktop; the
+      // fixture's window is maximized.
+      const withWorkArea = {
+        ...linux,
+        linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 1854, height: 1048 } }
+      } as const
+      assert.deepStrictEqual(yield* decode(withWorkArea), withWorkArea)
+      assert.isFalse(Object.hasOwn((yield* decode(linux)).linuxDesktop!, "waylandWorkArea"))
       assert.isFalse(Object.hasOwn(yield* decode(fixture), "linuxDesktop"))
       assert.isFalse(Object.hasOwn((yield* decode(fixture)).hardware, "physicalMemory"))
     }))
@@ -405,6 +413,18 @@ describe("Persona core", () => {
       linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, foreground: "000000" } }
     }],
     ["a keyboard layout without a map", { ...fixture, linuxDesktop: { ...linuxDesktop, keyboardLayout: "de" } }],
+    ["a compositor's work area of no width", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 0, height: 1048 } }
+    }],
+    ["a fractional compositor's work area", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 1853.5, height: 1048 } }
+    }],
+    ["a compositor's work area with a position", {
+      ...fixture,
+      linuxDesktop: { ...linuxDesktop, waylandWorkArea: { left: 66, top: 32, width: 1854, height: 1048 } }
+    }],
     ["a Linux desktop without its frame", {
       ...fixture,
       linuxDesktop: {

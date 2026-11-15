@@ -181,6 +181,11 @@ describe("check", () => {
     assert.deepStrictEqual(check(entry), [])
     assert.deepStrictEqual(check(linuxEntry), [])
     assert.deepStrictEqual(check({ ...linuxEntry, device: linuxX11 }), [])
+    // Ubuntu's top bar and dock, which its compositor keeps from a maximized window.
+    assert.deepStrictEqual(
+      check(withLinux({ linuxDesktop: { ...ubuntuWayland, waylandWorkArea: { width: 1854, height: 1048 } } })),
+      []
+    )
   })
 
   it.each<readonly [string, Entry, RuleName]>([
@@ -678,6 +683,23 @@ describe("check", () => {
         window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 598 }
       }),
       "panel"
+    ],
+    [
+      "a compositor's work area wider than the screen",
+      withLinux({ linuxDesktop: { ...ubuntuWayland, waylandWorkArea: { width: 1921, height: 1048 } } }),
+      "linuxWorkArea"
+    ],
+    [
+      "a compositor's work area taller than the screen",
+      withLinux({ linuxDesktop: { ...ubuntuWayland, waylandWorkArea: { width: 1854, height: 1081 } } }),
+      "linuxWorkArea"
+    ],
+    [
+      "a compositor's work area under X11",
+      withLinuxX11({
+        linuxDesktop: { ...linuxX11.linuxDesktop!, waylandWorkArea: { width: 1854, height: 1048 } }
+      }),
+      "linuxWorkArea"
     ],
     [
       "an X11 work area reaching past the screen",

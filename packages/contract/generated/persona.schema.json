@@ -1067,6 +1067,40 @@
           ],
           "additionalProperties": false
         },
+        "waylandWorkArea": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 1,
+                  "maximum": 32768
+                }
+              ]
+            },
+            "height": {
+              "type": "number",
+              "allOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "minimum": 1,
+                  "maximum": 32768
+                }
+              ]
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
+        },
         "selection": {
           "type": "object",
           "properties": {

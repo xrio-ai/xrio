@@ -154,6 +154,11 @@ struct PersonaLinuxDesktopFrame {
   double height{};
 };
 
+struct PersonaLinuxDesktopWaylandWorkArea {
+  double width{};
+  double height{};
+};
+
 struct PersonaLinuxDesktopSelection {
   std::string background{};
   std::string foreground{};
@@ -164,6 +169,7 @@ struct PersonaLinuxDesktop {
   std::string font_set{};
   std::string system_ui_family{};
   PersonaLinuxDesktopFrame frame{};
+  std::optional<PersonaLinuxDesktopWaylandWorkArea> wayland_work_area{};
   PersonaLinuxDesktopSelection selection{};
   std::string keyboard_layout{};
 };

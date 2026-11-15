@@ -588,10 +588,19 @@ const rules: { readonly [Name in RuleName]: Rule } = {
       : "the library holds x86 Linux devices only: no capture shows what Chrome on Linux ARM reports",
   linuxWorkArea: ({ display, linuxDesktop }) => {
     if (linuxDesktop?.displayServer === "wayland") {
-      return display.availableWidth === display.width && display.availableHeight === display.height &&
-          display.availableLeft === 0 && display.availableTop === 0
+      if (
+        display.availableWidth !== display.width || display.availableHeight !== display.height ||
+        display.availableLeft !== 0 || display.availableTop !== 0
+      ) {
+        return "Chrome under Wayland reports no work area, so its whole screen is available"
+      }
+      const compositor = linuxDesktop.waylandWorkArea
+      return compositor === undefined || (compositor.width <= display.width && compositor.height <= display.height)
         ? undefined
-        : "Chrome under Wayland reports no work area, so its whole screen is available"
+        : "the compositor's work area lies inside the screen"
+    }
+    if (linuxDesktop?.waylandWorkArea !== undefined) {
+      return "under X11 the display holds the work area, and only Wayland's compositor keeps its own"
     }
     return display.availableLeft + display.availableWidth <= display.width &&
         display.availableTop + display.availableHeight <= display.height

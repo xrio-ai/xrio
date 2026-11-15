@@ -193,7 +193,7 @@ const linuxDesktop: PersonaLinuxDesktop = {
 }
 
 it.live.skipIf(validatorPath === "")(
-  "round trips a Linux desktop and reported memory, and refuses their malformed values",
+  "round trips a Linux desktop, its compositor's work area and reported memory, and refuses their malformed values",
   () =>
     Effect.gen(function*() {
       const linux = {
@@ -223,7 +223,13 @@ it.live.skipIf(validatorPath === "")(
         },
         { ...linux, linuxDesktop: { ...linuxDesktop, selection: { ...linuxDesktop.selection, foreground: "#000" } } },
         { ...linux, linuxDesktop: { ...linuxDesktop, keyboardLayout: "de" } },
-        { ...linux, linuxDesktop: { ...linuxDesktop, undeclared: true } }
+        { ...linux, linuxDesktop: { ...linuxDesktop, undeclared: true } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 1854, height: 1048 } } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 0, height: 1048 } } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 1853.5, height: 1048 } } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 1854 } } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, waylandWorkArea: { width: 1854, height: 1048, left: 66 } } },
+        { ...linux, linuxDesktop: { ...linuxDesktop, waylandWorkArea: null } }
       ])
     })
 )

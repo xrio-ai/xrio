@@ -150,13 +150,14 @@ export type PersonaInput = typeof PersonaInput.Type
  * alike to a page yet lay it out differently. Only device pixels therefore
  * make a restored window exact.
  *
- * A Linux Persona's window is restored: Chrome's frame on a Linux desktop is
- * measured only for a restored window, and a maximized one's size is the
- * compositor's work area, which Wayland does not tell Chrome. It is placed
- * in DIPs, the units Wayland places windows in and X11 does at a scale of 1,
- * with the decorations Chrome draws included, and a page reads these as they
- * are. Wayland tells Chrome no position, so a page reads a Wayland window at
- * 0,0.
+ * A Linux Persona's restored window is placed in DIPs, the units Wayland
+ * places windows in and X11 does at a scale of 1, with the decorations Chrome
+ * draws included, and a page reads these as they are. Wayland tells Chrome no
+ * position, so a page reads a Wayland window at 0,0. A maximized one fills
+ * the work area, with no decorations at its sides or below it: under X11 the
+ * work area the display reports, at its corner; under Wayland, which tells
+ * Chrome no work area, the compositor's (`linuxDesktop.waylandWorkArea`), at
+ * 0,0. Until the browser presents a maximized Linux window, it refuses one.
  */
 export const PersonaWindow = Schema.Union([
   Schema.Struct({ state: Schema.Literal("maximized"), bookmarksBar: Schema.Boolean }).annotate({
@@ -460,6 +461,15 @@ export const PersonaLinuxDesktop = Schema.Struct({
     width: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 256 })),
     height: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 512 }))
   }),
+  /**
+   * Under Wayland, the compositor's work area, in DIPs: the screen less the
+   * desktop's panels, such as GNOME's top bar and Ubuntu's dock. Wayland tells
+   * Chrome neither the work area nor where a window is, so a page reads the
+   * whole screen as available and a maximized window at 0,0 with this size.
+   * A maximized window under Wayland needs it. Under X11, whose work area
+   * pages read from the display, absent.
+   */
+  waylandWorkArea: Schema.optionalKey(Schema.Struct({ width: pixels, height: pixels })),
   /**
    * The desktop theme's colors for a selected item, for the Persona's color
    * scheme, as `#rrggbb`. Chrome gives them to pages as `SelectedItem` and
