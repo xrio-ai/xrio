@@ -145,6 +145,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           const clicking = yield* openPageIn(yield* BrowserContext.make(connection), clicked.referring)
           yield* click(clicking, "left")
           yield* served.viewOf(`clicked-${kind}`)
+          // The page's script reports before the browser may have made it the
+          // tab's active page, which a reload needs.
+          yield* Page.untilActive(clicking)
           yield* clicking.send("Page.reload", {})
           const [byClick = [], byClickReload = []] = yield* served.arrivals(`clicked-${kind}`, 2)
 
@@ -160,6 +163,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           const page = yield* Page.open(yield* BrowserContext.make(connection))
           yield* page.send("Page.navigate", { url: referred.target, referrer: referred.referring })
           const view = yield* served.viewOf(`referred-${kind}`)
+          yield* Page.untilActive(page)
           yield* page.send("Page.reload", {})
           const [request = [], reload = []] = yield* served.arrivals(`referred-${kind}`, 2)
 

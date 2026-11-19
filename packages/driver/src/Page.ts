@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Stream } from "effect"
+import { Clock, Duration, Effect, Exit, Fiber, Option, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
 import { defaultTimeout } from "./Connection.ts"
@@ -68,7 +68,8 @@ export interface Navigation {
 export interface NavigateOptions {
   /**
    * How long the whole navigation may take: reaching the server, loading the
-   * page and the network going quiet. When the time is up, the navigation
+   * page, the network going quiet and the browser answering the page's own
+   * commands for its new document. When the time is up, the navigation
    * returns what the page has reached. A navigation the browser fails within
    * that time fails with its reason, even when reading the browser's reports
    * of its requests takes it past the time: that reading sends three more
@@ -184,6 +185,34 @@ const advance = (progress: Progress, item: NavigationEvent): Progress => {
   if (event.type !== "Document" || event.frameId !== progress.frameId) return progress
   return { ...progress, responses: new Map([...progress.responses, [event.loaderId, event.response]]) }
 }
+
+/** What the browser answers a command it handles itself for a page whose new document it has not yet made active. */
+const inactivePage = "Not attached to an active page"
+
+/**
+ * Waits, for at most two seconds, until the browser answers the commands it
+ * handles itself for `page`, such as its history, reload and close. When a
+ * navigation is about to commit in another renderer, as one to another site
+ * does, the browser moves the page's DevTools session to the new document's
+ * frame, which becomes active only once the browser has processed the
+ * commit. The new renderer's load event, and what its scripts send, can come
+ * first, and until then the browser refuses those commands as "Not attached
+ * to an active page". Only that refusal sends the command again; any other
+ * refusal ends the wait. Neither a refusal nor the end of the two seconds
+ * fails it: a caller learns of a refusal from its own next command.
+ * `navigate` already waits this way. Call it after a navigation not started
+ * with `navigate`, such as one a click on a link starts.
+ */
+export const untilActive = Effect.fn("Page.untilActive")(function*(page: Page) {
+  yield* page.send("Page.getNavigationHistory").pipe(
+    Effect.retry({
+      while: (error) => error._tag === "CdpProtocolError" && error.message === inactivePage,
+      schedule: Schedule.spaced("10 millis")
+    }),
+    Effect.timeoutOption("2 seconds"),
+    Effect.catchTag("CdpProtocolError", () => Effect.void)
+  )
+})
 
 const isSettled = (progress: Progress, until: "load" | "networkQuiet"): boolean =>
   progress.lifecycle.has("load") && (until === "load" || progress.lifecycle.has("networkAlmostIdle"))
@@ -308,10 +337,12 @@ const navigationFailure = Effect.fn("Page.navigationFailure")(function*(
  * Navigates the page and waits for it to load and the network to go quiet,
  * following redirects, scripted ones included, to the final document, for at
  * most `maxWait`, or for a failed navigation as `maxWait` describes. A page
- * that answers with an HTTP error is a navigation with that response. Fails
- * when the browser cannot load the page at all, when the page crashes, and
- * for URLs other than http and https, which could read local files or run
- * script in the page.
+ * that answers with an HTTP error is a navigation with that response. Once
+ * the page has loaded, it also waits, for at most two seconds and within
+ * `maxWait`, until the browser answers the commands it handles itself for the
+ * page, such as its history, as `untilActive` does. Fails when the browser
+ * cannot load the page at all, when the page crashes, and for URLs other than
+ * http and https, which could read local files or run script in the page.
  */
 export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: string, options: NavigateOptions) {
   if (!isWebUrl(url)) return yield* notWebUrl(url)
@@ -368,6 +399,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       if (!isSettled(reached, until)) {
         return yield* new CdpConnectionClosed({ reason: "The connection closed while the page was loading" })
       }
+      yield* untilActive(page)
       return toNavigation(reached)
     }).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, left))))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))

@@ -14,14 +14,25 @@ interface Script {
   readonly staleReads?: number
   /** Methods left unanswered, for the test to answer. */
   readonly unanswered?: ReadonlyArray<string>
+  /** How many requests for the page's history the browser refuses first, as before it has processed a commit. */
+  readonly refusedHistories?: number
+  /** What the browser refuses the page's history with; Chromium's refusal before it has processed a commit by default. */
+  readonly historyRefusal?: string
 }
 
 /** Answers the commands of opening and reading a page, and navigates as the script says. */
 const answers = (script: Script) => {
   let staleReads = script.staleReads ?? 0
+  let refusedHistories = script.refusedHistories ?? 0
   return (command: SentCommand): Answer | undefined => {
     if (script.unanswered?.includes(command.method) === true) return undefined
     switch (command.method) {
+      case "Page.getNavigationHistory":
+        if (refusedHistories > 0) {
+          refusedHistories -= 1
+          return { error: { code: -32000, message: script.historyRefusal ?? "Not attached to an active page" } }
+        }
+        return { result: { currentIndex: 0, entries: [] } }
       case "Target.createBrowserContext":
         return { result: { browserContextId: "C1" } }
       case "Target.createTarget":
@@ -190,6 +201,64 @@ describe("Page.navigate", () => {
         loaded: true,
         networkQuiet: false
       })
+    }))
+
+  it.live("returns once the browser answers the page's own commands for the new document", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        refusedHistories: 2
+      })
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait, until: "load" }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      // The new renderer's load event, before the browser has processed the commit.
+      yield* lifecycle("load")
+      assert.isTrue(summary(yield* Fiber.join(fiber)).loaded)
+      assert.deepStrictEqual(yield* page.send("Page.getNavigationHistory"), { currentIndex: 0, entries: [] })
+    }))
+
+  it.effect("returns the loaded page after two seconds when the browser keeps refusing the page's own commands", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        refusedHistories: Number.POSITIVE_INFINITY
+      })
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait, until: "load" }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      yield* browser.waitFor("Page.getNavigationHistory")
+      yield* TestClock.adjust("1999 millis")
+      assert.isUndefined(fiber.pollUnsafe())
+      yield* TestClock.adjust("1 millis")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: false
+      })
+    }))
+
+  it.effect("returns the loaded page at once when the browser refuses its history for another reason", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        refusedHistories: Number.POSITIVE_INFINITY,
+        historyRefusal: "Command can only be executed on top-level targets"
+      })
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait, until: "load" }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      // The test clock never moves, so waiting to ask again would never end.
+      assert.isTrue(summary(yield* Fiber.join(fiber)).loaded)
     }))
 
   it.effect("gives the browser the page a navigation arrives from and its policy, and no referrer without one", () =>
