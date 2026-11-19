@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Persona, PersonaLinuxDesktop } from "@xrio/contract"
+import type { Persona, PersonaDisplay, PersonaLinuxDesktop } from "@xrio/contract"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { type Duration, Effect, Schema } from "effect"
 import { randomUUID } from "node:crypto"
@@ -103,8 +103,10 @@ const hostOf = Effect.fn("Sessions.hostOf")(function*(browser: Browser.Browser) 
  * that checked nothing must not pass. With `XRIO_BROWSER_LOG_DIR`, each
  * browser's stderr goes to a `persona-*.log` file of its own there, which CI
  * checks for native assertions (`infra/ci-runner/check-browser-logs.sh`).
+ * Headless unless asked otherwise; with windows, on Linux, it runs on an X
+ * server of its own, as the driver starts one.
  */
-export const launch = Effect.fn("Sessions.launch")(function*() {
+export const launch = Effect.fn("Sessions.launch")(function*(headless: boolean = true) {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
   const logDirectory = process.env["XRIO_BROWSER_LOG_DIR"]
   if (executablePath === undefined) {
@@ -114,7 +116,7 @@ export const launch = Effect.fn("Sessions.launch")(function*() {
   }
   const browser = yield* Browser.launch({
     executablePath,
-    headless: true,
+    headless,
     screen: { width: 1920, height: 1080 },
     webRtcPolicy: "default",
     environment: Browser.environmentFrom(process.env),
@@ -610,6 +612,35 @@ export const screenSessionsFor = (version: string): ReadonlyArray<BrowserContext
     scaledWindowsSession(version)
   ]
 }
+
+/**
+ * Screens named and built in as Chrome reports them on such devices, the
+ * label and the built-in flag each varying apart from the other: a Windows
+ * desktop's monitor by the name in its EDID; a Windows laptop's panel, which
+ * gives none and is built in; a laptop's panel under Wayland, which GNOME
+ * names and Chrome counts as not built in, and under X11, which Chrome names
+ * and counts as built in; a laptop under Wayland with its lid closed, on a
+ * monitor, which GNOME names by its maker and size; and the Windows desktop
+ * stating neither, whose screen is headless Chrome's unnamed, external one.
+ */
+export const screenIdentitySessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [
+  withScreenIdentity(windowsSession(version), "acceptance-windows-monitor", { label: "DELL P2419H" }),
+  withScreenIdentity(scaledWindowsSession(version), "acceptance-windows-panel", { label: "", isInternal: true }),
+  withScreenIdentity(linuxSession(version), "acceptance-linux-panel", { label: "Built-in display" }),
+  withScreenIdentity(linuxMintSession(version), "acceptance-linux-mint-panel", {
+    label: "Built-in display",
+    isInternal: true
+  }),
+  withScreenIdentity(linuxDebianSession(version), "acceptance-linux-debian-monitor", { label: "Dell Inc. 24\"" }),
+  windowsSession(version)
+]
+
+/** The Session with its screen's label and built-in flag as `identity` states them. */
+const withScreenIdentity = (
+  session: BrowserContext.SessionSettings,
+  id: string,
+  identity: Pick<PersonaDisplay, "label" | "isInternal">
+) => variant(session, id, (persona) => ({ ...persona, display: { ...persona.display, ...identity } }))
 
 /** HDR Windows variants beside the SDR Windows Session they differ from. */
 export const hdrScreenSessionsFor = (version: string): ReadonlyArray<BrowserContext.SessionSettings> => [

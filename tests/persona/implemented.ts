@@ -11,6 +11,7 @@ export type Surface =
   | "operatingSystemAdmission"
   | "display"
   | "displayHighDynamicRange"
+  | "screenIdentity"
   | "textScale"
   | "input"
   | "window"
@@ -47,7 +48,12 @@ export type Surface =
  * once it is listed here: the pull request that implements a surface in the
  * browser adds it, and its tests must then pass. HDR display and non-default
  * text size have separate cases so ordinary display and window acceptance
- * does not claim either capability. Window acceptance assumes display delivery.
+ * does not claim either capability. `screenIdentity` is a Persona's screen
+ * label and whether it is built in, in a headless launch and in one with
+ * windows, where the browser creates Persona-backed Sessions once it
+ * presents the label and the flag; its Sessions include Linux Personas, so
+ * its cases also wait for `linuxIdentity` and `linuxFontSets`. Window
+ * acceptance assumes display delivery.
  * WebGPU's adapter is a surface of its own, so the rest of graphics
  * acceptance does not wait for it. Adapter acceptance assumes graphics
  * delivery. `operatingSystemAdmission` gates refusal cases, including parity

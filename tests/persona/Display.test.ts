@@ -3,7 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio/driver"
+import type { PersonaDisplay } from "@xrio/contract"
+import { type Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect } from "effect"
 import { openRegularPage } from "../RegularPage.ts"
 import { gamutsThrough } from "./Expected.ts"
@@ -14,21 +15,84 @@ import {
   readScreenDetails,
   readSessions,
   runningVersion,
+  screenIdentitySessionsFor,
   screenSessionsFor
 } from "./Sessions.ts"
 import { serve, windowScopes } from "./Site.ts"
+
+/**
+ * What a permissioned page reads of a Session's one screen: its Persona's, at
+ * the origin, with each identity value the Persona leaves out as headless
+ * Chrome's, an empty label and a screen that is not built in.
+ */
+const assignedScreen = (display: PersonaDisplay) => ({
+  width: display.width,
+  height: display.height,
+  availableWidth: display.availableWidth,
+  availableHeight: display.availableHeight,
+  availableLeft: display.availableLeft,
+  availableTop: display.availableTop,
+  colorDepth: display.colorDepth,
+  pixelDepth: display.pixelDepth,
+  devicePixelRatio: display.devicePixelRatio,
+  left: 0,
+  top: 0,
+  label: display.label ?? "",
+  internal: display.isInternal ?? false,
+  primary: true
+})
+
+/**
+ * Opens every Session at once on the probe site, each with the window
+ * management permission, then reads each page while all of them are open:
+ * each reads its own Persona's screen, and the regular profile's page reads
+ * what it read before. Returns that baseline.
+ */
+const assertEachSessionsScreen = Effect.fn("Display.assertEachSessionsScreen")(function*(
+  browser: Browser.Browser,
+  sessions: ReadonlyArray<BrowserContext.SessionSettings>
+) {
+  const site = yield* serve()
+  const url = new URL("/plain", site.url).href
+  const permission = {
+    permission: { name: "window-management" as const },
+    setting: "granted" as const,
+    origin: site.url
+  }
+  yield* browser.connection.send("Browser.setPermission", permission)
+  const regular = yield* openRegularPage(browser.connection, url)
+  const baseline = yield* readScreenDetails(regular)
+  const pages = yield* Effect.forEach(sessions, (session) =>
+    Effect.gen(function*() {
+      const context = yield* BrowserContext.make(browser.connection, { session })
+      yield* browser.connection.send("Browser.setPermission", { ...permission, browserContextId: context.id })
+      const page = yield* Page.open(context)
+      yield* Page.navigate(page, url, { maxWait: "30 seconds" })
+      return { session, page }
+    }), { concurrency: "unbounded" })
+  for (const { session, page } of pages) {
+    const expected = assignedScreen(session.persona.display)
+    assert.deepStrictEqual(
+      yield* readScreenDetails(page),
+      { extended: false, screens: [expected], current: expected },
+      session.persona.id
+    )
+  }
+  assert.deepStrictEqual(yield* readScreenDetails(regular), baseline)
+  return baseline
+})
 
 layer(NodeServices.layer, { excludeTestServices: true })("Display", (it) => {
   for (
     const { surface, name, sessionsFor } of [
       {
         surface: "display",
-        name: "permissioned SDR Session screens match native headless identity and assigned geometry",
+        name: "permissioned SDR Session screens match their Persona's identity and assigned geometry",
         sessionsFor: screenSessionsFor
       },
       {
         surface: "displayHighDynamicRange",
-        name: "permissioned HDR Session screens match native headless identity and assigned geometry",
+        name: "permissioned HDR Session screens match their Persona's identity and assigned geometry",
         sessionsFor: hdrScreenSessionsFor
       }
     ] as const
@@ -38,40 +102,33 @@ layer(NodeServices.layer, { excludeTestServices: true })("Display", (it) => {
       () =>
         Effect.gen(function*() {
           const browser = yield* launch()
-          const site = yield* serve()
-          const permission = {
-            permission: { name: "window-management" as const },
-            setting: "granted" as const,
-            origin: site.url
-          }
-          yield* browser.connection.send("Browser.setPermission", permission)
-          const regular = yield* openRegularPage(browser.connection, new URL("/plain", site.url).href)
-          // Assigned display delivery currently supports headless launches only.
-          // Physical panel labels and internal status belong to pending headed delivery.
-          const expectedScreen = { label: "", internal: false, primary: true }
-          // The native baseline detects upstream changes to default headless identity.
-          const baseline = yield* readScreenDetails(regular)
+          const baseline = yield* assertEachSessionsScreen(browser, sessionsFor(runningVersion(browser)))
+          // The regular profile keeps headless Chrome's unnamed, external
+          // screen, so the baseline detects an upstream change to it.
           assert.isFalse(baseline.extended)
           assert.lengthOf(baseline.screens, 1)
-          for (const screen of [...baseline.screens, baseline.current]) assert.deepInclude(screen, expectedScreen)
-          const sessions = sessionsFor(runningVersion(browser))
-          yield* Effect.forEach(sessions, (session) =>
-            Effect.gen(function*() {
-              const context = yield* BrowserContext.make(browser.connection, { session })
-              yield* browser.connection.send("Browser.setPermission", { ...permission, browserContextId: context.id })
-              const page = yield* Page.open(context)
-              yield* Page.navigate(page, new URL("/plain", site.url).href, { maxWait: "30 seconds" })
-              const { colorGamut: _gamut, highDynamicRange: _range, textScale: _textScale, ...display } =
-                session.persona.display
-              const expected = { ...display, left: 0, top: 0, ...expectedScreen }
-              assert.deepStrictEqual(
-                yield* readScreenDetails(page),
-                { extended: false, screens: [expected], current: expected },
-                session.persona.id
-              )
-              assert.deepStrictEqual(yield* readScreenDetails(regular), baseline)
-            }).pipe(Effect.scoped), { concurrency: "unbounded" })
-          assert.deepStrictEqual(yield* readScreenDetails(regular), baseline)
+          for (const screen of [...baseline.screens, baseline.current]) {
+            assert.deepInclude(screen, { label: "", internal: false, primary: true })
+          }
+        }).pipe(Effect.scoped)
+    )
+  }
+
+  for (
+    const { headless, name } of [
+      { headless: true, name: "a headless launch" },
+      { headless: false, name: "a launch with windows" }
+    ]
+  ) {
+    it.effect.skipIf(
+      !implemented.has("display") || !implemented.has("screenIdentity") || !implemented.has("linuxIdentity") ||
+        !implemented.has("linuxFontSets")
+    )(
+      `in ${name}, each Session's permissioned pages read its Persona's screen label and whether it is built in`,
+      () =>
+        Effect.gen(function*() {
+          const browser = yield* launch(headless)
+          yield* assertEachSessionsScreen(browser, screenIdentitySessionsFor(runningVersion(browser)))
         }).pipe(Effect.scoped)
     )
   }
