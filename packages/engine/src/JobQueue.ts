@@ -365,11 +365,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       const notify = PubSub.publish(changes, undefined)
 
-      // Runs `effect` in a transaction. Effect's SQL client reports a COMMIT
-      // that SQLite refused, such as on a full disk, as a defect carrying its
-      // SqlError; here it is a storage failure like any other. A ROLLBACK that
-      // fails after a failed statement is reported as the statement's failure.
-      // Any other defect is a bug, and stays one.
+      // Runs `effect` in a transaction. A COMMIT that SQLite refused, such as
+      // on a full disk, fails with its SqlError once Effect's SQL client has
+      // rolled the transaction back; only when that ROLLBACK fails too are both
+      // reported as defects carrying their SqlErrors. Either way, here it is a
+      // storage failure like any other. A ROLLBACK that fails after a failed
+      // statement is reported as the statement's failure. Any other defect is
+      // a bug, and stays one.
       const transaction = <A, E, Services>(effect: Effect.Effect<A, E, Services>) =>
         sql.withTransaction(effect).pipe(
           Effect.catchIf(

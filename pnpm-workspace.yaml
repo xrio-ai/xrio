@@ -9,11 +9,11 @@ packages:
 catalog:
   "@changesets/cli": 3.0.3
   "@effect/language-service": 0.87.3
-  "@effect/platform-node": 4.0.0
+  "@effect/platform-node": 4.1.4
   # The Engine's database, on Node's own SQLite module: no native addon to build.
-  "@effect/sql-sqlite-node": 4.0.0
+  "@effect/sql-sqlite-node": 4.1.4
   "@effect/tsgo": 0.48.0
-  "@effect/vitest": 4.0.0
+  "@effect/vitest": 4.1.4
   # HTML to Markdown, pure JavaScript: the same version as the native `mdream`,
   # with identical output and no platform binaries to ship.
   "@mdream/js": 1.7.2
@@ -29,7 +29,7 @@ catalog:
   "@types/node": 24.19.1
   ajv: 8.20.0
   dprint: 0.59.0
-  effect: 4.0.0
+  effect: 4.1.4
   knip: 6.39.0
   linkedom: 0.18.13
   # Reads MaxMind DB files, the format of the location database.
@@ -66,15 +66,3 @@ packageExtensions:
     peerDependenciesMeta:
       redis:
         optional: true
-
-# Fixes for dependencies, each removed once the dependency ships its own fix.
-# platform-node-shared: a child's input pipe (the browser's command pipe) has
-# no error listener between writes, so a browser exiting with unread commands
-# crashed the process with an unhandled ECONNRESET on Linux.
-# sql-sqlite-node: a file that cannot be opened as a database threw from the
-# client's constructor instead of failing with its SqlError. 4.0.7 fixes it,
-# but the package moves only with every Effect package, by seven releases,
-# which is a change of its own; this backports 4.0.7's fix until that move.
-patchedDependencies:
-  "@effect/platform-node-shared@4.0.0": patches/@effect__platform-node-shared@4.0.0.patch
-  "@effect/sql-sqlite-node@4.0.0": patches/@effect__sql-sqlite-node@4.0.0.patch
