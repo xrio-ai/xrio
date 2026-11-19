@@ -77,7 +77,8 @@ export const settingsFlags = {
       Config.String("XRIO_STATE_DIRECTORY").pipe(Config.orElse(() => defaultStateDirectory(process.platform)))
     ),
     Flag.withDescription(
-      "Where the Engine keeps its state, such as Playbooks and cached pages, private to this user (or XRIO_STATE_DIRECTORY; by "
+      "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user "
+        + "(or XRIO_STATE_DIRECTORY; by "
         + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux)"
     )
   ),
@@ -139,7 +140,7 @@ export const proxySource = Effect.gen(function*() {
   )
 }).pipe(Effect.mapError((error) => new SettingProblem({ message: `XRIO_PROXY cannot be read: ${error.message}` })))
 
-/** How to run the Engine, from the settings and the Proxy Source. */
+/** How to run the Engine for one command, from the settings and the Proxy Source. */
 export const engineOptions = (
   settings: Settings,
   source: Option.Option<SessionPool.ProxySource>
@@ -153,6 +154,8 @@ export const engineOptions = (
   locationDatabase: settings.locationDatabase,
   stateDirectory: settings.stateDirectory,
   maxAgeMs: settings.maxAge * 1_000,
+  // A command that fetches one page leaves jobs to an Engine that serves them.
+  jobs: { concurrency: 0 },
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),
   ...Option.match(settings.echoEndpoint, { onNone: () => ({}), onSome: (echoEndpoint) => ({ echoEndpoint }) }),
   ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),

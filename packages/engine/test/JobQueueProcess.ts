@@ -4,10 +4,9 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Effect, Layer, Schema, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { fileURLToPath } from "node:url"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Storage from "../src/Storage.ts"
+import { startProgram } from "./TestProcess.ts"
 
 /**
  * Items are words, and each succeeds in capitals, except two: `held` waits,
@@ -49,22 +48,9 @@ const main = Effect.gen(function*() {
   yield* Stream.runDrain(queue.events(Words, job))
 })
 
-const text = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.splitLines)
-
-/**
- * Starts that process with `args` after the state directory, and gives the
- * lines it prints, as it prints them, and its handle.
- */
-export const start = Effect.fn("JobQueueProcess.start")(function*(
-  directory: string,
-  args: ReadonlyArray<string>
-) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(process.execPath, [fileURLToPath(import.meta.url), directory, ...args])
-  )
-  return { handle, lines: text(handle.stdout) }
-})
+/** Starts that process with `args` after the state directory, and gives the lines it prints, as it prints them, and its handle. */
+export const start = (directory: string, args: ReadonlyArray<string>) =>
+  startProgram(import.meta.url, [directory, ...args])
 
 if (import.meta.main) {
   const directory = process.argv[2] ?? ""

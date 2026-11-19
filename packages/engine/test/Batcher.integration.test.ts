@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, layer } from "@effect/vitest"
+import { type BatchEvent, BatchRequest, HttpUrl, JobId } from "@xrio/contract"
+import { Browser } from "@xrio/driver"
+import { Context, Effect, FileSystem, Layer, Schema, Stream } from "effect"
+import { createServer, type ServerResponse } from "node:http"
+import type { Socket } from "node:net"
+import { Batcher } from "../src/Batcher.ts"
+import * as Engine from "../src/Engine.ts"
+import type { SiteLimitsSettings } from "../src/Politeness.ts"
+import { start } from "./BatchProcess.ts"
+import { page as html } from "./BlockSite.ts"
+import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { eventually, listen, unusedPort } from "./Servers.ts"
+import { timeScale } from "./TimeScale.ts"
+
+// The browser to test, usually a build of Xrio Browser.
+const executablePath = process.env["XRIO_BROWSER_PATH"]
+
+const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
+  .repeat(6)
+
+/**
+ * One page request the site received: its Site's host, its path, when it
+ * arrived and was answered, and when its connection closed.
+ */
+interface Visit {
+  readonly host: string
+  readonly path: string
+  readonly arrivedAt: number
+  answeredAt: number | undefined
+  closedAt: number | undefined
+}
+
+/** Answers with `body`, as HTML. */
+const answer = (res: ServerResponse, status: number, body: string) => {
+  res.writeHead(status, { "content-type": "text/html" })
+  res.end(body)
+}
+
+/**
+ * A local site, which stands in for the web at two Sites, `127.0.0.1` and
+ * `localhost`, until the scope closes. `/trace` is the IP echo endpoint;
+ * `/article/<name>` an article, answered after `?ms=` milliseconds;
+ * `/gone` a 404 page; `/stalled` a page that never answers; and `/held` a
+ * page that never answers the first time it is asked for. Every request but
+ * the echo endpoint's and the favicon's is recorded in `visits`.
+ */
+const makeSite = Effect.gen(function*() {
+  const visits: Array<Visit> = []
+  const connections = new Set<Socket>()
+  let held = 0
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://site.test")
+    if (url.pathname === "/trace") {
+      res.writeHead(200, { "content-type": "text/plain" })
+      res.end("ip=93.184.216.34\n")
+      return
+    }
+    if (url.pathname === "/favicon.ico") return answer(res, 404, "")
+    const visit: Visit = {
+      host: (req.headers.host ?? "").replace(/:\d+$/, ""),
+      path: url.pathname,
+      arrivedAt: Date.now(),
+      answeredAt: undefined,
+      closedAt: undefined
+    }
+    visits.push(visit)
+    req.socket.once("close", () => {
+      visit.closedAt = Date.now()
+    })
+    const end = (status: number, body: string) => {
+      visit.answeredAt = Date.now()
+      answer(res, status, body)
+    }
+    if (url.pathname === "/stalled" || (url.pathname === "/held" && held++ === 0)) return
+    if (url.pathname === "/gone") return end(404, html("<h1>Not found</h1><p>This page is not here any more.</p>"))
+    const name = url.pathname.replace(/^\/article\//, "")
+    const respond = () => end(200, html(`<article><h1>About ${name}</h1><p>${paragraph}</p></article>`))
+    const ms = Number(url.searchParams.get("ms") ?? "0")
+    if (ms > 0) setTimeout(respond, ms)
+    else respond()
+  })
+  const port = yield* listen(server, connections)
+  return {
+    port,
+    /** The URL of `path` at the Site `host`. */
+    url: (host: "127.0.0.1" | "localhost", path: string) => Schema.decodeSync(HttpUrl)(`http://${host}:${port}${path}`),
+    visits
+  }
+})
+
+class Site extends Context.Service<Site, Effect.Success<typeof makeSite>>()("test/Batcher/Site") {}
+
+/** No politeness limits, unless a case asks for some: the cases share their Sites. */
+const unlimited: SiteLimitsSettings = {
+  maxInFlight: 1_000,
+  intervalMs: 0,
+  backoffMs: 0,
+  maxBackoffMs: 0,
+  maxRetryAfterMs: 0
+}
+
+/**
+ * The Engine on the browser under test, with a new state directory, the
+ * site beside it and its echo endpoint, `siteLimits`, or else none, and
+ * `concurrency` pages of jobs at once. Its Guard opens loopback, where the
+ * local site stands in for the web.
+ */
+const engineLayer = (options: { readonly siteLimits?: SiteLimitsSettings; readonly concurrency: number }) =>
+  Layer.unwrap(Effect.gen(function*() {
+    const site = yield* makeSite
+    return Layer.merge(
+      Engine.layer({
+        browser: {
+          executablePath: executablePath ?? "",
+          headless: true,
+          screen: { width: 1920, height: 1080 },
+          environment: Browser.environmentFrom(process.env)
+        },
+        locationDatabase: yield* temporaryFile(maxMindDb([])),
+        stateDirectory: yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(),
+        echoEndpoint: site.url("127.0.0.1", "/trace"),
+        allow: ["127.0.0.1", "localhost"],
+        siteLimits: options.siteLimits ?? unlimited,
+        jobs: { concurrency: options.concurrency }
+      }),
+      Layer.succeed(Site, site)
+    )
+  })).pipe(Layer.provideMerge(NodeServices.layer))
+
+/** A Batch of `urls`, at least one, each page with 30 seconds. */
+const batchOf = (urls: ReadonlyArray<HttpUrl>) =>
+  new BatchRequest({ urls: Schema.decodeUnknownSync(BatchRequest.fields.urls)(urls), timeoutMs: 30_000 * timeScale })
+
+/** Every event of a Batch, until it ends. */
+const eventsOf = (batch: JobId, after?: number) =>
+  Effect.gen(function*() {
+    const batcher = yield* Batcher
+    return yield* Stream.runCollect(batcher.events(batch, after === undefined ? undefined : { after }))
+  })
+
+/** The lines an Engine process printed itself, without its logs. */
+const ownLines = <E, R>(lines: Stream.Stream<string, E, R>) =>
+  Stream.filter(lines, (line) => /^(batch|ended) /.test(line))
+
+/** The positions of the pages an event list reports ended, in the order it reports them. */
+const endedPositions = (events: ReadonlyArray<BatchEvent>) =>
+  events.flatMap((event) => event.type === "pageEnded" ? [event.position] : [])
+
+describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
+  layer(engineLayer({ concurrency: 4 }), { excludeTestServices: true, timeout: 120_000 })(
+    "and four pages at once",
+    (it) => {
+      it.effect("gives a Batch's id at once and, once it ends, one result or error per URL, over several Sites", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* Site
+          const nowhere = Schema.decodeSync(HttpUrl)(`http://127.0.0.1:${unusedPort}/`)
+          const urls = [
+            site.url("127.0.0.1", "/article/rivers"),
+            site.url("localhost", "/article/lakes"),
+            site.url("127.0.0.1", "/gone"),
+            nowhere,
+            site.url("localhost", "/article/seas")
+          ]
+          const batch = yield* batcher.submit(batchOf(urls))
+          // Given before any page has ended.
+          const submitted = yield* batcher.get(batch)
+          assert.strictEqual(submitted.status, "running")
+          assert.strictEqual(submitted.pages.total, 5)
+          assert.strictEqual(submitted.pages.succeeded + submitted.pages.failed, 0)
+          assert.isUndefined(submitted.expiresAt)
+
+          const events = yield* eventsOf(batch)
+          assert.sameMembers(endedPositions(events), [0, 1, 2, 3, 4])
+          assert.deepStrictEqual(events.at(-1), { type: "batchEnded", sequence: 6, status: "completed" })
+          // Each page's event as it ended, numbered in that order.
+          assert.deepStrictEqual(events.map((event) => event.sequence), [1, 2, 3, 4, 5, 6])
+
+          const pages = yield* batcher.pages(batch)
+          assert.deepStrictEqual(pages.map((page) => page.url), urls)
+          assert.deepStrictEqual(pages.map((page) => page.status), [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "failed",
+            "succeeded"
+          ])
+          const [rivers, lakes, gone, refused] = pages
+          assert.include(rivers?.status === "succeeded" ? rivers.data.markdown : "", "About rivers")
+          assert.include(lakes?.status === "succeeded" ? lakes.data.markdown : "", "About lakes")
+          // A site's own error page is a result, with its status.
+          assert.strictEqual(gone?.status === "succeeded" ? gone.meta.status : 0, 404)
+          assert.strictEqual(refused?.status === "failed" ? refused.error.type : "", "navigation_failed")
+          assert.isString(refused?.status === "failed" ? refused.error.requestId : undefined)
+          // A page's event carries the same result as its page.
+          const refusedEvent = events.find((event) => event.type === "pageEnded" && event.position === 3)
+          assert.deepStrictEqual(refusedEvent?.type === "pageEnded" ? refusedEvent.page : undefined, refused)
+          // Every Fetch in a Fresh Session of its own.
+          const sessions = pages.flatMap((page) => page.status === "succeeded" ? [page.meta.session.id] : [])
+          assert.strictEqual(new Set(sessions).size, 4)
+
+          const ended = yield* batcher.get(batch)
+          assert.strictEqual(ended.status, "completed")
+          assert.deepStrictEqual(ended.pages, {
+            total: 5,
+            queued: 0,
+            running: 0,
+            succeeded: 4,
+            failed: 1,
+            cancelled: 0
+          })
+          const endedAt = ended.endedAt?.epochMilliseconds ?? 0
+          assert.strictEqual(ended.expiresAt?.epochMilliseconds, endedAt + 7 * 24 * 60 * 60 * 1_000)
+
+          // A follower can go on after the last event it saw.
+          assert.deepStrictEqual(yield* eventsOf(batch, 4), events.slice(4))
+        }))
+
+      it.effect("reports each page as it ends, while the others are still fetched", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* Site
+          const batch = yield* batcher.submit(batchOf([
+            site.url("127.0.0.1", "/article/slow?ms=3000"),
+            site.url("localhost", "/article/quick")
+          ]))
+          const [first] = yield* Stream.runCollect(Stream.take(batcher.events(batch), 1))
+          assert.strictEqual(first?.type === "pageEnded" ? first.position : -1, 1)
+          // The slow page had not ended when the quick one was reported.
+          assert.strictEqual((yield* batcher.pages(batch))[0]?.status, "running")
+          assert.deepStrictEqual(endedPositions(yield* eventsOf(batch)), [1, 0])
+        }))
+
+      it.effect("finds no Batch that was never submitted", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const missing = JobId.make("00000000-0000-0000-0000-000000000000")
+          assert.strictEqual((yield* Effect.flip(batcher.get(missing)))._tag, "NotFound")
+          assert.strictEqual((yield* Effect.flip(batcher.pages(missing)))._tag, "NotFound")
+          assert.strictEqual((yield* Effect.flip(batcher.cancel(missing)))._tag, "NotFound")
+          assert.strictEqual((yield* Effect.flip(Stream.runCollect(batcher.events(missing))))._tag, "NotFound")
+        }))
+    }
+  )
+
+  layer(engineLayer({ concurrency: 1 }), { excludeTestServices: true, timeout: 120_000 })(
+    "and one page at a time",
+    (it) => {
+      it.effect("cancels a Batch: the page being fetched stops, and the pages left never start", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* Site
+          const left = Array.from({ length: 3 }, (_, index) => site.url("localhost", `/article/left-${index}`))
+          // Its first page never ends, and holds the Engine's one place.
+          const batch = yield* batcher.submit(batchOf([site.url("127.0.0.1", "/stalled"), ...left]))
+          yield* eventually(() => site.visits.some((visit) => visit.path === "/stalled"), "20 seconds")
+          yield* batcher.cancel(batch)
+
+          const cancelled = yield* batcher.get(batch)
+          assert.strictEqual(cancelled.status, "cancelled")
+          assert.deepStrictEqual(cancelled.pages, {
+            total: 4,
+            queued: 0,
+            running: 0,
+            succeeded: 0,
+            failed: 0,
+            cancelled: 4
+          })
+          assert.deepStrictEqual((yield* batcher.pages(batch)).map((batchPage) => batchPage.status), [
+            "cancelled",
+            "cancelled",
+            "cancelled",
+            "cancelled"
+          ])
+          // No page ended, so the Batch's one event is its end.
+          assert.deepStrictEqual(yield* eventsOf(batch), [{ type: "batchEnded", sequence: 1, status: "cancelled" }])
+
+          // The stalled page's Session closed, and with it its connection.
+          const stalled = site.visits.find((visit) => visit.path === "/stalled")
+          yield* eventually(() => stalled?.closedAt !== undefined, "5 seconds")
+          // The pages that had not started never do.
+          yield* Effect.sleep("2 seconds")
+          assert.deepStrictEqual(site.visits.map((visit) => visit.path), ["/stalled"])
+          // Cancelling it again leaves it as it is.
+          yield* batcher.cancel(batch)
+          assert.deepStrictEqual(yield* batcher.get(batch), cancelled)
+        }))
+    }
+  )
+
+  // One page of a Site in flight at a time, a second apart.
+  const intervalMs = 1_000
+  layer(engineLayer({ concurrency: 4, siteLimits: { ...unlimited, maxInFlight: 1, intervalMs } }), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })("and one page of a Site in flight at a time", (it) => {
+    it.effect("keeps a Batch's pages to their Sites' politeness limits, each Site to its own", () =>
+      Effect.gen(function*() {
+        const batcher = yield* Batcher
+        const site = yield* Site
+        // The job queue starts pages in their order, so the other Site's
+        // come early enough to get places among the four.
+        const urls = ["near-0", "far-0", "near-1", "far-1", "near-2", "near-3"].map((name) =>
+          site.url(name.startsWith("near") ? "127.0.0.1" : "localhost", `/article/${name}?ms=300`)
+        )
+        const batch = yield* batcher.submit(batchOf(urls))
+        yield* eventsOf(batch)
+        assert.deepStrictEqual((yield* batcher.get(batch)).pages.succeeded, 6)
+
+        for (const host of ["127.0.0.1", "localhost"]) {
+          const visits = site.visits.filter((visit) => visit.host === host)
+          assert.strictEqual(visits.length, host === "127.0.0.1" ? 4 : 2)
+          for (const [index, visit] of visits.entries()) {
+            const previous = visits[index - 1]
+            if (previous === undefined) continue
+            // One at a time: each arrived once the one before it was answered,
+            // and a second or more after the one before it.
+            assert.isAtLeast(visit.arrivedAt, previous.answeredAt ?? Infinity)
+            assert.isAtLeast(visit.arrivedAt - previous.arrivedAt, intervalMs - 50)
+          }
+        }
+        // The other Site's pages did not wait for this one's.
+        const near = site.visits.filter((visit) => visit.host === "127.0.0.1")
+        const far = site.visits.filter((visit) => visit.host === "localhost")
+        assert.isBelow(far[1]?.arrivedAt ?? Infinity, near[2]?.arrivedAt ?? 0)
+      }))
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true, timeout: 180_000 })("and an Engine that is killed", (it) => {
+    it.effect("finishes a Batch whose Engine was killed in the middle of a page, in the next Engine", () =>
+      Effect.gen(function*() {
+        const site = yield* makeSite
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const echo = site.url("127.0.0.1", "/trace")
+        const urls = [
+          site.url("127.0.0.1", "/article/first"),
+          site.url("127.0.0.1", "/held"),
+          site.url("127.0.0.1", "/article/last")
+        ]
+
+        // The first Engine fetches one page at a time, and is killed while the
+        // site holds the second.
+        const before = yield* Effect.scoped(Effect.gen(function*() {
+          const engine = yield* start(directory, echo, ["submit", ...urls])
+          const lines: Array<string> = []
+          yield* Effect.forkScoped(
+            Stream.runForEach(ownLines(engine.lines), (line) => Effect.sync(() => lines.push(line)))
+          )
+          yield* eventually(() => site.visits.some((visit) => visit.path === "/held"), "60 seconds")
+          yield* engine.handle.kill({ killSignal: "SIGKILL" })
+          return lines
+        }))
+        assert.deepStrictEqual(before.slice(1), ["ended 0 succeeded"])
+        const batch = (before[0] ?? "").replace(/^batch /, "")
+
+        // The next fetches the page left, and the held one again once its
+        // lease runs out, in an order that depends on how soon it starts.
+        const after = yield* Effect.scoped(Effect.gen(function*() {
+          const engine = yield* start(directory, echo, ["resume", batch])
+          const lines = yield* Stream.runCollect(ownLines(engine.lines))
+          return { lines, exit: yield* Effect.exit(engine.handle.exitCode) }
+        }))
+        // Its events start from the Batch's first, which the first Engine recorded.
+        assert.strictEqual(after.lines[1], "ended 0 succeeded")
+        assert.sameMembers(after.lines.slice(2), ["ended 1 succeeded", "ended 2 succeeded"])
+        assert.strictEqual(after.exit._tag, "Success")
+        // The held page was asked for once by each Engine, the others once.
+        assert.deepStrictEqual(
+          site.visits.map((visit) => visit.path).toSorted(),
+          ["/article/first", "/article/last", "/held", "/held"]
+        )
+      }).pipe(Effect.scoped))
+  })
+})

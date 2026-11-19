@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
+import { defaultJobRetentionMs } from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
-import { type FileSystem, Layer, type Path } from "effect"
+import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
+import * as Batcher from "./Batcher.ts"
 import * as Cache from "./Cache.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import type { NameResolverUrl } from "./DnsOverHttps.ts"
 import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
+import * as JobQueue from "./JobQueue.ts"
 import * as LocationDatabase from "./LocationDatabase.ts"
 import type * as PersonaLibrary from "./PersonaLibrary.ts"
 import * as Playbook from "./Playbook.ts"
@@ -15,6 +18,50 @@ import * as Politeness from "./Politeness.ts"
 import * as Relay from "./Relay.ts"
 import * as SessionPool from "./SessionPool.ts"
 import * as Storage from "./Storage.ts"
+
+// Each default applies to a job setting the settings leave out: a few
+// Sessions beside any Fetches, in the one browser, while the politeness
+// limits keep each Site to its own share; the job queue's own lease; and
+// the time a finished job is kept by default.
+const defaultJobConcurrency = Effect.succeed(4)
+const defaultLeaseMs = Effect.succeed(30_000)
+const defaultKeepEndedForMs = Effect.succeed(defaultJobRetentionMs)
+
+// The longest a job is kept: a century, which keeps the time it is removed,
+// its end plus this, well inside what a date can hold.
+const maxKeepEndedForMs = 100 * 365 * 24 * 60 * 60 * 1_000
+
+/** How the Engine runs jobs, such as Batch. */
+export const JobSettings = Schema.Struct({
+  /**
+   * How many pages of jobs this Engine fetches at once, across all jobs: 4
+   * by default, at most 1,000. With 0 it fetches none, and its jobs wait for
+   * an Engine that does, as for a command that fetches one page.
+   */
+  concurrency: Schema.Natural.check(Schema.isLessThanOrEqualTo(1_000)).pipe(
+    Schema.withDecodingDefault(defaultJobConcurrency)
+  ),
+  /**
+   * How soon another Engine takes up the pages this one was fetching if it
+   * is killed: 30,000 ms by default, from 1,000 to a day's 86,400,000. The
+   * Engine renews the lease of each page it fetches every third of it.
+   */
+  leaseMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 })).pipe(
+    Schema.withDecodingDefault(defaultLeaseMs)
+  ),
+  /** How long a job this Engine ends is kept, with its results: 7 days by default, at most a century. */
+  keepEndedForMs: Schema.Natural.check(Schema.isLessThanOrEqualTo(maxKeepEndedForMs)).pipe(
+    Schema.withDecodingDefault(defaultKeepEndedForMs)
+  )
+})
+
+/** The job settings as settings give them, each one left out taking its default. */
+export type JobSettingsInput = typeof JobSettings.Encoded
+
+/** The job settings cannot be used. */
+export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()("InvalidJobSettings", {
+  reason: Schema.String
+}) {}
 
 /** How to run the Engine. */
 export interface EngineOptions {
@@ -24,7 +71,7 @@ export interface EngineOptions {
   readonly locationDatabase: string
   /**
    * The state directory, where the Engine keeps its state, such as
-   * Playbooks and cached pages, private to this user. Created if needed.
+   * Playbooks, cached pages and jobs, private to this user. Created if needed.
    */
   readonly stateDirectory: string
   /** Where Sessions leave from; Direct, from this machine's own address, without one. */
@@ -55,6 +102,8 @@ export interface EngineOptions {
    * names none takes: 0 unless given, so that every page is fetched live.
    */
   readonly maxAgeMs?: number
+  /** How the Engine runs jobs; each setting left out takes its default, as `JobSettings` gives it. */
+  readonly jobs?: JobSettingsInput
 }
 
 /**
@@ -111,6 +160,7 @@ export const cachePartition = (options: EngineOptions): string => {
 export type EngineUnavailable =
   | Guard.InvalidAllowEntry
   | Politeness.InvalidSiteLimits
+  | InvalidJobSettings
   | Cache.InvalidCacheSettings
   | Playbook.InvalidPinnedModes
   | Storage.StorageUnavailable
@@ -124,16 +174,19 @@ export type EngineUnavailable =
 /**
  * The Engine: its Guard, its Relay, the location database, the Session
  * Pool, which starts the browser, the politeness limits, its Storage in the
- * state directory, the Playbooks, the cache, and the Fetcher, which teaches
- * the Playbooks, wired together as every interface needs them. Closing the
- * Layer stops the browser and closes the database. First, on Linux, it
- * lowers this process's core size limit to 1 byte, so that the browser and
- * every other process it starts inherit it (`CoreSizeLimit`).
+ * state directory, the Playbooks, the cache, the Fetcher, which teaches the
+ * Playbooks, and the job queue in Storage, which runs Batches through the
+ * Batcher, wired together as every interface needs them. Closing the Layer
+ * first hands the pages of jobs it was fetching back to the queue, then
+ * stops the browser, and then closes the database. Before the browser
+ * starts, on Linux, it lowers this process's core size limit to 1 byte, so
+ * that the browser and every other process it starts inherit it
+ * (`CoreSizeLimit`).
  */
 export const layer = (
   options: EngineOptions
 ): Layer.Layer<
-  Fetcher.Fetcher | Playbook.Playbooks,
+  Fetcher.Fetcher | Playbook.Playbooks | Batcher.Batcher,
   EngineUnavailable,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > => {
@@ -151,16 +204,39 @@ export const layer = (
       Content.layer
     ))
   )
-  // One Storage, so that the Playbooks and the cache share one database.
+  // One Storage, so that the Playbooks, the cache and the job queue share one
+  // database.
   const storage = Storage.layer(options.stateDirectory)
-  const playbooks = Playbook.layer(options.pinnedModes).pipe(Layer.provide(storage))
+  const playbooks = Playbook.layer(options.pinnedModes)
   const cache = Cache.layer(options.stateDirectory, {
     ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
     partition: cachePartition(options)
-  }).pipe(Layer.provide(storage))
-  return Fetcher.layer.pipe(
+  })
+  const fetcher = Fetcher.layer.pipe(
     Layer.provide(Layer.mergeAll(pool, Content.layer, guard, Politeness.layer(options.siteLimits), cache)),
     Layer.provideMerge(playbooks),
     Layer.provide(CoreSizeLimit.layer)
+  )
+  // The job settings are read before anything starts. The job queue is
+  // built after the Fetcher, so closed before it: no page of a job is left
+  // running in a browser that has stopped. Storage is opened first, so that
+  // a state directory it cannot use stops the Engine before the browser
+  // starts, and closed last.
+  return Layer.unwrap(
+    Schema.decodeEffect(JobSettings)(options.jobs ?? {}).pipe(
+      Effect.mapError((error) => new InvalidJobSettings({ reason: error.message })),
+      Effect.map((settings) =>
+        Batcher.layer.pipe(
+          Layer.provide(JobQueue.layer({
+            handlers: [Batcher.handler],
+            concurrency: settings.concurrency,
+            lease: Duration.millis(settings.leaseMs),
+            keepEndedFor: Duration.millis(settings.keepEndedForMs)
+          })),
+          Layer.provideMerge(fetcher),
+          Layer.provide(storage)
+        )
+      )
+    )
   )
 }

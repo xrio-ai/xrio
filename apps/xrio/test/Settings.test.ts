@@ -23,10 +23,11 @@ describe("engineOptions", () => {
     assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "nameResolver")
   })
 
-  it("gives the Engine the state directory, and the maximum age in milliseconds", () => {
+  it("gives the Engine the state directory and the maximum age in milliseconds, and fetches no page of a job", () => {
     const options = engineOptions({ ...settings(Option.none()), maxAge: 90 }, Option.none())
     assert.strictEqual(options.stateDirectory, "/var/xrio/state")
     assert.strictEqual(options.maxAgeMs, 90_000)
+    assert.strictEqual(options.jobs?.concurrency, 0)
   })
 })
 

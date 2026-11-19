@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ErrorBody } from "@xrio/contract"
 import { Effect, FileSystem, Schema } from "effect"
+import { DatabaseSync } from "node:sqlite"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -48,6 +49,18 @@ describe("xrio fetch, before any page is fetched", () => {
       assert.strictEqual(ran.code, engineUnavailable)
       assert.match(ran.stderr, /^xrio: .*(location database|browser)/)
     }))
+
+  it.effect("exits with the same code, naming the state directory's database, when a newer xrio wrote it", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // A database at a version beyond any this xrio knows.
+      const database = new DatabaseSync(`${directory}/engine.db`)
+      database.exec("PRAGMA user_version = 1000")
+      database.close()
+      const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--state-directory", directory])
+      assert.strictEqual(ran.code, engineUnavailable)
+      assert.match(ran.stderr, /^xrio: The state directory's database cannot be used: .*newer Engine/)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("exits like an invalid request when it cannot read the command line, and 0 for help", () =>
     Effect.gen(function*() {

@@ -107,6 +107,17 @@ export const migrations: ReadonlyArray<Migration> = [
       key TEXT PRIMARY KEY,
       stored_at INTEGER NOT NULL
     ) STRICT`
+  }),
+  // 4. When the job queue removes each job that has ended: set as it ends,
+  // from its Engine's setting then, so that another Engine's setting never
+  // shortens it. A job that ended before this step is kept 7 days from its
+  // end, the default.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE jobs ADD COLUMN expires_at INTEGER`
+    yield* sql`UPDATE jobs SET expires_at = ended_at + ${7 * 24 * 60 * 60 * 1_000} WHERE ended_at IS NOT NULL`
+    // Removing what has expired reads only the jobs that have ended.
+    yield* sql`CREATE INDEX jobs_expiring ON jobs (expires_at) WHERE expires_at IS NOT NULL`
   })
 ]
 

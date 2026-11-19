@@ -21,7 +21,7 @@ interface XrioOptions {
    * own proxy does not change what tests do, `XRIO_MAX_AGE` likewise, and
    * `XRIO_STATE_DIRECTORY` is a new directory of the run's own, removed after
    * it, so that no test reads or writes a developer's state, such as its
-   * Playbooks or cached pages.
+   * Playbooks, cached pages or jobs.
    */
   readonly env?: Readonly<Record<string, string | undefined>>
   /** Whether writing to standard output fails, as on a full disk. */

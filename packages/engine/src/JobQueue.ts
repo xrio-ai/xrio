@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { defaultJobRetentionMs, JobId, JobStatus } from "@xrio/contract"
 import { Cause, Clock, Context, DateTime, Duration, Effect, Exit, Layer, Option, PubSub, Schema, Stream } from "effect"
 import { SqlError } from "effect/sql/SqlError"
 import { randomUUID } from "node:crypto"
 import { reasonOf, Storage } from "./Storage.ts"
 
-/** A job's id, given when it is submitted. */
-export const JobId = Schema.String.pipe(Schema.brand("JobId"))
-export type JobId = typeof JobId.Type
+export { JobId, JobStatus }
 
 /** No job has this id, or none of the kind asked for. */
 export class JobNotFound extends Schema.TaggedError<JobNotFound>()("JobNotFound", {
@@ -72,11 +71,6 @@ const ItemStatusSchema = Schema.Literals(["queued", "running", "cancelled", ...E
 /** Where an item is: waiting, running under a lease, ended with an outcome, or cancelled. */
 export type ItemStatus = typeof ItemStatusSchema.Type
 
-const JobStatusSchema = Schema.Literals(["running", "completed", "cancelled"])
-
-/** Where a job is: running until every item has ended, or until it is cancelled. */
-export type JobStatus = typeof JobStatusSchema.Type
-
 /** A job and how many of its items are where. */
 export interface JobSummary {
   readonly id: JobId
@@ -84,6 +78,11 @@ export interface JobSummary {
   readonly status: JobStatus
   readonly submittedAt: DateTime.Utc
   readonly endedAt: DateTime.Utc | undefined
+  /**
+   * When the queue removes it, once it has ended: `keepEndedFor` after it
+   * ended, as the Engine that ended it was set.
+   */
+  readonly expiresAt: DateTime.Utc | undefined
   readonly items: { readonly total: number } & { readonly [Status in ItemStatus]: number }
 }
 
@@ -144,6 +143,14 @@ export class JobQueue extends Context.Service<JobQueue, {
     job: JobId
   ) => Effect.Effect<ReadonlyArray<ItemState<Item, Result, Failure>>, JobNotFound | JobQueueFailed>
   /**
+   * A job's items' inputs, in order, without their outcomes: for a reader
+   * that needs only what each item was, such as a follower of its events.
+   */
+  readonly inputs: <Item, Result, Failure>(
+    kind: JobKind<Item, Result, Failure>,
+    job: JobId
+  ) => Effect.Effect<ReadonlyArray<Item>, JobNotFound | JobQueueFailed>
+  /**
    * A job's progress events after the one numbered `after` (from the first
    * without it): those already recorded, then each as it happens, until the
    * job ends.
@@ -186,6 +193,9 @@ interface EndedItem {
   readonly outcome: string
 }
 
+// What a defect says, without its stack.
+const defectMessage = (defect: unknown) => defect instanceof Error ? defect.message : String(defect)
+
 // An item the queue gave up on, as it is kept. Written directly, since a
 // string always encodes: the queue never loses why it gave up.
 const abandoned = (reason: string): EndedItem => ({
@@ -227,8 +237,11 @@ export const handle = <Item, Result, Failure, R>(
                   Option.match(Cause.findErrorOption(cause), {
                     onSome: (error) => ended("failed", { _tag: "Failed", error }),
                     onNone: () =>
+                      // The reason is kept and shown to whoever reads the
+                      // item, so it gives the defect's message alone; the
+                      // cause, with its stack, goes to the log.
                       Effect.logWarning("A job's item died", cause).pipe(
-                        Effect.as(abandoned(`it died: ${Cause.pretty(cause)}`))
+                        Effect.as(abandoned(`it died: ${defectMessage(Cause.squash(cause))}`))
                       )
                   })
               }))
@@ -257,18 +270,26 @@ export interface JobQueueOptions<R> {
    * is not counted. 3 by default.
    */
   readonly maxAttempts?: number
+  /**
+   * How long a job that this Engine ends is kept, with its items' outcomes
+   * and its events: 7 days by default. Then any Engine's queue removes it,
+   * within a minute, and it is no longer found. A job keeps the time it was
+   * given as it ended, whatever another Engine's setting.
+   */
+  readonly keepEndedFor?: Duration.Input
 }
 
-const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const Count = Schema.Natural
 
-const JobRows = Schema.Array(Schema.Struct({ kind: Schema.String, status: JobStatusSchema }))
+const JobRows = Schema.Array(Schema.Struct({ kind: Schema.String, status: JobStatus }))
 
 const SummaryRows = Schema.Array(Schema.Struct({
   id: JobId,
   kind: Schema.String,
-  status: JobStatusSchema,
+  status: JobStatus,
   submitted_at: Schema.DateTimeUtcFromMillis,
   ended_at: Schema.NullOr(Schema.DateTimeUtcFromMillis),
+  expires_at: Schema.NullOr(Schema.DateTimeUtcFromMillis),
   total: Count,
   queued: Count,
   running: Count,
@@ -286,12 +307,14 @@ const ItemRows = Schema.Array(Schema.Struct({
   outcome: Schema.NullOr(Schema.String)
 }))
 
+const InputRows = Schema.Array(Schema.Struct({ input: Schema.String }))
+
 const EventRows = Schema.Array(Schema.Struct({
   sequence: Count,
   type: Schema.Literals(["ItemEnded", "JobEnded"]),
   position: Schema.NullOr(Count),
   outcome: Schema.NullOr(Schema.String),
-  job_status: JobStatusSchema
+  job_status: JobStatus
 }))
 
 const ClaimRows = Schema.Array(Schema.Struct({
@@ -331,6 +354,17 @@ const eventPage = 500
 // changed: they cannot tell it, as it tells its own followers and item loops.
 const recheckEvery = Duration.seconds(1)
 
+// How often an Engine removes the jobs it no longer keeps.
+const removeEvery = Duration.minutes(1)
+
+// Waits for `job` to be cancelled in this Engine, as `cancelled` tells.
+const cancellationOf = (cancelled: PubSub.Subscription<JobId>, job: JobId) =>
+  Effect.gen(function*() {
+    while ((yield* PubSub.take(cancelled)) !== job) {
+      // Another job's.
+    }
+  })
+
 const storageFailed = (error: SqlError) => new JobQueueFailed({ reason: reasonOf(error) })
 
 // Reads what the queue keeps, which a bug or another program could have left
@@ -354,6 +388,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const leaseMillis = Duration.toMillis(options.lease ?? Duration.seconds(30))
       const renewEvery = Duration.millis(leaseMillis / 3)
       const maxAttempts = options.maxAttempts ?? 3
+      const keepEndedForMillis = Duration.toMillis(options.keepEndedFor ?? Duration.millis(defaultJobRetentionMs))
       const handlers = new Map(options.handlers.map((handler) => [handler.kind, handler]))
       const kinds = [...handlers.keys()]
       // Told that the database changed, by this Engine after each commit, or
@@ -397,7 +432,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       // Completes `job` if none of its items is left to run.
       const completeIfDone = Effect.fn("JobQueue.completeIfDone")(function*(job: JobId, now: number) {
-        const completed = yield* sql`UPDATE jobs SET status = 'completed', ended_at = ${now}
+        const completed = yield* sql`UPDATE jobs
+          SET status = 'completed', ended_at = ${now}, expires_at = ${now + keepEndedForMillis}
           WHERE id = ${job} AND status = 'running' AND NOT EXISTS (
             SELECT 1 FROM job_items WHERE job_id = ${job} AND status IN ('queued', 'running')
           ) RETURNING id`
@@ -465,7 +501,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       })
 
       const summaries = (job?: JobId) =>
-        sql`SELECT j.id, j.kind, j.status, j.submitted_at, j.ended_at,
+        sql`SELECT j.id, j.kind, j.status, j.submitted_at, j.ended_at, j.expires_at,
             COUNT(i.position) AS total,
             COUNT(CASE WHEN i.status = 'queued' THEN 1 END) AS queued,
             COUNT(CASE WHEN i.status = 'running' THEN 1 END) AS running,
@@ -479,12 +515,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(SummaryRows)),
           Effect.map((rows) =>
-            rows.map(({ id, kind, status, submitted_at, ended_at, ...items }): JobSummary => ({
+            rows.map(({ id, kind, status, submitted_at, ended_at, expires_at, ...items }): JobSummary => ({
               id,
               kind,
               status,
               submittedAt: submitted_at,
               endedAt: ended_at ?? undefined,
+              expiresAt: expires_at ?? undefined,
               items
             }))
           )
@@ -520,6 +557,18 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             attempts: row.attempts,
             outcome
           }))))
+      })
+
+      const inputs = Effect.fn("JobQueue.inputs")(function*<Item, Result, Failure>(
+        kind: JobKind<Item, Result, Failure>,
+        job: JobId
+      ) {
+        yield* findJob(job, kind.name)
+        const rows = yield* sql`SELECT input FROM job_items WHERE job_id = ${job} ORDER BY position`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(InputRows))
+        )
+        return yield* Effect.forEach(rows, (row) => decode(kind.itemJson)(row.input))
       })
 
       const events = <Item, Result, Failure>(
@@ -578,7 +627,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         yield* findJob(job)
         const now = yield* Clock.currentTimeMillis
         const cancelled = yield* transaction(Effect.gen(function*() {
-          const updated = yield* sql`UPDATE jobs SET status = 'cancelled', ended_at = ${now}
+          const updated = yield* sql`UPDATE jobs
+            SET status = 'cancelled', ended_at = ${now}, expires_at = ${now + keepEndedForMillis}
             WHERE id = ${job} AND status = 'running' RETURNING id`
           if (updated.length === 0) return false
           // Clearing the leases takes running items from their Engines, which
@@ -632,14 +682,6 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         if (abandonedAny) yield* notify
         return claimed
       })
-
-      // Waits for `job` to be cancelled here.
-      const cancellationOf = (cancelled: PubSub.Subscription<JobId>, job: JobId) =>
-        Effect.gen(function*() {
-          while ((yield* PubSub.take(cancelled)) !== job) {
-            // Another job's.
-          }
-        })
 
       // Extends the lease of `claim`, and tells whether it still holds it.
       const renew = (claim: Claim) =>
@@ -765,7 +807,29 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
       })
 
+      // Removes the jobs whose time to be kept has passed, with their items
+      // and events, now and then every `removeEvery`.
+      const removeExpired = Effect.gen(function*() {
+        const now = yield* Clock.currentTimeMillis
+        const removed = yield* transaction(Effect.gen(function*() {
+          const expired = sql`SELECT id FROM jobs WHERE expires_at <= ${now}`
+          yield* sql`DELETE FROM job_events WHERE job_id IN (${expired})`
+          yield* sql`DELETE FROM job_items WHERE job_id IN (${expired})`
+          return yield* sql`DELETE FROM jobs WHERE id IN (${expired}) RETURNING id`
+        }))
+        if (removed.length > 0) {
+          yield* Effect.logInfo("The job queue removed the jobs it no longer keeps").pipe(
+            Effect.annotateLogs({ jobs: removed.length })
+          )
+          yield* notify
+        }
+      }).pipe(
+        Effect.catch((error) => Effect.logWarning("The job queue could not remove the jobs it no longer keeps", error)),
+        Effect.withSpan("JobQueue.removeExpired")
+      )
+
       yield* Effect.forkScoped(watchOtherEngines)
+      yield* Effect.forkScoped(removeExpired.pipe(Effect.andThen(Effect.sleep(removeEvery)), Effect.forever))
       if (handlers.size > 0) {
         yield* Effect.forkScoped(Effect.forEach(
           Array.from({ length: options.concurrency }),
@@ -774,6 +838,6 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         ))
       }
 
-      return JobQueue.of({ submit, get, list, items, events, cancel })
+      return JobQueue.of({ submit, get, list, items, inputs, events, cancel })
     })
   )

@@ -110,34 +110,43 @@ export const errorInfo: { readonly [Tag in XrioError["_tag"]]: ErrorInfo } = {
   Internal: { type: "internal", status: 500, retryable: false }
 }
 
-/** An error as every interface reports it: `{ "error": { ... } }`. */
-export const ErrorBody = Schema.Struct({
-  error: Schema.Struct({
-    type: ErrorType,
-    message: Schema.String,
-    retryable: Schema.Boolean,
-    requestId: Schema.optionalKey(Schema.String),
-    details: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
-  })
+/**
+ * An error as every interface reports it: its wire type, its message, whether
+ * the same request may succeed if sent again, the request's id, and the
+ * error's other fields as `details`.
+ */
+export const ErrorReport = Schema.Struct({
+  type: ErrorType,
+  message: Schema.String,
+  retryable: Schema.Boolean,
+  requestId: Schema.optionalKey(Schema.String),
+  details: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
 })
+export type ErrorReport = typeof ErrorReport.Type
+
+/** An error as the response to a request: `{ "error": { ... } }`. */
+export const ErrorBody = Schema.Struct({ error: ErrorReport })
 export type ErrorBody = typeof ErrorBody.Type
 
 const encodeError = Schema.encodeSync(XrioError)
 
 /** Turns an error into its wire form. Fields beyond the message become `details`. */
-export const toErrorBody = (error: XrioError, requestId?: string): ErrorBody => {
+export const toErrorReport = (error: XrioError, requestId?: string): ErrorReport => {
   // Encoding through the schema yields a plain object holding exactly the
   // declared fields; error instances themselves also carry a stack and are
   // iterable, so they must not be spread directly.
   const { _tag, message, ...details } = encodeError(error)
   const info = errorInfo[_tag]
   return {
-    error: {
-      type: info.type,
-      message,
-      retryable: info.retryable,
-      ...(requestId === undefined ? {} : { requestId }),
-      ...(Object.keys(details).length === 0 ? {} : { details })
-    }
+    type: info.type,
+    message,
+    retryable: info.retryable,
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(Object.keys(details).length === 0 ? {} : { details })
   }
 }
+
+/** Turns an error into the response to its request. */
+export const toErrorBody = (error: XrioError, requestId?: string): ErrorBody => ({
+  error: toErrorReport(error, requestId)
+})

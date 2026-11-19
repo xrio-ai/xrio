@@ -3,8 +3,24 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Logger, Ref, Schema, Scope, Stream } from "effect"
+import {
+  Context,
+  Deferred,
+  type Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  Ref,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
 import { MaxOpsBeforeYield } from "effect/Scheduler"
+import * as SqlClient from "effect/sql/SqlClient"
+import { TestClock } from "effect/testing"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Storage from "../src/Storage.ts"
 
@@ -97,6 +113,9 @@ const heldHandler = Effect.gen(function*() {
   }
 })
 
+/** Moves the test clock on by `duration`, and lets what it wakes run. */
+const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
+
 describe("JobQueue", () => {
   it.live("runs each item of a job once and records how it ended, with an event for each and one for the job", () =>
     Effect.gen(function*() {
@@ -125,6 +144,7 @@ describe("JobQueue", () => {
           outcome: { _tag: "Succeeded", result: "THREE" }
         }
       ])
+      assert.deepStrictEqual(yield* queue.inputs(Echo, job), ["one", "fail two", "three"])
     }).pipe(Effect.scoped))
 
   it.live("lists its jobs, oldest first, with where their items are", () =>
@@ -276,7 +296,8 @@ describe("JobQueue", () => {
       assert.deepStrictEqual(first, { status: "succeeded", outcome: { _tag: "Succeeded", result: "ONE" } })
       assert.strictEqual(died?.status, "abandoned")
       assert.strictEqual(died?.outcome?._tag, "Abandoned")
-      assert.include(died?.outcome?._tag === "Abandoned" ? died.outcome.reason : "", "the handler broke")
+      // Its message alone: the stack, with the machine's paths, goes to the log.
+      assert.strictEqual(died?.outcome?._tag === "Abandoned" ? died.outcome.reason : "", "it died: the handler broke")
       assert.deepStrictEqual(third, { status: "succeeded", outcome: { _tag: "Succeeded", result: "THREE" } })
       assert.strictEqual((yield* queue.get(job)).status, "completed")
     }).pipe(Effect.scoped))
@@ -437,6 +458,70 @@ describe("JobQueue", () => {
       const count = yield* warnings.count
       assert.isAtLeast(count, 1)
       assert.isAtMost(count, 2)
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a job for keepEndedFor once it has ended, then removes it with its items and events", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // No handlers, so that a job with items runs until it is cancelled.
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 1, keepEndedFor: "1 minute" })
+      const rowsOf = (job: JobQueue.JobId) =>
+        Effect.map(
+          storage.sql<{ readonly items: number; readonly events: number }>`SELECT
+            (SELECT COUNT(*) FROM job_items WHERE job_id = ${job}) AS items,
+            (SELECT COUNT(*) FROM job_events WHERE job_id = ${job}) AS events`,
+          ([counts]) => counts
+        )
+      const ended = yield* queue.submit(Echo, [])
+      const running = yield* queue.submit(Echo, ["one", "two"])
+      const summary = yield* queue.get(ended)
+      assert.strictEqual(summary.expiresAt?.epochMilliseconds, (summary.endedAt?.epochMilliseconds ?? 0) + 60_000)
+      assert.isUndefined((yield* queue.get(running)).expiresAt)
+
+      // The queue looks for what it no longer keeps once a minute, from its start.
+      yield* later("59 seconds")
+      assert.strictEqual((yield* queue.get(ended)).status, "completed")
+      yield* later("2 seconds")
+      assert.strictEqual((yield* Effect.flip(queue.get(ended)))._tag, "JobNotFound")
+      // A job still running is kept, however long ago it was submitted.
+      assert.strictEqual((yield* queue.get(running)).status, "running")
+
+      yield* queue.cancel(running)
+      assert.deepStrictEqual(yield* rowsOf(running), { items: 2, events: 1 })
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* queue.list, [])
+      assert.deepStrictEqual(yield* rowsOf(running), { items: 0, events: 0 })
+      assert.strictEqual((yield* Effect.flip(Stream.runCollect(queue.events(Echo, running))))._tag, "JobNotFound")
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a job for the time it was given as it ended, whatever another Engine's setting", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const keeping = yield* openQueue<never>(storage, { handlers: [], concurrency: 1, keepEndedFor: "10 minutes" })
+      // Another Engine on the same database, which keeps the jobs it ends
+      // for a minute, as one set otherwise would.
+      const brief = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 minute" })
+      const job = yield* keeping.submit(Echo, [])
+      const expiresAt = (yield* keeping.get(job)).expiresAt
+      assert.deepStrictEqual((yield* brief.get(job)).expiresAt, expiresAt)
+
+      yield* later("2 minutes")
+      assert.strictEqual((yield* brief.get(job)).status, "completed")
+      yield* later("9 minutes")
+      assert.strictEqual((yield* Effect.flip(brief.get(job)))._tag, "JobNotFound")
+    }).pipe(Effect.scoped))
+
+  it.effect("gives a job that ended before its database had expiries 7 days from its end", () =>
+    Effect.gen(function*() {
+      // A database at the version before the step that gives jobs their
+      // expiry, with a job that ended then.
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 3))
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at, ended_at)
+        VALUES ('old', 'echo', 'completed', 1000, 2000)`
+      yield* Storage.migrate(Storage.migrations).pipe(Effect.provideService(SqlClient.SqlClient, storage.sql))
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 minute" })
+      const summary = yield* queue.get(JobQueue.JobId.make("old"))
+      assert.strictEqual(summary.expiresAt?.epochMilliseconds, 2000 + 7 * 24 * 60 * 60 * 1_000)
     }).pipe(Effect.scoped))
 })
 

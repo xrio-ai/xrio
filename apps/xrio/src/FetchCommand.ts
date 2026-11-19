@@ -84,6 +84,8 @@ export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchI
       return `The Site limits cannot be used: ${error.reason}`
     case "InvalidPinnedModes":
       return `The pinned Modes cannot be used: ${error.reason}`
+    case "InvalidJobSettings":
+      return `The job settings cannot be used: ${error.reason}`
     case "StorageUnavailable":
       // Its path is the state directory or its database; its reason says
       // which failed, SQLite itself included.
