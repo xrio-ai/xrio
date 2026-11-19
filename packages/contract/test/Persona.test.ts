@@ -185,6 +185,19 @@ describe("Persona core", () => {
       assert.deepStrictEqual((yield* decode({ ...fixture, speech: { voices: [] } })).speech.voices, [])
     }))
 
+  it.effect("accepts screen labels as Chrome reports them, and a built-in screen", () =>
+    Effect.gen(function*() {
+      // A monitor's EDID name, GNOME's maker and size for a monitor, Chrome's
+      // name for a laptop panel under X11, and the empty label of a panel whose
+      // EDID gives no name, then the longest label accepted.
+      for (const label of ["DELL P2419H", "Dell Inc. 24\"", "Built-in display", "", "A".repeat(127)]) {
+        const display = { ...fixture.display, label, isInternal: label === "Built-in display" }
+        assert.deepStrictEqual((yield* decode({ ...fixture, display })).display, display)
+      }
+      assert.isFalse(Object.hasOwn((yield* decode(fixture)).display, "label"))
+      assert.isFalse(Object.hasOwn((yield* decode(fixture)).display, "isInternal"))
+    }))
+
   it.effect("accepts font family names as installers write them", () =>
     Effect.gen(function*() {
       const extraFamilies = ["Modern No. 20", "MingLiU_HKSCS-ExtB", "Bookshelf Symbol 7", "Tw Cen MT", "A"]
@@ -255,6 +268,14 @@ describe("Persona core", () => {
     ["different pixel and color depths", { ...fixture, display: { ...fixture.display, pixelDepth: 30 } }],
     ["a non-finite DPR", { ...fixture, display: { ...fixture.display, devicePixelRatio: NaN } }],
     ["a zero DPR", { ...fixture, display: { ...fixture.display, devicePixelRatio: 0 } }],
+    // Chrome trims an EDID name's trailing spaces, and the schema holds none that starts with one.
+    ["a screen label ending in a space", { ...fixture, display: { ...fixture.display, label: "DELL P2419H " } }],
+    ["a screen label starting with a space", { ...fixture, display: { ...fixture.display, label: " DELL P2419H" } }],
+    ["a screen label with a line break", { ...fixture, display: { ...fixture.display, label: "DELL\nP2419H" } }],
+    ["a localized screen label", { ...fixture, display: { ...fixture.display, label: "Écran intégré" } }],
+    ["an overlong screen label", { ...fixture, display: { ...fixture.display, label: "A".repeat(128) } }],
+    ["a built-in flag that is not a boolean", { ...fixture, display: { ...fixture.display, isInternal: 1 } }],
+    ["an explicitly undefined screen label", { ...fixture, display: { ...fixture.display, label: undefined } }],
     ["a negative touch count", { ...fixture, input: { ...fixture.input, maxTouchPoints: -1 } }],
     ["an unknown pointer", { ...fixture, input: { ...fixture.input, pointer: "mouse" } }],
     ["hover without a pointer", { ...fixture, input: { ...fixture.input, pointer: "none", hover: true } }],

@@ -253,15 +253,33 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.lengthOf(baseline.screens, 2)
       assert.deepInclude(baseline.current, { label: "Host display", internal: true, primary: true })
       const { product } = yield* connection.send("Browser.getVersion", {})
-      const sessions = screenSessionsFor(product.slice(product.indexOf("/") + 1))
+      const version = product.slice(product.indexOf("/") + 1)
+      const windows = windowsSession(version)
+      // A Persona that names the unnamed, external screen Chrome reports by
+      // itself is presented as one that leaves both out.
+      const explicit = {
+        ...windows,
+        persona: {
+          ...windows.persona,
+          id: "parity-windows-unnamed-screen",
+          display: { ...windows.persona.display, label: "", isInternal: false }
+        }
+      }
+      const sessions = [...screenSessionsFor(version), explicit]
       for (const session of sessions) {
         yield* Effect.gen(function*() {
           const context = yield* BrowserContext.make(connection, { session })
           yield* connection.send("Browser.setPermission", { ...permission, browserContextId: context.id })
           const page = yield* Page.open(context)
           yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
-          const { textScale: _textScale, colorGamut: _colorGamut, highDynamicRange: _hdr, ...display } =
-            session.persona.display
+          const {
+            textScale: _textScale,
+            colorGamut: _colorGamut,
+            highDynamicRange: _hdr,
+            label: _label,
+            isInternal: _isInternal,
+            ...display
+          } = session.persona.display
           const expected = { ...display, left: 0, top: 0, label: "", internal: false, primary: true }
           assert.deepStrictEqual(
             yield* readDetails(page),
@@ -558,6 +576,18 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         display: { textScale: 1.25 },
         switches: [],
         reason: "display/textScale: non-default text size is not supported"
+      },
+      {
+        name: "a screen label",
+        display: { label: "DELL P2419H" },
+        switches: [],
+        reason: "display/label: screen labels are not supported"
+      },
+      {
+        name: "a built-in screen",
+        display: { isInternal: true },
+        switches: [],
+        reason: "display/isInternal: built-in screens are not supported"
       },
       {
         name: "a headed launch",

@@ -41,6 +41,8 @@ struct PersonaDisplay {
   std::optional<double> system_scale{};
   std::string color_gamut{};
   bool high_dynamic_range{};
+  std::optional<std::string> label{};
+  std::optional<bool> is_internal{};
 };
 
 struct PersonaInput {

@@ -120,7 +120,29 @@ export const PersonaDisplay = Schema.Struct({
   /** The widest color gamut the screen covers, as the `color-gamut` media query reports. */
   colorGamut: Schema.Literals(["srgb", "p3", "rec2020"]),
   /** Whether the screen shows high dynamic range, as the `dynamic-range` media query reports. */
-  highDynamicRange: Schema.Boolean
+  highDynamicRange: Schema.Boolean,
+  /**
+   * The screen's name, which a page given the window management permission
+   * reads from `getScreenDetails()`: empty, or up to 127 printable ASCII
+   * characters with no space at either end. Chrome on Windows takes it from
+   * the name the monitor gives in its EDID, and reports it empty when the
+   * monitor gives none, as most laptop panels do. Under X11 it names a
+   * laptop's panel "Built-in display", and any other screen by its EDID's
+   * name. Under Wayland it is the compositor's description, such as GNOME's
+   * "Built-in display" for a laptop's panel and its maker and size for a
+   * monitor. On macOS it is the screen's name as the system gives it. Chrome
+   * under X11 and GNOME under Wayland localize "Built-in display", so a label
+   * in another language is outside this schema for now. Absent means empty.
+   */
+  label: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:[!-~](?:[ -~]{0,125}[!-~])?)?$/))),
+  /**
+   * Whether the screen is built in, as a laptop's panel is, which a page
+   * given the window management permission reads from `getScreenDetails()`.
+   * Chrome on Windows tells by how the screen is connected, under X11 by its
+   * output's name, and on macOS by asking the system; under Wayland it
+   * reports no screen built in. Absent means false.
+   */
+  isInternal: Schema.optionalKey(Schema.Boolean)
 }).check(
   propertyRelations([
     { left: "availableWidth", operator: "atMost", right: "width" },

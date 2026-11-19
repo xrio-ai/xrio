@@ -1308,6 +1308,17 @@
         },
         "highDynamicRange": {
           "type": "boolean"
+        },
+        "label": {
+          "type": "string",
+          "allOf": [
+            {
+              "pattern": "^(?:[!-~](?:[ -~]{0,125}[!-~])?)?$"
+            }
+          ]
+        },
+        "isInternal": {
+          "type": "boolean"
         }
       },
       "required": [

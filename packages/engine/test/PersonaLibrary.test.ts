@@ -189,6 +189,15 @@ describe("check", () => {
     assert.deepStrictEqual(check(withLinux({ linuxDesktop: ubuntuWorkArea })), [])
     assert.deepStrictEqual(check(withLinux({ window: maximized, linuxDesktop: ubuntuWorkArea })), [])
     assert.deepStrictEqual(check(withLinuxX11({ window: maximized })), [])
+    // GNOME's names for a laptop's panel and a monitor, and Chrome's under X11
+    // for a laptop's panel and a monitor's EDID name.
+    for (const label of ["Built-in display", "Dell Inc. 24\""]) {
+      assert.deepStrictEqual(check(withLinux({ display: { ...linuxDevice.display, label } })), [])
+    }
+    const x11Panel = { ...linuxX11.display, label: "Built-in display", isInternal: true }
+    assert.deepStrictEqual(check(withLinuxX11({ display: x11Panel })), [])
+    // The longest name an EDID holds, 13 characters.
+    assert.deepStrictEqual(check(withLinuxX11({ display: { ...linuxX11.display, label: "DELL S2721DGF" } })), [])
   })
 
   it.each<readonly [string, Entry, RuleName]>([
@@ -714,6 +723,31 @@ describe("check", () => {
         window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 1050, height: 598 }
       }),
       "panel"
+    ],
+    [
+      "a built-in screen under Wayland",
+      withLinux({ display: { ...linuxDevice.display, label: "Built-in display", isInternal: true } }),
+      "linuxScreen"
+    ],
+    [
+      "a built-in screen under X11 named as a monitor",
+      withLinuxX11({ display: { ...linuxX11.display, label: "DELL P2419H", isInternal: true } }),
+      "linuxScreen"
+    ],
+    [
+      "an unnamed built-in screen under X11",
+      withLinuxX11({ display: { ...linuxX11.display, isInternal: true } }),
+      "linuxScreen"
+    ],
+    [
+      "a monitor under X11 named one character longer than its EDID holds",
+      withLinuxX11({ display: { ...linuxX11.display, label: "DELL S2721DGFX" } }),
+      "linuxScreen"
+    ],
+    [
+      "a monitor under X11 named as GNOME names it",
+      withLinuxX11({ display: { ...linuxX11.display, label: "Samsung Electric Company 27\"" } }),
+      "linuxScreen"
     ],
     [
       "a compositor's work area wider than the screen",

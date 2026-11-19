@@ -182,6 +182,23 @@ it.live.skipIf(validatorPath === "")(
     })
 )
 
+it.live.skipIf(validatorPath === "")(
+  "round trips a screen's label and built-in flag, and refuses malformed ones",
+  () =>
+    verify([
+      ...["DELL P2419H", "Dell Inc. 24\"", "Built-in display", "", "A".repeat(127)].map((label) => ({
+        ...fixture,
+        display: { ...fixture.display, label }
+      })),
+      { ...fixture, display: { ...fixture.display, label: "Built-in display", isInternal: true } },
+      { ...fixture, display: { ...fixture.display, isInternal: false } },
+      ...["DELL P2419H ", " DELL P2419H", "DELL\nP2419H", "Écran intégré", "A".repeat(128), null, 1].map((
+        label
+      ) => ({ ...fixture, display: { ...fixture.display, label } })),
+      ...[1, "true", null].map((isInternal) => ({ ...fixture, display: { ...fixture.display, isInternal } }))
+    ])
+)
+
 /** The desktop of a Linux laptop: Ubuntu 26.04's GNOME on Wayland, Yaru with its orange accent. */
 const linuxDesktop: PersonaLinuxDesktop = {
   displayServer: "wayland",

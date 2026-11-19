@@ -104,6 +104,7 @@ third_party/angle src/libANGLE/Shader.cpp a833d82ff69d756dbf01e877ee48fb4bcb4b33
 . gpu/command_buffer/service/webgpu_decoder_impl.cc 02a3f6f90b62e0ddae6ee9425e08f9c1410587e7 packages/contract/src/Persona.ts
 . media/gpu/windows/supported_profile_helpers.cc 01b833a0f0d7ab25b51150d02a873cb817a00b0d packages/contract/src/Persona.ts
 . third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e packages/contract/src/Persona.ts
+. ui/display/util/edid_parser.cc 5ce53d109c591800a1934d4974810c340fc30678 packages/contract/src/Persona.ts
 third_party/dawn src/dawn/native/Features.cpp fc4029b873afc1c79ba31f391aa81ee79edcffa3 packages/contract/src/Persona.ts
 . base/files/file_util_posix.cc 3c9b141c66da18cd56bb2384597366d2a6914a91 packages/driver/src/Browser.ts
 . chrome/browser/net/system_network_context_manager.cc 76949464708a71b912d8291358915c1f142d5320 packages/driver/src/Browser.ts
@@ -117,8 +118,12 @@ third_party/dawn src/dawn/native/Adapter.cpp 2274cb737edb011f44519689b3bd0309209
 third_party/dawn src/dawn/native/Features.cpp fc4029b873afc1c79ba31f391aa81ee79edcffa3 packages/engine/personas
 third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 141a35eaeada6e5662b0020c09031e16dff3a29f packages/engine/personas
 . media/base/audio_parameters.cc 3695886e1bb20e791ff0cf5ceb9442c917345d2e packages/engine/src/PersonaLibrary.ts
+. ui/base/x/x11_display_util.cc 3015bca58499033bd62a6fa8a58961fbcbeea39b packages/engine/src/PersonaLibrary.ts
+. ui/display/util/edid_parser.cc 5ce53d109c591800a1934d4974810c340fc30678 packages/engine/src/PersonaLibrary.ts
 . ui/display/win/screen_win.cc 2c11ea99b73956ca50811eff4f9f947eea38e9f8 packages/engine/src/PersonaLibrary.ts
 . ui/gtk/window_frame_provider_gtk.cc 61fe2426fd4ec1689ed25d24a9a3565461650e12 packages/engine/src/PersonaLibrary.ts
+. ui/ozone/platform/wayland/host/wayland_screen.cc bd66860972da33ea445e6a1c0be91eb0aae15b5b packages/engine/src/PersonaLibrary.ts
+. ui/strings/ui_strings.grd 9b4c51210a8d5afc853652d1993692c01afc529d packages/engine/src/PersonaLibrary.ts
 third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 141a35eaeada6e5662b0020c09031e16dff3a29f packages/engine/src/PersonaLibrary.ts
 . third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e packages/engine/src/PersonaSelection.ts
 . net/http/http_proxy_connect_job.cc e40cf32cb9c1e3624a196fe54f8db74246812b6b packages/engine/src/Relay.ts

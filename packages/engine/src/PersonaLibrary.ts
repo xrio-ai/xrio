@@ -135,6 +135,7 @@ const hardRuleNames = [
   "linuxArchitecture",
   "linuxWorkArea",
   "linuxWindow",
+  "linuxScreen",
   "linuxWebgpu",
   "linuxMedia",
   "linuxAudio",
@@ -158,6 +159,7 @@ const linuxOnly: ReadonlySet<RuleName> = new Set([
   "linuxArchitecture",
   "linuxWorkArea",
   "linuxWindow",
+  "linuxScreen",
   "linuxWebgpu",
   "linuxMedia",
   "linuxAudio",
@@ -651,6 +653,28 @@ const rules: { readonly [Name in RuleName]: Rule } = {
     return window.width > frame.width && window.height > frame.height
       ? undefined
       : "the window leaves no room for the page inside Chrome's frame"
+  },
+  // Under X11, Chrome counts an `eDP` or `LVDS` output as built in and names
+  // it "Built-in display", its message `IDS_DISPLAY_NAME_INTERNAL`, localized,
+  // and names any other screen by its EDID's monitor name, whose descriptor
+  // holds 13 characters
+  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/base/x/x11_display_util.cc,
+  // https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/strings/ui_strings.grd,
+  // https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/util/edid_parser.cc).
+  // Under Wayland it takes the compositor's description and counts no screen
+  // as built in
+  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/ozone/platform/wayland/host/wayland_screen.cc).
+  // The library's Sessions present it in English.
+  linuxScreen: ({ display, linuxDesktop }) => {
+    const label = display.label ?? ""
+    const wayland = linuxDesktop?.displayServer === "wayland"
+    if (display.isInternal === true) {
+      if (wayland) return "Chrome under Wayland reports no screen built in"
+      return label === "Built-in display" ? undefined : "Chrome under X11 names a built-in screen \"Built-in display\""
+    }
+    return wayland || label.length <= 13
+      ? undefined
+      : "Chrome under X11 names a screen by its EDID's monitor name, of 13 characters at most"
   },
   // Chrome on Linux gives a WebGPU adapter only to Intel's Gen 12 and later
   // (https://developer.chrome.com/blog/new-in-webgpu-144) and, under Wayland,
