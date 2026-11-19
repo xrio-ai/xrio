@@ -88,9 +88,9 @@ const plainHttpRefusal = "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nCont
  * A stand-in for a residential proxy. It records every request's head and
  * answers as `answer` says. Absolute-form HTTP requests get a short response
  * when it opens tunnels. `exits` lists the credentials it was asked with, an
- * exit's own, in the order it first saw them; `exchanged` counts the bytes
- * it has sent and received on every connection, closed ones included, or on
- * those of the exit with these credentials alone.
+ * exit's own, in the order it first saw them. `carried` gives the bytes it
+ * has received and sent on each connection, closed ones included, or on
+ * those of the exit with these credentials alone; `exchanged` adds them up.
  */
 export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
   Effect.gen(function*() {
@@ -158,18 +158,20 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
       socket.on("error", () => socket.destroy())
     })
     const port = yield* listen(server, connections)
+    const carried = (exit?: string) =>
+      sockets.filter(({ exit: its }) => exit === undefined || its === exit).map(({ socket }) => ({
+        received: socket.bytesRead,
+        sent: socket.bytesWritten
+      }))
     return {
       port,
       received,
       accepted: () => accepted,
       open: () => connections.size,
       exits: () => [...exits],
+      carried,
       exchanged: (exit?: string) =>
-        sockets.reduce(
-          (total, { socket, exit: its }) =>
-            exit === undefined || its === exit ? total + socket.bytesRead + socket.bytesWritten : total,
-          0
-        )
+        carried(exit).reduce((total, connection) => total + connection.received + connection.sent, 0)
     }
   })
 

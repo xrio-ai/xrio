@@ -210,6 +210,27 @@ const poolWithBrokenExits = (brokenExits: number) =>
     return { pool, proxy }
   })
 
+/**
+ * What `session` and `proxy` have counted once neither count has changed
+ * between two readings 50 milliseconds apart, within two seconds; or else
+ * a failure that gives the last reading.
+ */
+const settled = (session: SessionPool.Session, proxy: { readonly exchanged: () => number }) =>
+  Effect.suspend(() => {
+    let last = { counted: -1, exchanged: -1 }
+    return Effect.gen(function*() {
+      while (true) {
+        const now = { counted: yield* session.transferred, exchanged: proxy.exchanged() }
+        if (now.counted === last.counted && now.exchanged === last.exchanged) return now
+        last = now
+        yield* Effect.sleep("50 millis")
+      }
+    }).pipe(Effect.timeoutOrElse({
+      duration: "2 seconds",
+      orElse: () => Effect.fail(`still changing after 2 seconds: ${last.counted} of ${last.exchanged}`)
+    }))
+  })
+
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
 const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(`${user}:secret`).toString("base64")}`
 
@@ -649,11 +670,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const exits = proxy.exits()
         assert.strictEqual(exits.length, 2)
         assert.strictEqual(exits[1], credentials(`user-session-${session.id}`))
-        // Every byte the proxy exchanged, the closed route's too, once none is in flight.
-        yield* session.transferred.pipe(
-          Effect.filterOrFail((bytes) => bytes === proxy.exchanged(), (bytes) => `${bytes} of ${proxy.exchanged()}`),
-          Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 40 })
-        )
+        // Once nothing is in flight, no more than the proxy exchanged, and
+        // short of it by no more than the proxy sent on any one connection of
+        // the closed route: an answer still on its way as that route closed,
+        // such as to a request the browser made as the check failed, reaches
+        // no reader in the Relay.
+        const { counted, exchanged } = yield* settled(session, proxy)
+        const shortfall = exchanged - counted
+        const mostSentOnOneConnection = Math.max(...proxy.carried(exits[0]).map(({ sent }) => sent))
+        assert.isAtLeast(shortfall, 0, `${counted} of ${exchanged}`)
+        assert.isAtMost(shortfall, mostSentOnOneConnection, `${counted} of ${exchanged}`)
       })
   )
 

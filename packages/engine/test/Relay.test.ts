@@ -155,6 +155,18 @@ describe("Relay through a Proxy Source", () => {
       assert.strictEqual(yield* tunnelled.transferred, 10)
     }))
 
+  it.live("counts nothing for a request whose connection to the proxy never opened", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay()
+      const { port, transferred } = yield* relay.open(proxySource(1))
+      // The request is written to the connection while it is still opening,
+      // and never sent, since nothing listens on the proxy's port.
+      assert.deepStrictEqual(yield* getThrough(port, "http://example.com/", ["Host", "example.com"]), {
+        _tag: "Closed"
+      })
+      assert.strictEqual(yield* transferred, 0)
+    }))
+
   it.live("never goes direct when the proxy cannot be reached", () =>
     Effect.gen(function*() {
       const site = yield* makeEchoServer

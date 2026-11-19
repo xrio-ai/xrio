@@ -61,8 +61,12 @@ export interface RelayPort {
   readonly proxyServer: string
   /**
    * The bytes this Session has sent to and received from sites, or the Proxy
-   * Source, so far: what a metered Proxy Source counts, TLS and headers
-   * included. The browser's own connections to the Relay do not count.
+   * Source, so far, TLS and headers included. The browser's own connections
+   * to the Relay do not count. Nor do bytes the Relay has not read when it
+   * closes a connection, though a Proxy Source may count those it sent. Once
+   * a connection has opened, writes it still held when it closed are counted,
+   * since Node no longer tells them apart from those it sent. A connection
+   * that never opened counts none of what was written to it.
    */
   readonly transferred: Effect.Effect<number>
   /**
@@ -429,8 +433,13 @@ const closedBy = (client: Duplex) =>
     return Effect.sync(() => client.off("close", onClose))
   })
 
-/** The bytes a socket has sent and received. */
-const carried = (socket: Socket) => socket.bytesRead + socket.bytesWritten
+/**
+ * The bytes a socket has sent and received. Node counts what is written to a
+ * socket that is still connecting as written at once, and keeps counting it
+ * if the socket closes before it connects, though none of it was sent: what
+ * a socket wrote counts only once it has `connected`.
+ */
+const carried = (socket: Socket, connected: boolean) => socket.bytesRead + (connected ? socket.bytesWritten : 0)
 
 /** Joins two sockets until either closes. */
 const splice = (a: Duplex, b: Duplex) => {
@@ -589,16 +598,20 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       socket.on("close", () => sockets.delete(socket))
       return socket
     }
-    // The sockets to sites or the Proxy Source, not the browser's own, and
-    // what the closed ones carried.
-    const outward = new Set<Socket>()
+    // The sockets to sites or the Proxy Source, not the browser's own, each
+    // with whether it has connected, and what the closed ones carried.
+    const outward = new Map<Socket, { connected: boolean }>()
     let carriedByClosed = 0
     const trackOutward = (socket: Socket) => {
       if (!outward.has(socket)) {
-        outward.add(socket)
+        const state = { connected: !socket.connecting }
+        outward.set(socket, state)
+        socket.once("connect", () => {
+          state.connected = true
+        })
         socket.on("close", () => {
           outward.delete(socket)
-          carriedByClosed += carried(socket)
+          carriedByClosed += carried(socket, state.connected)
         })
       }
       return track(socket)
@@ -607,7 +620,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     const ways = new Set<UdpAssociation.Way>()
     let carriedByClosedWays = 0
     const transferred = Effect.sync(() =>
-      [...outward].reduce((total, socket) => total + carried(socket), carriedByClosed)
+      [...outward].reduce((total, [socket, { connected }]) => total + carried(socket, connected), carriedByClosed)
       + [...ways].reduce((total, way) => total + way.carried(), carriedByClosedWays)
     )
 

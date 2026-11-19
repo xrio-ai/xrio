@@ -92,7 +92,8 @@ export interface Session {
   readonly exitCountry: CountryCode | undefined
   /**
    * The bytes sent and received through the Session's route so far, the check
-   * of its Exit IP included, and through the routes it closed for another exit.
+   * of its Exit IP included, and through the routes it closed for another exit,
+   * as `RelayPort.transferred` counts them.
    */
   readonly transferred: Effect.Effect<number>
   /** Opens a page in the Session. Closing the scope closes the page. */
