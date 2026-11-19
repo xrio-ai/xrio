@@ -360,9 +360,12 @@ describe("JobQueue", () => {
     Effect.gen(function*() {
       const queue = yield* echoQueue()
       // While the queue runs these, one after another, the follower of each
-      // starts, and fibers that yield often interleave its reads with the job
-      // ending.
-      const jobs = yield* Effect.forEach(Array.from({ length: 200 }), () => queue.submit(Echo, ["one"]))
+      // starts, and a small yield budget (`MaxOpsBeforeYield`, below)
+      // interleaves its reads with the job ending. The budget counts
+      // operations, not time, so the schedule is the same on every run, and a
+      // few jobs are enough: a follower that read its job's status after its
+      // events missed one job's events in every run of ten.
+      const jobs = yield* Effect.forEach(Array.from({ length: 10 }), () => queue.submit(Echo, ["one"]))
       for (const job of jobs) {
         assert.deepStrictEqual((yield* eventsOf(queue, job)).map((event) => event._tag), ["ItemEnded", "JobEnded"])
       }
