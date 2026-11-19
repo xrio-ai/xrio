@@ -41,18 +41,60 @@ export class Storage extends Context.Service<Storage, {
 export type Migration = Effect.Effect<void, SqlError, SqlClient.SqlClient>
 
 /** The Engine's schema, step by step, oldest first; its version is their number. */
-export const migrations: ReadonlyArray<Migration> = []
+export const migrations: ReadonlyArray<Migration> = [
+  // 1. The job queue (`JobQueue`): its jobs, numbered in the order they were
+  // submitted; their items, by position, each with the lease of the Engine
+  // running it and, once it ended, its outcome, both as JSON; and the events
+  // that report a job's progress, numbered from 1 within each job.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE jobs (
+      sequence INTEGER PRIMARY KEY,
+      id TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'cancelled')),
+      submitted_at INTEGER NOT NULL,
+      ended_at INTEGER
+    ) STRICT`
+    // Finding the next item to run reads only the jobs still running,
+    // however many have ended.
+    yield* sql`CREATE INDEX jobs_running ON jobs (sequence) WHERE status = 'running'`
+    yield* sql`CREATE TABLE job_items (
+      job_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      input TEXT NOT NULL,
+      status TEXT NOT NULL
+        CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'abandoned', 'cancelled')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      lease TEXT,
+      lease_expires_at INTEGER,
+      outcome TEXT,
+      ended_at INTEGER,
+      PRIMARY KEY (job_id, position)
+    ) STRICT`
+    // And only the items that have not ended, however many have.
+    yield* sql`CREATE INDEX job_items_pending ON job_items (job_id, position)
+      WHERE status IN ('queued', 'running')`
+    yield* sql`CREATE TABLE job_events (
+      job_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('ItemEnded', 'JobEnded')),
+      position INTEGER,
+      PRIMARY KEY (job_id, sequence)
+    ) STRICT`
+  })
+]
 
 // SQLite keeps the schema's version in the database's header, where `migrate`
 // sets it in the same transaction as the steps.
 const UserVersion = Schema.Tuple([Schema.Struct({ user_version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })])
 
 /**
- * What went wrong, in SQLite's words too: the client's message is a summary,
- * such as "Failed to configure database", and SQLite's own, such as "file is
- * not a database", is in its cause.
+ * What went wrong with the database, in SQLite's words too: the client's
+ * message is a summary, such as "Failed to configure database", and SQLite's
+ * own, such as "file is not a database", is in its cause.
  */
-const reasonOf = (error: { readonly message: string }) => {
+export const reasonOf = (error: { readonly message: string }) => {
   const cause = error instanceof SqlError ? error.reason.cause : undefined
   return cause instanceof Error ? `${error.message}: ${cause.message}` : error.message
 }

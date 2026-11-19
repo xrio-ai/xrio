@@ -1,0 +1,777 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Cause, Clock, Context, DateTime, Duration, Effect, Exit, Layer, Option, PubSub, Schema, Stream } from "effect"
+import { SqlError } from "effect/sql/SqlError"
+import { randomUUID } from "node:crypto"
+import { reasonOf, Storage } from "./Storage.ts"
+
+/** A job's id, given when it is submitted. */
+export const JobId = Schema.String.pipe(Schema.brand("JobId"))
+export type JobId = typeof JobId.Type
+
+/** No job has this id, or none of the kind asked for. */
+export class JobNotFound extends Schema.TaggedError<JobNotFound>()("JobNotFound", {
+  job: Schema.String
+}) {}
+
+/**
+ * The queue could not do what was asked: its storage failed, or an item or
+ * outcome could not be written or read as its kind's schemas say.
+ */
+export class JobQueueFailed extends Schema.TaggedError<JobQueueFailed>()("JobQueueFailed", {
+  reason: Schema.String
+}) {}
+
+/**
+ * How an item ended: with its kind's result or error, or abandoned by the
+ * queue, which gives the reason: its handler died with a defect, its input no
+ * longer reads as its kind's item, its outcome could not be kept, or its lease
+ * ran out each of the `maxAttempts` times it started.
+ */
+export type ItemOutcome<Result, Failure> =
+  | { readonly _tag: "Succeeded"; readonly result: Result }
+  | { readonly _tag: "Failed"; readonly error: Failure }
+  | { readonly _tag: "Abandoned"; readonly reason: string }
+
+/**
+ * A kind of job, such as Batch: a name, unique among kinds, and the schemas
+ * of its items, of what an item gives when it succeeds, and of its errors.
+ * Items and outcomes are kept as JSON, so each schema needs a JSON form,
+ * which Effect derives for most schemas. A job's items, outcomes and events
+ * are read only as its own kind.
+ */
+export interface JobKind<Item, Result, Failure> {
+  readonly name: string
+  /** @internal Items as they are kept. */
+  readonly itemJson: Schema.Codec<Item, string>
+  /** @internal Outcomes as they are kept. */
+  readonly outcomeJson: Schema.Codec<ItemOutcome<Result, Failure>, string>
+}
+
+/** Defines a kind of job: its name and the schemas of its items, results and errors. */
+export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, FailureEncoded>(
+  name: string,
+  schemas: {
+    readonly item: Schema.Codec<Item, ItemEncoded>
+    readonly result: Schema.Codec<Result, ResultEncoded>
+    readonly error: Schema.Codec<Failure, FailureEncoded>
+  }
+): JobKind<Item, Result, Failure> => ({
+  name,
+  itemJson: Schema.fromJsonString(Schema.toCodecJson(schemas.item)),
+  outcomeJson: Schema.fromJsonString(Schema.toCodecJson(Schema.Union([
+    Schema.TaggedStruct("Succeeded", { result: schemas.result }),
+    Schema.TaggedStruct("Failed", { error: schemas.error }),
+    Schema.TaggedStruct("Abandoned", { reason: Schema.String })
+  ])))
+})
+
+const EndedItemStatus = Schema.Literals(["succeeded", "failed", "abandoned"])
+
+const ItemStatusSchema = Schema.Literals(["queued", "running", "cancelled", ...EndedItemStatus.literals])
+
+/** Where an item is: waiting, running under a lease, ended with an outcome, or cancelled. */
+export type ItemStatus = typeof ItemStatusSchema.Type
+
+const JobStatusSchema = Schema.Literals(["running", "completed", "cancelled"])
+
+/** Where a job is: running until every item has ended, or until it is cancelled. */
+export type JobStatus = typeof JobStatusSchema.Type
+
+/** A job and how many of its items are where. */
+export interface JobSummary {
+  readonly id: JobId
+  readonly kind: string
+  readonly status: JobStatus
+  readonly submittedAt: DateTime.Utc
+  readonly endedAt: DateTime.Utc | undefined
+  readonly items: { readonly total: number } & { readonly [Status in ItemStatus]: number }
+}
+
+/** One item of a job: its position in the job, from 0, its input, and, once it ended, its outcome. */
+export interface ItemState<Item, Result, Failure> {
+  readonly position: number
+  readonly input: Item
+  readonly status: ItemStatus
+  /**
+   * How many of its starts count toward `maxAttempts`: a start that its
+   * Engine handed back on closing does not, so two starts can share a number.
+   */
+  readonly attempts: number
+  /** Set once it succeeded, failed or was abandoned; a cancelled item has none. */
+  readonly outcome: ItemOutcome<Result, Failure> | undefined
+}
+
+/**
+ * A step in a job's progress, numbered from 1 within the job, so that a
+ * follower can go on after the last one it saw. A job ends with exactly one
+ * `JobEnded`; items that a cancel stopped have no `ItemEnded`.
+ */
+export type JobEvent<Result, Failure> =
+  | {
+    readonly _tag: "ItemEnded"
+    readonly sequence: number
+    readonly position: number
+    readonly outcome: ItemOutcome<Result, Failure>
+  }
+  | { readonly _tag: "JobEnded"; readonly sequence: number; readonly status: Exclude<JobStatus, "running"> }
+
+/**
+ * The Engine's durable queue of jobs, such as Batch and Crawl: long
+ * operations, made of items, that survive the Engine stopping. An Engine runs
+ * each item under a lease that it renews while the item runs; when an Engine
+ * stops without ending an item, its lease runs out and an Engine takes the
+ * item up again. An item may therefore start more than once, but its outcome
+ * is recorded once: only the holder of its current lease can record it, or,
+ * once that lease ran out, the Engine that abandons it.
+ *
+ * Several Engines may share one database: the followers and idle item loops
+ * of each learn of what the others change within about a second, and of
+ * what it changes itself at once.
+ */
+export class JobQueue extends Context.Service<JobQueue, {
+  /** Queues a job of `kind` with `items`, in order, and gives its id at once. */
+  readonly submit: <Item, Result, Failure>(
+    kind: JobKind<Item, Result, Failure>,
+    items: ReadonlyArray<Item>
+  ) => Effect.Effect<JobId, JobQueueFailed>
+  /** A job, of any kind. */
+  readonly get: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
+  /** Every job, of any kind, oldest first. */
+  readonly list: Effect.Effect<ReadonlyArray<JobSummary>, JobQueueFailed>
+  /** A job's items, in order, with the outcome of each that ended. */
+  readonly items: <Item, Result, Failure>(
+    kind: JobKind<Item, Result, Failure>,
+    job: JobId
+  ) => Effect.Effect<ReadonlyArray<ItemState<Item, Result, Failure>>, JobNotFound | JobQueueFailed>
+  /**
+   * A job's progress events after the one numbered `after` (from the first
+   * without it): those already recorded, then each as it happens, until the
+   * job ends.
+   */
+  readonly events: <Item, Result, Failure>(
+    kind: JobKind<Item, Result, Failure>,
+    job: JobId,
+    options?: { readonly after?: number }
+  ) => Stream.Stream<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed>
+  /**
+   * Cancels a job, of any kind: its items that have not started never will,
+   * and those that ended keep their outcomes. Its items running in this
+   * Engine stop at once; in another Engine, at that Engine's next renewal of
+   * their leases. A job that already ended is left as it is.
+   */
+  readonly cancel: (job: JobId) => Effect.Effect<void, JobNotFound | JobQueueFailed>
+}>()("xrio/engine/JobQueue") {}
+
+/** Which item of which job a handler is running. */
+export interface ItemContext {
+  readonly job: JobId
+  readonly position: number
+  /**
+   * Which of the item's starts this is, counting as `maxAttempts` does: a
+   * start that its Engine handed back on closing is not counted, so the next
+   * start has the same number.
+   */
+  readonly attempt: number
+}
+
+/** What an Engine runs for each item of one kind of job. */
+export interface JobHandler<R> {
+  readonly kind: string
+  /** @internal Runs a kept item and gives its outcome as it is kept. */
+  readonly run: (input: string, context: ItemContext) => Effect.Effect<EndedItem, never, R>
+}
+
+interface EndedItem {
+  readonly status: typeof EndedItemStatus.Type
+  readonly outcome: string
+}
+
+// An item the queue gave up on, as it is kept. Written directly, since a
+// string always encodes: the queue never loses why it gave up.
+const abandoned = (reason: string): EndedItem => ({
+  status: "abandoned",
+  outcome: JSON.stringify({ _tag: "Abandoned", reason })
+})
+
+/**
+ * Runs each item of `kind` with `run`. Its error ends the item as failed, and
+ * a defect abandons it, without starting it again. It is interrupted when its
+ * job is cancelled, when its Engine closes the queue, and when its lease was
+ * lost, which happens only if its Engine could not renew it in time; an
+ * interrupted run records nothing. After its Engine stops, it may run again.
+ */
+export const handle = <Item, Result, Failure, R>(
+  kind: JobKind<Item, Result, Failure>,
+  run: (item: Item, context: ItemContext) => Effect.Effect<Result, Failure, R>
+): JobHandler<R> => {
+  const decodeInput = Schema.decodeEffect(kind.itemJson)
+  const encodeOutcome = Schema.encodeEffect(kind.outcomeJson)
+  const ended = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) =>
+    encodeOutcome(outcome).pipe(
+      Effect.map((encoded): EndedItem => ({ status, outcome: encoded })),
+      Effect.catch((error) => Effect.succeed(abandoned(`its outcome cannot be kept: ${error.message}`)))
+    )
+  return {
+    kind: kind.name,
+    run: (input, context) =>
+      decodeInput(input).pipe(
+        Effect.matchEffect({
+          onFailure: (error) =>
+            Effect.succeed(abandoned(`its input no longer reads as an item of kind ${kind.name}: ${error.message}`)),
+          onSuccess: (item) =>
+            run(item, context).pipe(
+              Effect.exit,
+              Effect.flatMap(Exit.match({
+                onSuccess: (result) => ended("succeeded", { _tag: "Succeeded", result }),
+                onFailure: (cause) =>
+                  Option.match(Cause.findErrorOption(cause), {
+                    onSome: (error) => ended("failed", { _tag: "Failed", error }),
+                    onNone: () =>
+                      Effect.logWarning("A job's item died", cause).pipe(
+                        Effect.as(abandoned(`it died: ${Cause.pretty(cause)}`))
+                      )
+                  })
+              }))
+            )
+        })
+      )
+  }
+}
+
+/** How the Engine runs jobs. */
+export interface JobQueueOptions<R> {
+  /** What runs each kind of job this Engine runs; a job of any other kind waits for an Engine that has its handler. */
+  readonly handlers: ReadonlyArray<JobHandler<R>>
+  /** How many items run at once, across all jobs. */
+  readonly concurrency: number
+  /**
+   * How long an item's lease lasts unless renewed, which its Engine does
+   * every third of it while the item runs: after an Engine stops, its items
+   * can start again once their leases run out. 30 seconds by default.
+   */
+  readonly lease?: Duration.Input
+  /**
+   * How many times an item may start before the queue abandons it, so that
+   * an item that stops its Engine each time it runs does not stop every
+   * Engine after it. A start that ended because its Engine closed the queue
+   * is not counted. 3 by default.
+   */
+  readonly maxAttempts?: number
+}
+
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+const JobRows = Schema.Array(Schema.Struct({ kind: Schema.String, status: JobStatusSchema }))
+
+const SummaryRows = Schema.Array(Schema.Struct({
+  id: JobId,
+  kind: Schema.String,
+  status: JobStatusSchema,
+  submitted_at: Schema.DateTimeUtcFromMillis,
+  ended_at: Schema.NullOr(Schema.DateTimeUtcFromMillis),
+  total: Count,
+  queued: Count,
+  running: Count,
+  succeeded: Count,
+  failed: Count,
+  abandoned: Count,
+  cancelled: Count
+}))
+
+const ItemRows = Schema.Array(Schema.Struct({
+  position: Count,
+  input: Schema.String,
+  status: ItemStatusSchema,
+  attempts: Count,
+  outcome: Schema.NullOr(Schema.String)
+}))
+
+const EventRows = Schema.Array(Schema.Struct({
+  sequence: Count,
+  type: Schema.Literals(["ItemEnded", "JobEnded"]),
+  position: Schema.NullOr(Count),
+  outcome: Schema.NullOr(Schema.String),
+  job_status: JobStatusSchema
+}))
+
+const ClaimRows = Schema.Array(Schema.Struct({
+  job_id: JobId,
+  position: Count,
+  input: Schema.String,
+  attempts: Count,
+  lease: Schema.NullOr(Schema.String),
+  kind: Schema.String
+}))
+
+const NextExpiryRows = Schema.Tuple([Schema.Struct({ next: Schema.NullOr(Schema.Int) })])
+
+const DataVersionRows = Schema.Tuple([Schema.Struct({ data_version: Schema.Int })])
+
+/** An item an Engine holds the lease of. */
+interface Claim {
+  readonly job: JobId
+  readonly position: number
+  readonly input: string
+  readonly kind: string
+  readonly attempt: number
+  readonly lease: string
+}
+
+// A running item's lease was taken from it: its job was cancelled, or its
+// Engine could not renew the lease in time and another Engine took it up.
+class LeaseLost extends Schema.TaggedError<LeaseLost>()("LeaseLost", {}) {}
+
+// Lets an uninterruptible region be interrupted again inside it.
+type Restore = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+
+// How many events one read of a job's events gives at most.
+const eventPage = 500
+
+// How often an Engine looks for what other Engines on the same database
+// changed: they cannot tell it, as it tells its own followers and item loops.
+const recheckEvery = Duration.seconds(1)
+
+const storageFailed = (error: SqlError) => new JobQueueFailed({ reason: reasonOf(error) })
+
+// Reads what the queue keeps, which a bug or another program could have left
+// unreadable.
+const decode = <A, I>(schema: Schema.Codec<A, I>) => (stored: unknown) =>
+  Schema.decodeUnknownEffect(schema)(stored).pipe(
+    Effect.mapError((error) => new JobQueueFailed({ reason: `the queue holds what it cannot read: ${error.message}` }))
+  )
+
+/**
+ * The job queue in Storage, with `options.concurrency` items of the kinds
+ * `options.handlers` names running at once while the Layer is open. Closing it
+ * stops the items running and hands them back to the queue, which starts them
+ * again at once in the next Engine.
+ */
+export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQueue, never, Storage | R> =>
+  Layer.effect(
+    JobQueue,
+    Effect.gen(function*() {
+      const { sql } = yield* Storage
+      const leaseMillis = Duration.toMillis(options.lease ?? Duration.seconds(30))
+      const renewEvery = Duration.millis(leaseMillis / 3)
+      const maxAttempts = options.maxAttempts ?? 3
+      const handlers = new Map(options.handlers.map((handler) => [handler.kind, handler]))
+      const kinds = [...handlers.keys()]
+      // Told that the database changed, by this Engine after each commit, or
+      // by another, as `watchOtherEngines` finds: followers and idle item
+      // loops read again. One that missed some notices still gets the last.
+      const changes = yield* PubSub.sliding<void>(1)
+      // Told which job was cancelled here, so its running items stop at once.
+      const cancellations = yield* PubSub.unbounded<JobId>()
+
+      const notify = PubSub.publish(changes, undefined)
+
+      // Runs `effect` in a transaction. Effect's SQL client reports a COMMIT
+      // that SQLite refused, such as on a full disk, as a defect carrying its
+      // SqlError; here it is a storage failure like any other. A ROLLBACK that
+      // fails after a failed statement is reported as the statement's failure.
+      // Any other defect is a bug, and stays one.
+      const transaction = <A, E, Services>(effect: Effect.Effect<A, E, Services>) =>
+        sql.withTransaction(effect).pipe(
+          Effect.catchIf(
+            (error): error is SqlError => error instanceof SqlError,
+            (error) => Effect.fail(storageFailed(error))
+          ),
+          Effect.catchDefect((defect) =>
+            defect instanceof SqlError
+              ? Effect.fail(
+                new JobQueueFailed({
+                  reason: `a transaction could not be committed or rolled back: ${reasonOf(defect)}`
+                })
+              )
+              : Effect.die(defect)
+          )
+        )
+
+      // Records an event of `job`, numbered after its last.
+      const appendEvent = (job: JobId, type: "ItemEnded" | "JobEnded", position: number | null) =>
+        sql`INSERT INTO job_events (job_id, sequence, type, position)
+          VALUES (${job}, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM job_events WHERE job_id = ${job}), ${type},
+            ${position})`
+
+      // Completes `job` if none of its items is left to run.
+      const completeIfDone = Effect.fn("JobQueue.completeIfDone")(function*(job: JobId, now: number) {
+        const completed = yield* sql`UPDATE jobs SET status = 'completed', ended_at = ${now}
+          WHERE id = ${job} AND status = 'running' AND NOT EXISTS (
+            SELECT 1 FROM job_items WHERE job_id = ${job} AND status IN ('queued', 'running')
+          ) RETURNING id`
+        if (completed.length > 0) yield* appendEvent(job, "JobEnded", null)
+      })
+
+      // Records how an item ended, if `lease` is still the one it holds (none
+      // for a queued item), and completes its job if it was the last. Gives
+      // whether it recorded it: never twice, and never for a lost lease.
+      const endItem = Effect.fn("JobQueue.endItem")(
+        function*(job: JobId, position: number, lease: string | null, ended: EndedItem, now: number) {
+          const updated = yield* sql`UPDATE job_items
+            SET status = ${ended.status}, outcome = ${ended.outcome}, lease = NULL, lease_expires_at = NULL,
+              ended_at = ${now}
+            WHERE job_id = ${job} AND position = ${position} AND lease IS ${lease}
+              AND status IN ('queued', 'running')
+            RETURNING position`
+          if (updated.length === 0) return false
+          yield* appendEvent(job, "ItemEnded", position)
+          yield* completeIfDone(job, now)
+          return true
+        }
+      )
+
+      const findJob = (job: JobId, kind?: string) =>
+        sql`SELECT kind, status FROM jobs WHERE id = ${job}`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(JobRows)),
+          Effect.flatMap(([row]) =>
+            row === undefined || (kind !== undefined && row.kind !== kind)
+              ? Effect.fail(new JobNotFound({ job }))
+              : Effect.succeed(row)
+          )
+        )
+
+      const submit = Effect.fn("JobQueue.submit")(function*<Item, Result, Failure>(
+        kind: JobKind<Item, Result, Failure>,
+        items: ReadonlyArray<Item>
+      ) {
+        const encode = Schema.encodeEffect(kind.itemJson)
+        const inputs = yield* Effect.forEach(items, (item, position) =>
+          encode(item).pipe(
+            Effect.mapError((error) =>
+              new JobQueueFailed({ reason: `item ${position} is not an item of kind ${kind.name}: ${error.message}` })
+            )
+          ))
+        const job = JobId.make(randomUUID())
+        const now = yield* Clock.currentTimeMillis
+        yield* transaction(Effect.gen(function*() {
+          yield* sql`INSERT INTO jobs (id, kind, status, submitted_at)
+            VALUES (${job}, ${kind.name}, 'running', ${now})`
+          yield* Effect.forEach(
+            inputs,
+            (input, position) =>
+              sql`INSERT INTO job_items (job_id, position, input, status)
+                VALUES (${job}, ${position}, ${input}, 'queued')`,
+            { discard: true }
+          )
+          // A job without items has nothing to wait for.
+          yield* completeIfDone(job, now)
+        }))
+        yield* notify
+        yield* Effect.annotateCurrentSpan({ job, kind: kind.name, items: items.length })
+        return job
+      })
+
+      const summaries = (job?: JobId) =>
+        sql`SELECT j.id, j.kind, j.status, j.submitted_at, j.ended_at,
+            COUNT(i.position) AS total,
+            COUNT(CASE WHEN i.status = 'queued' THEN 1 END) AS queued,
+            COUNT(CASE WHEN i.status = 'running' THEN 1 END) AS running,
+            COUNT(CASE WHEN i.status = 'succeeded' THEN 1 END) AS succeeded,
+            COUNT(CASE WHEN i.status = 'failed' THEN 1 END) AS failed,
+            COUNT(CASE WHEN i.status = 'abandoned' THEN 1 END) AS abandoned,
+            COUNT(CASE WHEN i.status = 'cancelled' THEN 1 END) AS cancelled
+          FROM jobs j LEFT JOIN job_items i ON i.job_id = j.id
+          ${job === undefined ? sql`` : sql`WHERE j.id = ${job}`}
+          GROUP BY j.sequence ORDER BY j.sequence`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(SummaryRows)),
+          Effect.map((rows) =>
+            rows.map(({ id, kind, status, submitted_at, ended_at, ...items }): JobSummary => ({
+              id,
+              kind,
+              status,
+              submittedAt: submitted_at,
+              endedAt: ended_at ?? undefined,
+              items
+            }))
+          )
+        )
+
+      const get = Effect.fn("JobQueue.get")(function*(job: JobId) {
+        const [summary] = yield* summaries(job)
+        return summary ?? (yield* new JobNotFound({ job }))
+      })
+
+      const list = summaries().pipe(Effect.withSpan("JobQueue.list"))
+
+      const items = Effect.fn("JobQueue.items")(function*<Item, Result, Failure>(
+        kind: JobKind<Item, Result, Failure>,
+        job: JobId
+      ) {
+        yield* findJob(job, kind.name)
+        const rows = yield* sql`SELECT position, input, status, attempts, outcome FROM job_items
+          WHERE job_id = ${job} ORDER BY position`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(ItemRows))
+        )
+        const decodeInput = decode(kind.itemJson)
+        const decodeOutcome = decode(kind.outcomeJson)
+        return yield* Effect.forEach(rows, (row) =>
+          Effect.all({
+            input: decodeInput(row.input),
+            outcome: row.outcome === null ? Effect.succeed(undefined) : decodeOutcome(row.outcome)
+          }).pipe(Effect.map(({ input, outcome }): ItemState<Item, Result, Failure> => ({
+            position: row.position,
+            input,
+            status: row.status,
+            attempts: row.attempts,
+            outcome
+          }))))
+      })
+
+      const events = <Item, Result, Failure>(
+        kind: JobKind<Item, Result, Failure>,
+        job: JobId,
+        from?: { readonly after?: number }
+      ): Stream.Stream<JobEvent<Result, Failure>, JobNotFound | JobQueueFailed> =>
+        Stream.unwrap(Effect.gen(function*() {
+          // Subscribed before the first read, so no change after it is missed.
+          const changed = yield* PubSub.subscribe(changes)
+          yield* findJob(job, kind.name)
+          const decodeOutcome = decode(kind.outcomeJson)
+          const toEvent = (
+            row: typeof EventRows.Type[number]
+          ): Effect.Effect<JobEvent<Result, Failure>, JobQueueFailed> => {
+            const { sequence, position, outcome, job_status: status } = row
+            if (row.type === "JobEnded" && status !== "running") {
+              return Effect.succeed({ _tag: "JobEnded", sequence, status })
+            }
+            if (row.type === "ItemEnded" && position !== null && outcome !== null) {
+              return decodeOutcome(outcome).pipe(
+                Effect.map((decoded) => ({ _tag: "ItemEnded", sequence, position, outcome: decoded }))
+              )
+            }
+            return Effect.fail(new JobQueueFailed({ reason: `event ${sequence} of job ${job} does not match its job` }))
+          }
+          const read = (after: number) =>
+            sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
+              FROM job_events e JOIN jobs j ON j.id = e.job_id
+              LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
+              WHERE e.job_id = ${job} AND e.sequence > ${after}
+              ORDER BY e.sequence LIMIT ${eventPage}`.pipe(
+              Effect.mapError(storageFailed),
+              Effect.flatMap(decode(EventRows)),
+              Effect.flatMap(Effect.forEach(toEvent))
+            )
+          return Stream.paginate(from?.after ?? 0, (after) =>
+            Effect.gen(function*() {
+              while (true) {
+                // Read before the events: a job ends in the same transaction
+                // as its last event, so once it reads as ended, the events
+                // read next include every one it has.
+                const { status } = yield* findJob(job)
+                const page = yield* read(after)
+                const last = page.at(-1)
+                if (last !== undefined) {
+                  return [page, last._tag === "JobEnded" ? Option.none() : Option.some(last.sequence)] as const
+                }
+                if (status !== "running") return [page, Option.none<number>()] as const
+                yield* PubSub.takeAll(changed)
+              }
+            }))
+        })).pipe(Stream.withSpan("JobQueue.events"))
+
+      const cancel = Effect.fn("JobQueue.cancel")(function*(job: JobId) {
+        yield* findJob(job)
+        const now = yield* Clock.currentTimeMillis
+        const cancelled = yield* transaction(Effect.gen(function*() {
+          const updated = yield* sql`UPDATE jobs SET status = 'cancelled', ended_at = ${now}
+            WHERE id = ${job} AND status = 'running' RETURNING id`
+          if (updated.length === 0) return false
+          // Clearing the leases takes running items from their Engines, which
+          // stop them: this one at once, and others at their next renewal.
+          yield* sql`UPDATE job_items SET status = 'cancelled', lease = NULL, lease_expires_at = NULL, ended_at = ${now}
+            WHERE job_id = ${job} AND status IN ('queued', 'running')`
+          yield* appendEvent(job, "JobEnded", null)
+          return true
+        }))
+        if (cancelled) {
+          yield* PubSub.publish(cancellations, job)
+          yield* notify
+        }
+      })
+
+      // Takes the next item a handler here can run, oldest job first: a
+      // queued one, or one whose lease ran out. An item already started
+      // `maxAttempts` times is abandoned instead.
+      const claimNext = Effect.fn("JobQueue.claim")(function*() {
+        let abandonedAny = false
+        const claimed = yield* transaction(Effect.gen(function*() {
+          const now = yield* Clock.currentTimeMillis
+          while (true) {
+            const [next] = yield* sql`SELECT i.job_id, i.position, i.input, i.attempts, i.lease, j.kind
+              FROM jobs j JOIN job_items i ON i.job_id = j.id
+              WHERE j.status = 'running' AND ${sql.in("j.kind", kinds)}
+                AND i.status IN ('queued', 'running')
+                AND (i.status = 'queued' OR i.lease_expires_at <= ${now})
+              ORDER BY j.sequence, i.position LIMIT 1`.pipe(Effect.flatMap(decode(ClaimRows)))
+            if (next === undefined) return Option.none<Claim>()
+            if (next.attempts >= maxAttempts) {
+              const reason = `it started ${next.attempts} times, and each time its lease ran out before it ended`
+              yield* endItem(next.job_id, next.position, next.lease, abandoned(reason), now)
+              abandonedAny = true
+              continue
+            }
+            const lease = randomUUID()
+            yield* sql`UPDATE job_items
+              SET status = 'running', lease = ${lease}, lease_expires_at = ${now + leaseMillis}, attempts = attempts + 1
+              WHERE job_id = ${next.job_id} AND position = ${next.position}`
+            return Option.some<Claim>({
+              job: next.job_id,
+              position: next.position,
+              input: next.input,
+              kind: next.kind,
+              attempt: next.attempts + 1,
+              lease
+            })
+          }
+        }))
+        if (abandonedAny) yield* notify
+        return claimed
+      })
+
+      // Waits for `job` to be cancelled here.
+      const cancellationOf = (cancelled: PubSub.Subscription<JobId>, job: JobId) =>
+        Effect.gen(function*() {
+          while ((yield* PubSub.take(cancelled)) !== job) {
+            // Another job's.
+          }
+        })
+
+      // Extends the lease of `claim`, and tells whether it still holds it.
+      const renew = (claim: Claim) =>
+        Effect.flatMap(
+          Clock.currentTimeMillis,
+          (now) =>
+            sql`UPDATE job_items SET lease_expires_at = ${now + leaseMillis}
+            WHERE job_id = ${claim.job} AND position = ${claim.position} AND lease = ${claim.lease}
+              AND status = 'running'
+            RETURNING position`
+        ).pipe(
+          Effect.map((renewed) => renewed.length > 0),
+          // Tried again at the next renewal; until the lease runs out, the
+          // item is still this Engine's.
+          Effect.catch((error) =>
+            Effect.logWarning("A job's item lease could not be renewed", error).pipe(Effect.as(true))
+          )
+        )
+
+      // Renews the lease of `claim` at once, which finds a cancel committed
+      // before `cancelled` subscribed, and then every third of its length or
+      // when its job is cancelled here; fails once the lease is gone.
+      const keepLease = Effect.fn("JobQueue.keepLease")(
+        function*(claim: Claim, cancelled: PubSub.Subscription<JobId>) {
+          while (true) {
+            if (!(yield* renew(claim))) return yield* new LeaseLost()
+            yield* Effect.raceFirst(Effect.sleep(renewEvery), cancellationOf(cancelled, claim.job))
+          }
+        }
+      )
+
+      // Hands an item back to the queue when this Engine stops it, without
+      // counting the start, so that the next Engine runs it at once.
+      const release = Effect.fn("JobQueue.release")(function*(claim: Claim) {
+        yield* sql`UPDATE job_items SET status = 'queued', lease = NULL, lease_expires_at = NULL, attempts = attempts - 1
+          WHERE job_id = ${claim.job} AND position = ${claim.position} AND lease = ${claim.lease}
+            AND status = 'running'`
+        yield* notify
+      }, Effect.catch((error) => Effect.logWarning("A job's item could not be handed back", error)))
+
+      // Runs a claimed item and records its outcome. Called uninterruptibly:
+      // only its handler can be interrupted, and then it hands the item back.
+      const runClaimed = Effect.fn("JobQueue.run")(function*(claim: Claim, restore: Restore) {
+        yield* Effect.annotateCurrentSpan({ job: claim.job, position: claim.position, attempt: claim.attempt })
+        const handler = handlers.get(claim.kind)
+        // Never: it claims only items of the kinds it has handlers for.
+        if (handler === undefined) return
+        const outcome = yield* Effect.scoped(Effect.gen(function*() {
+          // Subscribed before the handler starts, so that a cancel is seen at once.
+          const cancelled = yield* PubSub.subscribe(cancellations)
+          const context: ItemContext = { job: claim.job, position: claim.position, attempt: claim.attempt }
+          return yield* restore(handler.run(claim.input, context).pipe(Effect.raceFirst(keepLease(claim, cancelled))))
+        })).pipe(Effect.onInterrupt(() => release(claim)), Effect.option)
+        if (Option.isNone(outcome)) return
+        const now = yield* Clock.currentTimeMillis
+        const recorded = yield* transaction(endItem(claim.job, claim.position, claim.lease, outcome.value, now))
+        if (recorded) yield* notify
+      })
+
+      // Waits until the database changed, or until the first lease of an item
+      // this Engine could run runs out.
+      const idle = Effect.fn("JobQueue.idle")(function*(changed: PubSub.Subscription<void>) {
+        const [{ next }] = yield* sql`SELECT MIN(i.lease_expires_at) AS next
+          FROM jobs j JOIN job_items i ON i.job_id = j.id
+          WHERE j.status = 'running' AND ${sql.in("j.kind", kinds)} AND i.status = 'running'`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(NextExpiryRows))
+        )
+        const expiry = next === null
+          ? Effect.never
+          : Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Duration.millis(Math.max(0, next - now))))
+        yield* Effect.raceFirst(PubSub.takeAll(changed), expiry)
+      })
+
+      // Claims, runs and records items, one at a time, until the Layer closes.
+      // Closing it interrupts a handler or a wait, never a claim or a record
+      // half done, so no item is left to its lease while this Engine stops.
+      const itemLoop = Effect.gen(function*() {
+        const changed = yield* PubSub.subscribe(changes)
+        return yield* Effect.uninterruptibleMask((restore) =>
+          claimNext().pipe(
+            Effect.flatMap(Option.match({
+              onNone: () => restore(idle(changed)),
+              onSome: (claim) => runClaimed(claim, restore)
+            }))
+          )
+        ).pipe(
+          // A failure, even a defect, ends this round, not the loop; only
+          // closing the Layer ends the loop.
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("The job queue could not run its items", cause).pipe(
+                Effect.andThen(Effect.sleep("1 second"))
+              )
+          ),
+          Effect.forever
+        )
+      }).pipe(Effect.scoped)
+
+      // SQLite's data version changes when another connection, such as
+      // another Engine's, commits to the database, and never for this one's
+      // own commits, which it notices as it makes them.
+      const dataVersion = sql`PRAGMA data_version`.pipe(
+        Effect.mapError(storageFailed),
+        Effect.flatMap(decode(DataVersionRows)),
+        Effect.map(([row]) => row.data_version)
+      )
+
+      const watchOtherEngines = Effect.gen(function*() {
+        let seen: number | undefined
+        while (true) {
+          const read = yield* Effect.exit(dataVersion)
+          if (Exit.isSuccess(read)) {
+            if (seen !== undefined && read.value !== seen) yield* notify
+            seen = read.value
+          } else {
+            // `seen` is kept, so the next read that succeeds still finds what
+            // another Engine committed in the meantime.
+            yield* Effect.logWarning("The job queue could not look for other Engines' changes", read.cause)
+          }
+          yield* Effect.sleep(recheckEvery)
+        }
+      })
+
+      yield* Effect.forkScoped(watchOtherEngines)
+      if (handlers.size > 0) {
+        yield* Effect.forkScoped(Effect.forEach(
+          Array.from({ length: options.concurrency }),
+          () => itemLoop,
+          { concurrency: "unbounded", discard: true }
+        ))
+      }
+
+      return JobQueue.of({ submit, get, list, items, events, cancel })
+    })
+  )

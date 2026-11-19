@@ -14,7 +14,8 @@ const integrationTest = {
 
 // Unit tests run anywhere. Integration tests use what the machine has: a real
 // browser named by XRIO_BROWSER_PATH, or the location database named by
-// XRIO_LOCATION_DATABASE; each is skipped without its variable. The browser is
+// XRIO_LOCATION_DATABASE; each is skipped without its variable. Those of the
+// job queue need neither: they run Engine processes and always run. The browser is
 // a build of Xrio Browser or, on a machine without one, Chrome for Testing of
 // the same version, which packages/engine/tools/fetch-chrome-for-testing.sh
 // downloads. Chrome for Testing applies Chromium's field-trial testing
