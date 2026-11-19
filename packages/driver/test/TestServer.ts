@@ -14,6 +14,43 @@ const readTimezone = `const readTimezone = () =>
   Intl.DateTimeFormat().resolvedOptions().timeZone + " " + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()
 `
 
+/**
+ * Watches every lookup of a global it can: it tries to put a proxy, which
+ * would see a lookup of any name, as the prototype of its global and of each
+ * object in its prototype chain, and defines a getter for the name
+ * `watchedName` on each that takes one, which sees a lookup of that name.
+ * Writes, every 20 milliseconds, which proxies and getters took and what was
+ * recorded in `#watched`, and counts its checks.
+ */
+const watchLookups = `const recorded = []
+const chain = []
+for (let object = window; object !== null; object = Object.getPrototypeOf(object)) chain.push(object)
+const proxied = chain.map((object) => {
+  const watcher = new Proxy(Object.create(Object.getPrototypeOf(object)), {
+    has(target, key) { recorded.push("has " + String(key)); return Reflect.has(target, key) },
+    get(target, key, receiver) { recorded.push("get " + String(key)); return Reflect.get(target, key, receiver) }
+  })
+  try {
+    Object.setPrototypeOf(object, watcher)
+    return true
+  } catch {
+    return false
+  }
+})
+const getters = chain.map((object) => {
+  try {
+    Object.defineProperty(object, "watchedName", { configurable: true, get() { recorded.push("get watchedName") } })
+    return true
+  } catch {
+    return false
+  }
+})
+setInterval(() => {
+  document.getElementById("watched").textContent = JSON.stringify({ chain: chain.length, proxied, getters, recorded })
+  document.body.dataset.checks = String(Number(document.body.dataset.checks ?? 0) + 1)
+}, 20)
+`
+
 /** A worker's script, which reads its timezone. */
 const sendWorker = (response: ServerResponse, script: string) => {
   response.writeHead(200, { "content-type": "text/javascript" })
@@ -233,6 +270,37 @@ addEventListener("message", answer)
       return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
     case "/scopes-service.js":
       return sendWorker(response, "onmessage = (event) => event.ports[0].postMessage(readTimezone())")
+    case "/world":
+      // Writes, every 20 milliseconds, each global the page did not have
+      // when it loaded and each method of its console that changed, and counts its
+      // checks, so that a test can wait for one made after its own work.
+      return send(
+        response,
+        200,
+        `<p id="marker">World</p><pre id="new-globals"></pre><iframe src="/world-frame"></iframe>
+<script>
+const known = new Set(Object.getOwnPropertyNames(window))
+const methods = Object.fromEntries(Object.entries(console).filter(([, value]) => typeof value === "function"))
+setInterval(() => {
+  const added = Object.getOwnPropertyNames(window).filter((name) => !known.has(name))
+  const changed = Object.keys(methods).filter((name) => console[name] !== methods[name])
+  document.getElementById("new-globals").textContent = JSON.stringify([...added, ...changed.map((name) => "console." + name)])
+  document.body.dataset.checks = String(Number(document.body.dataset.checks ?? 0) + 1)
+}, 20)
+</script>`
+      )
+    case "/world-watch":
+      // A page and a frame of its own that each watch the lookups of their globals.
+      return send(
+        response,
+        200,
+        `<pre id="watched"></pre><iframe src="/world-watch-frame"></iframe>
+<script>${watchLookups}</script>`
+      )
+    case "/world-watch-frame":
+      return send(response, 200, `<pre id="watched"></pre><script>${watchLookups}</script>`)
+    case "/world-frame":
+      return send(response, 200, "<p id=\"marker\">Frame</p>")
     case "/shadow":
       // Web components with an open and a closed shadow root, next to
       // elements whose controls live in the browser's own shadow roots.
