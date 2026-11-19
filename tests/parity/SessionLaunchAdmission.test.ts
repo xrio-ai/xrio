@@ -36,7 +36,7 @@ const read = (page: Page.Page, expression: string) => evaluate(page, expression,
 /** Opens a page of the probe site in `context`, on `host`, which is 127.0.0.1 unless named. */
 const openSitePage = Effect.fn("SessionLaunchAdmission.openSitePage")(function*(
   context: BrowserContext.BrowserContext,
-  host = "127.0.0.1"
+  host: string = "127.0.0.1"
 ) {
   const site = yield* serve()
   const url = new URL("/plain", site.url)

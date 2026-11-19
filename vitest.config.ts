@@ -55,7 +55,11 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["{apps,packages}/*/test/**/*.test.ts", "tests/{reference,persona,leaks}/**/*.unit.test.ts"],
+          include: [
+            "{apps,packages}/*/test/**/*.test.ts",
+            "tests/{reference,persona,leaks}/**/*.unit.test.ts",
+            "lint/**/*.test.ts"
+          ],
           exclude: ["**/*.integration.test.ts", "**/node_modules/**"]
         }
       },

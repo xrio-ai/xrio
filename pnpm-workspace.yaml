@@ -18,6 +18,10 @@ catalog:
   # with identical output and no platform binaries to ship.
   "@mdream/js": 1.7.2
   "@mozilla/readability": 0.6.0
+  # oxlint's plugin API, for the repository's own lint rules (lint/): its
+  # types, and the no-op helpers that check a rule against them. Same version
+  # as oxlint.
+  "@oxlint/plugins": 1.86.0
   # A timezone from coordinates, for location databases that have none (DB-IP
   # Lite City). Its boundaries are compiled into the package: no file to load.
   "@photostructure/tz-lookup": 11.7.0

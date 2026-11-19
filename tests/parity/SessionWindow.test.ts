@@ -64,7 +64,7 @@ const evaluate = Effect.fn("SessionWindow.evaluate")(function*(page: Page.Page, 
 
 const readGeometry = Effect.fn("SessionWindow.readGeometry")(function*(
   page: Page.Page,
-  expression = geometryExpression
+  expression: string = geometryExpression
 ) {
   return yield* Schema.decodeUnknownEffect(Geometry)(yield* evaluate(page, expression))
 })

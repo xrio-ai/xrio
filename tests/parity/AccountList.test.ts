@@ -50,7 +50,7 @@ const reporting = (script: string) =>
  * without a signed-in account: HTTP 200 with an empty body. With `held`, the
  * replies wait until `release` is called, as a slow account origin's would.
  */
-const serve = Effect.fn("AccountList.serve")(function*(held = false) {
+const serve = Effect.fn("AccountList.serve")(function*(held: boolean = false) {
   const requests: Array<Received> = []
   const heldReplies: Array<() => void> = []
   let holding = held

@@ -337,7 +337,7 @@ const frameOf = Effect.fnUntraced(function*(type: number, flags: number, stream:
  * not arrived, unless `closed`, when the connection ended without one: then
  * the frames it did send, if they are complete.
  */
-export const parseHttp2Start = Effect.fn("Tls.parseHttp2Start")(function*(bytes: Uint8Array, closed = false) {
+export const parseHttp2Start = Effect.fn("Tls.parseHttp2Start")(function*(bytes: Uint8Array, closed: boolean = false) {
   if (bytes.length < preface.length) {
     return closed ? yield* fail("The connection closed before the HTTP/2 preface") : undefined
   }

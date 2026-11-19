@@ -71,7 +71,7 @@ const Report = Schema.Struct({
   anchor: Schema.Int,
   focus: Schema.Int
 })
-const readReport = Effect.fn("Spellcheck.readReport")(function*(page: Page.Page, after = -1) {
+const readReport = Effect.fn("Spellcheck.readReport")(function*(page: Page.Page, after: number = -1) {
   while (true) {
     const { root } = yield* page.send("DOM.getDocument", {})
     const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })

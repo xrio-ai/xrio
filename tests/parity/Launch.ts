@@ -76,7 +76,7 @@ export const launch = Effect.fn("Launch.launch")(function*(
   environmentOverrides: Readonly<Record<string, string>> = {},
   requestSettings: Browser.RequestSettings = Browser.requestSettings,
   executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"],
-  headless = true,
+  headless: boolean = true,
   stderrDirectory?: string
 ) {
   const fileSystem = yield* FileSystem.FileSystem

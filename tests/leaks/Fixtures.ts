@@ -151,7 +151,7 @@ export const listenOn = Effect.fn("Fixtures.listenOn")(function*(server: NetServ
 
 /** Runs `expression` in `page`, awaiting it, and gives its value, failing with the page's exception if it threw. */
 export const evaluate = Effect.fn("Fixtures.evaluate")(
-  function*(page: Page.Page, expression: string, userGesture = false) {
+  function*(page: Page.Page, expression: string, userGesture: boolean = false) {
     const evaluation = yield* page.send("Runtime.evaluate", {
       expression,
       awaitPromise: true,

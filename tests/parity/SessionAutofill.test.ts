@@ -88,7 +88,7 @@ const press = Effect.fn("SessionAutofill.press")(function*(page: Page.Page, key:
  * list's window before the list.
  */
 const previewSuggestion = Effect.fn("SessionAutofill.previewSuggestion")(
-  function*(page: Page.Page, y: number, prefix = "") {
+  function*(page: Page.Page, y: number, prefix: string = "") {
     yield* click(page, 100, y)
     if (prefix !== "") yield* page.send("Input.insertText", { text: prefix })
     // The list opens after the click and the typing, before the key.

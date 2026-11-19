@@ -67,7 +67,7 @@ const fixture = Effect.fn("SessionRevalidation.fixture")(function*() {
 })
 
 /** Waits until the fixture has received `count` requests for `target`. */
-const requested = Effect.fn("SessionRevalidation.requested")(function*(site: Site, target: string, count = 1) {
+const requested = Effect.fn("SessionRevalidation.requested")(function*(site: Site, target: string, count: number = 1) {
   for (let polls = 0; polls < 100 && (site.requests.get(target)?.length ?? 0) < count; polls++) {
     yield* Effect.sleep("50 millis")
   }

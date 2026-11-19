@@ -67,7 +67,7 @@ export const writeFetched = Effect.fn("Output.writeFetched")(
  * work.
  */
 export const failWith = Effect.fn("Output.failWith")(
-  function*(error: XrioError, requestId: string, json: boolean, code = exitCodes[errorInfo[error._tag].type]) {
+  function*(error: XrioError, requestId: string, json: boolean, code: number = exitCodes[errorInfo[error._tag].type]) {
     if (json) {
       yield* writeLine("stdout", JSON.stringify(toErrorBody(error, requestId)))
     } else {

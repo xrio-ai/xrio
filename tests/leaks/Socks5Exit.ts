@@ -53,7 +53,7 @@ const addressBytes = (address: string): Array<number> => {
  * `carriesUdp` false it refuses UDP ASSOCIATE too, as a proxy without UDP
  * does.
  */
-export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*(carriesUdp = true) {
+export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*(carriesUdp: boolean = true) {
   const users: Array<string> = []
   const relayed: Array<{ readonly peer: string; readonly bytes: number }> = []
   const relayFor = (control: Socket) => {

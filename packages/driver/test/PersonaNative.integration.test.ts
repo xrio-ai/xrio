@@ -36,30 +36,32 @@ const response = Schema.Struct({
 class NativeFixtureError
   extends Schema.TaggedError<NativeFixtureError>()("NativeFixtureError", { reason: Schema.String })
 {}
-const native = Effect.fn("PersonaNativeTest.native")(function*(inputs: ReadonlyArray<unknown>, pattern = false) {
-  const output = yield* Effect.tryPromise({
-    try: (signal) =>
-      new Promise<string>((resolve, reject) => {
-        const child = execFile(validatorPath, pattern ? ["--pattern"] : [], {
-          encoding: "utf8",
-          signal,
-          timeout: 10_000,
-          maxBuffer: 16 * 1024 * 1024
-        }, (error, stdout) => error === null ? resolve(stdout) : reject(error))
-        child.stdin?.on("error", reject)
-        child.stdin?.end(inputs.map((input) => JSON.stringify(input)).join("\n") + "\n")
-      }),
-    catch: (error) => new NativeFixtureError({ reason: String(error) })
-  })
-  const values = yield* Effect.forEach(
-    output.trimEnd().split("\n"),
-    (line) => Schema.decodeUnknownEffect(Schema.fromJsonString(response), { onExcessProperty: "error" })(line)
-  )
-  assert.lengthOf(values, inputs.length)
-  const artifacts = yield* generatePersonaNative(Persona)
-  for (const value of values) assert.strictEqual(value.schemaIdentity, artifacts.schemaIdentity)
-  return values
-})
+const native = Effect.fn("PersonaNativeTest.native")(
+  function*(inputs: ReadonlyArray<unknown>, pattern: boolean = false) {
+    const output = yield* Effect.tryPromise({
+      try: (signal) =>
+        new Promise<string>((resolve, reject) => {
+          const child = execFile(validatorPath, pattern ? ["--pattern"] : [], {
+            encoding: "utf8",
+            signal,
+            timeout: 10_000,
+            maxBuffer: 16 * 1024 * 1024
+          }, (error, stdout) => error === null ? resolve(stdout) : reject(error))
+          child.stdin?.on("error", reject)
+          child.stdin?.end(inputs.map((input) => JSON.stringify(input)).join("\n") + "\n")
+        }),
+      catch: (error) => new NativeFixtureError({ reason: String(error) })
+    })
+    const values = yield* Effect.forEach(
+      output.trimEnd().split("\n"),
+      (line) => Schema.decodeUnknownEffect(Schema.fromJsonString(response), { onExcessProperty: "error" })(line)
+    )
+    assert.lengthOf(values, inputs.length)
+    const artifacts = yield* generatePersonaNative(Persona)
+    for (const value of values) assert.strictEqual(value.schemaIdentity, artifacts.schemaIdentity)
+    return values
+  }
+)
 // Authored transport input, not an eligible Persona library record.
 const fixture: Persona = {
   schemaVersion: 1,
