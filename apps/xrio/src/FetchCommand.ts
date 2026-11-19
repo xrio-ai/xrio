@@ -6,7 +6,7 @@ import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { engineUnavailable } from "./ExitCode.ts"
 import { failToStart, failWith, writeFetched } from "./Output.ts"
-import { engineOptions, proxySource, settingsFlags } from "./Settings.ts"
+import { engineOptions, proxySource, settingsFlags, telemetry } from "./Settings.ts"
 
 const fetchFlags = {
   url: Argument.String("url").pipe(Argument.withDescription("The page to fetch, an http or https URL")),
@@ -166,7 +166,14 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   )
 })
 
-/** `xrio fetch <url>`: fetches one page and writes its content to standard output. */
-export const fetchCommand = Command.make("fetch", fetchFlags, run).pipe(
+/**
+ * `xrio fetch <url>`: fetches one page and writes its content to standard
+ * output, sending what it records to the collector the settings name.
+ */
+export const fetchCommand = Command.make(
+  "fetch",
+  fetchFlags,
+  (input) => run(input).pipe(Effect.provide(telemetry(input)))
+).pipe(
   Command.withDescription("Fetch one page and write its content to standard output")
 )

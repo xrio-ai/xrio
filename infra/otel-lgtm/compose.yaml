@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Grafana's otel-lgtm image for development: an OpenTelemetry collector with
+# Grafana, Tempo for traces, Prometheus for metrics and Loki for logs, in one
+# container, to see what the Engine records. Each port is published on the
+# loopback address alone, so that nothing it serves can be reached from
+# another machine, and it keeps nothing once the container is removed.
+#
+#   docker compose -f infra/otel-lgtm/compose.yaml up -d
+#   XRIO_OTLP_ENDPOINT=http://127.0.0.1:4318 pnpm xrio fetch https://example.com/
+#   (then visit Grafana at http://127.0.0.1:3000)
+#   docker compose -f infra/otel-lgtm/compose.yaml down
+#
+# In Grafana, Explore shows the traces under Tempo, the logs under Loki and
+# the metrics under Prometheus, such as xrio_attempts_total.
+#
+# On macOS, the virtual machine that runs Docker may listen on more than these
+# ports. With its default settings, Colima 0.10.3 also listens on TCP port 53
+# on every address of the Mac, for Lima's host resolver, which the machine's
+# containers ask for names. Colima's `network.dns` setting, a list of
+# resolvers for the virtual machine, turns that resolver off; check with
+# `lsof -nP -iTCP -sTCP:LISTEN` and `lsof -nP -iUDP` that nothing of Docker's
+# listens beyond 127.0.0.1.
+services:
+  otel-lgtm:
+    image: grafana/otel-lgtm:0.41.0@sha256:2e3290657f2f2a256c7a9175f097424a3ac5b54840741ace433e108e109348b6
+    ports:
+      # Grafana.
+      - "127.0.0.1:3000:3000"
+      # The collector's OTLP/HTTP receiver, which the Engine sends to.
+      - "127.0.0.1:4318:4318"

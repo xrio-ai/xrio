@@ -31,6 +31,7 @@ import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { ForbiddenDestination, Guard } from "./Guard.ts"
 import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
+import * as Telemetry from "./Telemetry.ts"
 import * as UdpAssociation from "./UdpAssociation.ts"
 
 /** How one Session's traffic leaves the machine. */
@@ -167,8 +168,78 @@ export class Relay extends Context.Service<Relay, {
 
 /** A request could not be forwarded: the proxy or the site failed or refused. */
 class ForwardFailed extends Schema.TaggedError<ForwardFailed>()("ForwardFailed", {
-  reason: Schema.String
+  reason: Schema.String,
+  /**
+   * How the Proxy Source failed, when the failure can only be its own
+   * rather than the site's: never set for an answer or a delay that can
+   * report the site, such as a 502.
+   */
+  sourceFailure: Schema.optionalKey(Telemetry.ProxyErrorReason)
 }) {}
+
+/** The Proxy Source failed the request `reason` names, as `sourceFailure` says. */
+const sourceFailed = (sourceFailure: Telemetry.ProxyErrorReason) => (reason: string) =>
+  new ForwardFailed({ reason, sourceFailure })
+
+/**
+ * Whether a request's error is its connection's failure to open, its host's
+ * lookup included. For a host with several addresses, Node tries each and
+ * reports one `AggregateError`, without a `syscall`, of every attempt's.
+ */
+const failedToConnect = (error: Error): boolean =>
+  error instanceof AggregateError
+    ? error.errors.length > 0 && error.errors.every((each) => each instanceof Error && failedToConnect(each))
+    : "syscall" in error && (error.syscall === "connect" || error.syscall === "getaddrinfo")
+
+/**
+ * SOCKS5's replies that only the source's own refusal gives (RFC 1928,
+ * section 6): connection not allowed by its ruleset, command not supported
+ * and address type not supported. The others report the destination, and
+ * proxies give "general SOCKS server failure" for a name they cannot
+ * resolve too, since RFC 1928 has no code for that, so they can be the
+ * site's.
+ */
+const sourceReplies: ReadonlySet<number> = new Set([2, 7, 8])
+
+/**
+ * The failure of a SOCKS5 exchange with the Proxy Source: its own when it
+ * refused the credentials, gave one of {@link sourceReplies}, or broke the
+ * protocol, as by closing the connection or answering what SOCKS5 does not
+ * allow, which a failed reply has nothing to do with.
+ */
+const socks5Failed = (error: Socks5.Socks5Failed) =>
+  error.credentials === true
+    ? sourceFailed("credentials")(error.reason)
+    : error.reply === undefined || sourceReplies.has(error.reply)
+    ? sourceFailed("refused")(error.reason)
+    : new ForwardFailed({ reason: error.reason })
+
+/**
+ * The failure of an HTTP Proxy Source that answered `status`: a 407 refuses
+ * its credentials, and any other client error but 404 is the source's own
+ * refusal, such as a 403 or a 429 for its own limits. A server error is
+ * how proxies report a site they could not reach, Squid with a 503 for a
+ * failed connection or name and Tinyproxy with a 500, and a 404 is how
+ * Privoxy reports a name that does not resolve, so either can be the
+ * site's.
+ */
+const refusedWith = (status: number) => (reason: string) =>
+  status === 407
+    ? sourceFailed("credentials")(reason)
+    : status >= 400 && status <= 499 && status !== 404
+    ? sourceFailed("refused")(reason)
+    : new ForwardFailed({ reason })
+
+/**
+ * Counts `error` in the Engine's metrics when it is a failure of the Proxy
+ * Source's own. Counted only for connections the browser asked for, not for
+ * a question such as whether a source carries UDP, which a source that
+ * cannot answers with a refusal.
+ */
+const countSourceFailure = (error: { readonly _tag: string }) =>
+  error instanceof ForwardFailed && error.sourceFailure !== undefined
+    ? Telemetry.recordProxyError(error.sourceFailure)
+    : Effect.void
 
 // Chrome reads response heads of up to 256 KiB (kMaxHeaderBufSize in
 // net/http/http_stream_parser.h). Node's default of 16 KiB would fail pages
@@ -337,18 +408,24 @@ const readResponseHead = (socket: Socket) =>
         if (end === -1) {
           if (buffered.length > maxHeaderSize) {
             cleanup()
-            resume(Effect.fail(new ForwardFailed({ reason: "the proxy's answer is too long" })))
+            resume(Effect.fail(sourceFailed("refused")("the proxy's answer is too long")))
           }
           return
         }
         cleanup()
         const head = buffered.subarray(0, end).toString("latin1")
-        const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1] ?? 0)
-        resume(Effect.succeed({ status, head, rest: buffered.subarray(end + 4) }))
+        // A whole status line (RFC 9112, section 4), with a status from 100 to
+        // 599 and, after it, a reason or nothing.
+        const status = /^HTTP\/1\.[01] ([1-5]\d\d)(?: [^\r\n]*)?(?:\r\n|$)/.exec(head)?.[1]
+        resume(
+          status === undefined
+            ? Effect.fail(sourceFailed("refused")("the proxy's answer is not HTTP"))
+            : Effect.succeed({ status: Number(status), head, rest: buffered.subarray(end + 4) })
+        )
       }
       const onClose = () => {
         cleanup()
-        resume(Effect.fail(new ForwardFailed({ reason: "the proxy closed the connection without answering" })))
+        resume(Effect.fail(sourceFailed("refused")("the proxy closed the connection without answering")))
       }
       socket.on("data", onData)
       socket.on("close", onClose)
@@ -668,21 +745,31 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       return yield* resolvedAddresses(host)
     })
 
+    // Connects to the Proxy Source, which is unreachable when that fails.
+    const connectToSource = (source: Upstream, opened: Set<Socket>) =>
+      connectTo(source, opened).pipe(Effect.mapError((error) => sourceFailed("unreachable")(error.reason)))
+
     // Asks the Proxy Source for a tunnel to `authority`, as CONNECT names it:
     // an HTTP source with `headers` and its credentials, a SOCKS5 source with
     // its credentials alone. Returns the tunnel with what followed the answer.
     const tunnelThrough = Effect.fn("Relay.tunnelThrough")(
       function*(source: Upstream, authority: string, headers: RawHeaders, opened: Set<Socket>) {
-        const socket = yield* connectTo(source, opened)
         if (source._tag === "Socks5") {
+          // Checked before the source is asked, so that a target SOCKS5
+          // cannot name is never counted as the source's refusal.
           const target = parseAuthority(authority)
           if (target === undefined) return yield* new ForwardFailed({ reason: `${authority} is not a host and port` })
-          const { rest } = yield* Socks5.negotiate(socket, source.credentials, "connect", {
-            host: unbracket(target.host),
-            port: target.port
-          }).pipe(Effect.mapError((error) => new ForwardFailed({ reason: error.reason })))
+          const endpoint = { host: unbracket(target.host), port: target.port }
+          if (!Socks5.canName(endpoint)) {
+            return yield* new ForwardFailed({ reason: `SOCKS5 cannot name ${target.host}` })
+          }
+          const socket = yield* connectToSource(source, opened)
+          const { rest } = yield* Socks5.negotiate(socket, source.credentials, "connect", endpoint).pipe(
+            Effect.mapError(socks5Failed)
+          )
           return { socket, rest }
         }
+        const socket = yield* connectToSource(source, opened)
         const lines = [`CONNECT ${authority} HTTP/1.1`]
         for (let index = 0; index + 1 < headers.length; index += 2) {
           lines.push(`${headers[index]}: ${headers[index + 1]}`)
@@ -691,7 +778,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
         socket.write(`${lines.join("\r\n")}\r\n\r\n`)
         const answer = yield* readResponseHead(socket)
         if (answer.status < 200 || answer.status > 299) {
-          return yield* new ForwardFailed({ reason: `the proxy answered ${answer.status}` })
+          return yield* refusedWith(answer.status)(`the proxy answered ${answer.status}`)
         }
         return { socket, rest: answer.rest }
       }
@@ -755,9 +842,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       const addresses = results.flatMap((result) => Result.isSuccess(result) ? result.success : [])
       if (!Arr.isReadonlyArrayNonEmpty(addresses)) {
         const failed = results.find(Result.isFailure)
-        return yield* new ForwardFailed({
-          reason: failed === undefined ? `${host} does not resolve` : failed.failure.reason
-        })
+        return yield* failed === undefined ? new ForwardFailed({ reason: `${host} does not resolve` }) : failed.failure
       }
       yield* guard.checkResolved(host, addresses)
       return addresses
@@ -775,6 +860,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             duration: setupTimeout,
             orElse: () => Effect.fail(new ForwardFailed({ reason: "the tunnel took too long to open" }))
           }),
+          // Counted here: the request this tunnel fails sees only an `Error`
+          // with its reason, not the `ForwardFailed`.
+          Effect.tapError(countSourceFailure),
           Effect.map(({ socket, rest }) => {
             if (rest.length > 0) socket.unshift(rest)
             return socket
@@ -799,6 +887,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           // A browser that gives up closes its connection, which ends the lookup.
           Effect.raceFirst(closedBy(req.socket)),
           Effect.map((addresses) => ({ status: 200, body: { addresses } })),
+          Effect.tapError(countSourceFailure),
           Effect.catch((error) =>
             Effect.logInfo(
               error._tag === "ForbiddenDestination" ? "The Guard refused a name" : "A name could not be resolved"
@@ -837,7 +926,8 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           Effect.logInfo(
             error._tag === "ForbiddenDestination" ? "The Guard refused a destination" : "A tunnel could not be opened"
           ).pipe(Effect.annotateLogs({ destination: target.host, reason: error.reason }))
-        )
+        ),
+        Effect.tapError(countSourceFailure)
       )
       client.write("HTTP/1.1 200 Connection established\r\n\r\n")
       if (connected.rest.length > 0) client.write(connected.rest)
@@ -893,7 +983,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             // browser for credentials.
             if (upstream?._tag === "Http" && response.statusCode === 407) {
               outbound.destroy()
-              finish(Effect.fail(new ForwardFailed({ reason: "the proxy refused the credentials" })))
+              finish(Effect.fail(sourceFailed("credentials")("the proxy refused the credentials")))
               return
             }
             res.writeHead(response.statusCode ?? 502, response.statusMessage, response.rawHeaders)
@@ -909,7 +999,12 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
               send(false)
               return
             }
-            finish(Effect.fail(new ForwardFailed({ reason: error.message })))
+            // An HTTP source is the one place such a request connects to.
+            finish(Effect.fail(
+              upstream?._tag === "Http" && failedToConnect(error)
+                ? sourceFailed("unreachable")(error.message)
+                : new ForwardFailed({ reason: error.message })
+            ))
           })
           if (repeatable) {
             outbound.end()
@@ -982,7 +1077,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           ).pipe(Effect.annotateLogs({ destination: url.hostname, reason: error.reason }))
         )
       )
-      yield* exchange(req, res, outgoing)
+      yield* exchange(req, res, outgoing).pipe(Effect.tapError(countSourceFailure))
     }, (effect, req) =>
       // Any failure closes the connection without an answer, so a page sees a
       // network error rather than an HTTP status it could read.
@@ -993,12 +1088,14 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // its answer.
     const connectUdpThrough = Effect.fn("Relay.connectUdpThrough")(
       function*(source: Upstream & { readonly _tag: "Http" }, target: Endpoint, opened: Set<Socket>) {
-        const socket = yield* connectTo(source, opened)
+        const socket = yield* connectToSource(source, opened)
         socket.write(ConnectUdp.requestHead(target, authorityOf(source), source.authorization))
         const answer = yield* readResponseHead(socket)
         const upgrade = /^upgrade:[ \t]*(\S+)[ \t]*$/im.exec(answer.head)?.[1]?.toLowerCase()
         if (answer.status !== 101 || upgrade !== ConnectUdp.upgradeToken) {
-          return yield* new ForwardFailed({ reason: `the proxy answered ${answer.status} to CONNECT-UDP` })
+          // A switch to anything but CONNECT-UDP breaks the protocol.
+          const failure = answer.status === 101 ? sourceFailed("refused") : refusedWith(answer.status)
+          return yield* failure(`the proxy answered ${answer.status} to CONNECT-UDP`)
         }
         return { socket, rest: answer.rest }
       }
@@ -1008,13 +1105,13 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // connection asking, and returns that connection with the relay's address.
     const associateThrough = Effect.fn("Relay.associateThrough")(
       function*(source: Upstream & { readonly _tag: "Socks5" }, opened: Set<Socket>) {
-        const control = yield* connectTo(source, opened)
+        const control = yield* connectToSource(source, opened)
         // The address the Relay sends from is not known before it sends.
         const { bound } = yield* Socks5.negotiate(control, source.credentials, "udpAssociate", {
           host: "0.0.0.0",
           port: 0
-        }).pipe(Effect.mapError((error) => new ForwardFailed({ reason: error.reason })))
-        if (bound.port === 0) return yield* new ForwardFailed({ reason: "the proxy named no port for its UDP relay" })
+        }).pipe(Effect.mapError(socks5Failed))
+        if (bound.port === 0) return yield* sourceFailed("refused")("the proxy named no port for its UDP relay")
         return { control, relay: { host: yield* relayAddress(bound.host, control), port: bound.port } }
       }
     )
@@ -1023,11 +1120,11 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // a name resolved on the machine, as the source's own name is.
     const relayAddress = Effect.fn("Relay.relayAddress")(function*(host: string, control: Socket) {
       const relay = Socks5.relayAddress(host, control.remoteAddress)
-      if (relay === undefined) return yield* new ForwardFailed({ reason: "the proxy's address is unknown" })
+      if (relay === undefined) return yield* sourceFailed("refused")("the proxy's address is unknown")
       if (relay._tag === "Address") return relay.address
       const [first] = yield* resolve(relay.name)
       if (first === undefined) {
-        return yield* new ForwardFailed({ reason: `the proxy's UDP relay, ${relay.name}, does not resolve` })
+        return yield* sourceFailed("refused")(`the proxy's UDP relay, ${relay.name}, does not resolve`)
       }
       return first
     })
@@ -1048,6 +1145,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
             duration: setupTimeout,
             orElse: () => Effect.fail(new ForwardFailed({ reason: "the tunnel took too long to open" }))
           }),
+          // Counted here: the association goes on without this peer, and
+          // nothing after it sees the failure.
+          Effect.tapError(countSourceFailure),
           Effect.onError(() =>
             Effect.sync(() => {
               for (const socket of tunnelOpened) socket.destroy()
@@ -1093,7 +1193,8 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
         Effect.raceFirst(closedBy(client)),
         Effect.tapError((error) =>
           Effect.logInfo("A UDP association could not be opened").pipe(Effect.annotateLogs({ reason: error.reason }))
-        )
+        ),
+        Effect.tapError(countSourceFailure)
       )
       ways.add(way)
       yield* Effect.addFinalizer(() =>

@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ErrorBody } from "@xrio/contract"
 import { Effect, FileSystem, Schema } from "effect"
+import { createServer, type Server } from "node:http"
 import { DatabaseSync } from "node:sqlite"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
 import { xrio } from "./Xrio.ts"
@@ -172,6 +173,79 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       const ran = yield* xrio(["fetch", "not-a-url", "--json", ...noBrowser], { failingStdout: true })
       assert.strictEqual(ran.code, exitCodes.internal)
       assert.include(ran.stderr, "cannot write to stdout")
+    }))
+})
+
+/**
+ * A stand-in OpenTelemetry collector at 127.0.0.1, at `endpoint`, which
+ * keeps the path and body of each request it receives in `received` and
+ * answers it with success, until the scope closes. The Engine's tests have
+ * one too, which these tests cannot import: each package's tests compile
+ * on their own.
+ */
+const makeCollector = Effect.acquireRelease(
+  Effect.callback<{ readonly endpoint: string; readonly received: Array<string>; readonly server: Server }>(
+    (resume) => {
+      const received: Array<string> = []
+      const server = createServer((req, res) => {
+        let body = ""
+        req.setEncoding("utf8")
+        req.on("data", (chunk: string) => {
+          body += chunk
+        })
+        req.on("end", () => {
+          received.push(`${req.url} ${body}`)
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end("{}")
+        })
+      })
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address()
+        resume(
+          address === null || typeof address === "string"
+            ? Effect.die("no port")
+            : Effect.succeed({ endpoint: `http://127.0.0.1:${address.port}`, received, server })
+        )
+      })
+    }
+  ),
+  ({ server }) =>
+    Effect.callback<void>((resume) => {
+      server.close(() => resume(Effect.void))
+    })
+)
+
+describe("xrio fetch's telemetry", () => {
+  it.effect("sends its traces to the collector --otlp-endpoint or XRIO_OTLP_ENDPOINT names", () =>
+    Effect.gen(function*() {
+      const flagged = yield* makeCollector
+      yield* xrio(["fetch", "not-a-url", ...noBrowser, "--otlp-endpoint", flagged.endpoint])
+      assert.isTrue(flagged.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
+      const variable = yield* makeCollector
+      yield* xrio(["fetch", "not-a-url", ...noBrowser], { env: { XRIO_OTLP_ENDPOINT: variable.endpoint } })
+      assert.isTrue(variable.received.some((sent) => sent.startsWith("/v1/traces ") && sent.includes("xrio.fetch")))
+    }).pipe(Effect.scoped))
+
+  it.effect("sends nothing to a collector that only OpenTelemetry's own variables name", () =>
+    Effect.gen(function*() {
+      const collector = yield* makeCollector
+      yield* xrio(["fetch", "not-a-url", ...noBrowser], {
+        env: {
+          OTEL_EXPORTER_OTLP_ENDPOINT: collector.endpoint,
+          OTEL_TRACES_EXPORTER: "otlp",
+          OTEL_METRICS_EXPORTER: "otlp",
+          OTEL_LOGS_EXPORTER: "otlp"
+        }
+      })
+      assert.deepStrictEqual(collector.received, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a collector that is not an http or https URL without credentials", () =>
+    Effect.gen(function*() {
+      for (const endpoint of ["grpc://127.0.0.1:4317", "http://user:secret@127.0.0.1:4318"]) {
+        const ran = yield* xrio(["fetch", "https://example.com/", "--otlp-endpoint", endpoint, ...noBrowser])
+        assert.strictEqual(ran.code, usageError, endpoint)
+      }
     }))
 })
 

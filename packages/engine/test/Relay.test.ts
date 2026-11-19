@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Exit, FileSystem, Logger, type LogLevel, References, Schema, Scope } from "effect"
+import {
+  Deferred,
+  Effect,
+  Exit,
+  FileSystem,
+  Logger,
+  type LogLevel,
+  Metric,
+  References,
+  Schedule,
+  Schema,
+  Scope
+} from "effect"
 import { TestClock } from "effect/testing"
 import { connect, createServer } from "node:net"
 import { endianness } from "node:os"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
+import * as Telemetry from "../src/Telemetry.ts"
+import { isolated } from "./Collector.ts"
 import {
   askForTunnel,
   eventually,
@@ -24,7 +38,8 @@ import {
   makeStreamingSite,
   makeUdpEcho,
   openAssociation,
-  openTunnel
+  openTunnel,
+  type Socks5Answer
 } from "./Servers.ts"
 import { tableOf } from "./SocketTables.ts"
 
@@ -371,6 +386,123 @@ describe("Relay through a SOCKS5 Proxy Source", () => {
       assert.strictEqual(proxy.received.length, 1, "The second request opened a tunnel of its own")
       assert.isAbove(yield* transferred, "from the site".length * 2)
     }))
+})
+
+/** The Proxy Source's failures the Engine's metrics have counted, by reason. */
+const proxyErrors = Effect.gen(function*() {
+  const counted: Partial<Record<Telemetry.ProxyErrorReason, number>> = {}
+  for (const reason of Telemetry.ProxyErrorReason.literals) {
+    const { count } = yield* Metric.value(Metric.withAttributes(Telemetry.proxyErrors, { reason }))
+    if (count !== 0) counted[reason] = count
+  }
+  return counted
+})
+
+/** Waits, for up to two seconds, until the counted failures are `expected`, then checks them. */
+const proxyErrorsBecome = (expected: Partial<Record<Telemetry.ProxyErrorReason, number>>) =>
+  proxyErrors.pipe(
+    Effect.repeat({
+      until: (counted) => JSON.stringify(counted) === JSON.stringify(expected),
+      schedule: Schedule.spaced("20 millis")
+    }),
+    Effect.timeoutOption("2 seconds"),
+    Effect.andThen(proxyErrors),
+    Effect.map((counted) => assert.deepStrictEqual(counted, expected))
+  )
+
+describe("Relay's count of the Proxy Source's failures", () => {
+  it.live("counts an HTTP source that cannot be reached, refuses the credentials or refuses on its own", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay()
+      const plain = ["Host", "example.com"]
+      // A source whose port is closed, one whose name does not resolve, and
+      // one whose name has two addresses, ::1 and 127.0.0.1 where localhost
+      // has both, as on macOS, each tried in turn.
+      const unreachableSources: ReadonlyArray<Relay.Route> = [
+        proxySource(1),
+        { _tag: "ProxySource", url: "http://user-session-1:pass@proxy.invalid:8080" },
+        { _tag: "ProxySource", url: "http://user-session-1:pass@localhost:1" }
+      ]
+      for (const source of unreachableSources) {
+        const unreachable = yield* relay.open(source)
+        yield* openTunnel(unreachable.port, "example.com:443")
+        yield* getThrough(unreachable.port, "http://example.com/", plain)
+      }
+      const refusingCredentials = yield* relay.open(proxySource((yield* makeFakeProxy(407)).port))
+      yield* openTunnel(refusingCredentials.port, "example.com:443")
+      yield* getThrough(refusingCredentials.port, "http://example.com/", plain)
+      yield* openTunnel((yield* relay.open(proxySource((yield* makeFakeProxy(403)).port))).port, "example.com:443")
+      yield* openTunnel((yield* relay.open(proxySource((yield* makeFakeProxy("reset")).port))).port, "example.com:443")
+      // Answers that are not HTTP, or whose status line is not whole or not one of HTTP's.
+      for (const raw of ["garbage\r\n\r\n", "HTTP/1.1 000 Broken\r\n\r\n", "HTTP/1.1 503garbage\r\n\r\n"]) {
+        yield* openTunnel(
+          (yield* relay.open(proxySource((yield* makeFakeProxy({ raw })).port))).port,
+          "example.com:443"
+        )
+      }
+      assert.deepStrictEqual(yield* proxyErrors, { unreachable: 6, credentials: 2, refused: 5 })
+    }).pipe(isolated))
+
+  it.live("counts a SOCKS5 source's own failures, those of its credentials apart", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay()
+      const failing: ReadonlyArray<Socks5Answer> = ["refuse credentials", "no method", { reply: 2 }, "reset"]
+      for (const answer of failing) {
+        const { port } = yield* relay.open(socks5Source((yield* makeFakeSocks5Proxy(answer)).port))
+        yield* openTunnel(port, "example.com:443")
+        yield* getThrough(port, "http://example.com/", ["Host", "example.com"])
+      }
+      const unreachable = yield* relay.open({ _tag: "ProxySource", url: "socks5://user-session-1:pass@127.0.0.1:1" })
+      yield* openTunnel(unreachable.port, "example.com:443")
+      assert.deepStrictEqual(yield* proxyErrors, { unreachable: 1, credentials: 4, refused: 4 })
+    }).pipe(isolated))
+
+  it.live("counts no failure that can be the site's, through a source or Direct, nor a setup that takes too long", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay(["127.0.0.1"], {}, { setupTimeout: "200 millis" })
+      const { port } = yield* relay.open(direct)
+      assert.strictEqual((yield* openTunnel(port, "127.0.0.1:1")).status, 502)
+      // How each kind of source reports a site it cannot reach.
+      for (const status of [404, 500, 502, 503, 504]) {
+        const http = yield* relay.open(proxySource((yield* makeFakeProxy(status)).port))
+        assert.strictEqual((yield* openTunnel(http.port, "example.com:443")).status, 502)
+      }
+      for (const reply of [1, 3, 4, 5, 6]) {
+        const socks = yield* relay.open(socks5Source((yield* makeFakeSocks5Proxy({ reply })).port))
+        assert.strictEqual((yield* openTunnel(socks.port, "example.com:443")).status, 502)
+      }
+      // A target SOCKS5 cannot name, a name over 255 bytes, which the source is never asked for.
+      const naming = yield* relay.open(socks5Source((yield* makeFakeSocks5Proxy()).port))
+      assert.strictEqual((yield* openTunnel(naming.port, `${"label.".repeat(45)}example:443`)).status, 502)
+      // A source still connecting to a site, or one that hangs: either can take too long.
+      const silent = yield* relay.open(proxySource((yield* makeFakeProxy("silent")).port))
+      assert.strictEqual((yield* openTunnel(silent.port, "example.com:443")).status, 502)
+      assert.deepStrictEqual(yield* proxyErrors, {})
+    }).pipe(isolated))
+
+  it.live("counts a source's refusal of a UDP association the browser asks for, not of the question whether it carries UDP", () =>
+    Effect.gen(function*() {
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const refusingUdp = yield* relay.open(socks5Source((yield* makeFakeSocks5Proxy({ reply: 7 })).port))
+      assert.isFalse(yield* refusingUdp.carriesUdp({ host: "127.0.0.1", port: 443 }))
+      assert.deepStrictEqual(yield* proxyErrors, {})
+      assert.strictEqual((yield* openAssociation(refusingUdp.port)).status, 502)
+      assert.deepStrictEqual(yield* proxyErrors, { refused: 1 })
+      // An HTTP source opens a CONNECT-UDP tunnel for each peer the association names.
+      const peer = yield* makeUdpEcho()
+      const refusingCredentials = yield* relay.open(proxySource((yield* makeFakeProxy(407)).port))
+      const association = yield* openAssociation(refusingCredentials.port)
+      assert.strictEqual(association.status, 101)
+      association.send({ host: "127.0.0.1", port: peer.port }, "ping")
+      yield* proxyErrorsBecome({ credentials: 1, refused: 1 })
+      association.close()
+      // A source that switches protocols, but not to CONNECT-UDP.
+      const switching = yield* relay.open(proxySource((yield* makeFakeProxy(101)).port))
+      const switched = yield* openAssociation(switching.port)
+      switched.send({ host: "127.0.0.1", port: peer.port }, "ping")
+      yield* proxyErrorsBecome({ credentials: 1, refused: 2 })
+      switched.close()
+    }).pipe(isolated))
 })
 
 describe("Relay on a Direct route", () => {
@@ -720,8 +852,10 @@ describe("Relay name requests", () => {
       )
       assert.deepStrictEqual(yield* askForName(unverified.port, "peer.example"), { status: 502, body: {} })
       assert.deepStrictEqual([...asked, ...untrusting.asked], [], "The machine's resolver was asked")
+      // The resolver's failures are not the Proxy Source's.
+      assert.deepStrictEqual(yield* proxyErrors, { credentials: 1 })
       yield* eventually(() => tunnels.open() === 0)
-    }))
+    }).pipe(isolated))
 
   it.live("gives up on a name that takes too long, or that the browser stops waiting for, closing its tunnels", () =>
     Effect.gen(function*() {

@@ -22,6 +22,7 @@ import * as PersonaLibrary from "./PersonaLibrary.ts"
 import { choose, type Host, memoryBucket, type PersonaUnavailable } from "./PersonaSelection.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayUnavailable, type Route } from "./Relay.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
+import * as Telemetry from "./Telemetry.ts"
 
 /**
  * A Proxy Source: one proxy, of any kind, whose user name
@@ -444,7 +445,8 @@ const sessionSettings = Effect.fn("SessionPool.sessionSettings")(
 /**
  * Builds the Session Pool, which replaces a browser that disconnects or stops
  * answering at once, and one past its other limits once its open Sessions
- * end, launching the replacement with the next Session.
+ * end, launching the replacement with the next Session. The Engine's metrics
+ * count its browsers and its open Sessions (`Telemetry`).
  */
 export const make = Effect.fn("SessionPool.make")(function*(options: SessionPoolOptions) {
   const relay = yield* Relay
@@ -576,6 +578,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
       )
       if (scope.state._tag === "Closed") return yield* Effect.interrupt
+      yield* Telemetry.countBrowsers(1)
+      yield* Scope.addFinalizer(scope, Telemetry.countBrowsers(-1))
       const browser = counted({ ...started, scope, open: 0, served: 0, retired: false, closing: false })
       current = browser
       // Owned by the pool, so that closing the browser's scope never
@@ -606,11 +610,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const enter = launching.withPermits(1)(Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
       const browser = yield* running(restore, true)
+      yield* Telemetry.countSessions(1)
       yield* Effect.addFinalizer(() =>
         Effect.suspend(() => {
           browser.open -= 1
           return browser.retired && browser.open === 0 ? close(browser) : Effect.void
-        })
+        }).pipe(Effect.andThen(Telemetry.countSessions(-1)))
       )
       if (browser.served >= limits.sessionsPerBrowser) {
         yield* retire(browser, `it has started ${browser.served} Sessions, its limit`)

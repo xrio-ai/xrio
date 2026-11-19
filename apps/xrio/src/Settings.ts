@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { HttpUrl } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { type Engine, Relay, type SessionPool } from "@xrio/engine"
-import { Config, Effect, Option, Redacted, Schema } from "effect"
+import { type Engine, Relay, type SessionPool, Telemetry } from "@xrio/engine"
+import { Config, Effect, type Layer, Option, Redacted, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
@@ -113,6 +113,16 @@ export const settingsFlags = {
     Flag.withDescription(
       "A private destination to let through: a host name, an IP address or a CIDR range; may be repeated"
     )
+  ),
+  otlpEndpoint: Flag.String("otlp-endpoint").pipe(
+    Flag.withSchema(HttpUrl),
+    Flag.withFallbackConfig(Config.schema(HttpUrl, "XRIO_OTLP_ENDPOINT")),
+    Flag.optional,
+    Flag.withDescription(
+      "The OpenTelemetry collector to send the Engine's traces, metrics and logs to, the http or https URL of its "
+        + "OTLP/HTTP receiver, such as http://127.0.0.1:4318; without it, no traces, metrics or logs are exported "
+        + "(or XRIO_OTLP_ENDPOINT)"
+    )
   )
 }
 
@@ -139,6 +149,13 @@ export const proxySource = Effect.gen(function*() {
     Option.map((url): SessionPool.ProxySource => ({ url }))
   )
 }).pipe(Effect.mapError((error) => new SettingProblem({ message: `XRIO_PROXY cannot be read: ${error.message}` })))
+
+/**
+ * Provides the export of traces, metrics and logs to the collector the
+ * settings name, and nothing without one (`Telemetry`).
+ */
+export const telemetry = (settings: Settings): Layer.Layer<never> =>
+  Telemetry.layer(Option.getOrUndefined(settings.otlpEndpoint))
 
 /** How to run the Engine for one command, from the settings and the Proxy Source. */
 export const engineOptions = (

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Blocked, Internal, NavigationFailed, Timeout } from "@xrio/contract"
+import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Timeout } from "@xrio/contract"
 import { Page } from "@xrio/driver"
-import { Exit } from "effect"
-import { failedOnItsExit, verdictOf } from "../src/Fetcher.ts"
+import { Effect, Exit, Schema } from "effect"
+import { checkRequest, failedOnItsExit, verdictOf } from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 
 const failure = (reason: string, requestSent = false) =>
   new Page.NavigationError({ url: "https://a.test/", reason, download: false, requestSent })
@@ -70,4 +71,17 @@ describe("verdictOf", () => {
     assert.isUndefined(verdictOf(Exit.fail(new Internal({ message: "The browser did not answer in time" }))))
     assert.isUndefined(verdictOf(Exit.interrupt()))
   })
+})
+
+describe("checkRequest", () => {
+  it.effect("names a URL the Guard refuses without its query, which can hold a token, keeping it whole in url", () =>
+    Effect.gen(function*() {
+      const guard = yield* Guard.make({ allow: [] })
+      const request = Schema.decodeUnknownSync(FetchRequest)({ url: "http://127.0.0.1/admin?token=s3cret#part" })
+      const error = yield* Effect.flip(checkRequest(request, guard))
+      assert.instanceOf(error, ForbiddenTarget)
+      assert.match(error.message, /^The Guard refuses http:\/\/127\.0\.0\.1\/admin: /)
+      assert.notInclude(error.message, "s3cret")
+      assert.strictEqual(error.url, request.url)
+    }))
 })

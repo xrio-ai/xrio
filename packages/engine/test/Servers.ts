@@ -63,20 +63,23 @@ const parseHead = (head: string): Received => {
 export type FailingExit = "broken" | "breaking"
 
 /**
- * How a fake proxy answers: opens tunnels (echoing what is sent through them)
- * and serves plain HTTP, answers every request with a status, never answers,
- * or resets the connection; or with `tunnels`, connects each CONNECT target
- * it names, as `host:port`, to that loopback port, and refuses any other
- * with 502. With `failingExits` as well, the first exits, told apart by
- * their credentials, fail as it lists them.
+ * How a fake proxy answers: opens tunnels (echoing what is sent through
+ * them) and serves plain HTTP, answers every request with a status, never
+ * answers, or resets the connection; with `raw`, answers with that text and
+ * closes the connection; or with `tunnels`, connects each CONNECT target it
+ * names, as `host:port`, to that loopback port, and refuses any other with
+ * 502, or with `refusal`. With `failingExits` as well, the first exits,
+ * told apart by their credentials, fail as it lists them.
  */
 export type ProxyAnswer =
   | "tunnel"
   | "silent"
   | "reset"
   | number
+  | { readonly raw: string }
   | {
     readonly tunnels: Readonly<Record<string, number>>
+    readonly refusal?: number
     readonly failingExits?: ReadonlyArray<FailingExit>
   }
 
@@ -121,13 +124,15 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
         if (answer === "silent") return
         if (answer === "reset") {
           socket.resetAndDestroy()
+        } else if (typeof answer === "object" && "raw" in answer) {
+          socket.end(answer.raw)
         } else if (typeof answer === "number") {
           socket.end(`HTTP/1.1 ${answer} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
         } else if (typeof answer === "object") {
           const authority = /^CONNECT (\S+) /.exec(head.line)?.[1] ?? ""
           const port = answer.tunnels[authority]
           if (port === undefined) {
-            socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            socket.end(`HTTP/1.1 ${answer.refusal ?? 502} Refused\r\nContent-Length: 0\r\n\r\n`)
             return
           }
           const failing = credentials === undefined ? undefined : answer.failingExits?.[exits.indexOf(credentials)]

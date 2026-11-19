@@ -24,7 +24,14 @@ export type Command = "connect" | "udpAssociate"
 
 /** A SOCKS5 exchange failed: the proxy refused, closed, or answered what SOCKS5 does not. */
 export class Socks5Failed extends Schema.TaggedError<Socks5Failed>()("Socks5Failed", {
-  reason: Schema.String
+  reason: Schema.String,
+  /**
+   * Whether it failed for the credentials: the proxy refused them, asked
+   * for some when there were none, or takes none of the kind given.
+   */
+  credentials: Schema.optionalKey(Schema.Boolean),
+  /** The code of the proxy's reply when it answered the request with an error (RFC 1928, section 6). */
+  reply: Schema.optionalKey(Schema.Int)
 }) {}
 
 const version = 5
@@ -90,6 +97,12 @@ const encodeEndpoint = (endpoint: Endpoint): Array<number> | undefined => {
   if (name.length === 0 || name.length > 255) return undefined
   return [addressTypes.name, name.length, ...name, ...port]
 }
+
+/**
+ * Whether a request can name `target`: not a name empty or over 255 bytes,
+ * nor an address with a zone.
+ */
+export const canName = (target: Endpoint): boolean => encodeEndpoint(target) !== undefined
 
 /** A request for `command` to `target`, or undefined for a target SOCKS5 cannot name. */
 export const request = (command: Command, target: Endpoint): Uint8Array | undefined => {
@@ -253,7 +266,8 @@ export const negotiate = Effect.fn("Socks5.negotiate")(
       return yield* new Socks5Failed({
         reason: credentials === undefined
           ? "the proxy asks for credentials, and the Proxy Source has none"
-          : "the proxy does not take a user name and password"
+          : "the proxy does not take a user name and password",
+        credentials: true
       })
     }
     if (choice.value !== offered) {
@@ -265,13 +279,18 @@ export const negotiate = Effect.fn("Socks5.negotiate")(
     if (credentials !== undefined) {
       socket.write(authentication(credentials))
       const status = yield* readParsed(socket, rest, authenticationStatus)
-      if (!status.value) return yield* new Socks5Failed({ reason: "the proxy refused the credentials" })
+      if (!status.value) {
+        return yield* new Socks5Failed({ reason: "the proxy refused the credentials", credentials: true })
+      }
       rest = status.rest
     }
     socket.write(asked)
     const answer = yield* readParsed(socket, rest, reply)
     if (answer.value.code !== 0) {
-      return yield* new Socks5Failed({ reason: `the proxy answered: ${replyReason(answer.value.code)}` })
+      return yield* new Socks5Failed({
+        reason: `the proxy answered: ${replyReason(answer.value.code)}`,
+        reply: answer.value.code
+      })
     }
     return { bound: answer.value.bound, rest: answer.rest }
   }

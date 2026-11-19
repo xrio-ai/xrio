@@ -13,7 +13,8 @@ const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings 
   maxAge: 0,
   echoEndpoint: Option.none(),
   nameResolver,
-  allow: []
+  allow: [],
+  otlpEndpoint: Option.none()
 })
 
 describe("engineOptions", () => {

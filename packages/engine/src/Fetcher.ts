@@ -26,6 +26,7 @@ import { type Answer, type NoTurnInTime, Politeness, type Turn, turnAfter } from
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Site from "./Site.ts"
+import * as Telemetry from "./Telemetry.ts"
 import * as Verdict from "./Verdict.ts"
 
 /** The errors a Fetch can end with. */
@@ -79,7 +80,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * before the time for its page runs out fails with `Timeout`.
    *
    * The attempt teaches its Site's Playbook how it ended (see
-   * {@link verdictOf}).
+   * {@link verdictOf}), and the Engine's metrics count it and time the
+   * Fetch (`Telemetry`).
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
   /**
@@ -133,7 +135,10 @@ export const checkRequest = Effect.fn("Fetcher.checkRequest")(
     return yield* guard.checkHost(new URL(request.url).hostname).pipe(
       Effect.asVoid,
       Effect.mapError((error) =>
-        new ForbiddenTarget({ message: `The Guard refuses ${request.url}: ${error.reason}`, url: request.url })
+        new ForbiddenTarget({
+          message: `The Guard refuses ${withoutQuery(request.url)}: ${error.reason}`,
+          url: request.url
+        })
       )
     )
   }
@@ -591,8 +596,9 @@ export const make = Effect.fn("Fetcher.make")(function*() {
 
   /**
    * Teaches the Site's Playbook how an attempt in `mode` ended, if it tells
-   * anything of the Site ({@link verdictOf}). A Playbook that cannot learn
-   * is logged, and the Fetch goes on: its page is no worse for it.
+   * anything of the Site ({@link verdictOf}), and counts it in the Engine's
+   * metrics. A Playbook that cannot learn is logged, and the Fetch goes on:
+   * its page is no worse for it.
    */
   const learn = Effect.fn("Fetcher.learn")(function*(
     request: FetchRequest,
@@ -604,9 +610,11 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   ) {
     const verdict = verdictOf(exit)
     if (verdict === undefined) return
+    const site = Site.of(request.url)
+    yield* Telemetry.recordAttempt({ site, mode, verdict })
     const clearedAfterMs = Exit.isSuccess(exit) ? exit.value.clearedAfterMs : undefined
     yield* playbooks.record({
-      site: Site.of(request.url),
+      site,
       mode,
       verdict,
       ...(clearedAfterMs === undefined ? {} : { clearedAfterMs })
@@ -812,7 +820,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   const fetch = (request: FetchRequest, options: FetchOptions = {}) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      return run(request, requestId).pipe(Effect.annotateLogs({ requestId }))
+      return run(request, requestId).pipe(Telemetry.timeFetch(request.url), Effect.annotateLogs({ requestId }))
     })
 
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
