@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { ResolvedMode } from "@xrio/contract"
 import { Arbitrary, Effect, Exit, Schema } from "effect"
 import * as Content from "../src/Content.ts"
 
 const allFormats = ["markdown", "html", "rawHtml", "text", "links", "metadata"] as const
 
-const render = (html: string, fullPage: boolean) =>
+const render = (html: string, fullPage: boolean, mode: ResolvedMode) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    return yield* content.render({ html, url: "https://example.com/dir/page" }, { formats: allFormats, fullPage })
+    return yield* content.render({ html, url: "https://example.com/dir/page" }, {
+      formats: allFormats,
+      fullPage,
+      mode
+    })
   }).pipe(Effect.provide(Content.layer))
 
 const inspect = (html: string) =>
@@ -39,6 +44,9 @@ const TagSoup = Schema.Array(
     "</a>",
     "<script>",
     "</script>",
+    "<noscript>",
+    "</noscript>",
+    "<img src=\"i.png\">",
     "<pre>",
     "</pre>",
     "<br>",
@@ -82,7 +90,8 @@ const Href = Schema.Union([
 ])
 
 // Words a page shows, and words only scripts, styles, the no-script fallback
-// and templates hold; the two never share a letter sequence.
+// and templates hold; the two never share a letter sequence. The no-script
+// fallback shows its words only where no script ran, in `http` Mode.
 const Word = Schema.Literals(["apple", "bridge", "candle", "dragon", "engine", "forest", "garden", "harbor"])
 const Secret = Schema.Literals(["qqsecretone", "qqsecrettwo"])
 const Hidden = Schema.TaggedStruct("Hidden", {
@@ -126,20 +135,24 @@ const markupOf = (child: Child): string => {
   return `<${child.tag}>${child.children.map(markupOf).join("")}</${child.tag}>`
 }
 
-const wordsOf = (child: Child): Array<string> => {
-  if (typeof child === "string") return [child]
-  if (child._tag === "Hidden") return []
-  return child.children.flatMap(wordsOf)
+const shownIn = (mode: ResolvedMode, hidden: typeof Hidden.Type): boolean =>
+  hidden.container === "noscript" && mode === "http"
+
+/** The words `child` shows when read in `mode`, or with `shown` false, those it holds but does not show. */
+const wordsOf = (child: Child, mode: ResolvedMode, shown: boolean): Array<string> => {
+  if (typeof child === "string") return shown ? [child] : []
+  if (child._tag === "Hidden") return shownIn(mode, child) === shown ? [child.secret] : []
+  return child.children.flatMap((grandchild) => wordsOf(grandchild, mode, shown))
 }
 
 describe("Content.render, for any markup", () => {
   it.effect.prop(
     "never fails to render or inspect, whatever the markup",
-    [TagSoup, Schema.String, Schema.Boolean],
-    ([soup, text, fullPage]) =>
+    [TagSoup, Schema.String, Schema.Boolean, ResolvedMode],
+    ([soup, text, fullPage, mode]) =>
       Effect.gen(function*() {
         for (const html of [soup, text]) {
-          assert.isTrue(Exit.isSuccess(yield* Effect.exit(render(html, fullPage))), JSON.stringify(html))
+          assert.isTrue(Exit.isSuccess(yield* Effect.exit(render(html, fullPage, mode))), JSON.stringify(html))
           assert.isTrue(Exit.isSuccess(yield* Effect.exit(inspect(html))), JSON.stringify(html))
         }
       })
@@ -151,7 +164,7 @@ describe("Content.render, for any markup", () => {
     ([hrefs]) =>
       Effect.gen(function*() {
         const html = hrefs.map((href) => `<a href="${escapeAttribute(href)}">link</a>`).join("")
-        const { links = [] } = yield* render(html, true)
+        const { links = [] } = yield* render(html, true, "headless")
         assert.strictEqual(new Set(links).size, links.length, JSON.stringify(links))
         for (const link of links) {
           const url = URL.parse(link)
@@ -164,15 +177,17 @@ describe("Content.render, for any markup", () => {
   )
 
   it.effect.prop(
-    "keeps every word a page shows, and none that scripts, styles or templates hold",
-    [Schema.Array(ChildSchema).check(Schema.isMaxLength(6))],
-    ([children]) =>
+    "keeps every word a page shows in its Mode, and none it holds without showing",
+    [Schema.Array(ChildSchema).check(Schema.isMaxLength(6)), ResolvedMode],
+    ([children, mode]) =>
       Effect.gen(function*() {
         const html = `<!DOCTYPE html><html><body>${children.map(markupOf).join("")}</body></html>`
-        const { markdown = "", text = "" } = yield* render(html, true)
-        for (const output of [markdown, text]) {
-          for (const word of children.flatMap(wordsOf)) assert.include(output, word, html)
-          assert.notInclude(output, "qqsecret", html)
+        const { markdown = "", text = "", html: cleaned = "" } = yield* render(html, true, mode)
+        const shown = new Set(children.flatMap((child) => wordsOf(child, mode, true)))
+        const unshown = children.flatMap((child) => wordsOf(child, mode, false)).filter((word) => !shown.has(word))
+        for (const output of [markdown, text, cleaned]) {
+          for (const word of shown) assert.include(output, word, `${mode}: ${html}`)
+          for (const word of unshown) assert.notInclude(output, word, `${mode}: ${html}`)
         }
       })
   )

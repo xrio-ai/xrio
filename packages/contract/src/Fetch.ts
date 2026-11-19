@@ -107,7 +107,12 @@ export const FetchData = Schema.Struct({
   url: Schema.String,
   /** The page's main content as Markdown, or the whole page with `fullPage`. */
   markdown: Schema.optionalKey(Schema.String),
-  /** The whole page, without what it never shows (scripts, styles, comments), its URLs absolute. */
+  /**
+   * The whole page, without what it never shows (scripts, styles, comments),
+   * its URLs absolute. In `http` Mode, where no script runs, it keeps what
+   * `<noscript>` holds, as a browser with scripting off shows it, and so do
+   * `markdown`, `text` and `links`; in a browser Mode, none of them does.
+   */
   html: Schema.optionalKey(Schema.String),
   /**
    * The page's HTML before any cleaning: in a browser Mode, the document as

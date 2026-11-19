@@ -84,3 +84,19 @@ ${paragraph("The tide came in slowly over the flats.")}
 ${body}
 ${paragraph("By evening the water had reached the dunes.")}
 </article></body></html>`
+
+/**
+ * A page that a script builds, with its article in `<noscript>` for browsers
+ * that run no script, as server-rendered applications often send it.
+ */
+export const articleInNoscript = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<nav><a href="/">Home</a></nav>
+<div id="app"></div>
+<noscript><article>
+<h1>Notes from the shore</h1>
+${paragraph("The tide came in slowly over the flats.")}
+${paragraph("By evening the water had reached the dunes.")}
+<p>Next: <a href="/shore/night">the shore at night</a>.</p>
+</article></noscript>
+<script src="/app.js"></script>
+</body></html>`

@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import type { Format } from "@xrio/contract"
+import type { Format, ResolvedMode } from "@xrio/contract"
 import { Effect } from "effect"
 import * as Content from "../src/Content.ts"
 import * as Pages from "./Pages.ts"
 
 const pageUrl = "https://example.com/blog/tides"
 
-/** Renders a page with the Content service that runs in this process. */
+/**
+ * Renders a page with the Content service that runs in this process, as read
+ * in `headless` Mode unless `mode` says otherwise.
+ */
 const render = (
   html: string,
   formats: ReadonlyArray<Format>,
-  options: { readonly url?: string; readonly fullPage?: boolean } = {}
+  options: { readonly url?: string; readonly fullPage?: boolean; readonly mode?: ResolvedMode } = {}
 ) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
     return yield* content.render(
       { html, url: options.url ?? pageUrl },
-      { formats, fullPage: options.fullPage ?? false }
+      { formats, fullPage: options.fullPage ?? false, mode: options.mode ?? "headless" }
     )
   }).pipe(Effect.provide(Content.layer))
 
@@ -255,6 +258,56 @@ describe("Content.render, the other Formats", () => {
         language: "de"
       })
       assert.deepStrictEqual((yield* render(Pages.short, ["metadata"])).metadata, { title: "Status" })
+    }))
+})
+
+describe("Content.render, <noscript>", () => {
+  const sentences = ["The tide came in slowly over the flats.", "By evening the water had reached the dunes."]
+
+  it.effect("keeps what <noscript> holds for a page read in http Mode, where no script ran", () =>
+    Effect.gen(function*() {
+      for (const fullPage of [false, true]) {
+        const { markdown = "", text = "", html = "", links = [] } = yield* render(Pages.articleInNoscript, [
+          "markdown",
+          "text",
+          "html",
+          "links"
+        ], { mode: "http", fullPage })
+        for (const [name, output] of Object.entries({ markdown, text, html })) {
+          for (const sentence of sentences) assert.include(output, sentence, `${name}, fullPage: ${fullPage}`)
+        }
+        assert.include(markdown, "# Notes from the shore", `fullPage: ${fullPage}`)
+        assert.include(markdown, "[the shore at night](https://example.com/shore/night)", `fullPage: ${fullPage}`)
+        assert.include(links, "https://example.com/shore/night")
+        // Unwrapped, the content stays content to a reader that parses `<noscript>` as text.
+        assert.notInclude(html, "<noscript")
+      }
+    }))
+
+  it.effect("leaves out what <noscript> holds for a page read in a browser Mode, where scripts ran", () =>
+    Effect.gen(function*() {
+      for (const mode of ["headless", "headed"] as const) {
+        for (const fullPage of [false, true]) {
+          const { markdown = "", text = "", html = "", links = [] } = yield* render(Pages.articleInNoscript, [
+            "markdown",
+            "text",
+            "html",
+            "links"
+          ], { mode, fullPage })
+          for (const output of [markdown, text, html]) assert.notInclude(output, "The tide", `${mode}, ${fullPage}`)
+          assert.notInclude(links, "https://example.com/shore/night")
+        }
+      }
+    }))
+
+  it.effect("recovers an image from its no-script copy in http Mode too, without the placeholder", () =>
+    Effect.gen(function*() {
+      const image =
+        `<img src="placeholder.gif" class="lazy"><noscript><img src="images/full.jpg" alt="Full"></noscript>`
+      const { markdown = "" } = yield* render(Pages.articleWith("Field notes", image), ["markdown"], { mode: "http" })
+      assert.include(markdown, "![Full](https://example.com/blog/images/full.jpg)")
+      assert.notInclude(markdown, "placeholder.gif")
+      assert.strictEqual(markdown.split("images/full.jpg").length, 2, markdown)
     }))
 })
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
-import type { FetchData, Format } from "@xrio/contract"
+import type { FetchData, Format, ResolvedMode } from "@xrio/contract"
 import { Context, Effect, Layer, Schema } from "effect"
-import { clean, removeNoscript, removeUnshown } from "./Cleaning.ts"
+import { clean, removeNoscript, removeUnshown, unwrapNoscript } from "./Cleaning.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
@@ -33,6 +33,12 @@ export interface RenderOptions {
   readonly formats: ReadonlyArray<Format>
   /** Markdown and text of the whole page instead of its main content. */
   readonly fullPage: boolean
+  /**
+   * The Mode that read the page. In `http` Mode no script ran, so the page
+   * keeps what its `<noscript>` holds, as a browser with scripting off shows
+   * it; in a browser Mode, scripts ran and `<noscript>` shows nothing.
+   */
+  readonly mode: ResolvedMode
 }
 
 /** A page in the requested Formats: the contract's FetchData without the URL. */
@@ -99,12 +105,17 @@ const parsePage = (html: string): Document => {
  * is none to look for or none found. Each outcome is recorded on the span, and
  * a failure is logged, since Markdown and text then cover the whole page.
  */
-const findMainContent = Effect.fn("Content.findMainContent")(function*(copy: Document, size: number, base: URL) {
+const findMainContent = Effect.fn("Content.findMainContent")(function*(
+  copy: Document,
+  size: number,
+  base: URL,
+  scriptsRan: boolean
+) {
   if (size > largestPageForMainContent) {
     yield* Effect.annotateCurrentSpan("content.mainContent", "tooLarge")
     return undefined
   }
-  const found = yield* Effect.try({ try: () => mainContentOf(copy, base), catch: unreadable }).pipe(
+  const found = yield* Effect.try({ try: () => mainContentOf(copy, base, { scriptsRan }), catch: unreadable }).pipe(
     Effect.tapError((error) =>
       Effect.logWarning("Readability failed, so Markdown and text cover the whole page").pipe(
         Effect.annotateLogs({ reason: error.reason })
@@ -138,16 +149,20 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
   const document = yield* Effect.try({ try: () => parsePage(source.html), catch: unreadable })
   const base = baseUrlOf(document, pageUrl)
   yield* Effect.try({ try: () => clean(document, base), catch: unreadable })
+  const scriptsRan = options.mode !== "http"
   const wantsMarkdown = wanted.has("markdown")
   const wantsText = wanted.has("text")
-  // Readability reads a copy taken before `<noscript>` goes, so that it can
-  // recover lazily loaded images from it.
+  // Readability reads a copy taken while `<noscript>` is still there, so that
+  // it can recover lazily loaded images from it.
   const copy = (wantsMarkdown || wantsText) && !options.fullPage
     ? yield* Effect.try({ try: () => document.cloneNode(true), catch: unreadable }).pipe(
       Effect.filterOrFail(isDocument, () => new UnreadableContent({ reason: "the page could not be copied" }))
     )
     : undefined
-  yield* Effect.try({ try: () => removeNoscript(document), catch: unreadable })
+  yield* Effect.try({
+    try: () => scriptsRan ? removeNoscript(document) : unwrapNoscript(document),
+    catch: unreadable
+  })
   const cleaned = serialize(document)
   if (wanted.has("html")) rendered.html = cleaned
   if (wanted.has("links")) rendered.links = yield* Effect.try({ try: () => linksOf(document, base), catch: unreadable })
@@ -157,7 +172,7 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
   if (!wantsMarkdown && !wantsText) return rendered
 
   if (copy === undefined) yield* Effect.annotateCurrentSpan("content.mainContent", "fullPage")
-  const main = copy === undefined ? undefined : yield* findMainContent(copy, cleaned.length, base)
+  const main = copy === undefined ? undefined : yield* findMainContent(copy, cleaned.length, base, scriptsRan)
   const element = main?.element ?? bodyOf(document)
   const heading = main === undefined ? undefined : headingFor(document, main)
   if (wantsMarkdown) {
@@ -171,7 +186,10 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
 })
 
 // The signals need only what the page never shows taken out: its URLs stay
-// as written, and nothing else is cleaned.
+// as written, and nothing else is cleaned. `<noscript>` goes in every Mode,
+// `http` included, where the Formats keep it. A page whose words are all in
+// `<noscript>` often says only to turn JavaScript on, or is a site's refusal,
+// so it is judged to show none rather than to be the site's own page.
 const inspect = Effect.fn("Content.inspect")(function*(source: Source) {
   yield* pageUrlOf(source)
   return yield* Effect.try({

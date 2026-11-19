@@ -80,7 +80,11 @@ export const check = Effect.fn("ExitIp.check")(
     if (!navigation.loaded) return yield* unknown("the endpoint's answer did not finish loading")
     const html = yield* Page.content(page)
     const content = yield* Content.Content
-    const { text = "" } = yield* content.render({ html, url: navigation.url }, { formats: ["text"], fullPage: true })
+    const { text = "" } = yield* content.render({ html, url: navigation.url }, {
+      formats: ["text"],
+      fullPage: true,
+      mode: "headless"
+    })
     const exitIp = parseEcho(text)
     if (exitIp === undefined) return yield* unknown("the endpoint's answer holds no IP address")
     // A Guard that opens nothing knows which addresses are public. Its empty

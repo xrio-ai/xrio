@@ -747,7 +747,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const { session, mode, page } = request.mode === "http"
         ? yield* heldPage(request, loadStartedAt, deadline)
         : yield* loadedPage(request, loadStartedAt, deadline)
-      const rendered = yield* content.render(page.source, { formats, fullPage })
+      const rendered = yield* content.render(page.source, { formats, fullPage, mode })
       const meta: Meta = {
         requestId,
         status: page.status,
@@ -960,7 +960,8 @@ export const make = Effect.fn("Fetcher.make")(function*() {
               ? yield* Page.hasSelector(page, options.selector)
               : (yield* content.render({ html: yield* Page.content(page), url: request.url }, {
                 formats: ["text"],
-                fullPage: true
+                fullPage: true,
+                mode: "headless"
               })).text?.toLowerCase().includes(options.text?.toLowerCase() ?? "") === true
             if (attached) return
             yield* Effect.sleep("100 millis")

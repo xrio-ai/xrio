@@ -1019,6 +1019,33 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual(received.map(({ line }) => line), ["GET /held-article HTTP/1.1"])
         }))
 
+      it.effect("keeps what <noscript> holds in http Mode, where no script runs, and not in headless Mode", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* makeTextSite({
+            "/app": html(
+              200,
+              page(
+                `<div id="app"></div><noscript><article><h2>Rivers of Europe</h2><p>${paragraph}</p></article></noscript>`,
+                "<title>Rivers</title>"
+              )
+            )
+          })
+          const fetcher = yield* Fetcher.Fetcher
+          const fetchIn = (mode: "http" | "headless") =>
+            Effect.flatMap(
+              request({ url: `${origin}/app`, mode, formats: ["markdown", "text", "html"] }),
+              fetcher.fetch
+            )
+          const held = yield* fetchIn("http")
+          const loaded = yield* fetchIn("headless")
+          for (const format of ["markdown", "text", "html"] as const) {
+            assert.include(held.data[format], "old stone bridges", `http, ${format}`)
+            assert.notInclude(loaded.data[format], "old stone bridges", `headless, ${format}`)
+          }
+          // The Verdict counts no words in `<noscript>`, in either Mode.
+          assert.deepStrictEqual([held.meta.verdict, loaded.meta.verdict], ["empty", "empty"])
+        }))
+
       it.effect("sends in http Mode what a headless Fetch sends, through each redirect, whose cookies the Session keeps", () =>
         Effect.gen(function*() {
           const { origin, received } = yield* LocalSite

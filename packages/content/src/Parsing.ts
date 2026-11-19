@@ -61,7 +61,8 @@ const elementOf = (document: Document, source: Parse5.Element): Element => {
  */
 export const parseDocument = (html: string): Document => {
   // With scripting off, parse5 reads <noscript> as elements, not text, so
-  // that Readability can recover the images kept there.
+  // that Readability can recover the images kept there, and a page read
+  // without running its scripts shows what they hold.
   const source = parse(html, { scriptingEnabled: false })
   const hasDoctype = source.childNodes.some((node) => node.nodeName === "#documentType")
   const { document } = parseHTML(hasDoctype ? "<!DOCTYPE html><html></html>" : "<html></html>")

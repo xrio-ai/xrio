@@ -70,7 +70,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Content with a browser
         const content = yield* Content.Content
         const { markdown = "" } = yield* content.render({ html, url: navigation.url }, {
           formats: ["markdown"],
-          fullPage: false
+          fullPage: false,
+          mode: "headless"
         })
         assert.isTrue(markdown.startsWith("# Notes from the shore\n\nThe tide came in slowly"), markdown)
         assert.include(markdown, "By evening the water had reached the dunes.")

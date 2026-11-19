@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
-import { absolutizeUrls } from "./Cleaning.ts"
+import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import { childrenOf, collapseWhiteSpace, isElement } from "./Parsing.ts"
 
 /** A page's main content, and the title Readability found for it. */
@@ -25,17 +25,44 @@ const retag = (element: Element, tag: string): void => {
 }
 
 /**
+ * Whether an element is an image and nothing else, as Readability tells one
+ * (`_isSingleImage` in Readability.js): an `<img>`, or an element without
+ * text whose single child is such an element.
+ */
+const isSingleImage = (element: Element): boolean => {
+  for (let node: Element | undefined = element; node !== undefined; node = node.children[0]) {
+    if (node.localName === "img") return true
+    if (node.children.length !== 1 || (node.textContent ?? "").trim() !== "") return false
+  }
+  return false
+}
+
+/**
  * Finds a page's main content with Readability, or returns undefined when it
  * finds none. Readability rearranges the document it reads, so `document`
  * must be a copy of the cleaned page, taken while it still has `<noscript>`,
  * from which Readability recovers lazily loaded images.
+ *
+ * Readability removes every `<noscript>`, after putting the image of one that
+ * holds a single image in place of the image just before it, meant as a
+ * lazily loaded image's placeholder (`_unwrapNoscriptImages` in
+ * Readability.js). That suits a page whose scripts ran, which shows no
+ * `<noscript>`. In a page whose scripts did not run, `<noscript>` shows its
+ * content, so every one but those holding a single image is unwrapped first.
+ * A lone image in `<noscript>`, often a counting pixel, then stays out of the
+ * main content unless an image comes just before it.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
  * page's own `<h1>`s become `<h1>` again. Readability also writes the URLs of
  * lazily loaded images as the page wrote them, so they are made absolute.
  */
-export const mainContentOf = (document: Document, base: URL): MainContent | undefined => {
+export const mainContentOf = (
+  document: Document,
+  base: URL,
+  options: { readonly scriptsRan: boolean }
+): MainContent | undefined => {
+  if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content

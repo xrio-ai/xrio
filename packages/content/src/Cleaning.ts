@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { descendantsOf, isComment } from "./Parsing.ts"
+import { childrenOf, descendantsOf, isComment } from "./Parsing.ts"
 
 // Elements whose content a page never shows: code, styles and templates.
 const notContent = "script, style, template"
@@ -59,10 +59,11 @@ export const removeUnshown = (document: Document): void => {
 /**
  * Removes from a parsed page what it never shows (scripts, styles, templates,
  * comments) and makes its URLs absolute. `<noscript>` stays for now, because
- * Readability recovers lazily loaded images from it; `removeNoscript` takes
- * it out afterwards. Hidden elements stay: in the whole page, what a page
- * hides can be content a reader opens, such as a collapsed answer, while the
- * main content follows Readability, which leaves hidden elements out.
+ * Readability recovers lazily loaded images from it; `removeNoscript` or
+ * `unwrapNoscript` takes it out afterwards. Hidden elements stay: in the
+ * whole page, what a page hides can be content a reader opens, such as a
+ * collapsed answer, while the main content follows Readability, which leaves
+ * hidden elements out.
  */
 export const clean = (document: Document, base: URL): void => {
   removeUnshown(document)
@@ -78,9 +79,20 @@ export const clean = (document: Document, base: URL): void => {
 
 /**
  * Removes the fallback for browsers without JavaScript, which a browser that
- * runs scripts never shows. Pages read without running their scripts will
- * need it kept.
+ * runs scripts never shows.
  */
 export const removeNoscript = (document: Document): void => {
   for (const element of document.querySelectorAll("noscript")) element.remove()
+}
+
+/**
+ * Puts what each `<noscript>` holds in its place, as a browser that runs no
+ * script shows it, except where `kept` says to leave one as it is. Unwrapped,
+ * the content stays content for any reader of the HTML, even one that parses
+ * `<noscript>` as text, as a browser running scripts does.
+ */
+export const unwrapNoscript = (document: Document, kept?: (noscript: Element) => boolean): void => {
+  for (const element of document.querySelectorAll("noscript")) {
+    if (kept?.(element) !== true) element.replaceWith(...childrenOf(element))
+  }
 }
