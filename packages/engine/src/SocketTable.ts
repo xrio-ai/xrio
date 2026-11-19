@@ -194,7 +194,7 @@ export interface Owners {
  * the rate of connections, and reading it takes most of a lookup, so each
  * table is read once for every lookup waiting when the read starts.
  */
-export const makeOwners = Effect.fn("SocketTable.makeOwners")(function*(directory = "/proc/net") {
+export const makeOwners = Effect.fn("SocketTable.makeOwners")(function*(directory: string = "/proc/net") {
   const fileSystem = yield* FileSystem.FileSystem
   const tables = ["tcp", "tcp6"].map((name) =>
     sharedRead(
