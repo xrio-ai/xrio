@@ -364,8 +364,9 @@ const diagnosticError = (error: { readonly _tag: string }) => ({
  * The Verdict an attempt ended with, for its Site's Playbook to learn from:
  * its page's, a block's included; `error` when the page could not be loaded,
  * or its renderer crashed; `timeout` when it did not answer in time. An
- * attempt that tells nothing of its Site has none: a file to download, a
- * failure of the Engine's own, an attempt cut short, and a page that failed
+ * attempt that tells nothing of its Site has none: a file to download; in
+ * `http` Mode, a response that is no page, such as an image or a PDF; a
+ * failure of the Engine's own; an attempt cut short; and a page that failed
  * with one of the errors of a Session's exit before any request was sent
  * ({@link failedOnItsExit}). Through a Proxy Source, such a page failed on
  * its Session's exit, which no site saw. Direct, it may be the site's, but

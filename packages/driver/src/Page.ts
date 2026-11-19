@@ -417,9 +417,10 @@ const isRedirectTarget = (headers: ReadonlyArray<Fetch.HeaderEntry>) =>
  * Navigates the page to `url` and holds its document at the response, so
  * that the browser sends the request a navigation sends, its referrer
  * included, and nothing renders: no script runs and no subresource loads.
- * After a redirect, Chromium's DevTools interception, which holds the
- * response, leaves the client hints of the next request where the first
- * request had them, where a navigation moves them to the end.
+ * In Xrio Browser this holds after a redirect too. In any other Chrome
+ * build, DevTools' interception, which holds the response, leaves the next
+ * request's client hints where the first request had them, where a
+ * navigation moves them to the end.
  * Each redirect is followed as the browser follows it, its cookies stored,
  * and the final response's body is read and then failed, so the page stays
  * on the document it had. Its request is held at the response stage of the

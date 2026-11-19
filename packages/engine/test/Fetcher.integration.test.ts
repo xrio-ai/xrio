@@ -77,6 +77,13 @@ const onePixel = Buffer.from(
   "base64"
 )
 
+// Redirects that set a cookie each, to an article, one chain for each Mode.
+const redirectChains = Object.fromEntries((["http", "headless"] as const).flatMap((mode) => [
+  [`/${mode}-hop-1`, { status: 302, body: "", headers: { location: `/${mode}-hop-2`, "set-cookie": "first=1" } }],
+  [`/${mode}-hop-2`, { status: 307, body: "", headers: { location: `/${mode}-hop-3`, "set-cookie": "second=2" } }],
+  [`/${mode}-hop-3`, html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))]
+]))
+
 const arrival = html(
   200,
   page(
@@ -172,12 +179,7 @@ const site = makeTextSite({
     body: "a,b\n1,2\n",
     headers: { "content-disposition": "attachment; filename=data.csv" }
   },
-  // Redirects that set a cookie each, to an article, for each Mode.
-  ...Object.fromEntries((["http", "headless"] as const).flatMap((mode) => [
-    [`/${mode}-hop-1`, { status: 302, body: "", headers: { location: `/${mode}-hop-2`, "set-cookie": "first=1" } }],
-    [`/${mode}-hop-2`, { status: 307, body: "", headers: { location: `/${mode}-hop-3`, "set-cookie": "second=2" } }],
-    [`/${mode}-hop-3`, html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))]
-  ])),
+  ...redirectChains,
   "/held-refusal": html(403, page("<h1>Request refused</h1>")),
   "/held-json": { status: 200, type: "application/json", body: "{\"river\":\"<Danube>\"}" },
   "/held-text": { status: 200, type: "text/plain; charset=utf-8", body: "The Danube & the Rhine\n" },
@@ -292,7 +294,8 @@ const throughProxy = (failingExits: ReadonlyArray<FailingExit> = [], siteLimits?
     const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
     const httpsSite = yield* makeTlsTextSite({
       "/article": html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)),
-      "/away": { status: 302, body: "", headers: { location: nowhere } }
+      "/away": { status: 302, body: "", headers: { location: nowhere } },
+      ...redirectChains
     })
     const refusingSite = yield* makeTlsRefusingSite
     const proxy = yield* makeFakeProxy({
@@ -429,6 +432,24 @@ const headersOf = (received: ReadonlyArray<Received>, path: string) => {
 /** The client hints among a request's headers, in lower case, and its other headers, each in order. */
 const hints = (headers: ReadonlyArray<string>) => headers.filter((header) => header.startsWith("sec-ch-ua"))
 const rest = (headers: ReadonlyArray<string>) => headers.filter((header) => !header.startsWith("sec-ch-ua"))
+
+/**
+ * Asserts that each hop of the `http` chain sent what the same hop of the
+ * `headless` chain sent, its cookies too: in Xrio Browser header for header.
+ * After a redirect, Chrome's navigation sends its client hints again, last,
+ * where any other Chrome's DevTools interception, which holds the `http`
+ * navigation, keeps them where the first request had them.
+ */
+const assertSameHops = (received: ReadonlyArray<Received>, xrioBrowser: boolean) => {
+  for (const hop of [1, 2, 3]) {
+    const sent = headersOf(received, `/http-hop-${hop}`)
+    const loadedSent = headersOf(received, `/headless-hop-${hop}`)
+    if (hop === 1 || xrioBrowser) assert.deepStrictEqual(sent, loadedSent, `hop ${hop}`)
+    assert.deepStrictEqual([hints(sent), rest(sent)], [hints(loadedSent), rest(loadedSent)], `hop ${hop}`)
+    const cookie = sent.find((header) => header.startsWith("cookie:"))
+    assert.strictEqual(cookie, [undefined, "cookie: first=1", "cookie: first=1; second=2"][hop - 1])
+  }
+}
 
 /** How a Fetch ended: `ok` for a response, whatever its Verdict, or its error's tag. */
 const ended = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
@@ -1005,18 +1026,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const loaded = yield* fetchPath("/headless-hop-1", { mode: "headless", formats: ["text"] })
           assert.deepStrictEqual([held.data.url, held.meta.status], [`${origin}/http-hop-3`, 200])
           assert.include(held.data.text, "old stone bridges")
-          for (const hop of [1, 2, 3]) {
-            const sent = headersOf(received, `/http-hop-${hop}`)
-            const loadedSent = headersOf(received, `/headless-hop-${hop}`)
-            // After a redirect, Chrome's navigation sends its client hints
-            // again, last, where the DevTools interception that holds the
-            // navigation keeps them where the first request had them.
-            if (hop === 1) assert.deepStrictEqual(sent, loadedSent, `hop ${hop}`)
-            assert.deepStrictEqual([hints(sent), rest(sent)], [hints(loadedSent), rest(loadedSent)], `hop ${hop}`)
-            const cookie = sent.find((header) => header.startsWith("cookie:"))
-            assert.strictEqual(cookie, [undefined, "cookie: first=1", "cookie: first=1; second=2"][hop - 1])
-          }
           assert.deepStrictEqual(loaded.data.url, `${origin}/headless-hop-3`)
+          assertSameHops(received, yield* isXrioBrowserAt(executablePath ?? ""))
         }))
 
       it.effect("reads a page in http Mode by the last of its repeated types, as a browser does", () =>
@@ -1609,6 +1620,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.match(data.markdown ?? "", /^# Rivers of Europe/)
           assert.strictEqual(meta.mode, "http")
           assert.include(messages, retryWarning)
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "sends in http Mode what a headless Fetch sends through a Proxy Source, through each redirect",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite } = yield* throughProxy()
+          for (const mode of ["http", "headless"] as const) {
+            const fetched = yield* fetcher.fetch(yield* request({ url: `${httpsSite.origin}/${mode}-hop-1`, mode }))
+            assert.strictEqual(fetched.data.url, `${httpsSite.origin}/${mode}-hop-3`)
+          }
+          assertSameHops(httpsSite.received, yield* isXrioBrowserAt(executablePath ?? ""))
         })
     )
 

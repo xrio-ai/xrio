@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 16:17:28 +0000
+Subject: Keep a navigation's header order through DevTools
+
+When the DevTools Fetch domain intercepts a navigation, each redirect
+goes through DevTools' interception job, which forwarded the network
+service only the headers whose value changed between the request before
+the redirect and after it. The navigation removes its client hints on a
+redirect and sets them again, which without DevTools moves them to the
+end of the next request's headers; through the job, they stayed where
+the first request had them, so an intercepted navigation's redirected
+requests sent their headers in another order than Chrome's.
+
+While no client of DevTools has overridden the request's headers, the
+job now forwards the loader's own changes for the redirect as they are,
+so the network service applies them as it does without DevTools. A
+client's overrides are still undone and applied by difference, as
+before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: packages/engine/test/Fetcher.integration.test.ts, "sends in http Mode what a headless Fetch sends, through each redirect, whose cookies the Session keeps"
+Verified-By: packages/engine/test/Fetcher.integration.test.ts, "sends in http Mode what a headless Fetch sends through a Proxy Source, through each redirect"
+---
+ .../devtools_url_loader_interceptor.cc        | 34 ++++++++++++++++---
+ 1 file changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/content/browser/devtools/devtools_url_loader_interceptor.cc b/content/browser/devtools/devtools_url_loader_interceptor.cc
+index 3155d1948f3b8cc2d7070f3e1563598ed2f2c0a1..a864973df0f4a4f822b91cf88436e8f652582fd7 100644
+--- a/content/browser/devtools/devtools_url_loader_interceptor.cc
++++ b/content/browser/devtools/devtools_url_loader_interceptor.cc
+@@ -631,6 +631,19 @@ class InterceptionJob : public network::mojom::URLLoaderClient,
+   // request paused event contains original headers. Previous headers
+   // are used on resume to compute the difference for the network stack.
+   std::unique_ptr<net::HttpRequestHeaders> headers_before_redirect_;
++  // The loader's own changes to the headers for the redirect being followed,
++  // kept while no client of DevTools has overridden the request's headers.
++  // Forwarded as they are, the network service applies them as it does
++  // without DevTools: a header the loader removes and sets again moves to the
++  // end, as a navigation's client hints do on each redirect. The difference
++  // from `headers_before_redirect_` would leave such a header in place, so a
++  // request held by DevTools would send its headers in another order than the
++  // same request without DevTools.
++  struct LoaderRedirectHeaders {
++    std::vector<std::string> removed;
++    net::HttpRequestHeaders modified;
++  };
++  std::optional<LoaderRedirectHeaders> loader_redirect_headers_;
+ 
+   // These two are needed to build a Request and are prepared as needed when
+   // sending Request for the first time. Both need to be cleared upon redirect.
+@@ -1467,10 +1480,18 @@ void InterceptionJob::ProcessFollowRedirect(
+     const net::HttpRequestHeaders& modified_cors_exempt_headers) {
+   CHECK(headers_before_redirect_);
+   network::HttpRequestHeadersUpdateParams headers_update_params;
+-  HeadersOverride::ComputeModifications(*headers_before_redirect_,
+-                                        create_loader_params_->request.headers,
+-                                        headers_update_params.removed_headers,
+-                                        headers_update_params.modified_headers);
++  if (loader_redirect_headers_ && !headers_override_) {
++    headers_update_params.removed_headers =
++        std::move(loader_redirect_headers_->removed);
++    headers_update_params.modified_headers =
++        std::move(loader_redirect_headers_->modified);
++  } else {
++    HeadersOverride::ComputeModifications(
++        *headers_before_redirect_, create_loader_params_->request.headers,
++        headers_update_params.removed_headers,
++        headers_update_params.modified_headers);
++  }
++  loader_redirect_headers_.reset();
+   headers_update_params.modified_cors_exempt_headers =
+       modified_cors_exempt_headers;
+   // Never report Origin as a client modification. The diff above is taken
+@@ -1990,9 +2011,14 @@ void InterceptionJob::FollowRedirect(
+   // any client changes.
+   headers_before_redirect_ = std::make_unique<net::HttpRequestHeaders>(
+       create_loader_params_->request.headers);
++  loader_redirect_headers_.reset();
+   if (headers_override_) {
+     // Always revert to the first request in the chain.
+     HeadersOverride::Revert(std::move(headers_override_));
++  } else {
++    loader_redirect_headers_ =
++        LoaderRedirectHeaders{headers_update_params.removed_headers,
++                              headers_update_params.modified_headers};
+   }
+ 
+   bool clear_body = false;
