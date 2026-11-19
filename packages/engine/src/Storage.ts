@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import * as Reactivity from "effect/reactivity/Reactivity"
+import * as SqlClient from "effect/sql/SqlClient"
+import { SqlError } from "effect/sql/SqlError"
+
+/**
+ * The Engine's state is out of reach: its directory or database could not be
+ * created, made private to the Engine's user, or opened as a SQLite database.
+ */
+export class StorageUnavailable extends Schema.TaggedError<StorageUnavailable>()("StorageUnavailable", {
+  path: Schema.String,
+  reason: Schema.String
+}) {}
+
+/**
+ * The database's schema could not be brought to this Engine's version: a step
+ * failed, and the database kept the version it had, or a newer Engine wrote
+ * it, and it was left untouched.
+ */
+export class MigrationFailed extends Schema.TaggedError<MigrationFailed>()("MigrationFailed", {
+  reason: Schema.String
+}) {}
+
+/**
+ * The Engine's durable state: one database, its schema at this Engine's
+ * version. Each feature that keeps state, such as the job queue, the cache's
+ * index or Playbooks, adds a step to `migrations` that creates its tables,
+ * and reads and writes them through `sql`.
+ */
+export class Storage extends Context.Service<Storage, {
+  /** The database. A backend other than SQLite would be another dialect of the same client. */
+  readonly sql: SqlClient.SqlClient
+}>()("xrio/engine/Storage") {}
+
+/**
+ * One step of the schema, from the version before it to its own: the first
+ * takes an empty database to version 1. A database never runs a step twice,
+ * so a step that has shipped never changes: the next change is a new step.
+ */
+export type Migration = Effect.Effect<void, SqlError, SqlClient.SqlClient>
+
+/** The Engine's schema, step by step, oldest first; its version is their number. */
+export const migrations: ReadonlyArray<Migration> = []
+
+// SQLite keeps the schema's version in the database's header, where `migrate`
+// sets it in the same transaction as the steps.
+const UserVersion = Schema.Tuple([Schema.Struct({ user_version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })])
+
+/**
+ * What went wrong, in SQLite's words too: the client's message is a summary,
+ * such as "Failed to configure database", and SQLite's own, such as "file is
+ * not a database", is in its cause.
+ */
+const reasonOf = (error: { readonly message: string }) => {
+  const cause = error instanceof SqlError ? error.reason.cause : undefined
+  return cause instanceof Error ? `${error.message}: ${cause.message}` : error.message
+}
+
+const failed = (reason: string) => new MigrationFailed({ reason })
+
+/**
+ * Brings the database to the version of the last of `steps` by running, in
+ * order, each step after its version. All of them run in one transaction, so
+ * if one fails, the database keeps the version it had. The transaction holds
+ * the database's write lock from its start, before the version is read, so
+ * two Engines opening the database at once never run a step twice. Gives the
+ * number of steps it ran.
+ */
+export const migrate = Effect.fn("Storage.migrate")(function*(steps: ReadonlyArray<Migration>) {
+  const sql = yield* SqlClient.SqlClient
+  return yield* sql.withTransaction(Effect.gen(function*() {
+    const [{ user_version: version }] = yield* sql`PRAGMA user_version`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(UserVersion)),
+      Effect.mapError((error) => failed(`its version could not be read: ${reasonOf(error)}`))
+    )
+    // Running an older Engine on it must not undo or misread a newer one's work.
+    if (version > steps.length) {
+      return yield* failed(`it is at version ${version}, from a newer Engine; this one knows ${steps.length}`)
+    }
+    for (const [index, step] of steps.entries()) {
+      if (index < version) continue
+      yield* step.pipe(Effect.mapError((error) => failed(`step ${index + 1} failed: ${reasonOf(error)}`)))
+    }
+    // A pragma takes no parameters; the version is an integer of ours.
+    yield* sql.unsafe(`PRAGMA user_version = ${steps.length}`)
+    return steps.length - version
+  })).pipe(
+    Effect.catchTag("SqlError", (error) => Effect.fail(failed(reasonOf(error))))
+  )
+})
+
+const unavailable = (path: string) => (error: { readonly message: string }) =>
+  new StorageUnavailable({ path, reason: reasonOf(error) })
+
+// Opens the SQLite database at `filename`, or a new one in memory for
+// `:memory:`, and migrates it with `steps`. Closing the scope closes it. A
+// file is expected to have been made private first (`prepare`).
+const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: ReadonlyArray<Migration>) {
+  // Loaded only here: Node 24 warns, as it loads its SQLite module, that the
+  // module is experimental, and a command that keeps no state should not.
+  const { make } = yield* Effect.tryPromise({
+    try: () => import("@effect/sql-sqlite-node/SqliteClient"),
+    // Such as a Node built without SQLite.
+    catch: (cause) => new StorageUnavailable({ path: filename, reason: `SQLite cannot be loaded: ${String(cause)}` })
+  })
+  const sql = yield* make({ filename }).pipe(
+    Effect.mapError(unavailable(filename)),
+    Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)
+  )
+  yield* migrate(steps).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+  return Storage.of({ sql })
+})
+
+/**
+ * Storage in a new database in memory, migrated with `steps`, until the scope
+ * closes: for tests of the schema itself.
+ */
+export const connectMemory = (steps: ReadonlyArray<Migration>) => connect(":memory:", steps)
+
+/** The database's file in the state directory. */
+export const databaseFile = "engine.db"
+
+// Only the Engine's user may read or change its state: it will hold what
+// Sessions and jobs saw. Permissions are set rather than trusted, whatever
+// the umask, and tightened on a directory or file that is looser.
+const privateDirectory = 0o700
+const privateFile = 0o600
+
+const prepare = Effect.fn("Storage.prepare")(function*(directory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const file = path.join(directory, databaseFile)
+  yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
+    Effect.andThen(fileSystem.chmod(directory, privateDirectory)),
+    Effect.mapError(unavailable(directory))
+  )
+  // Created before SQLite opens it, so it is never readable by others, even
+  // for a moment. SQLite gives its journal files the database's permissions.
+  yield* fileSystem.writeFile(file, new Uint8Array(), { flag: "a", mode: privateFile }).pipe(
+    Effect.andThen(fileSystem.chmod(file, privateFile)),
+    Effect.mapError(unavailable(file))
+  )
+  return file
+})
+
+/**
+ * Storage in `directory`, the state directory, which it creates if needed,
+ * with the database in `engine.db`. Both are made readable and writable by
+ * this user only. Closing the Layer closes the database.
+ */
+export const layer = (
+  directory: string
+): Layer.Layer<Storage, StorageUnavailable | MigrationFailed, FileSystem.FileSystem | Path.Path> =>
+  Layer.effect(Storage, Effect.flatMap(prepare(directory), (file) => connect(file, migrations)))
+
+/** Storage in a new database in memory, gone when the Layer closes: for tests of the features that use it. */
+export const layerMemory: Layer.Layer<Storage, StorageUnavailable | MigrationFailed> = Layer.effect(
+  Storage,
+  connectMemory(migrations)
+)

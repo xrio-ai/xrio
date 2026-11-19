@@ -5,13 +5,29 @@ import { type Engine, Relay, type SessionPool } from "@xrio/engine"
 import { Config, Effect, Option, Redacted, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 
 // Where packages/engine/tools/fetch-location-database.sh saves DB-IP Lite City.
 const defaultLocationDatabase = Config.String("XDG_CACHE_HOME").pipe(
   Config.withDefault(join(homedir(), ".cache")),
   Config.map((cache) => join(cache, "xrio", "dbip-city-lite.mmdb"))
 )
+
+/**
+ * Where the Engine keeps its state by default, in the system's folder for an
+ * application's data: on macOS, `~/Library/Application Support/xrio`; on
+ * Linux, and on any other system until it has its own, such as Windows,
+ * `xrio` in `XDG_DATA_HOME`, or in `~/.local/share` when that is unset, empty
+ * or relative, as the XDG Base Directory Specification says.
+ */
+export const defaultStateDirectory = (platform: NodeJS.Platform): Config.Config<string> =>
+  platform === "darwin" ?
+    Config.succeed(join(homedir(), "Library", "Application Support", "xrio")) :
+    Config.option(Config.String("XDG_DATA_HOME")).pipe(
+      Config.map((dataHome) =>
+        join(Option.getOrElse(Option.filter(dataHome, isAbsolute), () => join(homedir(), ".local", "share")), "xrio")
+      )
+    )
 
 /**
  * The settings of the Engine that `xrio` runs, as flags that fall back to

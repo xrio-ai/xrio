@@ -1,0 +1,138 @@
+diff --git a/dist/SqliteClient.d.ts b/dist/SqliteClient.d.ts
+index 44e654c5233cd509ae739d40069852e331de3ded..b0c84868ce8834f0dfff7d34eb10ed3127f1d352 100644
+--- a/dist/SqliteClient.d.ts
++++ b/dist/SqliteClient.d.ts
+@@ -80,19 +80,19 @@ export interface SqliteClientConfig {
+  * @category constructors
+  * @since 4.0.0
+  */
+-export declare const make: (options: SqliteClientConfig) => Effect.Effect<SqliteClient, never, Scope.Scope | Reactivity.Reactivity>;
++export declare const make: (options: SqliteClientConfig) => Effect.Effect<SqliteClient, SqlError, Scope.Scope | Reactivity.Reactivity>;
+ /**
+  * Builds a layer from an Effect `Config` value, providing both the node `SqliteClient` service and the generic `SqlClient` service.
+  *
+  * @category layers
+  * @since 4.0.0
+  */
+-export declare const layerConfig: (config: Config.Wrap<SqliteClientConfig>) => Layer.Layer<SqliteClient | Client.SqlClient, Config.ConfigError>;
++export declare const layerConfig: (config: Config.Wrap<SqliteClientConfig>) => Layer.Layer<SqliteClient | Client.SqlClient, Config.ConfigError | SqlError>;
+ /**
+  * Builds a layer from a node SQLite client configuration, providing both `SqliteClient` and the generic `SqlClient` service.
+  *
+  * @category layers
+  * @since 4.0.0
+  */
+-export declare const layer: (config: SqliteClientConfig) => Layer.Layer<SqliteClient | Client.SqlClient>;
++export declare const layer: (config: SqliteClientConfig) => Layer.Layer<SqliteClient | Client.SqlClient, SqlError>;
+ //# sourceMappingURL=SqliteClient.d.ts.map
+\ No newline at end of file
+diff --git a/dist/SqliteClient.js b/dist/SqliteClient.js
+index b758022702a615f6cef89af61ee5ce0611b4f13c..97e8852953e9ee8d68ec62061f5ac2dd1f401ed3 100644
+--- a/dist/SqliteClient.js
++++ b/dist/SqliteClient.js
+@@ -55,17 +55,26 @@ export const make = options => Effect.gen(function* () {
+   const compiler = Statement.makeCompilerSqlite(options.transformQueryNames);
+   const transformRows = options.transformResultNames ? Statement.defaultTransforms(options.transformResultNames).array : undefined;
+   const makeConnection = Effect.gen(function* () {
+-    const scope = yield* Effect.scope;
+-    const db = new DatabaseSync(options.filename, {
+-      readOnly: options.readonly ?? false,
+-      allowExtension: true
+-    });
+-    yield* Scope.addFinalizer(scope, Effect.sync(() => db.close()));
++    const db = yield* Effect.acquireRelease(Effect.try({
++      try: () => new DatabaseSync(options.filename, {
++        readOnly: options.readonly ?? false,
++        allowExtension: true
++      }),
++      catch: cause => new SqlError({
++        reason: classifyError(cause, "Failed to open database", "connect")
++      })
++    }), db => Effect.sync(() => db.close()));
+     db.enableLoadExtension(false);
+     const busyTimeout = Math.min(MAX_BUSY_TIMEOUT, Math.max(0, Math.round(Duration.toMillis(options.busyTimeout ?? Duration.seconds(5)))));
+-    db.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
++    const exec = sql => Effect.try({
++      try: () => db.exec(sql),
++      catch: cause => new SqlError({
++        reason: classifyError(cause, "Failed to configure database", "connect")
++      })
++    });
++    yield* exec(`PRAGMA busy_timeout = ${busyTimeout}`);
+     if (options.disableWAL !== true) {
+-      db.exec("PRAGMA journal_mode = WAL");
++      yield* exec("PRAGMA journal_mode = WAL");
+     }
+     const prepare = sql => Effect.try({
+       try: () => db.prepare(sql),
+diff --git a/src/SqliteClient.ts b/src/SqliteClient.ts
+index f35fd5535d60261a283ef617a010d16c3c0e0418..61440e04ef17d14ee8e18092e2317bdd106b21af 100644
+--- a/src/SqliteClient.ts
++++ b/src/SqliteClient.ts
+@@ -124,7 +124,7 @@ interface SqliteConnection extends Connection {
+  */
+ export const make = (
+   options: SqliteClientConfig
+-): Effect.Effect<SqliteClient, never, Scope.Scope | Reactivity.Reactivity> =>
++): Effect.Effect<SqliteClient, SqlError, Scope.Scope | Reactivity.Reactivity> =>
+   Effect.gen(function*() {
+     const compiler = Statement.makeCompilerSqlite(options.transformQueryNames)
+     const transformRows = options.transformResultNames ?
+@@ -134,21 +134,31 @@ export const make = (
+       undefined
+ 
+     const makeConnection = Effect.gen(function*() {
+-      const scope = yield* Effect.scope
+-      const db = new DatabaseSync(options.filename, {
+-        readOnly: options.readonly ?? false,
+-        allowExtension: true
+-      })
+-      yield* Scope.addFinalizer(scope, Effect.sync(() => db.close()))
++      const db = yield* Effect.acquireRelease(
++        Effect.try({
++          try: () =>
++            new DatabaseSync(options.filename, {
++              readOnly: options.readonly ?? false,
++              allowExtension: true
++            }),
++          catch: (cause) => new SqlError({ reason: classifyError(cause, "Failed to open database", "connect") })
++        }),
++        (db) => Effect.sync(() => db.close())
++      )
+       db.enableLoadExtension(false)
+       const busyTimeout = Math.min(
+         MAX_BUSY_TIMEOUT,
+         Math.max(0, Math.round(Duration.toMillis(options.busyTimeout ?? Duration.seconds(5))))
+       )
+-      db.exec(`PRAGMA busy_timeout = ${busyTimeout}`)
++      const exec = (sql: string) =>
++        Effect.try({
++          try: () => db.exec(sql),
++          catch: (cause) => new SqlError({ reason: classifyError(cause, "Failed to configure database", "connect") })
++        })
++      yield* exec(`PRAGMA busy_timeout = ${busyTimeout}`)
+ 
+       if (options.disableWAL !== true) {
+-        db.exec("PRAGMA journal_mode = WAL")
++        yield* exec("PRAGMA journal_mode = WAL")
+       }
+ 
+       const prepare = (sql: string) =>
+@@ -340,7 +350,7 @@ export const make = (
+  */
+ export const layerConfig = (
+   config: Config.Wrap<SqliteClientConfig>
+-): Layer.Layer<SqliteClient | Client.SqlClient, Config.ConfigError> =>
++): Layer.Layer<SqliteClient | Client.SqlClient, Config.ConfigError | SqlError> =>
+   Layer.effectContext(
+     Config.unwrap(config).pipe(
+       Effect.flatMap(make),
+@@ -360,7 +370,7 @@ export const layerConfig = (
+  */
+ export const layer = (
+   config: SqliteClientConfig
+-): Layer.Layer<SqliteClient | Client.SqlClient> =>
++): Layer.Layer<SqliteClient | Client.SqlClient, SqlError> =>
+   Layer.effectContext(
+     Effect.map(make(config), (client) =>
+       Context.make(SqliteClient, client).pipe(

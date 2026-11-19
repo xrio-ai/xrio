@@ -15,6 +15,9 @@ catalogs:
     '@effect/platform-node':
       specifier: 4.0.0
       version: 4.0.0
+    '@effect/sql-sqlite-node':
+      specifier: 4.0.0
+      version: 4.0.0
     '@effect/tsgo':
       specifier: 0.48.0
       version: 0.48.0
@@ -71,6 +74,7 @@ packageExtensionsChecksum: sha256-szM874KBbSxTYSFw7iIzEUKof84HNiD4esRjMM2jF0w=
 
 patchedDependencies:
   '@effect/platform-node-shared@4.0.0': f56c15912a485eabe910a7a757dc6922514d6b101c185bc4556b4a7a9a7e63e3
+  '@effect/sql-sqlite-node@4.0.0': 76e5a6782b051bff6afb3fc0a46c67be7f33ef0a0e0b5e14944c6c27270f3a3c
 
 importers:
 
@@ -218,6 +222,9 @@ importers:
 
   packages/engine:
     dependencies:
+      '@effect/sql-sqlite-node':
+        specifier: 'catalog:'
+        version: 4.0.0(patch_hash=76e5a6782b051bff6afb3fc0a46c67be7f33ef0a0e0b5e14944c6c27270f3a3c)(effect@4.0.0)
       '@photostructure/tz-lookup':
         specifier: 'catalog:'
         version: 11.7.0
@@ -451,6 +458,11 @@ packages:
     peerDependenciesMeta:
       redis:
         optional: true
+
+  '@effect/sql-sqlite-node@4.0.0':
+    resolution: {integrity: sha512-xyUSLY7v55iMgGxrjFrTo5ngixgQ3jLmOQ+AX8CCazO/caxuMM0oq8zb974FAcvQHRrpMEWU7Vnoo+rxct7PAQ==}
+    peerDependencies:
+      effect: ^4.0.0
 
   '@effect/tsgo-darwin-arm64@0.48.0':
     resolution: {integrity: sha512-MGfjTc/ZLlX045/7br+adgpyo6z/4MJIzMgnISYVWvUgIOzGbGbwdlkINHn4x0ADKZh3f8M2jBzGPv0BPp9m/A==}
@@ -1865,6 +1877,10 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@effect/sql-sqlite-node@4.0.0(patch_hash=76e5a6782b051bff6afb3fc0a46c67be7f33ef0a0e0b5e14944c6c27270f3a3c)(effect@4.0.0)':
+    dependencies:
+      effect: 4.0.0
 
   '@effect/tsgo-darwin-arm64@0.48.0':
     optional: true

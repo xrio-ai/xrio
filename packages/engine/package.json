@@ -13,6 +13,7 @@
     "generate:gpu-architectures": "node scripts/generate-gpu-architectures.ts"
   },
   "dependencies": {
+    "@effect/sql-sqlite-node": "catalog:",
     "@photostructure/tz-lookup": "catalog:",
     "@xrio/content": "workspace:*",
     "@xrio/contract": "workspace:*",
