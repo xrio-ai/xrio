@@ -1,12 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Sun, 18 Oct 2026 14:59:28 +0000
-Subject: Give Linux Sessions their Persona's keyboard layout
+Subject: Give Sessions their Persona's keyboard layout
 
-A Linux Session's pages read the keyboard layout map of their Persona's
-layout, as Chrome on Linux gives it, in place of the host's: the US
+A Session's pages read the keyboard layout map Chrome on their Persona's
+operating system gives for its layout, in place of the host's: the US
 layout's 48 writing-system keys, without the IntlYen that Chrome's own
-table lists and XKB's US layout types nothing on.
+table lists and neither system's US layout types anything on. Windows'
+US layout types a backslash on IntlBackslash, where XKB's types "<".
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
@@ -17,18 +18,18 @@ Verified-By: tests/persona/Input.test.ts
  2 files changed, 8 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index ab96b564944801a0fd1bb807bd398b8e2601ec40..79ca1fe2f26a73a6c7e3282f301349370f7316ef 100644
+index ab96b564944801a0fd1bb807bd398b8e2601ec40..eb2cf639b2e571a659f89fa8995de938e0a6dd32 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2408,6 +2408,8 @@ source_set("browser") {
+@@ -2406,6 +2406,8 @@ source_set("browser") {
+   sources += [
+     "//xrio/browser/font_preferences.cc",
      "//xrio/browser/font_preferences.h",
++    "//xrio/browser/keyboard_layout.cc",
++    "//xrio/browser/keyboard_layout.h",
      "//xrio/browser/linux_fonts.cc",
      "//xrio/browser/linux_fonts.h",
-+    "//xrio/browser/linux_keyboard.cc",
-+    "//xrio/browser/linux_keyboard.h",
      "//xrio/browser/session_context.cc",
-     "//xrio/browser/session_context_handler.cc",
-     "//xrio/browser/session_context_handler.h",
 diff --git a/content/browser/renderer_host/page_impl.cc b/content/browser/renderer_host/page_impl.cc
 index c79023439af008145422475e0e2a9d162ad56205..b492d04f1506d2bde0d83c97b1b58482b4c699a6 100644
 --- a/content/browser/renderer_host/page_impl.cc

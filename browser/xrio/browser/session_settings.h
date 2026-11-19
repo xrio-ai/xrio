@@ -150,8 +150,8 @@ class CONTENT_EXPORT SessionSettings final
       LocalFontsReply reply);
 
   // The keyboard layout map a Session's pages read, in place of the host's:
-  // a Linux Persona's layout's, as Chrome on Linux gives it; nullopt for any
-  // other context, whose pages read the host's.
+  // its Persona's layout's, as Chrome on the Persona's operating system gives
+  // it; nullopt for any other context, whose pages read the host's.
   static std::optional<base::flat_map<std::string, std::string>>
   GetKeyboardLayoutMap(const content::BrowserContext& context);
 

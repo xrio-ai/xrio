@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 21 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 79ca1fe2f26a73a6c7e3282f301349370f7316ef..273469628c99dcc16cf55e35739d560bc5efde16 100644
+index eb2cf639b2e571a659f89fa8995de938e0a6dd32..a8b42e841ef060eff3142a40cd6e4b8bb45f2e6d 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -2420,6 +2420,8 @@ source_set("browser") {

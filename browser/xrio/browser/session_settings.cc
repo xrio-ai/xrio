@@ -30,7 +30,7 @@
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/display_color_spaces.h"
 #include "ui/gfx/geometry/rect.h"
-#include "xrio/browser/linux_keyboard.h"
+#include "xrio/browser/keyboard_layout.h"
 #include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_media.h"
 #include "xrio/browser/session_system_colors.h"
@@ -474,11 +474,7 @@ void SessionSettings::AppendFontSwitches(const content::BrowserContext& context,
 std::optional<base::flat_map<std::string, std::string>>
 SessionSettings::GetKeyboardLayoutMap(const content::BrowserContext& context) {
   const auto* settings = Get(context);
-  if (!settings || !settings->persona.linux_desktop) {
-    return std::nullopt;
-  }
-  return LinuxKeyboardLayoutMap(
-      settings->persona.linux_desktop->keyboard_layout);
+  return settings ? KeyboardLayoutMap(settings->persona) : std::nullopt;
 }
 
 void SessionSettings::ApplyColorProviderColorMaps(
