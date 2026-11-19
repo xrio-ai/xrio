@@ -27,10 +27,11 @@ export class DiagnosticOptions extends Schema.Class<DiagnosticOptions>("Diagnost
 /**
  * Evidence from one Fresh Session, even when the site's Verdict is a block.
  * The page timing ends at HTML capture, before inspection and screenshot.
- * Session preparation includes the Route and Exit IP check, and a first
+ * Session preparation includes the Route and Exit IP check, a first
  * Session closed because its page failed on its exit, when the page loaded
- * again in a new one. Browser startup belongs to the Engine Layer's caller
- * and is not included here.
+ * again in a new one, and the wait for the page's turn among its Site's
+ * requests under the politeness limits. Browser startup belongs to the
+ * Engine Layer's caller and is not included here.
  */
 export const DiagnosticResult = Schema.Struct({
   url: Schema.String,

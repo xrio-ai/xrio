@@ -19,7 +19,8 @@
     "@xrio/contract": "workspace:*",
     "@xrio/driver": "workspace:*",
     "effect": "catalog:",
-    "mmdb-lib": "catalog:"
+    "mmdb-lib": "catalog:",
+    "tldts": "catalog:"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",

@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { HttpUrl } from "@xrio/contract"
+import { Schema } from "effect"
+import { getDomain } from "tldts"
+
+/**
+ * A Site: a registrable domain, such as `amazon.com`, which holds
+ * `shop.amazon.com` too. The unit of the Engine's politeness limits and of
+ * what it learns about sites.
+ */
+export const Site = Schema.String.pipe(Schema.brand("Site"))
+export type Site = typeof Site.Type
+
+/**
+ * The Site of a URL: its host's registrable domain under the
+ * Public Suffix List, as the URL standard defines it, with the list's private
+ * suffixes, so that `alice.github.io` and `bob.github.io` are two Sites, as
+ * they are to a browser. A host with no registrable domain is a Site of its
+ * own: an IP address, a single-label name such as `localhost`, or a public
+ * suffix itself. The host is read as a browser reads it, in lowercase and
+ * punycode, without the DNS root's dot.
+ */
+export const of = (url: HttpUrl): Site => {
+  const host = new URL(url).hostname.replace(/\.$/, "")
+  return Site.make(getDomain(host, { allowPrivateDomains: true, extractHostname: false }) ?? host)
+}

@@ -669,16 +669,25 @@ export const makeTlsRefusingSite = Effect.gen(function*() {
   return { origin: `https://127.0.0.1:${port}`, port, pin, requests: () => requests }
 })
 
-/** A site that sends the start of a plain-text answer, `start`, and then nothing more. */
-export const makeStalledSite = (start: string) =>
+/**
+ * A site that sends the start of a plain-text answer, `start`, with
+ * `status` and `headers`, 200 and none unless given, and then nothing more,
+ * with the number of requests it has received.
+ */
+export const makeStalledSite = (
+  start: string,
+  answer: { readonly status?: number; readonly headers?: Readonly<Record<string, string>> } = {}
+) =>
   Effect.gen(function*() {
     const connections = new Set<Socket>()
+    let requests = 0
     const server = createHttpServer((_req, res) => {
-      res.writeHead(200, { "content-type": "text/plain" })
+      requests++
+      res.writeHead(answer.status ?? 200, { "content-type": "text/plain", ...answer.headers })
       res.write(start)
     })
     const port = yield* listen(server, connections)
-    return { origin: `http://127.0.0.1:${port}/` }
+    return { origin: `http://127.0.0.1:${port}/`, requests: () => requests }
   })
 
 /** A plain-HTTP site whose answer starts and never ends, with its open connections. */

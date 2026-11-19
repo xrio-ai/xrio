@@ -13,13 +13,15 @@ import {
   Timeout
 } from "@xrio/contract"
 import { type CdpConnectionClosed, type CdpProtocolError, type CdpTimeout, Page, type Protocol } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
+import { type Answer, type NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
+import * as Site from "./Site.ts"
 import * as Verdict from "./Verdict.ts"
 
 /** The errors a Fetch can end with. */
@@ -56,6 +58,10 @@ export class Fetcher extends Context.Service<Fetcher, {
    * request (see {@link failedOnItsExit}), the attempt loads the page once
    * more, in a new Session on another exit, if Sessions leave through a
    * Proxy Source and the request has time left.
+   *
+   * Each page loaded is one of its Site's requests, under the politeness
+   * limits (`Politeness`): it waits for its turn, and a Fetch that gets none
+   * before the time for its page runs out fails with `Timeout`.
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
   /**
@@ -63,7 +69,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * inspection as Fetch. Retains refused and partial pages for measurement,
    * without turning them into successful Fetch responses. Loads the page
    * again only as Fetch does, after it failed on its Session's exit, and
-   * notes it.
+   * notes it. Each page loaded waits for its turn among its Site's requests
+   * as a Fetch's does, and one that gets none in time fails with `Timeout`.
    */
   readonly diagnose: (
     request: FetchRequest,
@@ -162,6 +169,51 @@ const navigateOptions = (
   if (request.referer !== undefined) return { referrer: request.referer }
   return pool.xrioBrowser ? defaultArrival : {}
 }
+
+/** A document's response, as the politeness limits read it. */
+const respondedWith = (response: Protocol.Network.Response): Answer => ({
+  _tag: "Responded",
+  status: response.status,
+  retryAfter: headerOf(response.headers, "retry-after")
+})
+
+/** The error of a request whose page the Site's limits give no turn or start in time. */
+const noTurn = (request: FetchRequest) => (error: NoTurnInTime) =>
+  new Timeout({
+    message: `${withoutQuery(request.url)} had no turn among ${error.site}'s requests in time: ${error.reason}`,
+    timeoutMs: request.timeoutMs
+  })
+
+/** Waits for the request to start in its turn, right before its page is sent for; none in time is a `Timeout`. */
+const startInTurn = (request: FetchRequest, turn: Turn) => turn.start.pipe(Effect.mapError(noTurn(request)))
+
+/**
+ * Navigates in a turn among the Site's requests, once it has started, and
+ * tells the Site's limits how the site answered: every response to the
+ * page's documents as it arrives, for as long as the calling scope, the
+ * Session's, lasts, so that a `Retry-After` holds the Site while a page
+ * still loads, or once it has replaced itself; and that it gave no answer
+ * when the navigation failed on the network before any response, unless it
+ * failed on the Session's exit, which no site saw, or found a file to
+ * download.
+ */
+const navigateInTurn = Effect.fn("Fetcher.navigateInTurn")(
+  function*(turn: Turn, page: Page.Page, url: string, options: Page.NavigateOptions) {
+    let responded = false
+    const responses = yield* Page.observeDocumentResponses(page)
+    yield* Effect.forkScoped(Stream.runForEach(responses, (response) => {
+      responded = true
+      return turn.answered(respondedWith(response))
+    }))
+    return yield* Page.navigate(page, url, options).pipe(
+      Effect.tapError((error) =>
+        error instanceof Page.NavigationError && !responded && !error.download && !failedOnItsExit(error)
+          ? turn.answered({ _tag: "NoResponse" })
+          : Effect.void
+      )
+    )
+  }
+)
 
 /** The browser's error name without its `net::` prefix, as the contract writes it. */
 const errorName = (reason: string) => reason.replace(/^net::/, "")
@@ -274,6 +326,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   const pool = yield* SessionPool
   const content = yield* Content.Content
   const guard = yield* Guard
+  const politeness = yield* Politeness
 
   const inspect = Effect.fn("Fetcher.inspect")(function*(source: Content.Source, response: Protocol.Network.Response) {
     const refreshHeader = headerOf(response.headers, "refresh")
@@ -312,19 +365,20 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   )
 
   /**
-   * A Fresh Session for `request`, and what `load` does in it: open its page
-   * and navigate it, telling through `failure` how the navigation failed, if
-   * it did. A navigation that failed on the Session's exit
-   * ({@link failedOnItsExit}) loads once more, in a new Session on another
-   * exit, when Sessions leave through a Proxy Source and the request has time
-   * left for a page. The first Session is closed first, and what it carried
+   * A Fresh Session for `request`, its page's turn among its Site's
+   * requests, and what `load` does with them: open its page and navigate it,
+   * telling through `failure` how the navigation failed, if it did. A
+   * navigation that failed on the Session's exit ({@link failedOnItsExit})
+   * loads once more, in a new Session on another exit and a turn of its own,
+   * when Sessions leave through a Proxy Source and the request has time left
+   * for a page. The first Session is closed first, and what it carried
    * counts in the new one's `transferred`, as the request's cost. Each
    * Session's Exit IP check gets at most `checkShare` of the time left.
    */
   const inSession = Effect.fn("Fetcher.inSession")(function*<A, E>(
     request: FetchRequest,
     startedAt: number,
-    load: (session: Session) => Effect.Effect<A, E, Scope.Scope>,
+    load: (session: Session, turn: Turn) => Effect.Effect<A, E, Scope.Scope>,
     failure: (loaded: A) => Page.NavigationError | undefined
   ) {
     const scope = yield* Scope.Scope
@@ -332,12 +386,21 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     const attempt = Effect.fn("Fetcher.attemptInSession")(function*() {
       const own = yield* Scope.fork(scope)
       return yield* Effect.gen(function*() {
-        const session = yield* pool.fresh({
-          ...(request.country === undefined ? {} : { country: request.country }),
-          ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
-          checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare)
-        })
-        return { own, session, loaded: yield* load(session) }
+        // The page's turn, once the Session is ready, keeps its place in
+        // flight until the page and the Session have closed.
+        const { prepared: session, turn } = yield* turnAfter(
+          politeness,
+          Site.of(request.url),
+          pageDeadline(request, startedAt),
+          Effect.gen(function*() {
+            return yield* pool.fresh({
+              ...(request.country === undefined ? {} : { country: request.country }),
+              ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
+              checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare)
+            })
+          })
+        ).pipe(Effect.catchTag("NoTurnInTime", (error) => Effect.fail(noTurn(request)(error))))
+        return { own, session, loaded: yield* load(session, turn) }
       }).pipe(Scope.provide(own))
     })
 
@@ -363,13 +426,14 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   })
 
   /**
-   * Opens the Session's page and navigates it to the request's URL, by
-   * `deadline`, watching its documents from before the navigation, so that
-   * those the page goes on to after it settles are seen too. A navigation
-   * the browser could not load at all is returned, for `inSession` to read.
+   * Opens the Session's page and navigates it to the request's URL, in its
+   * turn among its Site's requests, by `deadline`, watching its documents
+   * from before the navigation, so that those the page goes on to after it
+   * settles are seen too. A navigation the browser could not load at all is
+   * returned, for `inSession` to read.
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
-    function*(request: FetchRequest, session: Session, deadline: number) {
+    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number) {
       if (deadline <= (yield* Clock.currentTimeMillis)) {
         return yield* new Timeout({
           message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session`,
@@ -378,8 +442,10 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       }
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
-      // The time left read now, once the page is open, so that the navigation ends by `deadline`.
-      const navigation = yield* Page.navigate(page, request.url, {
+      yield* startInTurn(request, turn)
+      // The time left read now, once the page is open and the request has
+      // started, so that the navigation ends by `deadline`.
+      const navigation = yield* navigateInTurn(turn, page, request.url, {
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
         ...navigateOptions(request, pool)
       }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
@@ -440,7 +506,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const { session, loaded } = yield* inSession(
         request,
         startedAt,
-        (candidate) => navigateIn(request, candidate, deadline),
+        (candidate, turn) => navigateIn(request, candidate, turn, deadline),
         ({ navigation }) => navigation instanceof Page.NavigationError ? navigation : undefined
       )
       if (loaded.navigation instanceof Page.NavigationError) return yield* loaded.navigation
@@ -522,14 +588,15 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const { session, loaded, retried } = yield* inSession(
         request,
         startedAt,
-        (candidate) =>
+        (candidate, turn) =>
           Effect.gen(function*() {
             const page = yield* candidate.openPage
             const snapshot = yield* Page.observeDocument(page)
             const waitForNetwork = yield* Page.observeNetwork(page)
+            yield* startInTurn(request, turn)
             const pageStartedAt = yield* Clock.currentTimeMillis
             const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
-            const navigated = yield* Page.navigate(page, request.url, {
+            const navigated = yield* navigateInTurn(turn, page, request.url, {
               maxWait: Duration.millis(loadBudget),
               until: "load",
               ...navigateOptions(request, pool)

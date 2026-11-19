@@ -5,11 +5,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Logger, Result, Schema, type Scope } from "effect"
+import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result, Schema, type Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
 import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
@@ -144,15 +145,31 @@ class DiagnosticFixtureError extends Schema.TaggedError<DiagnosticFixtureError>(
 }) {}
 
 /**
+ * Site limits that hold no request. The local sites share the Site
+ * 127.0.0.1, so that under the default limits each case would wait for the
+ * turns of the cases before it, and for the holds their refusals and errors
+ * bring.
+ */
+const unlimited: SiteLimitsSettings = {
+  maxInFlight: 1_000,
+  intervalMs: 0,
+  backoffMs: 0,
+  maxBackoffMs: 0,
+  maxRetryAfterMs: 0
+}
+
+/**
  * The Engine on `browser`, the browser under test unless given, with the IP
- * echo endpoint `echoEndpoint`, through `proxySource` or else Direct. Its
- * Guard opens loopback, where local sites stand in for the web, and its
- * location database places 93.184.216.0/24 in Berlin.
+ * echo endpoint `echoEndpoint`, through `proxySource` or else Direct, and
+ * `siteLimits`, or else none. Its Guard opens loopback, where local sites
+ * stand in for the web, and its location database places 93.184.216.0/24 in
+ * Berlin.
  */
 const engineLayer = (options: {
   readonly echoEndpoint: string
   readonly browser?: string
   readonly proxySource?: ProxySource
+  readonly siteLimits?: SiteLimitsSettings
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     const berlin = {
@@ -170,7 +187,8 @@ const engineLayer = (options: {
       locationDatabase: yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]])),
       echoEndpoint: options.echoEndpoint,
       ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
-      allow: ["127.0.0.1", "localhost"]
+      allow: ["127.0.0.1", "localhost"],
+      siteLimits: options.siteLimits ?? unlimited
     })
   }))
 
@@ -178,11 +196,14 @@ const engineLayer = (options: {
  * The Engine with the local site beside it, which stands in for the web.
  * `echo` gives the IP echo endpoint.
  */
-const fetcherLayer = (echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>) =>
+const fetcherLayer = (
+  echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>,
+  siteLimits?: SiteLimitsSettings
+) =>
   Layer.unwrap(Effect.gen(function*() {
     const { origin, received } = yield* site
     return Layer.mergeAll(
-      engineLayer({ echoEndpoint: yield* echo(origin) }),
+      engineLayer({ echoEndpoint: yield* echo(origin), ...(siteLimits === undefined ? {} : { siteLimits }) }),
       Layer.succeed(Site)(Site.of({ origin, received }))
     )
   })).pipe(Layer.provideMerge(NodeServices.layer))
@@ -193,8 +214,9 @@ const fetcherLayer = (echo: (origin: string) => Effect.Effect<string, never, Sco
  * and a site, each over HTTPS on a port of its own, which the browser trusts
  * by their certificates. The endpoint answers with 93.184.216.34. `nowhere`
  * is a URL the proxy opens no tunnel to, where the site's `/away` redirects.
+ * The Engine has `siteLimits`, or else none.
  */
-const throughProxy = (failingExits: ReadonlyArray<FailingExit> = []) =>
+const throughProxy = (failingExits: ReadonlyArray<FailingExit> = [], siteLimits?: SiteLimitsSettings) =>
   Effect.gen(function*() {
     const nowhere = `https://127.0.0.1:${yield* unusedPort}/`
     const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
@@ -216,7 +238,8 @@ const throughProxy = (failingExits: ReadonlyArray<FailingExit> = []) =>
         `--ignore-certificate-errors-spki-list=${echo.pin},${httpsSite.pin},${refusingSite.pin}`
       ]),
       echoEndpoint: `${echo.origin}/trace`,
-      proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+      proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` },
+      ...(siteLimits === undefined ? {} : { siteLimits })
     }))
     return { fetcher: Context.get(engine, Fetcher.Fetcher), proxy, httpsSite, refusingSite, nowhere }
   })
@@ -238,6 +261,22 @@ const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   })
 
 const request = Schema.decodeUnknownEffect(FetchRequest)
+
+/**
+ * The error of the first of up to 20 Fetches of `url` that the Site's hold
+ * fails, a second apart: the hold begins once the browser has reported the
+ * answer that brings it. A Fetch the Site is not yet held for loads.
+ */
+const firstHold = (url: string) =>
+  Effect.gen(function*() {
+    const fetcher = yield* Fetcher.Fetcher
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const result = yield* Effect.result(fetcher.fetch(yield* request({ url })))
+      if (Result.isFailure(result) && result.failure._tag === "Timeout") return result.failure
+      yield* Effect.sleep("1 second")
+    }
+    return assert.fail(`no Fetch of ${url} was held`)
+  })
 
 /** Fetches a path of the local site. */
 const fetchPath = (path: string, fields: Readonly<Record<string, unknown>> = {}) =>
@@ -811,6 +850,126 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     }
   )
 
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { ...unlimited, maxInFlight: 1 }), {
+    excludeTestServices: true
+  })("and one request of a Site in flight at a time", (it) => {
+    it.effect(
+      "fails a Fetch with Timeout when the Site's request in flight holds it until its time runs out, and holds no other Site",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* Site
+          // A page of the Site 127.0.0.1 that loads until its own time runs out.
+          const stalled = yield* makeStalledSite("x")
+          const loading = yield* Effect.forkChild(
+            fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 60_000 }))
+          )
+          yield* eventually(() => stalled.requests() === 1)
+          const timeoutMs = 5_000 * timeScale
+          const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs })))
+          assert.deepStrictEqual([error._tag, error._tag === "Timeout" ? error.timeoutMs : 0], ["Timeout", timeoutMs])
+          assert.include(error.message, "had no turn among 127.0.0.1's requests in time")
+          // The Site localhost is another, which goes on.
+          const other = yield* fetcher.fetch(
+            yield* request({ url: `${origin.replace("127.0.0.1", "localhost")}/article` })
+          )
+          assert.strictEqual(other.meta.status, 200)
+          yield* Fiber.interrupt(loading)
+        })
+    )
+  })
+
+  // Retry-After honored in full, as by default; each case in an Engine of
+  // its own, since each holds the Site 127.0.0.1.
+  const honoringRetryAfter = { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
+
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+    excludeTestServices: true
+  })("and a Site that answers 429 with a page that never ends", (it) => {
+    it.effect("holds the Site from the moment a 429's Retry-After arrives, while its page still loads", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* Site
+        const stalled = yield* makeStalledSite("x".repeat(4_096), { status: 429, headers: { "retry-after": "600" } })
+        const loading = yield* Effect.forkChild(
+          fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 60_000 }))
+        )
+        const error = yield* firstHold(`${origin}/article`)
+        assert.include(
+          error.message,
+          "had no turn among 127.0.0.1's requests in time: its errors or its Retry-After hold it"
+        )
+        assert.isUndefined(loading.pollUnsafe())
+        yield* Fiber.interrupt(loading)
+      }))
+  })
+
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+    excludeTestServices: true
+  })("and a Site whose page sends itself on to a 429 that never ends", (it) => {
+    it.effect("holds the Site for the 429's Retry-After as it arrives, though the first document answered 200", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* Site
+        const stalled = yield* makeStalledSite("x".repeat(4_096), { status: 429, headers: { "retry-after": "600" } })
+        const start = yield* makeTextSite({
+          "/start": html(200, page(`<p>One moment.</p><script>location.replace('${stalled.origin}')</script>`))
+        })
+        const loading = yield* Effect.forkChild(
+          fetcher.fetch(yield* request({ url: `${start.origin}/start`, timeoutMs: 60_000 }))
+        )
+        const error = yield* firstHold(`${origin}/article`)
+        assert.include(error.message, "its errors or its Retry-After hold it")
+        assert.strictEqual(stalled.requests(), 1)
+        yield* Fiber.interrupt(loading)
+      }))
+  })
+
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+    excludeTestServices: true
+  })("and a Site whose refusal replaces itself with a 429 after its navigation", (it) => {
+    it.effect("holds the Site for a 429 the page reaches while the Fetch waits for it to replace itself", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* Site
+        const refusing = yield* makeTextSite({
+          // A thin refusal that replaces itself once its network has long been quiet.
+          "/start": html(
+            403,
+            page("<p>Checking.</p><script>setTimeout(() => location.replace('/limited'), 2000)</script>")
+          ),
+          "/limited": { ...html(429, page("<h1>Too many requests</h1>")), headers: { "retry-after": "600" } }
+        })
+        const error = yield* Effect.flip(
+          fetcher.fetch(yield* request({ url: `${refusing.origin}/start`, timeoutMs: 6_000 * timeScale }))
+        )
+        assert.strictEqual(error._tag, "Blocked")
+        const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article` })))
+        assert.include(held.message, "its errors or its Retry-After hold it")
+      }))
+  })
+
+  layer(
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+      ...unlimited,
+      backoffMs: 600_000,
+      maxBackoffMs: 600_000
+    }),
+    { excludeTestServices: true }
+  )("and a backoff", (it) => {
+    it.effect("does not count a page that got nothing in time as the Site's error", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* Site
+        const stalled = yield* makeStalledSite("x")
+        const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 })))
+        assert.strictEqual(error._tag, "Timeout")
+        // The same Site, which an error would hold for ten minutes.
+        const { meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/article` }))
+        assert.strictEqual(meta.status, 200)
+      }))
+  })
+
   layer(
     fetcherLayer(() => Effect.map(makeStalledSite("x"), (stalled) => stalled.origin)),
     { excludeTestServices: true }
@@ -918,6 +1077,18 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
             ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 2]
           )
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "counts the page loaded again in a new Session as a new request of its Site",
+      () =>
+        Effect.gen(function*() {
+          // Ten minutes between two of a Site's requests leave the second no turn.
+          const { fetcher, httpsSite, proxy } = yield* throughProxy(["breaking"], { ...unlimited, intervalMs: 600_000 })
+          const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article` })))
+          assert.deepStrictEqual([error._tag, proxy.exits().length], ["Timeout", 2])
+          assert.include(error.message, "its requests start 600000 ms apart")
         })
     )
 

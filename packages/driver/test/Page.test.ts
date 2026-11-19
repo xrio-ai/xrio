@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Fiber, Scope } from "effect"
+import { Effect, Exit, Fiber, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
@@ -429,6 +429,23 @@ describe("Page.navigate", () => {
         loaded: true,
         networkQuiet: true
       })
+    }))
+})
+
+describe("Page.observeDocumentResponses", () => {
+  it.effect("gives each response to the page's documents as it arrives, before the page loads, and no frame's", () =>
+    Effect.gen(function*() {
+      const { browser, page, responded } = yield* openPage()
+      const responses = yield* Page.observeDocumentResponses(page)
+      const statuses = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 2)))
+      const navigation = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* responded("https://ads.test/frame", 500, "L9", "F2")
+      // A document the page goes on to by itself.
+      yield* responded("https://a.test/limited", 429, "L2")
+      assert.deepStrictEqual((yield* Fiber.join(statuses)).map((response) => response.status), [200, 429])
+      assert.isUndefined(navigation.pollUnsafe())
     }))
 })
 

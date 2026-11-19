@@ -420,6 +420,22 @@ export const observeDocument = Effect.fn("Page.observeDocument")(function*(page:
 })
 
 /**
+ * The responses to the page's documents, from now until the calling scope
+ * closes; start watching before navigating. Each comes once, as its headers
+ * arrive, before its page has loaded: the response a document's request
+ * gets after its redirects, for the navigation and for every document the
+ * page goes on to, scripted ones included. Frames' documents are left out.
+ */
+export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses")(function*(page: Page) {
+  const responses = yield* page.listen("Network.responseReceived")
+  return responses.pipe(
+    // A page target's main frame has the target's id.
+    Stream.filter((event) => event.type === "Document" && event.frameId === page.targetId),
+    Stream.map((event) => event.response)
+  )
+})
+
+/**
  * Tracks main-frame requests on the attached target until the scope closes. The
  * returned wait requires zero requests for 500 ms, within its budget. Start
  * tracking before navigation so requests already in flight are counted.

@@ -75,6 +75,7 @@ const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): strin
   if (error._tag === "PersonaLibraryError") {
     return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
   }
+  if (error._tag === "InvalidSiteLimits") return `The Site limits cannot be used: ${error.reason}`
   return `XRIO_PROXY cannot be used: ${error.reason}`
 }
 
