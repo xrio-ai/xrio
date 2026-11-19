@@ -3,6 +3,7 @@ import { Content } from "@xrio/content"
 import type { Browser } from "@xrio/driver"
 import { type FileSystem, Layer, type Path } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
+import * as Cache from "./Cache.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import type { NameResolverUrl } from "./DnsOverHttps.ts"
 import * as Fetcher from "./Fetcher.ts"
@@ -22,8 +23,8 @@ export interface EngineOptions {
   /** The location database: a MaxMind DB file with city records, such as DB-IP Lite City. */
   readonly locationDatabase: string
   /**
-   * The state directory, where the Engine keeps what it learns, such as
-   * Playbooks, private to this user. Created if needed.
+   * The state directory, where the Engine keeps its state, such as
+   * Playbooks and cached pages, private to this user. Created if needed.
    */
   readonly stateDirectory: string
   /** Where Sessions leave from; Direct, from this machine's own address, without one. */
@@ -49,6 +50,58 @@ export interface EngineOptions {
    * attempt starts in `headless`, and nothing acts on a pin.
    */
   readonly pinnedModes?: Playbook.PinnedModesSettings
+  /**
+   * The maximum age, in milliseconds, of the cached results a request that
+   * names none takes: 0 unless given, so that every page is fetched live.
+   */
+  readonly maxAgeMs?: number
+}
+
+/**
+ * Whether a variable of the browser's environment can change what a page
+ * shows: its locale, time zone and fonts. The display variables never do,
+ * since whether a browser has a display is `headless`, and one with windows
+ * on Linux gets an X server of its own. `HOME` and the XDG folders, where
+ * fontconfig finds a user's own fonts, are normally the same for every run
+ * of one user. Others, such as `PATH` or `XDG_SESSION_ID`, differ between
+ * shells and logins without changing a page, and would only keep one run of
+ * `xrio` from taking another's results.
+ */
+const pageVariable = (name: string) =>
+  ["LANG", "LANGUAGE", "TZ"].includes(name.toUpperCase()) || /^(LC_|FONTCONFIG_)/i.test(name)
+
+/**
+ * The Engine's settings that change what a Fetch returns, which keep its
+ * cached results apart from those of other settings: the browser, whether it
+ * is headless and its screen, which decide the Persona, what a page lays out
+ * and the referer a request gets by default; the variables of its
+ * environment that set its locale, time zone and fonts, `LANG`, `LANGUAGE`,
+ * `TZ`, `LC_*` and `FONTCONFIG_*`; the location database, which gives a
+ * Session its timezone and languages; how Sessions leave, Direct or through
+ * which Proxy Source, without its password; and the private destinations
+ * the Guard lets through, so that a page it no longer allows is never
+ * returned from the cache.
+ *
+ * Runs whose home or XDG folders differ share their results, so a run that
+ * changes the user's own fonts should use a state directory of its own.
+ */
+export const cachePartition = (options: EngineOptions): string => {
+  const source = options.proxySource?.url
+  // A URL that cannot be read stops the Engine at the Relay.
+  const parsed = source !== undefined && URL.canParse(source) ? new URL(source) : undefined
+  return JSON.stringify({
+    browser: {
+      executablePath: options.browser.executablePath,
+      headless: options.browser.headless,
+      screen: options.browser.screen,
+      environment: Object.entries(options.browser.environment)
+        .filter(([name]) => pageVariable(name))
+        .toSorted(([a], [b]) => a.localeCompare(b))
+    },
+    locationDatabase: options.locationDatabase,
+    route: source === undefined ? "direct" : `${parsed?.protocol}//${parsed?.username}@${parsed?.host}`,
+    allow: options.allow.toSorted()
+  })
 }
 
 /**
@@ -58,6 +111,7 @@ export interface EngineOptions {
 export type EngineUnavailable =
   | Guard.InvalidAllowEntry
   | Politeness.InvalidSiteLimits
+  | Cache.InvalidCacheSettings
   | Playbook.InvalidPinnedModes
   | Storage.StorageUnavailable
   | Storage.MigrationFailed
@@ -70,11 +124,11 @@ export type EngineUnavailable =
 /**
  * The Engine: its Guard, its Relay, the location database, the Session
  * Pool, which starts the browser, the politeness limits, its Storage in the
- * state directory, the Playbooks, and the Fetcher, which teaches them, wired
- * together as every interface needs them. Closing the Layer stops the
- * browser and closes the database. First, on Linux, it lowers this
- * process's core size limit to 1 byte, so that the browser and every other
- * process it starts inherit it (`CoreSizeLimit`).
+ * state directory, the Playbooks, the cache, and the Fetcher, which teaches
+ * the Playbooks, wired together as every interface needs them. Closing the
+ * Layer stops the browser and closes the database. First, on Linux, it
+ * lowers this process's core size limit to 1 byte, so that the browser and
+ * every other process it starts inherit it (`CoreSizeLimit`).
  */
 export const layer = (
   options: EngineOptions
@@ -97,9 +151,15 @@ export const layer = (
       Content.layer
     ))
   )
-  const playbooks = Playbook.layer(options.pinnedModes).pipe(Layer.provide(Storage.layer(options.stateDirectory)))
+  // One Storage, so that the Playbooks and the cache share one database.
+  const storage = Storage.layer(options.stateDirectory)
+  const playbooks = Playbook.layer(options.pinnedModes).pipe(Layer.provide(storage))
+  const cache = Cache.layer(options.stateDirectory, {
+    ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
+    partition: cachePartition(options)
+  }).pipe(Layer.provide(storage))
   return Fetcher.layer.pipe(
-    Layer.provide(Layer.mergeAll(pool, Content.layer, guard, Politeness.layer(options.siteLimits))),
+    Layer.provide(Layer.mergeAll(pool, Content.layer, guard, Politeness.layer(options.siteLimits), cache)),
     Layer.provideMerge(playbooks),
     Layer.provide(CoreSizeLimit.layer)
   )

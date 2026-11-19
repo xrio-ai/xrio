@@ -47,6 +47,11 @@ export const defaultStateDirectory = (platform: NodeJS.Platform): Config.Config<
   userFolder(platform, { macOS: "Application Support", variable: "XDG_DATA_HOME", fallback: join(".local", "share") })
     .pipe(Config.map((data) => join(data, "xrio")))
 
+/** A maximum age, in whole seconds, as many as milliseconds can count exactly. */
+const MaxAgeSeconds = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1_000) })
+)
+
 /**
  * The settings of the Engine that `xrio` runs, as flags that fall back to
  * environment variables. The Proxy Source is read from the environment only
@@ -72,8 +77,16 @@ export const settingsFlags = {
       Config.String("XRIO_STATE_DIRECTORY").pipe(Config.orElse(() => defaultStateDirectory(process.platform)))
     ),
     Flag.withDescription(
-      "Where the Engine keeps what it learns of each Site, private to this user (or XRIO_STATE_DIRECTORY; by "
+      "Where the Engine keeps its state, such as Playbooks and cached pages, private to this user (or XRIO_STATE_DIRECTORY; by "
         + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux)"
+    )
+  ),
+  maxAge: Flag.Int("max-age").pipe(
+    Flag.withSchema(MaxAgeSeconds),
+    Flag.withFallbackConfig(Config.schema(MaxAgeSeconds, "XRIO_MAX_AGE").pipe(Config.withDefault(0))),
+    Flag.withDescription(
+      "How many seconds old a cached result may be to be returned instead of fetching the page live, and whether "
+        + "results are cached: 0, the default, fetches every page live and caches nothing (or XRIO_MAX_AGE)"
     )
   ),
   echoEndpoint: Flag.String("echo-endpoint").pipe(
@@ -139,6 +152,7 @@ export const engineOptions = (
   },
   locationDatabase: settings.locationDatabase,
   stateDirectory: settings.stateDirectory,
+  maxAgeMs: settings.maxAge * 1_000,
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),
   ...Option.match(settings.echoEndpoint, { onNone: () => ({}), onSome: (echoEndpoint) => ({ echoEndpoint }) }),
   ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),

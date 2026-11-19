@@ -10,6 +10,7 @@ const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings 
   browser: "/opt/xrio/chrome",
   locationDatabase: "/var/xrio/location.mmdb",
   stateDirectory: "/var/xrio/state",
+  maxAge: 0,
   echoEndpoint: Option.none(),
   nameResolver,
   allow: []
@@ -20,6 +21,12 @@ describe("engineOptions", () => {
     const resolver = Schema.decodeUnknownSync(Relay.NameResolverUrl)("https://resolver.test/dns-query")
     assert.strictEqual(engineOptions(settings(Option.some(resolver)), Option.none()).nameResolver, resolver)
     assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "nameResolver")
+  })
+
+  it("gives the Engine the state directory, and the maximum age in milliseconds", () => {
+    const options = engineOptions({ ...settings(Option.none()), maxAge: 90 }, Option.none())
+    assert.strictEqual(options.stateDirectory, "/var/xrio/state")
+    assert.strictEqual(options.maxAgeMs, 90_000)
   })
 })
 

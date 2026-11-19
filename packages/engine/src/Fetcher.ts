@@ -17,6 +17,7 @@ import {
 import { type CdpConnectionClosed, type CdpProtocolError, type CdpTimeout, Page, type Protocol } from "@xrio/driver"
 import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
+import { Cache } from "./Cache.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
@@ -42,10 +43,13 @@ export interface FetchOptions {
 /** Carries out Fetches: one URL in, its content in the requested Formats out. */
 export class Fetcher extends Context.Service<Fetcher, {
   /**
-   * Fetches `request.url` in a Fresh Session and returns its
-   * content with how it was obtained. A page the site refused is
-   * the error `Blocked`, never a result; the site's own error pages, such as
-   * a 404 with content, are results with their status.
+   * Fetches `request.url` in a Fresh Session and returns its content with
+   * how it was obtained, or, when the request allows a maximum age above 0,
+   * a result cached within it (`Cache`). `timeoutMs` bounds the live load
+   * alone, from its start: reading and writing the cache come on top. A
+   * page the site refused is the error `Blocked`, never a result; the site's
+   * own error pages, such as a 404 with content, are results with their
+   * status.
    *
    * A site may refuse a page with one that runs a check in the browser and,
    * once the check passes, replaces itself with the page asked for. So after
@@ -387,6 +391,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   const content = yield* Content.Content
   const guard = yield* Guard
   const politeness = yield* Politeness
+  const cache = yield* Cache
   const playbooks = yield* Playbooks
 
   const inspect = Effect.fn("Fetcher.inspect")(function*(
@@ -733,10 +738,14 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     yield* checkReferer(request, pool)
 
     const fetched = Effect.scoped(Effect.gen(function*() {
-      const deadline = pageDeadline(request, startedAt)
+      // The page's time counts from the live load's start, after any look
+      // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
+      // start to its result, but not the time the cache then takes to keep it.
+      const loadStartedAt = yield* Clock.currentTimeMillis
+      const deadline = pageDeadline(request, loadStartedAt)
       const { session, mode, page } = request.mode === "http"
-        ? yield* heldPage(request, startedAt, deadline)
-        : yield* loadedPage(request, startedAt, deadline)
+        ? yield* heldPage(request, loadStartedAt, deadline)
+        : yield* loadedPage(request, loadStartedAt, deadline)
       const rendered = yield* content.render(page.source, { formats, fullPage })
       const meta: Meta = {
         requestId,
@@ -758,11 +767,16 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       return result
     }))
 
-    return yield* fetched.pipe(
+    // The time limit is the page's: a result loaded in time is returned
+    // whether or not the cache then keeps it. A result from the cache loads
+    // no page, so it takes no turn of its Site.
+    const live = fetched.pipe(
       Effect.timeoutOrElse({
         duration: Duration.millis(timeoutMs),
         orElse: () => Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
-      }),
+      })
+    )
+    return yield* cache.through(request, { requestId, startedAt }, live).pipe(
       Effect.catchTag("NavigationError", (error) =>
         Effect.fail(
           error.download

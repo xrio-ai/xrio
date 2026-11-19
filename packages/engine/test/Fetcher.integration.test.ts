@@ -7,6 +7,7 @@ import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result, Schema, type Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
+import { basename, dirname } from "node:path"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -106,6 +107,13 @@ const site = makeTextSite({
   ...Object.fromEntries(
     ["/playbook-empty", "/playbook-full"].map((path) => [path, html(200, page(`<p>${paragraph}</p>`))])
   ),
+  // Read only by the test of the cache, which counts its requests.
+  "/cached": html(200, page(`<article><h1>Kept</h1><p>${paragraph}</p></article>`)),
+  // A refusal without a body, which the Fetch does not wait on.
+  "/cached-refusal": html(403, ""),
+  "/cached-slowly": html(200, page(`<article><h1>Kept slowly</h1><p>${paragraph}</p></article>`)),
+  "/read-slowly": html(200, page(`<article><h1>Read slowly</h1><p>${paragraph}</p></article>`)),
+  "/read-slowly-held": html(200, page(`<article><h1>Read slowly, held</h1><p>${paragraph}</p></article>`)),
   // Pages that say what their scripts read of how they were reached, one for each test that reads its request.
   ...Object.fromEntries(["/arrival-asked", "/arrival-diagnosed", "/arrival-default"].map((path) => [path, arrival])),
   "/diagnostic-refusal": html(403, page("<h1>Request refused</h1>")),
@@ -213,9 +221,10 @@ const unlimited: SiteLimitsSettings = {
  * The Engine on `browser`, the browser under test unless given, with the IP
  * echo endpoint `echoEndpoint`, through `proxySource` or else Direct, and
  * `siteLimits`, or else none, and `pinnedModes`, or else none, keeping its
- * state in `stateDirectory`, or else a new directory. Its Guard opens
- * loopback, where local sites stand in for the web, and its location database
- * places 93.184.216.0/24 in Berlin.
+ * state in `stateDirectory`, or else a new directory, and taking cached
+ * results only when a request asks. Its Guard opens loopback, where local
+ * sites stand in for the web, and its location database places
+ * 93.184.216.0/24 in Berlin.
  */
 const engineLayer = (options: {
   readonly echoEndpoint: string
@@ -304,6 +313,39 @@ const throughProxy = (failingExits: ReadonlyArray<FailingExit> = [], siteLimits?
     }))
     return { fetcher: Context.get(engine, Fetcher.Fetcher), proxy, httpsSite, refusingSite, nowhere }
   })
+
+/** How long, in milliseconds, the cache's files take to read and to write, for the tests that slow them. */
+interface CacheDelays {
+  read: number
+  write: number
+}
+
+/** Whether `path` is one of the cache's files, kept or being written, on any system. */
+const isCacheFile = (path: string) =>
+  basename(dirname(path)) === "cache" && (path.endsWith(".json") || path.endsWith(".partial"))
+
+/**
+ * This machine's file system, but slow to read and write the files of the
+ * cache, by `delays` as they are when each read or write starts.
+ */
+const slowCacheFiles = (delays: CacheDelays) =>
+  Layer.effect(
+    FileSystem.FileSystem,
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      return FileSystem.FileSystem.of({
+        ...fileSystem,
+        readFileString: (path, encoding) =>
+          isCacheFile(path)
+            ? Effect.delay(fileSystem.readFileString(path, encoding), Duration.millis(delays.read))
+            : fileSystem.readFileString(path, encoding),
+        writeFileString: (path, data, options) =>
+          isCacheFile(path)
+            ? Effect.delay(fileSystem.writeFileString(path, data, options), Duration.millis(delays.write))
+            : fileSystem.writeFileString(path, data, options)
+      })
+    })
+  )
 
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
 const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(`${user}:secret`).toString("base64")}`
@@ -709,6 +751,37 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
           assert.isAbove(meta.cost.bytes, data.markdown?.length ?? 0)
           assert.isAbove(meta.timingsMs.total, 0)
+        }))
+
+      it.effect("returns a page cached within the request's maximum age without loading it, and only an ok one", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          const requestsFor = (path: string) => received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
+          const live = yield* fetchPath("/cached", { maxAgeMs: 60_000 })
+          // A cached result is no attempt at its Site, so its Playbook learns nothing from it.
+          const playbooks = yield* Playbooks
+          const local = Site.Site.make("127.0.0.1")
+          const learned = yield* playbooks.show(local)
+          const cached = yield* fetchPath("/cached", { maxAgeMs: 60_000 })
+          assert.deepStrictEqual(yield* playbooks.show(local), learned)
+          assert.strictEqual(requestsFor("/cached"), 1)
+          assert.isFalse(live.meta.cached)
+          assert.isTrue(cached.meta.cached)
+          assert.isAtLeast(cached.meta.ageMs ?? -1, 0)
+          assert.isBelow(cached.meta.ageMs ?? Infinity, 30_000)
+          assert.deepStrictEqual(cached.data, live.data)
+          assert.deepStrictEqual(cached.meta.session, live.meta.session)
+          assert.strictEqual(cached.meta.cost.bytes, 0)
+          assert.notStrictEqual(cached.meta.requestId, live.meta.requestId)
+          // Without a maximum age, the Engine's is 0: the page loads live.
+          assert.isFalse((yield* fetchPath("/cached")).meta.cached)
+          assert.strictEqual(requestsFor("/cached"), 2)
+
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const error = yield* Effect.flip(fetchPath("/cached-refusal", { maxAgeMs: 60_000 }))
+            assert.strictEqual(error._tag, "Blocked")
+          }
+          assert.strictEqual(requestsFor("/cached-refusal"), 2)
         }))
 
       it.effect("takes the request id it is given", () =>
@@ -1386,6 +1459,55 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([meta.status, meta.session.exitCountry], [200, undefined])
         assert.isBelow(meta.timingsMs.total, timeoutMs)
       }))
+  })
+
+  const delays: CacheDelays = { read: 0, write: 0 }
+  layer(
+    Layer.unwrap(Effect.gen(function*() {
+      const { origin, received } = yield* site
+      return Layer.mergeAll(
+        engineLayer({ echoEndpoint: `${origin}/trace` }),
+        Layer.succeed(LocalSite)(LocalSite.of({ origin, received }))
+      )
+    })).pipe(Layer.provide(slowCacheFiles(delays)), Layer.provideMerge(NodeServices.layer)),
+    { excludeTestServices: true }
+  )("and a cache slow to read and write", (it) => {
+    it.effect("returns a page loaded in time, though keeping it in the cache takes longer than the time left", () =>
+      Effect.gen(function*() {
+        const timeoutMs = 8_000 * timeScale
+        delays.write = 10_000 * timeScale
+        const startedAt = yield* Clock.currentTimeMillis
+        const live = yield* fetchPath("/cached-slowly", { maxAgeMs: 60_000 * timeScale, timeoutMs })
+        assert.isFalse(live.meta.cached)
+        // It waited for the write, past the request's time.
+        assert.isAbove((yield* Clock.currentTimeMillis) - startedAt, timeoutMs)
+        delays.write = 0
+        const cached = yield* fetchPath("/cached-slowly", { maxAgeMs: 60_000 * timeScale })
+        assert.isTrue(cached.meta.cached)
+      }).pipe(Effect.ensuring(Effect.sync(() => (delays.write = 0)))))
+
+    // In each Mode, since `heldPage` and `loadedPage` are each given the live load's start and deadline.
+    for (const [mode, path] of [["headless", "/read-slowly"], ["http", "/read-slowly-held"]] as const) {
+      it.effect(`gives the page its whole time after a cached result that took long to read is found too old, in ${mode} Mode`, () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          yield* fetchPath(path, { mode, maxAgeMs: 60_000 * timeScale })
+          // The result is fresh when the Fetch looks into the index, and too
+          // old once its file has been read, past the share of the request's
+          // time that counted from its start would have been the page's.
+          delays.read = 4_600 * timeScale
+          const response = yield* fetchPath(path, {
+            mode,
+            maxAgeMs: 2_000 * timeScale,
+            timeoutMs: 5_000 * timeScale
+          })
+          assert.isFalse(response.meta.cached)
+          // It read the cached file, which only a result kept by the first Fetch can be.
+          assert.isAtLeast(response.meta.timingsMs.total, 4_600 * timeScale)
+          assert.deepStrictEqual([response.meta.mode, response.meta.status], [mode, 200])
+          assert.lengthOf(received.filter(({ line }) => line.startsWith(`GET ${path} `)), 2)
+        }).pipe(Effect.ensuring(Effect.sync(() => (delays.read = 0)))))
+    }
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a site over HTTPS", (it) => {

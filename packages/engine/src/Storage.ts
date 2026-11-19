@@ -98,6 +98,15 @@ export const migrations: ReadonlyArray<Migration> = [
     ) STRICT`
     // A Site's attempts in a Mode, in order, for reading and forgetting them.
     yield* sql`CREATE INDEX playbook_attempts_site ON playbook_attempts (site, mode, sequence)`
+  }),
+  // 3. The cache's index (`Cache`): when the result kept for each request was
+  // stored, by the digest that names the request and the result's file.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE cache_entries (
+      key TEXT PRIMARY KEY,
+      stored_at INTEGER NOT NULL
+    ) STRICT`
   })
 ]
 
@@ -179,20 +188,30 @@ export const connectMemory = (steps: ReadonlyArray<Migration>) => connect(":memo
 /** The database's file in the state directory. */
 export const databaseFile = "engine.db"
 
-// Only the Engine's user may read or change its state: it will hold what
+// Only the Engine's user may read or change its state: it holds what
 // Sessions and jobs saw. Permissions are set rather than trusted, whatever
 // the umask, and tightened on a directory or file that is looser.
 const privateDirectory = 0o700
-const privateFile = 0o600
+
+/** The permissions of a file in the state directory: readable and writable by the Engine's user only. */
+export const privateFile = 0o600
+
+/**
+ * Creates `directory`, with its parents, if it is missing, and makes it
+ * readable, writable and searchable by this user only, tightening it if it
+ * is looser: the state directory, or a folder of it.
+ */
+export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(function*(directory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory })
+  yield* fileSystem.chmod(directory, privateDirectory)
+})
 
 const prepare = Effect.fn("Storage.prepare")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const file = path.join(directory, databaseFile)
-  yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
-    Effect.andThen(fileSystem.chmod(directory, privateDirectory)),
-    Effect.mapError(unavailable(directory))
-  )
+  yield* makePrivateDirectory(directory).pipe(Effect.mapError(unavailable(directory)))
   // Created before SQLite opens it, so it is never readable by others, even
   // for a moment. SQLite gives its journal files the database's permissions.
   yield* fileSystem.writeFile(file, new Uint8Array(), { flag: "a", mode: privateFile }).pipe(

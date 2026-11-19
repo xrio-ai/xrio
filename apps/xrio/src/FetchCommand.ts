@@ -64,26 +64,41 @@ type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
 
 const isXrioError = Schema.is(XrioError)
 
-/** Why the Engine did not start, in words for the person who set it up. */
-const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): string => {
-  if (error._tag === "BrowserLaunchError") return `${error.message}${error.stderr === "" ? "" : `\n${error.stderr}`}`
-  if (error._tag === "LocationDatabaseUnavailable") {
-    return `No location database at ${error.path} (${error.reason}); `
-      + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
+/**
+ * Why the Engine did not start, in words for the person who set it up. Each
+ * reason is named for what it is: a reason the Engine gains fails to compile
+ * here until it has its own words.
+ */
+export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchInput, "allow">): string => {
+  switch (error._tag) {
+    case "BrowserLaunchError":
+      return `${error.message}${error.stderr === "" ? "" : `\n${error.stderr}`}`
+    case "LocationDatabaseUnavailable":
+      return `No location database at ${error.path} (${error.reason}); `
+        + "packages/engine/tools/fetch-location-database.sh downloads one, or name yours with --location-database"
+    case "InvalidAllowEntry":
+      return `--allow ${error.entry} is not a host name, an IP address or a CIDR range (${input.allow.join(", ")})`
+    case "PersonaLibraryError":
+      return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
+    case "InvalidSiteLimits":
+      return `The Site limits cannot be used: ${error.reason}`
+    case "InvalidPinnedModes":
+      return `The pinned Modes cannot be used: ${error.reason}`
+    case "StorageUnavailable":
+      // Its path is the state directory or its database; its reason says
+      // which failed, SQLite itself included.
+      return `The Engine's state cannot be kept at ${error.path}: ${error.reason}; --state-directory names where to keep it`
+    case "MigrationFailed":
+      return `The state directory's database cannot be used: ${error.reason}`
+    case "InvalidCacheSettings":
+      return `The cache's settings cannot be used: ${error.reason}`
+    // Both come from the proxy's URL: its form, or the country its user name names.
+    case "InvalidProxySource":
+    case "CountryUnavailable":
+      return `XRIO_PROXY cannot be used: ${error.reason}`
+    default:
+      return error satisfies never
   }
-  if (error._tag === "InvalidAllowEntry") {
-    return `--allow ${error.entry} is not a host name, an IP address or a CIDR range (${input.allow.join(", ")})`
-  }
-  if (error._tag === "PersonaLibraryError") {
-    return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
-  }
-  if (error._tag === "InvalidSiteLimits") return `The Site limits cannot be used: ${error.reason}`
-  if (error._tag === "InvalidPinnedModes") return `The pinned Modes cannot be used: ${error.reason}`
-  if (error._tag === "StorageUnavailable") {
-    return `The state directory cannot be used: ${error.path}: ${error.reason}; name another with --state-directory`
-  }
-  if (error._tag === "MigrationFailed") return `The state directory's database cannot be used: ${error.reason}`
-  return `XRIO_PROXY cannot be used: ${error.reason}`
 }
 
 const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {

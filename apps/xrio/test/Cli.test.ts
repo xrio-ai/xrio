@@ -89,6 +89,8 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["https://example.com/", "--no-referer"], engineUnavailable],
         [["https://example.com/", "--referer", "https://www.example.org/", "--no-referer"], exitCodes.invalid_request],
         [["https://example.com/", "--timeout", "0"], usageError],
+        [["https://example.com/", "--max-age", "-1"], usageError],
+        [["https://example.com/", "--max-age", "60"], engineUnavailable],
         [["https://example.com/", "--echo-endpoint", "not a url"], usageError]
       ] as const
       for (const [args, code] of cases) {
@@ -105,8 +107,8 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       yield* fileSystem.writeFileString(file, "")
       const ran = yield* xrio(["fetch", "https://example.com/", "--state-directory", file, ...noBrowser])
       assert.strictEqual(ran.code, engineUnavailable)
-      assert.isTrue(ran.stderr.startsWith(`xrio: The state directory cannot be used: ${file}: `), ran.stderr)
-      assert.include(ran.stderr, "name another with --state-directory")
+      assert.isTrue(ran.stderr.startsWith(`xrio: The Engine's state cannot be kept at ${file}: `), ran.stderr)
+      assert.include(ran.stderr, "--state-directory names where to keep it")
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("says with --json, as an error body, why the Engine could not start", () =>
@@ -134,6 +136,14 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       assert.strictEqual(noSession.code, engineUnavailable)
       assert.include(noSession.stderr, "XRIO_PROXY cannot be used: its user name has no -session-")
       assert.notInclude(direct.stderr + proxied.stderr + noSession.stderr, "secret")
+    }))
+
+  it.effect("reads the maximum age from XRIO_MAX_AGE, in whole seconds of at least 0", () =>
+    Effect.gen(function*() {
+      for (const [value, code] of [["600", engineUnavailable], ["-1", usageError], ["soon", usageError]] as const) {
+        const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], { env: { XRIO_MAX_AGE: value } })
+        assert.strictEqual(ran.code, code, `${value}: ${ran.stderr}`)
+      }
     }))
 
   it.effect("refuses a name resolver that is not an https URL without credentials, as a command line it cannot read", () =>

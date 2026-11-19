@@ -18,9 +18,10 @@ interface XrioOptions {
   /**
    * Variables over this process's environment, `undefined` to leave one out.
    * `XRIO_PROXY` is always left out unless given here, so that a developer's
-   * own proxy does not change what tests do, and `XRIO_STATE_DIRECTORY` is a
-   * new directory of the run's own, removed after it, so that no test learns
-   * into a developer's Playbooks or reads them.
+   * own proxy does not change what tests do, `XRIO_MAX_AGE` likewise, and
+   * `XRIO_STATE_DIRECTORY` is a new directory of the run's own, removed after
+   * it, so that no test reads or writes a developer's state, such as its
+   * Playbooks or cached pages.
    */
   readonly env?: Readonly<Record<string, string | undefined>>
   /** Whether writing to standard output fails, as on a full disk. */
@@ -67,6 +68,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     const variables: Readonly<Record<string, string | undefined>> = {
       ...process.env,
       XRIO_PROXY: undefined,
+      XRIO_MAX_AGE: undefined,
       XRIO_STATE_DIRECTORY: yield* FileSystem.FileSystem.pipe(
         Effect.flatMap((fileSystem) => fileSystem.makeTempDirectoryScoped()),
         Effect.provide(NodeServices.layer)

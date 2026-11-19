@@ -9,6 +9,13 @@ const defaultMode = Effect.succeed<Mode>("auto")
 const defaultFullPage = Effect.succeed(false)
 const defaultTimeoutMs = Effect.succeed(60_000)
 
+/**
+ * How old, in milliseconds, a cached result may be for a request to take it
+ * instead of fetching the page live. 0 takes none.
+ */
+export const MaxAgeMs = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export type MaxAgeMs = typeof MaxAgeMs.Type
+
 /** What a request asks its Session to present. */
 export const PersonaRequest = Schema.Struct({
   /**
@@ -58,7 +65,31 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).pipe(
     Schema.withDecodingDefault(defaultTimeoutMs),
     Schema.withConstructorDefault(defaultTimeoutMs)
-  )
+  ),
+  /**
+   * The oldest cached result the request takes, in milliseconds, instead of
+   * fetching the page live. Without one, the Engine's own setting, which is 0
+   * unless changed: every page is fetched live, and nothing is cached. A
+   * stale page is a wrong answer, so caching is the caller's choice.
+   *
+   * A request with a maximum age above 0 takes the result cached for the
+   * same request, one at most, if it is no older, and otherwise fetches the
+   * page live and caches the result in its place, if its Verdict is `ok`:
+   * never a block, an error or an empty page.
+   *
+   * Two requests are the same for the cache when they have the same `url`,
+   * as the URL Standard parses it, so that `HTTP://Example.com` and
+   * `http://example.com/` are one; the same `formats`, in any order; and the
+   * same `fullPage`, `mode`, `country`, `persona` and `referer`, where
+   * leaving `referer` out, which arrives from the default page, and `null`,
+   * which arrives from none, differ, and a named one counts as the URL
+   * Standard parses it. `timeoutMs` and `maxAgeMs` do not count. Results are
+   * also kept apart by the Engine's own settings that change them: its
+   * browser and screen, where Sessions learn their location, how they
+   * leave, and the private destinations it lets through, so that a page it
+   * no longer lets through is never returned.
+   */
+  maxAgeMs: Schema.optionalKey(MaxAgeMs)
 }) {}
 
 /** Facts about a page taken from its markup. */
@@ -104,7 +135,14 @@ export const Meta = Schema.Struct({
     os: PersonaOs,
     exitCountry: Schema.optionalKey(CountryCode)
   }),
+  /** Whether the result came from the cache, rather than from loading the page now. */
   cached: Schema.Boolean,
+  /**
+   * With `cached`, how long ago the page was loaded, in milliseconds. A
+   * cached result's `status`, `verdict`, `mode` and `session` are those of
+   * that load, and its `cost` is 0, since nothing was loaded for it.
+   */
+  ageMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   timingsMs: Schema.Struct({ total: Schema.Finite }),
   cost: Schema.Struct({
     /** Bytes sent and received through the request's route, as a metered Proxy Source counts them. */
