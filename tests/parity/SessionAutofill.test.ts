@@ -9,6 +9,7 @@ import { openSessionPage } from "../SessionPage.ts"
 import { closeBrowser, launchWithPreferences } from "./Launch.ts"
 import { listen } from "./Server.ts"
 import { callSettings } from "./SettingsPage.ts"
+import { click, press } from "./SuggestionLists.ts"
 
 /** A text field at a fixed place, so that a click can find it. */
 const textField = (top: number, attributes: string) =>
@@ -67,25 +68,11 @@ const awaitFields = Effect.fn("SessionAutofill.awaitFields")(
   Effect.timeout("5 seconds")
 )
 
-/** A trusted click at a page's point, which also counts as the person's gesture. */
-const click = Effect.fn("SessionAutofill.click")(function*(page: Page.Page, x: number, y: number) {
-  yield* page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 })
-  yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
-})
-
-/** A trusted press of a key that types nothing, such as an arrow. */
-const press = Effect.fn("SessionAutofill.press")(function*(page: Page.Page, key: string, keyCode: number) {
-  yield* page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: key, windowsVirtualKeyCode: keyCode })
-  yield* page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: keyCode })
-})
-
 /**
  * Clicks the field at `y`, types `prefix` into it, and moves to the first of
  * the suggestions the browser lists under it, which previews that suggestion
  * in the form. Returns the fields as the page's scripts read them then, and
- * closes the list again, which clears the preview: Chromium 154's headless
- * browser on Linux crashes if it closes while a list is open, freeing the
- * list's window before the list.
+ * closes the list again, which clears the preview.
  */
 const previewSuggestion = Effect.fn("SessionAutofill.previewSuggestion")(
   function*(page: Page.Page, y: number, prefix: string = "") {

@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 15:37:37 +0000
+Subject: Report a Linux window's child windows as owned
+
+A headless browser on Linux that closed through DevTools while a page's
+list of suggestions was open, a datalist's or autofill's, ended on a
+signal: the browser window's widget was freed before the list's, whose
+view then removed itself as an observer of the freed widget.
+BrowserWidget closes its owned widgets before itself, but
+DesktopWindowTreeHostPlatform reported none of its child hosts.
+
+This carries Chromium's commit 10614639b8d19 (crbug.com/562882410, in
+157.0.8085.0 and later): DesktopWindowTreeHostPlatform reports its child
+hosts as owned, and MemorySaverBubbleController, which
+BrowserWindowFeatures destroys before BrowserWidget, closes its bubble
+as it goes. The commit's third change, to a browser test, is left out:
+it does not apply to this version, and no build of ours compiles that
+test. A move to a version that has the commit drops this patch.
+
+The carried lines are Chromium's: Copyright 2026 The Chromium Authors.
+Use of this source code is governed by a BSD-style license that can be
+found in Chromium's LICENSE file.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: BSD-3-Clause
+Verified-By: tests/parity/SuggestionList.test.ts
+---
+ .../memory_saver_bubble_controller.cc                    | 7 ++++++-
+ .../desktop_aura/desktop_window_tree_host_platform.cc    | 9 +++++++++
+ .../desktop_aura/desktop_window_tree_host_platform.h     | 1 +
+ 3 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/ui/performance_controls/memory_saver_bubble_controller.cc b/chrome/browser/ui/performance_controls/memory_saver_bubble_controller.cc
+index a0a39d6df00cb77a3bd4c79762b6217781eaf580..d85e05ca658c6349ab272e01a1eb94212767c7d9 100644
+--- a/chrome/browser/ui/performance_controls/memory_saver_bubble_controller.cc
++++ b/chrome/browser/ui/performance_controls/memory_saver_bubble_controller.cc
+@@ -14,6 +14,7 @@
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+ #include "chrome/browser/ui/views/performance_controls/memory_saver_bubble_view.h"
+ #include "ui/views/view.h"
++#include "ui/views/widget/widget.h"
+ 
+ namespace memory_saver {
+ 
+@@ -36,7 +37,11 @@ MemorySaverBubbleController::MemorySaverBubbleController(
+   CHECK(action_item_);
+ }
+ 
+-MemorySaverBubbleController::~MemorySaverBubbleController() = default;
++MemorySaverBubbleController::~MemorySaverBubbleController() {
++  if (bubble_) {
++    bubble_->GetWidget()->CloseNow();
++  }
++}
+ 
+ void MemorySaverBubbleController::InvokeAction(BrowserWindowInterface* bwi,
+                                                actions::ActionItem* item) {
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index 0bad350768f35d72b2a999cfd9318ae18d603efd..3a5009d15fdcaa994b9a0ed918b73258f26472ca 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -456,6 +456,15 @@ aura::WindowTreeHost* DesktopWindowTreeHostPlatform::AsWindowTreeHost() {
+   return this;
+ }
+ 
++DesktopWindowTreeHost::WindowTreeHosts
++DesktopWindowTreeHostPlatform::GetOwnedWindowTreeHosts() {
++  WindowTreeHosts hosts;
++  for (DesktopWindowTreeHostPlatform* child : window_children_) {
++    hosts.insert(child);
++  }
++  return hosts;
++}
++
+ void DesktopWindowTreeHostPlatform::Show(ui::mojom::WindowShowState show_state,
+                                          const gfx::Rect& restore_bounds) {
+   OnAcceleratedWidgetMadeVisible(true);
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
+index 3e889dc42d2b408544793bda8336eeba2c6440f3..1f1fc48849dd13c34022593fe0b346b2144e32c4 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
+@@ -81,6 +81,7 @@ class VIEWS_EXPORT DesktopWindowTreeHostPlatform
+   void Close() override;
+   void CloseNow() override;
+   aura::WindowTreeHost* AsWindowTreeHost() override;
++  DesktopWindowTreeHost::WindowTreeHosts GetOwnedWindowTreeHosts() override;
+   void Show(ui::mojom::WindowShowState show_state,
+             const gfx::Rect& restore_bounds) override;
+   bool IsVisible() const override;
