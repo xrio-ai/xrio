@@ -208,6 +208,20 @@ export const searchDomainsIn = (configuration: string): ReadonlyArray<string> =>
 export const searchDomains = () => searchDomainsIn(readFileSync("/etc/resolv.conf", "utf8"))
 
 /**
+ * The resolvers a resolver configuration names, in the text of
+ * `/etc/resolv.conf`: the address of each `nameserver` line, each of which
+ * `network.sh` gives the namespace and listens on.
+ */
+export const nameserversIn = (configuration: string): ReadonlyArray<string> =>
+  configuration.split("\n").flatMap((line) => {
+    const [keyword, address] = line.trim().split(/\s+/)
+    return keyword === "nameserver" && address !== undefined ? [address] : []
+  })
+
+/** The machine's resolvers, from its `/etc/resolv.conf`. */
+export const nameservers = () => nameserversIn(readFileSync("/etc/resolv.conf", "utf8"))
+
+/**
  * `name` with any of `domains` at its end written as `<search domain>`, the
  * longest that matches, for a failure's message: the machine's search
  * domains name its network, which a public log should not.

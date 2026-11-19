@@ -6,16 +6,19 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Guard, Relay } from "@xrio/engine"
 import { Cause, Duration, Effect, Fiber, FileSystem, Layer, Schedule, Schema } from "effect"
+import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
-import { openRegularPage } from "../RegularPage.ts"
+import { openBlankRegularPage, openRegularPage } from "../RegularPage.ts"
 import * as Destinations from "./Destinations.ts"
 import {
   addresses,
   counts,
   type EchoRequest,
   evaluate,
+  listenOn,
+  nameservers,
   resolverQueries,
   resolversListen,
   searchDomains,
@@ -45,6 +48,21 @@ const pageName = "page.example.com"
  * navigates to: under `.test`, so Chromium classes it as non-unique.
  */
 const otherName = "echo.leak.test"
+
+/**
+ * A name that neither the exit nor the machine resolves, which the regular
+ * profile's browser fails to load, looking it up at the machine's resolvers.
+ * Chromium probes DNS after a page's name fails to resolve, with resolvers of
+ * its own choosing.
+ */
+const missingName = "missing.example.com"
+
+/**
+ * A name the exit does not resolve, which the Session's browser fails to
+ * load. A name of its own, so that the resolvers still fail the check if the
+ * Session looks it up on the machine.
+ */
+const absentName = "absent.example.com"
 
 /** The name the namespace's resolvers must see once, from the test itself, so their check can fail. */
 const controlName = "control.leak.test"
@@ -202,6 +220,55 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
 })
 
 /**
+ * Serves, on the echo server's address, a port whose TLS always fails: it
+ * answers a browser's first message with plain HTTP, as a network that
+ * intercepts a connection would, which Chromium reads as
+ * `net::ERR_SSL_PROTOCOL_ERROR`, and gives the port. That error is among
+ * what makes Chromium check for a captive portal, with a certificate error,
+ * a timeout and a load that takes over 30 seconds.
+ */
+const serveFailingTls = Effect.fn("PhoneHome.serveFailingTls")(function*() {
+  const server = createServer((socket) => {
+    // The browser resets the connection once it reads the plain HTTP; a
+    // socket's error with no listener would end the test's process.
+    socket.on("error", () => {})
+    socket.once("data", () => socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"))
+  })
+  return yield* listenOn(server, addresses.echo.v4, "the failing TLS server")
+})
+
+/** How long each of `failLoads`'s loads may take to fail. */
+const failingLoadWait = Duration.seconds(30)
+
+/**
+ * Loads each of `urls` in a new page that `open` makes, as a person would
+ * after using the first page, and gives how each ended, as one of: the
+ * network error it failed with; the tag of any other failure, such as
+ * `PageCrashed`; `loaded`; or `not loaded`, for one still loading after
+ * `failingLoadWait`. A failed load of the page itself is what starts some of
+ * Chromium's requests of its own: they then run while the browser is
+ * watched.
+ */
+const failLoads = Effect.fn("PhoneHome.failLoads")(function*<E, R>(
+  open: Effect.Effect<Page.Page, E, R>,
+  urls: ReadonlyArray<string>
+) {
+  const reasons: Array<string> = []
+  for (const url of urls) {
+    const page = yield* open
+    reasons.push(
+      yield* Page.navigate(page, url, { maxWait: failingLoadWait, until: "load" }).pipe(
+        Effect.match({
+          onFailure: (error) => error._tag === "NavigationError" ? error.reason : error._tag,
+          onSuccess: (navigation) => navigation.loaded ? "loaded" : "not loaded"
+        })
+      )
+    )
+  }
+  return reasons
+})
+
+/**
  * Reads `read` every 250 milliseconds until `stop`, which gives every line
  * any reading returned. A reading that fails gives a line saying why, so the
  * check it serves fails rather than miss what it could not read.
@@ -309,30 +376,37 @@ const serveExit = Effect.fn("PhoneHome.serveExit")(function*() {
   return { port, targets }
 })
 
-/** A page in a Fresh Session through the exit as its Proxy Source, with a Windows Persona, as the Engine makes one. */
-const sessionPage = Effect.fn("PhoneHome.sessionPage")(function*({ connection, version }: Started, exitPort: number) {
-  const relay = yield* Relay.Relay
-  const { proxyServer } = yield* relay.open({
-    _tag: "ProxySource",
-    url: `http://user-session-phone-home:secret@127.0.0.1:${exitPort}`
-  })
-  return yield* Page.open(yield* BrowserContext.make(connection, { proxyServer, session: windowsSession(version) }))
-})
+/** A Fresh Session through the exit as its Proxy Source, with a Windows Persona, as the Engine makes one. */
+const sessionContext = Effect.fn("PhoneHome.sessionContext")(
+  function*({ connection, version }: Started, exitPort: number) {
+    const relay = yield* Relay.Relay
+    const { proxyServer } = yield* relay.open({
+      _tag: "ProxySource",
+      url: `http://user-session-phone-home:secret@127.0.0.1:${exitPort}`
+    })
+    return yield* BrowserContext.make(connection, { proxyServer, session: windowsSession(version) })
+  }
+)
 
 /**
  * Whether the browser contacts any host of its own accord: an idle browser,
  * and one whose page, in a Session on a public host or in the regular profile
- * on a local one, is used as a person would use it, may contact no host but
- * the page's. Each browser is launched as the Engine launches it, in a
- * network namespace from `network.sh`, and several witnesses watch it, each
- * of which a control shows can fail:
+ * on a local one, is used as a person would use it and then fails to load a
+ * page whose TLS fails and a page whose name does not resolve, may contact no
+ * host but the page's. Each browser is launched as the Engine launches it,
+ * in a network namespace from `network.sh`, and several witnesses watch it,
+ * each of which a control shows can fail:
  *
  * - its NetLog: every destination in the fields that name one, which hold
  *   every connection and datagram of its network service and what asked
  *   for each, must be the page's or the machine's own loopback, where the
- *   Relay and the test's servers listen;
- * - the exit: a Session's proxy may be asked for the page's host alone;
- * - the machine's resolvers: no name may be resolved on the machine;
+ *   Relay and the test's servers listen, or the name a failed load asked
+ *   for, and in the regular profile the machine's resolvers, which it asks
+ *   for that name;
+ * - the exit: a Session's proxy may be asked for the page's host and the
+ *   Session's failed name alone;
+ * - the machine's resolvers: no name may be resolved on the machine but the
+ *   regular profile's failed name, and the test's own control;
  * - the namespace's devices: no packet may leave the machine, from before the
  *   browsers start until after they exit, which also covers the browser
  *   process, whose own NetLog `--log-net-log` does not record, and the
@@ -351,29 +425,35 @@ layer(
   { excludeTestServices: true }
 )("Phone home", (it) => {
   it.effect(
-    "an idle browser, and one using a public page in a Session or a local one in the regular profile, contact no host but the page's",
+    "an idle browser, and one using a public page in a Session or a local one in the regular profile, then failing loads, contact no host but the page's",
     () =>
       Effect.gen(function*() {
         yield* resolversListen(controlName)
         const echo = yield* serveEcho(formsPage)
         const exit = yield* serveExit()
+        const failingTlsPort = yield* serveFailingTls()
         const sessionUrl = `https://${pageName}:${echo.port}/page?session=session`
         const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=regular`
+        const sessionFailing = [`https://${pageName}:${failingTlsPort}/`, `https://${absentName}/`]
+        const regularFailing = [`https://${addresses.echo.v4}:${failingTlsPort}/`, `https://${missingName}/`]
         const joined = yield* watchGroups
         const sentBefore = yield* sentOffLoopback()
 
         const [idle, session, regular] = yield* Effect.all([
           runBrowser("idle", echo.pin, () => Effect.void),
           runBrowser("session", echo.pin, (started) =>
-            Effect.flatMap(
-              sessionPage(started, exit.port),
-              (opened) => usePage(started.connection, opened, sessionUrl, submitted(echo.requests, "session"))
-            )),
+            Effect.gen(function*() {
+              const context = yield* sessionContext(started, exit.port)
+              const opened = yield* Page.open(context)
+              const used = yield* usePage(started.connection, opened, sessionUrl, submitted(echo.requests, "session"))
+              return { ...used, failed: yield* failLoads(Page.open(context), sessionFailing) }
+            })),
           runBrowser("regular", echo.pin, ({ connection }) =>
-            Effect.flatMap(
-              openRegularPage(connection, regularUrl),
-              (opened) => usePage(connection, opened, regularUrl, submitted(echo.requests, "regular"))
-            ))
+            Effect.gen(function*() {
+              const opened = yield* openRegularPage(connection, regularUrl)
+              const used = yield* usePage(connection, opened, regularUrl, submitted(echo.requests, "regular"))
+              return { ...used, failed: yield* failLoads(openBlankRegularPage(connection), regularFailing) }
+            }))
         ], { concurrency: "unbounded" })
 
         const sent = sentBetween(sentBefore, yield* sentOffLoopback())
@@ -394,6 +474,18 @@ layer(
           )
         }
         assert.isNotEmpty(exit.targets, "The Session's page did not go through the exit")
+        // Each failed load failed as it was made to, at TLS and at the name,
+        // or the requests Chromium makes after such failures would not be
+        // asked for. Through a proxy, the exit's refusal of the name is a
+        // failed tunnel, not a failed resolution.
+        assert.deepStrictEqual(
+          { session: session.used.failed, regular: regular.used.failed },
+          {
+            session: ["net::ERR_SSL_PROTOCOL_ERROR", "net::ERR_TUNNEL_CONNECTION_FAILED"],
+            regular: ["net::ERR_SSL_PROTOCOL_ERROR", "net::ERR_NAME_NOT_RESOLVED"]
+          },
+          "The failing loads did not fail as they were made to"
+        )
         // Chromium classed the Session's page as public and unique, or the
         // work it does only for such pages would go unchecked, and the
         // regular profile's, on a loopback address, as non-unique. The
@@ -407,8 +499,22 @@ layer(
           0,
           "Chromium counted no navigation of the regular profile's to a non-unique host"
         )
-        const browsers = [[idle, []], [session, [pageName]], [regular, [addresses.echo.v4]]] as const
+        // The regular profile looks the missing name up at the machine's
+        // resolvers, so the NetLog names them as well as the name. Any other
+        // lookup there still shows by its own name, in the NetLog and at the
+        // resolvers.
+        const browsers = [
+          [idle, []],
+          [session, [pageName, absentName]],
+          [regular, [addresses.echo.v4, missingName, ...nameservers()]]
+        ] as const
         const domains = searchDomains()
+        // The queries the test itself makes: its control, and the regular
+        // profile's lookup of the missing name, as is and with the machine's
+        // search domains.
+        const expectedQuery = (name: string | null) =>
+          name === controlName || name === missingName ||
+          withoutSearchDomains(name ?? "", domains) === `${missingName}.<search domain>`
         const findings: Record<string, unknown> = {
           exitCodes: browsers.map(([browser]) => `${browser.name}: ${browser.exitCode}`),
           ...Object.fromEntries(browsers.map(([browser, pageHosts]) => [browser.name, {
@@ -421,8 +527,11 @@ layer(
             unread: browser.netLog.unread,
             listened: browser.listened
           }])),
-          exitTargets: exit.targets.filter((target) => Destinations.hostOf(target) !== pageName),
-          resolved: counts(resolverQueries().filter((query) => query.name !== controlName), domains),
+          exitTargets: exit.targets.filter((target) => {
+            const host = Destinations.hostOf(target)
+            return host !== pageName && host !== absentName
+          }),
+          resolved: counts(resolverQueries().filter((query) => !expectedQuery(query.name)), domains),
           sent,
           joined: yield* joined.stop
         }
@@ -478,7 +587,7 @@ layer(
       // A Session's page asking its proxy for another host.
       const other = yield* runBrowser("other host", echo.pin, (started) =>
         Effect.gen(function*() {
-          const opened = yield* sessionPage(started, exit.port)
+          const opened = yield* Page.open(yield* sessionContext(started, exit.port))
           yield* Page.navigate(opened, `https://${pageName}:${echo.port}/page?session=other`, {
             maxWait: Duration.seconds(30),
             until: "load"

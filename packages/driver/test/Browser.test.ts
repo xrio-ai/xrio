@@ -197,13 +197,14 @@ describe("requestSwitches", () => {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("writePreferences", (it) => {
-  it.effect("turns the password manager's leak check off in the default profile, on every platform", () =>
+  it.effect("turns the password manager's leak check and the navigation error service off in the default profile, on every platform", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* fileSystem.makeTempDirectoryScoped()
       yield* Browser.writePreferences(directory)
       assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(`${directory}/Default/Preferences`)), {
         profile: { password_manager_leak_detection: false },
+        alternate_error_pages: { enabled: false },
         download: { default_directory: `${directory}/Downloads` },
         savefile: { default_directory: `${directory}/Downloads` }
       })
@@ -329,6 +330,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
     Effect.gen(function*() {
       const preferences = JSON.parse(yield* userDataFile("Default/Preferences"))
       assert.strictEqual(preferences.profile.password_manager_leak_detection, false)
+      assert.strictEqual(preferences.alternate_error_pages.enabled, false)
       assert.match(preferences.download.default_directory, /\/xrio-browser-[^/]+\/user-data\/Downloads$/)
       assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
     }))

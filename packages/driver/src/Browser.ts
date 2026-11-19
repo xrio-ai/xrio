@@ -721,6 +721,20 @@ export const writeLocalState = Effect.fn("Browser.writeLocalState")(function*(
  *   them, never check. Measured headless against Chrome of the same version,
  *   a page saw the same form, submission and landing page with and without
  *   it.
+ * - `alternate_error_pages.enabled` off: Chromium's "use a web service to
+ *   help resolve navigation errors", which decides two requests to Google.
+ *   After an HTTPS page fails with a protocol error, a certificate error or
+ *   a timeout, or takes over 30 seconds to load, the captive portal check
+ *   asks `http://connectivitycheck.gstatic.com/generate_204` through the
+ *   profile's proxy, in the regular profile and in every off-the-record one,
+ *   a Session's among them. After a page's name fails to resolve, the DNS
+ *   probes look `google.com` up with the machine's settings and with Google
+ *   Public DNS, outside any proxy. Off, neither is sent, and the captive
+ *   portal check counts the network as connected, as it would had a check
+ *   been answered. A page and the error a navigation reports are the
+ *   same either way. Only the browser's own behavior differs: it opens no
+ *   login tab for a network that intercepts plain HTTP, and its error page
+ *   names the load's own error rather than what the probes found.
  *
  * With the file there before the first start, Chromium no longer counts the
  * profile as new. Measured on Linux, the profile then records no
@@ -741,6 +755,7 @@ export const writePreferences = Effect.fn("Browser.writePreferences")(function*(
     `${userDataDir}/Default/Preferences`,
     JSON.stringify({
       profile: { password_manager_leak_detection: false },
+      alternate_error_pages: { enabled: false },
       download: { default_directory: downloads },
       savefile: { default_directory: downloads }
     })
