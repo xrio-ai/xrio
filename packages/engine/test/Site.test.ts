@@ -6,6 +6,40 @@ import * as Site from "../src/Site.ts"
 
 const siteOf = (url: string): string => Site.of(HttpUrl.make(url))
 
+describe("Site.ofHost", () => {
+  it("is the Site of a host as written, with or without a port, as Site.of reads a URL's", () => {
+    const cases = [
+      ["shop.amazon.com", "amazon.com"],
+      ["Amazon.com", "amazon.com"],
+      ["amazon.com:8080", "amazon.com"],
+      ["alice.github.io", "alice.github.io"],
+      ["127.0.0.1", "127.0.0.1"],
+      ["[::1]:3000", "[::1]"]
+    ] as const
+    for (const [host, site] of cases) assert.strictEqual<string | undefined>(Site.ofHost(host), site, host)
+  })
+
+  it("is nothing for what is not a host", () => {
+    for (
+      const written of [
+        "",
+        "two words",
+        " amazon.com",
+        "amazon\t.com",
+        "amazon.com\n",
+        "amazon.com/deals",
+        "amazon.com?q=1",
+        "amazon.com#top",
+        "user@amazon.com",
+        "@amazon.com",
+        ":secret@amazon.com"
+      ]
+    ) {
+      assert.isUndefined(Site.ofHost(written), written)
+    }
+  })
+})
+
 describe("Site.of", () => {
   it("is the registrable domain of the URL's host, under the Public Suffix List", () => {
     const cases = [

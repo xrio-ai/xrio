@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ErrorBody } from "@xrio/contract"
-import { Effect, Schema } from "effect"
+import { Effect, FileSystem, Schema } from "effect"
 import { engineUnavailable, exitCodes, usageError } from "../src/ExitCode.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -91,6 +94,18 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         assert.strictEqual(ran.code, code, `${args.join(" ")}: ${ran.stderr}`)
       }
     }))
+
+  it.effect("names the state directory, before the browser starts, when it cannot keep its state there", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // A file where the directory should be.
+      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      yield* fileSystem.writeFileString(file, "")
+      const ran = yield* xrio(["fetch", "https://example.com/", "--state-directory", file, ...noBrowser])
+      assert.strictEqual(ran.code, engineUnavailable)
+      assert.isTrue(ran.stderr.startsWith(`xrio: The state directory cannot be used: ${file}: `), ran.stderr)
+      assert.include(ran.stderr, "name another with --state-directory")
+    }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("says with --json, as an error body, why the Engine could not start", () =>
     Effect.gen(function*() {

@@ -9,6 +9,7 @@ import { defaultLocationDatabase, defaultStateDirectory, engineOptions, type Set
 const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings => ({
   browser: "/opt/xrio/chrome",
   locationDatabase: "/var/xrio/location.mmdb",
+  stateDirectory: "/var/xrio/state",
   echoEndpoint: Option.none(),
   nameResolver,
   allow: []

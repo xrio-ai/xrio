@@ -185,6 +185,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Engine.layer", (it) =>
             environment: Browser.environmentFrom(process.env)
           },
           locationDatabase: yield* temporaryFile(maxMindDb([])),
+          stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
           allow: []
         })
         const error = yield* Effect.flip(Effect.provide(Effect.void, engine))

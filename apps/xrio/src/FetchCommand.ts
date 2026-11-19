@@ -76,6 +76,11 @@ const startProblem = (error: Engine.EngineUnavailable, input: FetchInput): strin
     return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
   }
   if (error._tag === "InvalidSiteLimits") return `The Site limits cannot be used: ${error.reason}`
+  if (error._tag === "InvalidPinnedModes") return `The pinned Modes cannot be used: ${error.reason}`
+  if (error._tag === "StorageUnavailable") {
+    return `The state directory cannot be used: ${error.path}: ${error.reason}; name another with --state-directory`
+  }
+  if (error._tag === "MigrationFailed") return `The state directory's database cannot be used: ${error.reason}`
   return `XRIO_PROXY cannot be used: ${error.reason}`
 }
 

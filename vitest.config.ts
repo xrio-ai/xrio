@@ -15,10 +15,13 @@ const integrationTest = {
 // Unit tests run anywhere. Integration tests use what the machine has: a real
 // browser named by XRIO_BROWSER_PATH, or the location database named by
 // XRIO_LOCATION_DATABASE; each is skipped without its variable. Those of the
-// job queue need neither: they run Engine processes and always run. The browser is
-// a build of Xrio Browser or, on a machine without one, Chrome for Testing of
-// the same version, which packages/engine/tools/fetch-chrome-for-testing.sh
-// downloads. Chrome for Testing applies Chromium's field-trial testing
+// job queue need neither: they run Engine processes and always run. The
+// browser is a build of Xrio Browser or, on a machine without one, Chrome for
+// Testing of the same version, which
+// packages/engine/tools/fetch-chrome-for-testing.sh downloads. The Fetcher's
+// case of a renderer's crash runs on Chrome for Testing named by
+// XRIO_REFERENCE_PATH, as CI names it, or else on XRIO_BROWSER_PATH unless
+// that is Xrio Browser, which refuses the V8 heap limit the case needs. Chrome for Testing applies Chromium's field-trial testing
 // configuration, which Xrio Browser's build leaves out. In runs on a Mac on
 // 2026-10-16, the integration tests that run there gave the same results with
 // it and without it; to rule it out for a failure, set XRIO_BROWSER_PATH to a

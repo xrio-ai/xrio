@@ -35,7 +35,7 @@
   },
   "packageManager": "pnpm@11.22.0",
   "engines": {
-    "node": ">=24.12"
+    "node": ">=24.15"
   },
   "knip": {
     "ignore": [

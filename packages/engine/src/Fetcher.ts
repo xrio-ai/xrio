@@ -10,14 +10,17 @@ import {
   InvalidRequest,
   type Meta,
   NavigationFailed,
-  Timeout
+  type ResolvedMode,
+  Timeout,
+  type Verdict as VerdictName
 } from "@xrio/contract"
 import { type CdpConnectionClosed, type CdpProtocolError, type CdpTimeout, Page, type Protocol } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
+import { Playbooks } from "./Playbook.ts"
 import { type Answer, type NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
@@ -62,6 +65,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * Each page loaded is one of its Site's requests, under the politeness
    * limits (`Politeness`): it waits for its turn, and a Fetch that gets none
    * before the time for its page runs out fails with `Timeout`.
+   *
+   * The attempt teaches its Site's Playbook how it ended (see
+   * {@link verdictOf}).
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
   /**
@@ -207,7 +213,7 @@ const navigateInTurn = Effect.fn("Fetcher.navigateInTurn")(
     }))
     return yield* Page.navigate(page, url, options).pipe(
       Effect.tapError((error) =>
-        error instanceof Page.NavigationError && !responded && !error.download && !failedOnItsExit(error)
+        error instanceof Page.NavigationError && !responded && !toldNothingOfItsSite(error)
           ? turn.answered({ _tag: "NoResponse" })
           : Effect.void
       )
@@ -244,6 +250,14 @@ const exitFailures: ReadonlySet<string> = new Set([
  */
 export const failedOnItsExit = (error: Page.NavigationError): boolean =>
   !error.requestSent && exitFailures.has(error.reason)
+
+/**
+ * Whether a failed navigation tells nothing of how its site answers: it found
+ * a file to download, or it failed on its Session's exit (see
+ * {@link failedOnItsExit}). Neither the politeness limits nor a Playbook
+ * learns from it.
+ */
+const toldNothingOfItsSite = (error: Page.NavigationError): boolean => error.download || failedOnItsExit(error)
 
 /** When the request's time for its page ends: `timeoutMs` past `startedAt`, less what reading and rendering keep. */
 const pageDeadline = (request: FetchRequest, startedAt: number) => startedAt + request.timeoutMs * (1 - renderShare)
@@ -321,12 +335,38 @@ const diagnosticError = (error: { readonly _tag: string }) => ({
     : error._tag
 })
 
+/**
+ * The Verdict an attempt ended with, for its Site's Playbook to learn from:
+ * its page's, a block's included; `error` when the page could not be loaded,
+ * or its renderer crashed; `timeout` when it did not answer in time. An
+ * attempt that tells nothing of its Site has none: a file to download, a
+ * failure of the Engine's own, an attempt cut short, and a page that failed
+ * with one of the errors of a Session's exit before any request was sent
+ * ({@link failedOnItsExit}). Through a Proxy Source, such a page failed on
+ * its Session's exit, which no site saw. Direct, it may be the site's, but
+ * every Mode makes the same handshake in the same browser, so it tells
+ * nothing of which Mode works there. Any other failure to load, such as a
+ * certificate the browser refuses, is `error`.
+ */
+export const verdictOf = (
+  exit: Exit.Exit<{ readonly verdict: VerdictName }, { readonly _tag: string }>
+): VerdictName | undefined => {
+  if (Exit.isSuccess(exit)) return exit.value.verdict
+  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+  if (error instanceof Blocked) return error.verdict
+  if (error instanceof Page.NavigationError) return toldNothingOfItsSite(error) ? undefined : "error"
+  if (error instanceof NavigationFailed || error instanceof Page.PageCrashed) return "error"
+  if (error instanceof Timeout) return "timeout"
+  return undefined
+}
+
 /** Builds the Fetcher. */
 export const make = Effect.fn("Fetcher.make")(function*() {
   const pool = yield* SessionPool
   const content = yield* Content.Content
   const guard = yield* Guard
   const politeness = yield* Politeness
+  const playbooks = yield* Playbooks
 
   const inspect = Effect.fn("Fetcher.inspect")(function*(source: Content.Source, response: Protocol.Network.Response) {
     const refreshHeader = headerOf(response.headers, "refresh")
@@ -430,7 +470,8 @@ export const make = Effect.fn("Fetcher.make")(function*() {
    * turn among its Site's requests, by `deadline`, watching its documents
    * from before the navigation, so that those the page goes on to after it
    * settles are seen too. A navigation the browser could not load at all is
-   * returned, for `inSession` to read.
+   * returned, for `inSession` to read, and so is a renderer that crashed
+   * while loading it, for the attempt to fail with.
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
     function*(request: FetchRequest, session: Session, turn: Turn, deadline: number) {
@@ -448,20 +489,31 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const navigation = yield* navigateInTurn(turn, page, request.url, {
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
         ...navigateOptions(request, pool)
-      }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
+      }).pipe(Effect.catchTags({
+        NavigationError: (error) => Effect.succeed(error),
+        PageCrashed: (error) => Effect.succeed(error)
+      }))
       return { page, snapshot, navigation }
     }
   )
 
-  /** Judges the page a navigation reached, by `deadline`; a block is the error `Blocked`. */
+  /**
+   * Judges the page a navigation reached, by `deadline`; a navigation the
+   * browser could not load, or whose renderer crashed, fails with its error,
+   * and a block is the error `Blocked`. A page that was first a block and
+   * then replaced itself with one that is not, as a check in the browser
+   * does once it passes, gives how long that took, from the block's Verdict
+   * to the new page's.
+   */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
     page: Page.Page,
     snapshot: DocumentSnapshot,
-    navigation: Page.Navigation,
+    navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed,
     deadline: number
   ) {
     const { url } = request
+    if (navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed) return yield* navigation
     if (navigation.response === undefined) {
       return navigation.loaded
         ? yield* new Internal({
@@ -471,6 +523,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     }
 
     let read = yield* judged(request, page, snapshot)
+    const blockedAt = isBlock(read.verdict) ? yield* Clock.currentTimeMillis : undefined
     // A check in a frame of another site can pass after the page's own
     // network has gone quiet, where the navigation ends; the page then
     // replaces itself. Each document the Verdict reads as a block waits for
@@ -490,12 +543,49 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         attempts: 1
       })
     }
-    return read
+    return {
+      ...read,
+      clearedAfterMs: blockedAt === undefined ? undefined : (yield* Clock.currentTimeMillis) - blockedAt
+    }
+  })
+
+  /**
+   * Teaches the Site's Playbook how an attempt in `mode` ended, if it tells
+   * anything of the Site ({@link verdictOf}). A Playbook that cannot learn
+   * is logged, and the Fetch goes on: its page is no worse for it.
+   */
+  const learn = Effect.fn("Fetcher.learn")(function*(
+    request: FetchRequest,
+    mode: ResolvedMode,
+    exit: Exit.Exit<
+      { readonly verdict: VerdictName; readonly clearedAfterMs?: number | undefined },
+      { readonly _tag: string }
+    >
+  ) {
+    const verdict = verdictOf(exit)
+    if (verdict === undefined) return
+    const clearedAfterMs = Exit.isSuccess(exit) ? exit.value.clearedAfterMs : undefined
+    yield* playbooks.record({
+      site: Site.of(request.url),
+      mode,
+      verdict,
+      ...(clearedAfterMs === undefined ? {} : { clearedAfterMs })
+    }).pipe(
+      Effect.catchTag(
+        "PlaybookFailed",
+        (error) =>
+          Effect.logWarning("The Site's Playbook could not learn from the attempt").pipe(
+            Effect.annotateLogs({ reason: error.reason })
+          )
+      )
+    )
   })
 
   const run = Effect.fn("Fetcher.fetch")(function*(request: FetchRequest, requestId: string) {
     const startedAt = yield* Clock.currentTimeMillis
     const { formats, fullPage, timeoutMs, url } = request
+    // For now every attempt runs in this Mode, which `auto` means.
+    const mode: ResolvedMode = "headless"
     yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
 
     yield* checkRequest(request, guard)
@@ -509,20 +599,19 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         (candidate, turn) => navigateIn(request, candidate, turn, deadline),
         ({ navigation }) => navigation instanceof Page.NavigationError ? navigation : undefined
       )
-      if (loaded.navigation instanceof Page.NavigationError) return yield* loaded.navigation
       const { navigation, response, source, verdict } = yield* attempt(
         request,
         loaded.page,
         loaded.snapshot,
         loaded.navigation,
         deadline
-      )
+      ).pipe(Effect.onExit((exit) => learn(request, mode, exit)))
       const rendered = yield* content.render(source, { formats, fullPage })
       const meta: Meta = {
         requestId,
         status: response.status,
         verdict,
-        mode: "headless",
+        mode,
         session: {
           id: session.id,
           os: session.os,

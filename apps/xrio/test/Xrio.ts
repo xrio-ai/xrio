@@ -2,7 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Clock, ConfigProvider, Console, Effect, Layer, PlatformError, Runtime, Sink, Stdio } from "effect"
+import { Clock, ConfigProvider, Console, Effect, FileSystem, Layer, PlatformError, Runtime, Sink, Stdio } from "effect"
 import { format } from "node:util"
 import { runWith } from "../src/Cli.ts"
 
@@ -18,7 +18,9 @@ interface XrioOptions {
   /**
    * Variables over this process's environment, `undefined` to leave one out.
    * `XRIO_PROXY` is always left out unless given here, so that a developer's
-   * own proxy does not change what tests do.
+   * own proxy does not change what tests do, and `XRIO_STATE_DIRECTORY` is a
+   * new directory of the run's own, removed after it, so that no test learns
+   * into a developer's Playbooks or reads them.
    */
   readonly env?: Readonly<Record<string, string | undefined>>
   /** Whether writing to standard output fails, as on a full disk. */
@@ -38,7 +40,7 @@ const failing = () => Sink.fail(PlatformError.systemError({ _tag: "WriteZero", m
  * time limits would ever end a wait.
  */
 export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
-  Effect.gen(function*() {
+  Effect.scoped(Effect.gen(function*() {
     const written = { stdout: "", stderr: "" }
     const append = (to: "stdout" | "stderr", text: string) => {
       written[to] += text
@@ -65,6 +67,10 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     const variables: Readonly<Record<string, string | undefined>> = {
       ...process.env,
       XRIO_PROXY: undefined,
+      XRIO_STATE_DIRECTORY: yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fileSystem) => fileSystem.makeTempDirectoryScoped()),
+        Effect.provide(NodeServices.layer)
+      ),
       ...options.env
     }
     const env = Object.fromEntries(
@@ -84,4 +90,4 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     })
     const ran: Ran = { ...written, code }
     return ran
-  })
+  }))

@@ -10,8 +10,11 @@ import { existsSync, readFileSync } from "node:fs"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import { type PinnedModesSettings, Playbooks } from "../src/Playbook.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
+import * as Site from "../src/Site.ts"
+import * as Storage from "../src/Storage.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
 import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
@@ -31,6 +34,15 @@ import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
+// Chrome for Testing of the same version, where CI names it: Xrio Browser
+// refuses a V8 heap limit for a Session with a Persona, which a test of a
+// renderer's crash needs. Without it, the browser under test, unless that is
+// Xrio Browser.
+const crashingPath = process.env["XRIO_REFERENCE_PATH"] ?? executablePath
+const crashingTakesHeapLimit = executablePath === undefined || crashingPath === undefined ||
+    process.platform === "win32"
+  ? false
+  : !(await Effect.runPromise(isXrioBrowserAt(crashingPath).pipe(Effect.provide(NodeServices.layer))))
 const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
 
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
@@ -72,6 +84,16 @@ const site = makeTextSite({
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
+  // A page that takes memory until the renderer's V8 heap runs out, which
+  // crashes the renderer while the page loads.
+  "/out-of-memory": html(
+    200,
+    page("<script>const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random()))</script>")
+  ),
+  // One for each Fetch that reads what its requests carried.
+  ...Object.fromEntries(
+    ["/playbook-empty", "/playbook-full"].map((path) => [path, html(200, page(`<p>${paragraph}</p>`))])
+  ),
   // Pages that say what their scripts read of how they were reached, one for each test that reads its request.
   ...Object.fromEntries(["/arrival-asked", "/arrival-diagnosed", "/arrival-default"].map((path) => [path, arrival])),
   "/diagnostic-refusal": html(403, page("<h1>Request refused</h1>")),
@@ -133,10 +155,10 @@ const site = makeTextSite({
 })
 
 /** The local site the tests fetch from, and the requests it received. */
-class Site extends Context.Service<Site, {
+class LocalSite extends Context.Service<LocalSite, {
   readonly origin: string
   readonly received: ReadonlyArray<Received>
-}>()("test/Site") {}
+}>()("test/LocalSite") {}
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
@@ -161,15 +183,18 @@ const unlimited: SiteLimitsSettings = {
 /**
  * The Engine on `browser`, the browser under test unless given, with the IP
  * echo endpoint `echoEndpoint`, through `proxySource` or else Direct, and
- * `siteLimits`, or else none. Its Guard opens loopback, where local sites
- * stand in for the web, and its location database places 93.184.216.0/24 in
- * Berlin.
+ * `siteLimits`, or else none, and `pinnedModes`, or else none, keeping its
+ * state in `stateDirectory`, or else a new directory. Its Guard opens
+ * loopback, where local sites stand in for the web, and its location database
+ * places 93.184.216.0/24 in Berlin.
  */
 const engineLayer = (options: {
   readonly echoEndpoint: string
   readonly browser?: string
   readonly proxySource?: ProxySource
   readonly siteLimits?: SiteLimitsSettings
+  readonly pinnedModes?: PinnedModesSettings
+  readonly stateDirectory?: string
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     const berlin = {
@@ -185,26 +210,33 @@ const engineLayer = (options: {
         environment: Browser.environmentFrom(process.env)
       },
       locationDatabase: yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]])),
+      stateDirectory: options.stateDirectory ?? (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()),
       echoEndpoint: options.echoEndpoint,
       ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
       allow: ["127.0.0.1", "localhost"],
-      siteLimits: options.siteLimits ?? unlimited
+      siteLimits: options.siteLimits ?? unlimited,
+      ...(options.pinnedModes === undefined ? {} : { pinnedModes: options.pinnedModes })
     })
   }))
 
 /**
  * The Engine with the local site beside it, which stands in for the web.
- * `echo` gives the IP echo endpoint.
+ * `echo` gives the IP echo endpoint; the Engine pins `pinnedModes`.
  */
 const fetcherLayer = (
   echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>,
-  siteLimits?: SiteLimitsSettings
+  siteLimits?: SiteLimitsSettings,
+  pinnedModes?: PinnedModesSettings
 ) =>
   Layer.unwrap(Effect.gen(function*() {
     const { origin, received } = yield* site
     return Layer.mergeAll(
-      engineLayer({ echoEndpoint: yield* echo(origin), ...(siteLimits === undefined ? {} : { siteLimits }) }),
-      Layer.succeed(Site)(Site.of({ origin, received }))
+      engineLayer({
+        echoEndpoint: yield* echo(origin),
+        ...(siteLimits === undefined ? {} : { siteLimits }),
+        ...(pinnedModes === undefined ? {} : { pinnedModes })
+      }),
+      Layer.succeed(LocalSite)(LocalSite.of({ origin, received }))
     )
   })).pipe(Layer.provideMerge(NodeServices.layer))
 
@@ -282,7 +314,7 @@ const firstHold = (url: string) =>
 const fetchPath = (path: string, fields: Readonly<Record<string, unknown>> = {}) =>
   Effect.gen(function*() {
     const fetcher = yield* Fetcher.Fetcher
-    const { origin } = yield* Site
+    const { origin } = yield* LocalSite
     return yield* fetcher.fetch(yield* request({ url: `${origin}${path}`, ...fields }))
   })
 
@@ -311,7 +343,7 @@ const fetcherDiagnose = Effect.fn("test.fetcherDiagnose")(
 
 const diagnostic = Effect.fn("test.diagnostic")(
   function*(path: string, fields: Readonly<Record<string, unknown>> = {}) {
-    const { origin } = yield* Site
+    const { origin } = yield* LocalSite
     return yield* fetcherDiagnose(`${origin}${path}`, fields)
   }
 )
@@ -323,13 +355,24 @@ const headersOf = (received: ReadonlyArray<Received>, path: string) => {
   return sent[0]?.headers.map((header) => header.toLowerCase()) ?? []
 }
 
+/** How a Fetch ended: `ok` for a response, whatever its Verdict, or its error's tag. */
+const ended = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.match({ onFailure: (error) => error._tag, onSuccess: () => "ok" }))
+
+/** What `sent` requests were, every header with its value, but for which of the two paths they asked for. */
+const shape = (sent: ReadonlyArray<Received>) =>
+  sent.map(({ headers, line }) => ({ line: line.replace(/^GET \/playbook-(empty|full) /, "GET /playbook "), headers }))
+
+// Sites only these tests' Playbooks know, which no request may name.
+const knownOnlyToPlaybooks = ["pinned-only.example", "learned-only.example"]
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
     (it) => {
       it.effect("arrives from a referer as a link on its page opened in a new tab, in Xrio Browser alone", () =>
         Effect.gen(function*() {
-          const { origin, received } = yield* Site
+          const { origin, received } = yield* LocalSite
           const referer = `${origin.replace("127.0.0.1", "localhost")}/results?q=rivers`
           // What Chrome's default referrer policy keeps for another origin.
           const sentReferer = `${new URL(referer).origin}/`
@@ -361,7 +404,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("arrives from Google's results at an http page too, under the results page's policy, in Xrio Browser alone", () =>
         Effect.gen(function*() {
-          const { received } = yield* Site
+          const { received } = yield* LocalSite
           const fetched = yield* fetchPath("/arrival-default", { formats: ["text"], fullPage: true })
           // Google's results page sends its origin alone, to an http page too,
           // where Chrome's default policy, from an https page, sends nothing.
@@ -430,7 +473,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
           yield* fileSystem.chmod(wrapper, 0o700)
           const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
-          const { origin } = yield* Site
+          const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+          const { origin } = yield* LocalSite
           const diagnosticRequest = yield* request({ url: `${origin}/article`, timeoutMs: 20_000 })
           const options = new DiagnosticOptions({
             loadTimeoutMs: 3_000,
@@ -470,6 +514,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 environment: Browser.environmentFrom(process.env)
               },
               locationDatabase: database,
+              stateDirectory,
               echoEndpoint: `${origin}/trace`,
               allow: ["127.0.0.1"]
             }).pipe(Layer.fresh)
@@ -514,7 +559,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("pairs a late redirected document with its own HTTP response after an assertion wait", () =>
         Effect.gen(function*() {
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           const result = yield* diagnostic("/diagnostic-late-redirect", { selector: "#finished" })
           assert.deepStrictEqual([result.url, result.status, result.verdict], [`${origin}/diagnostic-final`, 201, "ok"])
           assert.include(result.html, "Visible destination content")
@@ -524,7 +569,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("reads the document a refused page replaces itself with once its check passes, within the network-idle budget", () =>
         Effect.gen(function*() {
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           for (const [path, status] of [["/diagnostic-challenge", 403], ["/diagnostic-challenge-429", 429]] as const) {
             const result = yield* diagnostic(path, { networkIdleTimeoutMs: 4_000 })
             assert.deepStrictEqual([result.url, result.status, result.verdict], [
@@ -562,7 +607,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("does not wait for a page's own navigation unless the Verdict reads its first document as a block", () =>
         Effect.gen(function*() {
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           for (
             const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-long-refusal", 403]] as const
           ) {
@@ -617,7 +662,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("fetches a page's main content, and says how it was obtained", () =>
         Effect.gen(function*() {
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           const { data, meta } = yield* fetchPath("/article")
           assert.strictEqual(data.url, `${origin}/article`)
           assert.match(data.markdown ?? "", /^# Rivers of Europe/)
@@ -636,14 +681,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("takes the request id it is given", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           const { meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/article` }), { requestId: "req-1" })
           assert.strictEqual(meta.requestId, "req-1")
         }))
 
       it.effect("returns the Formats asked for, and only those", () =>
         Effect.gen(function*() {
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           const { data } = yield* fetchPath("/article", { formats: ["links", "metadata"] })
           assert.deepStrictEqual(data.links, [`${origin}/sources`])
           assert.deepStrictEqual(data.metadata, { title: "Rivers", description: "About rivers" })
@@ -708,7 +753,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("fetches the page a refused page replaces itself with once its check in a frame of another site passes", () =>
         Effect.gen(function*() {
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           for (
             const [path, final, status, text] of [
               ["/diagnostic-challenge", "/diagnostic-final", 201, "Visible destination content"],
@@ -738,7 +783,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("fetches a page that replaces itself as itself unless the Verdict reads it as a block", () =>
         Effect.gen(function*() {
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           for (
             const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-long-refusal", 403]] as const
           ) {
@@ -813,7 +858,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("does not load a page again in a new Session when Sessions go Direct, from one exit", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           // The plain-HTTP site answers a TLS handshake as a broken exit does.
           const url = `${origin.replace("http:", "https:")}/article`
           const { value: error, messages } = yield* logging(Effect.flip(fetcher.fetch(yield* request({ url }))))
@@ -829,7 +874,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         () =>
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
-            const { origin } = yield* Site
+            const { origin } = yield* LocalSite
             const cases = [
               [{ url: "http://10.0.0.1/" }, "ForbiddenTarget"],
               [{ url: `${origin}/data.csv` }, "InvalidRequest"],
@@ -850,6 +895,121 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     }
   )
 
+  layer(
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), unlimited, { "pinned-only.example": "http" }),
+    { excludeTestServices: true }
+  )("and its Playbooks", (it) => {
+    it.effect("teaches the Site's Playbook how each attempt ended, and how long a check took to clear", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const stalled = yield* makeStalledSite("x")
+        const outcomes = [
+          // ok, empty and ok after a check that passed, in a frame of another site.
+          yield* ended(fetchPath("/article")),
+          yield* ended(fetchPath("/blank")),
+          yield* ended(fetchPath("/diagnostic-challenge")),
+          // blocked, timeout and error.
+          yield* ended(fetchPath("/diagnostic-refusal", { timeoutMs: 3_000 * timeScale })),
+          yield* ended(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 }))),
+          yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/` }))),
+          // Neither a file to download nor a TLS handshake that failed before any
+          // request was sent tells anything of the Site.
+          yield* ended(fetchPath("/data.csv")),
+          yield* ended(fetcher.fetch(yield* request({ url: `${origin.replace("http:", "https:")}/article` })))
+        ]
+        assert.deepStrictEqual(outcomes, [
+          "ok",
+          "ok",
+          "ok",
+          "Blocked",
+          "Timeout",
+          "NavigationFailed",
+          "InvalidRequest",
+          "NavigationFailed"
+        ])
+        const playbook = yield* playbooks.show(local)
+        assert.deepStrictEqual(playbook.modes, { headless: { attempts: 6, succeeded: 2, successRate: 2 / 6 } })
+        // The check's frame passes 1.5 seconds after it loads, part of which
+        // went before the Verdict first read the refusal.
+        assert.strictEqual(playbook.checks?.cleared, 1)
+        assert.isAbove(playbook.checks?.longestMs ?? 0, 0)
+        assert.isBelow(playbook.checks?.longestMs ?? Infinity, 30_000 * timeScale)
+      }))
+
+    it.effect("sends the same requests, naming no Site of a Playbook, whatever the Playbooks hold", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const { received } = yield* LocalSite
+        const local = Site.Site.make("127.0.0.1")
+        // The requests of one Fetch, the Exit IP check's among them.
+        const sentFor = (path: string) =>
+          Effect.gen(function*() {
+            const before = received.length
+            yield* fetchPath(path)
+            return received.slice(before)
+          })
+        yield* playbooks.reset(local)
+        const empty = yield* sentFor("/playbook-empty")
+        for (const known of [local, ...knownOnlyToPlaybooks.map((name) => Site.Site.make(name))]) {
+          for (const verdict of ["ok", "blocked", "challenge"] as const) {
+            yield* playbooks.record({ site: known, mode: "http", verdict })
+            yield* playbooks.record({ site: known, mode: "headless", verdict, clearedAfterMs: 4_321 })
+          }
+        }
+        assert.strictEqual((yield* playbooks.show(Site.Site.make("pinned-only.example"))).pinnedMode, "http")
+        const full = yield* sentFor("/playbook-full")
+        // The same requests, with the same headers and values in the same order: only the path differs.
+        assert.deepStrictEqual(shape(full), shape(empty))
+        const written = JSON.stringify(full)
+        for (const name of knownOnlyToPlaybooks) assert.notInclude(written, name)
+        assert.notInclude(written, "4321")
+      }))
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a Playbook it cannot write, or a crash", (it) => {
+    it.effect("logs a Playbook it cannot write, and returns the page", () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const stateDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, stateDirectory }))
+        // Another connection to the Engine's database takes the Playbooks' table away.
+        const other = yield* Storage.layer(stateDirectory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        yield* other.sql`DROP TABLE playbook_attempts`
+        const { value: { meta }, messages } = yield* logging(
+          Context.get(engine, Fetcher.Fetcher).fetch(yield* request({ url: `${origin}/article` }))
+        )
+        assert.strictEqual(meta.verdict, "ok")
+        assert.include(messages, "The Site's Playbook could not learn from the attempt")
+      }))
+
+    it.effect.skipIf(!crashingTakesHeapLimit)(
+      "teaches the Site's Playbook an error when the renderer crashes while the page loads",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(crashingPath ?? "", ["--js-flags=--max-old-space-size=32"]),
+            echoEndpoint: `${origin}/trace`
+          }))
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(yield* request({ url: `${origin}/out-of-memory` }))
+          )
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : ""],
+            ["NavigationFailed", "PAGE_CRASHED"]
+          )
+          assert.deepStrictEqual(
+            (yield* Context.get(engine, Playbooks).show(Site.Site.make("127.0.0.1"))).modes,
+            { headless: { attempts: 1, succeeded: 0, successRate: 0 } }
+          )
+        })
+    )
+  })
+
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { ...unlimited, maxInFlight: 1 }), {
     excludeTestServices: true
   })("and one request of a Site in flight at a time", (it) => {
@@ -858,7 +1018,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
-          const { origin } = yield* Site
+          const { origin } = yield* LocalSite
           // A page of the Site 127.0.0.1 that loads until its own time runs out.
           const stalled = yield* makeStalledSite("x")
           const loading = yield* Effect.forkChild(
@@ -889,7 +1049,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     it.effect("holds the Site from the moment a 429's Retry-After arrives, while its page still loads", () =>
       Effect.gen(function*() {
         const fetcher = yield* Fetcher.Fetcher
-        const { origin } = yield* Site
+        const { origin } = yield* LocalSite
         const stalled = yield* makeStalledSite("x".repeat(4_096), { status: 429, headers: { "retry-after": "600" } })
         const loading = yield* Effect.forkChild(
           fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 60_000 }))
@@ -910,7 +1070,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     it.effect("holds the Site for the 429's Retry-After as it arrives, though the first document answered 200", () =>
       Effect.gen(function*() {
         const fetcher = yield* Fetcher.Fetcher
-        const { origin } = yield* Site
+        const { origin } = yield* LocalSite
         const stalled = yield* makeStalledSite("x".repeat(4_096), { status: 429, headers: { "retry-after": "600" } })
         const start = yield* makeTextSite({
           "/start": html(200, page(`<p>One moment.</p><script>location.replace('${stalled.origin}')</script>`))
@@ -931,7 +1091,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     it.effect("holds the Site for a 429 the page reaches while the Fetch waits for it to replace itself", () =>
       Effect.gen(function*() {
         const fetcher = yield* Fetcher.Fetcher
-        const { origin } = yield* Site
+        const { origin } = yield* LocalSite
         const refusing = yield* makeTextSite({
           // A thin refusal that replaces itself once its network has long been quiet.
           "/start": html(
@@ -960,7 +1120,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     it.effect("does not count a page that got nothing in time as the Site's error", () =>
       Effect.gen(function*() {
         const fetcher = yield* Fetcher.Fetcher
-        const { origin } = yield* Site
+        const { origin } = yield* LocalSite
         const stalled = yield* makeStalledSite("x")
         const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 })))
         assert.strictEqual(error._tag, "Timeout")

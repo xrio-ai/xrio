@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Blocked, Internal, NavigationFailed, Timeout } from "@xrio/contract"
 import { Page } from "@xrio/driver"
-import { failedOnItsExit } from "../src/Fetcher.ts"
+import { Exit } from "effect"
+import { failedOnItsExit, verdictOf } from "../src/Fetcher.ts"
 
 const failure = (reason: string, requestSent = false) =>
   new Page.NavigationError({ url: "https://a.test/", reason, download: false, requestSent })
@@ -37,5 +39,35 @@ describe("failedOnItsExit", () => {
     ) {
       assert.isFalse(failedOnItsExit(failure(reason)), reason)
     }
+  })
+})
+
+describe("verdictOf", () => {
+  it("is the Verdict of the page an attempt judged, a block's included", () => {
+    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok" })), "ok")
+    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "empty" })), "empty")
+    const blocked = new Blocked({ message: "refused", verdict: "challenge", attempts: 1 })
+    assert.strictEqual(verdictOf(Exit.fail(blocked)), "challenge")
+  })
+
+  it("is error for a page that could not be loaded or crashed, and timeout for one that did not answer", () => {
+    assert.strictEqual(verdictOf(Exit.fail(failure("net::ERR_CONNECTION_RESET"))), "error")
+    assert.strictEqual(verdictOf(Exit.fail(failure("net::ERR_SSL_PROTOCOL_ERROR", true))), "error")
+    assert.strictEqual(verdictOf(Exit.fail(new NavigationFailed({ message: "", reason: "ERR_UNSAFE_PORT" }))), "error")
+    assert.strictEqual(verdictOf(Exit.fail(new Page.PageCrashed({ url: "https://a.test/" }))), "error")
+    assert.strictEqual(verdictOf(Exit.fail(new Timeout({ message: "", timeoutMs: 1_000 }))), "timeout")
+  })
+
+  it("is none for an attempt that tells nothing of its Site", () => {
+    const download = new Page.NavigationError({
+      url: "https://a.test/file.csv",
+      reason: "net::ERR_ABORTED",
+      download: true,
+      requestSent: true
+    })
+    assert.isUndefined(verdictOf(Exit.fail(download)))
+    assert.isUndefined(verdictOf(Exit.fail(failure("net::ERR_TUNNEL_CONNECTION_FAILED"))))
+    assert.isUndefined(verdictOf(Exit.fail(new Internal({ message: "The browser did not answer in time" }))))
+    assert.isUndefined(verdictOf(Exit.interrupt()))
   })
 })

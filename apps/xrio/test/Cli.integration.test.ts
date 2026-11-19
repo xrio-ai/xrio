@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { FetchResponse } from "@xrio/contract"
-import { Effect, Schema } from "effect"
+import { Playbook, Site, Storage } from "@xrio/engine"
+import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer } from "node:http"
 import { exitCodes } from "../src/ExitCode.ts"
 import { xrio } from "./Xrio.ts"
@@ -74,6 +78,24 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.match(ran.stdout, /^# Rivers of Europe\n\nThe river runs/)
     }))
+
+  it.effect("teaches the Site's Playbook in the state directory, private to this user", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/xrio`
+      const ran = yield* xrio(["fetch", `${origin}/article`, "--state-directory", stateDirectory, ...settings(origin)])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual((yield* fileSystem.stat(stateDirectory)).mode & 0o777, 0o700)
+      const playbooks = yield* Playbook.layer().pipe(
+        Layer.provide(Storage.layer(stateDirectory)),
+        Layer.build,
+        Effect.map(Context.get(Playbook.Playbooks))
+      )
+      assert.deepStrictEqual((yield* playbooks.show(Site.Site.make("127.0.0.1"))).modes, {
+        headless: { attempts: 1, succeeded: 1, successRate: 1 }
+      })
+    }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("writes nothing at all for a page without links", () =>
     Effect.gen(function*() {

@@ -20,7 +20,23 @@ export type Site = typeof Site.Type
  * suffix itself. The host is read as a browser reads it, in lowercase and
  * punycode, without the DNS root's dot.
  */
-export const of = (url: HttpUrl): Site => {
-  const host = new URL(url).hostname.replace(/\.$/, "")
+export const of = (url: HttpUrl): Site => ofHostname(new URL(url).hostname)
+
+/**
+ * The Site of a host as written, such as `shop.amazon.com` or
+ * `127.0.0.1:8080`, read as `of` reads a URL's host; nothing for what is not
+ * a host, such as a name with a space, user info or a path.
+ */
+export const ofHost = (host: string): Site | undefined => {
+  // The URL parser drops whitespace a host cannot hold, and an empty user
+  // info, which would read such an input as a host.
+  if (/[\s@]/.test(host)) return undefined
+  const url = URL.parse(`http://${host}/`)
+  const onlyHost = url !== null && url.pathname === "/" && url.search === "" && url.hash === ""
+  return onlyHost ? ofHostname(url.hostname) : undefined
+}
+
+const ofHostname = (hostname: string): Site => {
+  const host = hostname.replace(/\.$/, "")
   return Site.make(getDomain(host, { allowPrivateDomains: true, extractHostname: false }) ?? host)
 }

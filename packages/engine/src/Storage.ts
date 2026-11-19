@@ -24,8 +24,8 @@ export class MigrationFailed extends Schema.TaggedError<MigrationFailed>()("Migr
 
 /**
  * The Engine's durable state: one database, its schema at this Engine's
- * version. Each feature that keeps state, such as the job queue, the cache's
- * index or Playbooks, adds a step to `migrations` that creates its tables,
+ * version. Each feature that keeps state, such as the job queue, Playbooks or
+ * the cache's index, adds a step to `migrations` that creates its tables,
  * and reads and writes them through `sql`.
  */
 export class Storage extends Context.Service<Storage, {
@@ -82,6 +82,22 @@ export const migrations: ReadonlyArray<Migration> = [
       position INTEGER,
       PRIMARY KEY (job_id, sequence)
     ) STRICT`
+  }),
+  // 2. Playbooks (`Playbook`): one row per attempt kept, numbered in the
+  // order they were recorded. Mode and Verdict are checked as they are
+  // written and read rather than by the table, so that a later Engine can
+  // add one without rebuilding it.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE playbook_attempts (
+      sequence INTEGER PRIMARY KEY,
+      site TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      cleared_after_ms INTEGER CHECK (cleared_after_ms >= 0)
+    ) STRICT`
+    // A Site's attempts in a Mode, in order, for reading and forgetting them.
+    yield* sql`CREATE INDEX playbook_attempts_site ON playbook_attempts (site, mode, sequence)`
   })
 ]
 
@@ -139,8 +155,8 @@ const unavailable = (path: string) => (error: { readonly message: string }) =>
 // `:memory:`, and migrates it with `steps`. Closing the scope closes it. A
 // file is expected to have been made private first (`prepare`).
 const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: ReadonlyArray<Migration>) {
-  // Loaded only here: Node 24 warns, as it loads its SQLite module, that the
-  // module is experimental, and a command that keeps no state should not.
+  // Loaded only here, so that a Node built without SQLite fails as
+  // `StorageUnavailable`, with its reason, rather than as the Engine loads.
   const { make } = yield* Effect.tryPromise({
     try: () => import("@effect/sql-sqlite-node/SqliteClient"),
     // Such as a Node built without SQLite.

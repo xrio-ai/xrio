@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
+import { execFile } from "node:child_process"
 import * as Storage from "../src/Storage.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
@@ -101,6 +102,31 @@ describe("Storage, in memory", () => {
       assert.deepStrictEqual(yield* ran(storage), [1, 2, 3])
       assert.strictEqual(yield* versionOf(storage), 3)
     }).pipe(Effect.scoped))
+})
+
+describe("Storage, in a process of its own", () => {
+  // Node 24.14 and earlier warn, as SQLite loads, that it is experimental;
+  // 24.15, the oldest Node the packages accept, and later do not.
+  it.effect("opens a database without writing anything to standard error, on this Node", () =>
+    Effect.gen(function*() {
+      const script = `
+        import { Effect } from "effect"
+        import * as Storage from ${JSON.stringify(new URL("../src/Storage.ts", import.meta.url).href)}
+        await Effect.runPromise(Effect.scoped(Storage.connectMemory(Storage.migrations)))
+        console.log("opened")`
+      const written = yield* Effect.callback<{ readonly stdout: string; readonly stderr: string }, Error>(
+        (resume) => {
+          execFile(
+            process.execPath,
+            ["--input-type=module", "--eval", script],
+            { cwd: new URL("..", import.meta.url) },
+            (error, out, err) =>
+              resume(error === null ? Effect.succeed({ stdout: out, stderr: err }) : Effect.fail(error))
+          )
+        }
+      )
+      assert.deepStrictEqual([written.stdout, written.stderr], ["opened\n", ""])
+    }))
 })
 
 /** Storage in `directory`, open until the scope closes. */

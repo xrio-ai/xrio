@@ -67,6 +67,15 @@ export const settingsFlags = {
         + "packages/engine/tools/fetch-location-database.sh saves it)"
     )
   ),
+  stateDirectory: Flag.String("state-directory").pipe(
+    Flag.withFallbackConfig(
+      Config.String("XRIO_STATE_DIRECTORY").pipe(Config.orElse(() => defaultStateDirectory(process.platform)))
+    ),
+    Flag.withDescription(
+      "Where the Engine keeps what it learns of each Site, private to this user (or XRIO_STATE_DIRECTORY; by "
+        + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux)"
+    )
+  ),
   echoEndpoint: Flag.String("echo-endpoint").pipe(
     Flag.withSchema(HttpUrl),
     Flag.withFallbackConfig(Config.schema(HttpUrl, "XRIO_ECHO_ENDPOINT")),
@@ -129,6 +138,7 @@ export const engineOptions = (
     environment: Browser.environmentFrom(process.env)
   },
   locationDatabase: settings.locationDatabase,
+  stateDirectory: settings.stateDirectory,
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),
   ...Option.match(settings.echoEndpoint, { onNone: () => ({}), onSome: (echoEndpoint) => ({ echoEndpoint }) }),
   ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),
