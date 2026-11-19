@@ -283,11 +283,11 @@ const revealedBy = (gathered: { readonly candidates: ReadonlyArray<string>; read
 }
 
 layer(
-  Layer.mergeAll(
-    NodeServices.layer,
-    Relay.layer().pipe(Layer.provide(Guard.layer({
+  Relay.layer().pipe(
+    Layer.provide(Guard.layer({
       allow: [addresses.echo.v4, addresses.echo.v6, addresses.stun.v4, addresses.stun.v6]
-    })))
+    })),
+    Layer.provideMerge(NodeServices.layer)
   ),
   { excludeTestServices: true }
 )("Leaks", (it) => {

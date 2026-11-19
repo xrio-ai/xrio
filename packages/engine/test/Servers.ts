@@ -809,10 +809,14 @@ export interface TunnelResult {
   readonly echoed?: string
 }
 
-/** Asks the proxy at `port` for a tunnel to `authority` and, if it opens, sends `payload` through it. */
-export const openTunnel = (port: number, authority: string, payload = "ping") =>
+/**
+ * Asks the proxy at `port` for a tunnel to `authority` and, if it opens,
+ * sends `payload` through it. The proxy is reached at `host`, 127.0.0.1 by
+ * default; `::ffff:127.0.0.1` reaches it from an IPv6 socket.
+ */
+export const openTunnel = (port: number, authority: string, payload = "ping", host = "127.0.0.1") =>
   Effect.callback<TunnelResult, Error>((resume) => {
-    const req = request({ host: "127.0.0.1", port, method: "CONNECT", path: authority, agent: false })
+    const req = request({ host, port, method: "CONNECT", path: authority, agent: false })
     req.on("connect", (res, socket) => {
       const status = res.statusCode ?? 0
       if (status !== 200) {

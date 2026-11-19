@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, type Duration, Effect, FiberSet, identity, Layer, Result, Schema, type Scope } from "effect"
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  FiberSet,
+  identity,
+  Layer,
+  type LogLevel,
+  Result,
+  Schema,
+  type Scope
+} from "effect"
 import * as Arr from "effect/Array"
 import { lookup } from "node:dns/promises"
 import {
@@ -11,12 +23,13 @@ import {
   request,
   type ServerResponse
 } from "node:http"
-import { connect, isIP, type LookupFunction, Socket } from "node:net"
+import { connect, createServer as createListener, isIP, type LookupFunction, Socket } from "node:net"
 import { type Duplex, pipeline } from "node:stream"
 import type { Endpoint } from "./Address.ts"
 import * as ConnectUdp from "./ConnectUdp.ts"
 import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { ForbiddenDestination, Guard } from "./Guard.ts"
+import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
 import * as UdpAssociation from "./UdpAssociation.ts"
 
@@ -95,6 +108,17 @@ export interface RelayOptions {
    * network.
    */
   readonly udpAddresses?: UdpAssociation.LocalAddresses
+  /**
+   * On Linux, the operating-system user, by its number, whose connections
+   * alone a Session's port accepts: the user the browser runs as. Defaults
+   * to the Engine's own, which the browser it starts runs as.
+   */
+  readonly browserUser?: number
+  /**
+   * On Linux, the directory that lists the machine's TCP sockets with their
+   * users, `/proc/net` by default. A test names one of its own.
+   */
+  readonly socketTables?: string
 }
 
 /**
@@ -127,7 +151,10 @@ export const nameRequestHeader = "proxy-name-request"
 /**
  * The Engine's local proxy that every Session's traffic passes through.
  * Each Session gets its own loopback port, the only way to tell
- * Sessions apart, since Chrome sends no credentials to a proxy.
+ * Sessions apart, since Chrome sends no credentials to a proxy. On Linux, a
+ * port serves only connections from the browser's own operating-system
+ * user, so that no other user of the machine can borrow a Session's Route
+ * while its port is open; elsewhere, any process on the machine can.
  */
 export class Relay extends Context.Service<Relay, {
   /** Opens a port for one Session, which closes with the scope, cutting its connections. */
@@ -143,6 +170,13 @@ class ForwardFailed extends Schema.TaggedError<ForwardFailed>()("ForwardFailed",
 // net/http/http_stream_parser.h). Node's default of 16 KiB would fail pages
 // that work in a browser, so the Relay accepts as much in both directions.
 const maxHeaderSize = 256 * 1024
+
+/**
+ * How often the Relay logs the connections it refuses: once in this time for
+ * each user, for each reason a connection's user cannot be read, and for
+ * connections closed before their check.
+ */
+const refusalLogInterval = Duration.minutes(1)
 
 /** A Proxy Source, as the Relay reaches it. */
 type Upstream =
@@ -476,6 +510,68 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   const nameResolver = options.nameResolver === undefined
     ? undefined
     : DnsOverHttps.nameResolverAt(options.nameResolver, options.nameResolverCertificates)
+  // Only Linux tells who holds a connection's socket.
+  const owners: SocketTable.Owners | undefined = process.platform === "linux"
+    ? yield* SocketTable.makeOwners(options.socketTables)
+    : undefined
+  const browserUser = options.browserUser ?? process.getuid?.()
+
+  // Logs a refused connection, at most once a refusal log interval for
+  // each `kind`, with how many connections of that kind were refused since
+  // the last time, this one included, so that another user cannot fill the
+  // log by connecting again and again. There are three kinds: each user, of
+  // which a machine has few; each reason a connection's user cannot be read,
+  // a table that cannot be read or a connection the tables do not list; and
+  // connections closed before their check.
+  const refusals = new Map<string, { nextLog: number; refused: number }>()
+  const logRefusal = Effect.fn("Relay.logRefusal")(
+    function*(
+      kind: string,
+      level: LogLevel.Severity,
+      message: string,
+      annotations: Readonly<Record<string, unknown>>
+    ) {
+      const now = yield* Clock.currentTimeMillis
+      const counted = refusals.get(kind) ?? { nextLog: now, refused: 0 }
+      refusals.set(kind, counted)
+      counted.refused += 1
+      if (now < counted.nextLog) return
+      // Counted and moved on before logging, so that two refusals at one
+      // moment cannot both log.
+      const refused = counted.refused
+      counted.refused = 0
+      counted.nextLog = now + Duration.toMillis(refusalLogInterval)
+      yield* Effect.logWithLevel(level)(message).pipe(Effect.annotateLogs({ ...annotations, refused }))
+    }
+  )
+
+  // Whether a Session's port admits the connection from `client` to `server`,
+  // its own end: whether it is the browser's own user's, which only Linux
+  // tells, by its socket tables. A connection whose user cannot be read is not.
+  const admits = owners === undefined ? undefined : Effect.fn("Relay.admits")(
+    function*(client: Endpoint, server: Endpoint) {
+      const user = yield* owners.ownerOf(client, server)
+      if (user === browserUser) return true
+      yield* logRefusal(`user ${user}`, "Warn", "The Relay refused connections from another user", { user })
+      return false
+    },
+    Effect.catchTags({
+      // The browser closes connections it no longer needs, some before their
+      // check. This needs no one's attention, since no answer sent on such a
+      // connection can reach anyone.
+      ConnectionClosed: () =>
+        logRefusal("closed", "Info", "The Relay refused connections closed before their check", {}).pipe(
+          Effect.as(false)
+        ),
+      OwnerUnknown: (error) =>
+        logRefusal(
+          `unreadable: ${error.reason}`,
+          "Warn",
+          "The Relay refused connections whose user could not be read",
+          { reason: error.reason }
+        ).pipe(Effect.as(false))
+    })
+  )
 
   const open = Effect.fn("Relay.open")(function*(route: Route) {
     const upstream = route._tag === "ProxySource" ? yield* parseProxySource(route.url) : undefined
@@ -1019,8 +1115,8 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       )
     })
 
+    // Serves the connections the port admits, which it hands over.
     const server = createServer({ maxHeaderSize })
-    server.on("connection", track)
     server.on("connect", (req: IncomingMessage, client: Duplex, head: Buffer) => {
       run(tunnel(req, client, head))
     })
@@ -1035,12 +1131,41 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       else socket.destroy()
     })
     server.on("clientError", (_error: Error, socket: Duplex) => socket.destroy())
+    const serve = (socket: Socket) => {
+      server.emit("connection", socket)
+      socket.resume()
+    }
+
+    // The port. Each connection waits, unread, until it is known to be the
+    // browser's user's, where that is checked, and one that is not is closed
+    // unread, with no answer, so that nothing another process sends is read.
+    // Node applies its limits on the time a request's head and body may take
+    // to arrive only to connections an HTTP server accepts itself, so these
+    // have none, and a long upload is not cut short. On Linux they are the
+    // browser's own; elsewhere they are any local process's, which could
+    // already use the Session's Route.
+    const listener = createListener({ pauseOnConnect: true }, (socket) => {
+      track(socket)
+      if (admits === undefined) {
+        serve(socket)
+        return
+      }
+      // Read now: a socket that has closed no longer has its ends.
+      const client = { host: socket.remoteAddress ?? "", port: socket.remotePort ?? 0 }
+      const local = { host: socket.localAddress ?? "", port: socket.localPort ?? 0 }
+      run(
+        admits(client, local).pipe(Effect.map((admitted) => {
+          if (admitted) serve(socket)
+          else socket.destroy()
+        }))
+      )
+    })
 
     const port = yield* Effect.acquireRelease(
       Effect.callback<number, RelayUnavailable>((resume) => {
-        server.once("error", (error) => resume(Effect.fail(new RelayUnavailable({ reason: error.message }))))
-        server.listen(0, "127.0.0.1", () => {
-          const address = server.address()
+        listener.once("error", (error) => resume(Effect.fail(new RelayUnavailable({ reason: error.message }))))
+        listener.listen(0, "127.0.0.1", () => {
+          const address = listener.address()
           resume(
             address === null || typeof address === "string"
               ? Effect.fail(new RelayUnavailable({ reason: "no port was assigned" }))
@@ -1050,7 +1175,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       }),
       () =>
         Effect.sync(() => {
-          server.close()
+          listener.close()
           agent.destroy()
           for (const socket of sockets) socket.destroy()
         })

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Exit, Schema, Scope } from "effect"
-import { connect } from "node:net"
+import { Deferred, Effect, Exit, FileSystem, Logger, type LogLevel, References, Schema, Scope } from "effect"
+import { TestClock } from "effect/testing"
+import { connect, createServer } from "node:net"
+import { endianness } from "node:os"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
@@ -23,6 +26,7 @@ import {
   openAssociation,
   openTunnel
 } from "./Servers.ts"
+import { tableOf } from "./SocketTables.ts"
 
 const username = "user-country-us-session-1"
 // The characters a URL must encode in a password.
@@ -48,7 +52,7 @@ const makeRelay = (
   options: Relay.RelayOptions = {}
 ) =>
   Relay.make({ resolve: (host) => Effect.succeed(names[host] ?? []), udpAddresses: loopback, ...options }).pipe(
-    Effect.provide(Guard.layer({ allow }))
+    Effect.provide([Guard.layer({ allow }), NodeServices.layer])
   )
 
 /**
@@ -546,7 +550,7 @@ const makeRecordingRelay = (options: Relay.RelayOptions = {}) =>
     const relay = yield* Relay.make({
       resolve: (host) => Effect.sync(() => asked.push(host)).pipe(Effect.as([])),
       ...options
-    }).pipe(Effect.provide(Guard.layer({ allow: [] })))
+    }).pipe(Effect.provide([Guard.layer({ allow: [] }), NodeServices.layer]))
     return { relay, asked }
   })
 
@@ -967,6 +971,193 @@ describe("Relay UDP associations", () => {
       assert.strictEqual(association.status, 101)
       yield* Scope.close(scope, Exit.void)
       yield* eventually(() => association.closed())
+    }))
+})
+
+/** What `effect` gives, with what it logged at `levels`, warnings by default, and their annotations. */
+const withLogs = <A, E, R>(effect: Effect.Effect<A, E, R>, levels: ReadonlyArray<LogLevel.Severity> = ["Warn"]) =>
+  Effect.gen(function*() {
+    const logged: Array<{
+      readonly level: string
+      readonly message: string
+      readonly annotations: Readonly<Record<string, unknown>>
+    }> = []
+    const logger = Logger.make((entry) => {
+      if (!levels.some((level) => level === entry.logLevel)) return
+      const annotations = entry.fiber.getRef(References.CurrentLogAnnotations)
+      logged.push({ level: entry.logLevel, message: String(entry.message), annotations })
+    })
+    const value = yield* effect.pipe(Effect.provide(Logger.layer([logger])))
+    return { value, logged }
+  })
+
+/**
+ * That a Relay built with `options` refuses every connection to a Session's
+ * port: a tunnel, a plain-HTTP request and a UDP association each end with
+ * the connection closed without an answer, and nothing reaches the Proxy
+ * Source. So does a request without a Host header, which Node's HTTP server
+ * would answer with a 400 once it read it. Returns the warnings logged: one,
+ * for the first, since the Relay warns of refusals at most once a minute.
+ */
+const assertRefused = (options: Relay.RelayOptions) =>
+  Effect.gen(function*() {
+    const proxy = yield* makeFakeProxy()
+    const relay = yield* makeRelay([], {}, options)
+    const { logged } = yield* withLogs(Effect.gen(function*() {
+      const { port } = yield* relay.open(proxySource(proxy.port))
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(openTunnel(port, "example.com:443"))))
+      assert.deepStrictEqual(yield* getThrough(port, "http://example.com/", ["Host", "example.com"]), {
+        _tag: "Closed"
+      })
+      assert.deepStrictEqual(yield* getThrough(port, "http://example.com/", []), { _tag: "Closed" })
+      const association = yield* openAssociation(port)
+      assert.strictEqual(association.status, 0)
+      assert.isTrue(association.closed())
+    }))
+    assert.strictEqual(proxy.accepted(), 0)
+    assert.strictEqual(logged.length, 1)
+    assert.strictEqual(logged[0]?.annotations["refused"], 1)
+    return logged
+  })
+
+/** A temporary directory, removed with the scope: one without Linux's tables, until a test writes some. */
+const temporaryDirectory = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped())
+  .pipe(Effect.provide(NodeServices.layer))
+
+/** Writes `tcp` and `tcp6` into `directory`. */
+const writeTables = (directory: string, tcp: string, tcp6 = "") =>
+  Effect.flatMap(FileSystem.FileSystem, (fileSystem) =>
+    Effect.all([
+      fileSystem.writeFileString(`${directory}/tcp`, tcp),
+      fileSystem.writeFileString(`${directory}/tcp6`, tcp6)
+    ])).pipe(Effect.provide(NodeServices.layer))
+
+/** A plain-HTTP request to the port, which the Relay refuses: its connection closes without an answer. */
+const refusedRequest = (port: number) =>
+  Effect.gen(function*() {
+    const result = yield* getThrough(port, "http://example.com/", ["Host", "example.com"])
+    assert.deepStrictEqual(result, { _tag: "Closed" })
+  })
+
+/** A loopback port free at the moment, for a client to bind. */
+const freePort = Effect.callback<number>((resume) => {
+  const server = createServer()
+  server.listen(0, "127.0.0.1", () => {
+    const address = server.address()
+    const port = address === null || typeof address === "string" ? 0 : address.port
+    server.close(() => resume(Effect.succeed(port)))
+  })
+})
+
+/**
+ * Connects to `port` from `localPort`, sends a plain-HTTP request, which a
+ * Relay that admitted the connection would forward, and waits until the
+ * Relay closes the connection.
+ */
+const closedFrom = (port: number, localPort: number) =>
+  Effect.callback<void>((resume) => {
+    const socket = connect({ port, host: "127.0.0.1", localPort, localAddress: "127.0.0.1" }, () => {
+      socket.write("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+    })
+    socket.on("error", () => socket.destroy())
+    socket.on("close", () => resume(Effect.void))
+    // Reads any answer, so that the connection can end.
+    socket.resume()
+    return Effect.sync(() => socket.destroy())
+  })
+
+// Only Linux tells the Relay which user a connection is from.
+describe.runIf(process.platform === "linux")("Relay users", () => {
+  it.live("serves the browser's own user, from an IPv4 or an IPv6 socket", () =>
+    Effect.gen(function*() {
+      const site = yield* makeEchoServer
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port } = yield* relay.open(direct)
+      for (const host of ["127.0.0.1", "::ffff:127.0.0.1"]) {
+        assert.deepStrictEqual(yield* openTunnel(port, `127.0.0.1:${site.port}`, "hi", host), {
+          status: 200,
+          echoed: "hi"
+        }, host)
+      }
+    }))
+
+  it.live("closes another user's connections unread, with no answer, and logs whose they were", () =>
+    Effect.gen(function*() {
+      const user = process.getuid?.() ?? 0
+      for (const entry of yield* assertRefused({ browserUser: user + 1 })) {
+        assert.strictEqual(entry.message, "The Relay refused connections from another user")
+        assert.strictEqual(entry.annotations["user"], user)
+      }
+    }))
+
+  it.live("closes a connection unread, with no answer, when its user cannot be read, and logs why", () =>
+    Effect.gen(function*() {
+      // A directory without Linux's tables.
+      const empty = yield* temporaryDirectory
+      for (const entry of yield* assertRefused({ socketTables: empty })) {
+        assert.strictEqual(entry.message, "The Relay refused connections whose user could not be read")
+        assert.include(String(entry.annotations["reason"]), `${empty}/tcp could not be read`)
+      }
+    }))
+
+  it.live("warns separately of each reason a connection's user cannot be read", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const directory = yield* temporaryDirectory
+      const relay = yield* makeRelay([], {}, { socketTables: directory })
+      const { logged } = yield* withLogs(Effect.gen(function*() {
+        const { port } = yield* relay.open(proxySource(proxy.port))
+        // First the tables cannot be read, then they list no such connection.
+        yield* refusedRequest(port)
+        yield* writeTables(directory, "")
+        yield* refusedRequest(port)
+      }))
+      assert.strictEqual(logged.length, 2)
+      assert.include(String(logged[0]?.annotations["reason"]), `${directory}/tcp could not be read`)
+      assert.strictEqual(logged[1]?.annotations["reason"], `${directory} lists no such connection`)
+      assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 1])
+    }))
+
+  it.live("notes a connection closed before its check at info level, not as a warning", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const directory = yield* temporaryDirectory
+      const relay = yield* makeRelay([], {}, { socketTables: directory })
+      const { logged } = yield* withLogs(
+        Effect.gen(function*() {
+          const { port } = yield* relay.open(proxySource(proxy.port))
+          // The table lists the client's end with no process holding it, as
+          // Linux does once the browser has closed a connection.
+          const localPort = yield* freePort
+          const address = [127, 0, 0, 1]
+          yield* writeTables(
+            directory,
+            tableOf([{ local: [address, localPort], remote: [address, port], user: 0, inode: 0 }], endianness())
+          )
+          yield* closedFrom(port, localPort)
+        }),
+        ["Info", "Warn"]
+      )
+      assert.deepStrictEqual(logged.map((entry) => [entry.level, entry.message]), [
+        ["Info", "The Relay refused connections closed before their check"]
+      ])
+      assert.strictEqual(proxy.accepted(), 0)
+    }))
+
+  it.effect("warns of another user's refused connections at most once a minute, counting them", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const user = process.getuid?.() ?? 0
+      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
+      const { logged } = yield* withLogs(Effect.gen(function*() {
+        const { port } = yield* relay.open(proxySource(proxy.port))
+        for (let connection = 0; connection < 3; connection++) yield* refusedRequest(port)
+        yield* TestClock.adjust("59 seconds")
+        yield* refusedRequest(port)
+        yield* TestClock.adjust("1 second")
+        yield* refusedRequest(port)
+      }))
+      assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 4])
     }))
 })
 

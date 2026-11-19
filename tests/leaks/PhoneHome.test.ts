@@ -347,10 +347,7 @@ const sessionPage = Effect.fn("PhoneHome.sessionPage")(function*({ connection, v
  * seen.
  */
 layer(
-  Layer.mergeAll(
-    NodeServices.layer,
-    Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] })))
-  ),
+  Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] })), Layer.provideMerge(NodeServices.layer)),
   { excludeTestServices: true }
 )("Phone home", (it) => {
   it.effect(
