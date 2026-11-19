@@ -80,6 +80,17 @@ source_set("session_settings") {
   ]
 }
 
+source_set("session_autofill") {
+  sources = [
+    "session_autofill.cc",
+    "session_autofill.h",
+  ]
+  deps = [
+    "//components/autofill/core/common",
+    "//components/prefs",
+  ]
+}
+
 source_set("session_site_settings") {
   sources = [
     "session_site_settings.cc",

@@ -8,6 +8,14 @@ export const click = Effect.fn("SuggestionLists.click")(function*(page: Page.Pag
   yield* page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
 })
 
+/** A trusted click at a page's point, then `text` typed there, if any. */
+export const clickAndType = Effect.fn("SuggestionLists.clickAndType")(
+  function*(page: Page.Page, x: number, y: number, text: string) {
+    yield* click(page, x, y)
+    if (text !== "") yield* page.send("Input.insertText", { text })
+  }
+)
+
 /** A trusted press of a key that types nothing, such as an arrow. */
 export const press = Effect.fn("SuggestionLists.press")(function*(page: Page.Page, key: string, keyCode: number) {
   yield* page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: key, windowsVirtualKeyCode: keyCode })
@@ -23,7 +31,7 @@ const popupInteractionHistograms = "Autofill.PopupInteraction.PopupLevel.0."
 export type Offering = "DataList" | "Address" | "CreditCard" | "Autocomplete"
 
 /** What the browser has done with lists of one kind since it started. */
-interface ListCounts {
+export interface ListCounts {
   /** How many times it showed one. */
   readonly shown: number
   /** How many times input moved to an entry in one. */
@@ -54,7 +62,7 @@ const bucketCount = (buckets: ReadonlyArray<{ readonly low: number; readonly cou
  * (`AutofillExternalDelegate::DidSelectSuggestion` previews no datalist
  * entry).
  */
-const listCounts = Effect.fn("SuggestionLists.listCounts")(function*(connection: Connection.Connection) {
+export const listCounts = Effect.fn("SuggestionLists.listCounts")(function*(connection: Connection.Connection) {
   const { histograms } = yield* connection.send("Browser.getHistograms", { query: popupInteractionHistograms })
   return new Map(
     histograms.flatMap((histogram) =>
@@ -78,15 +86,22 @@ const awaitLists = Effect.fn("SuggestionLists.awaitLists")(
 )
 
 /**
- * Clicks the field at a page's point, which shows the list of suggestions
- * under it, and once the browser has shown it, presses ArrowDown until input
- * has moved to an entry in the list, up to ten seconds in all. The list stays
- * open.
+ * Clicks the field at a page's point and types `prefix` there, which shows
+ * the list of suggestions under it, and once the browser has shown it,
+ * presses ArrowDown until input has moved to an entry in the list, up to ten
+ * seconds in all. The list stays open.
  */
 export const openList = Effect.fn("SuggestionLists.openList")(
-  function*(connection: Connection.Connection, page: Page.Page, x: number, y: number, offering: Offering) {
+  function*(
+    connection: Connection.Connection,
+    page: Page.Page,
+    x: number,
+    y: number,
+    offering: Offering,
+    prefix: string = ""
+  ) {
     const before = (yield* listCounts(connection)).get(offering) ?? noLists
-    yield* click(page, x, y)
+    yield* clickAndType(page, x, y, prefix)
     yield* awaitLists(connection, offering, (counts) => counts.shown > before.shown)
     // An ArrowDown sent as soon as the list showed sometimes moved to no
     // entry, measured with Chrome for Testing on macOS (why was not traced),

@@ -74,3 +74,4 @@ Navigate-a-Session-as-a-link-from-its-referrer.patch
 Answer-WebAuthn-capability-checks-per-Session.patch
 Report-a-Linux-window-s-child-windows-as-owned.patch
 Keep-a-navigation-s-header-order-through-DevTools.patch
+Turn-autofill-off-in-Sessions.patch

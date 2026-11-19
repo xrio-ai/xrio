@@ -160,13 +160,17 @@ export const closeBrowser = Effect.fn("Launch.closeBrowser")(function*(browser: 
  * that holds only `Default/Preferences`, the regular profile's preferences as
  * Chromium keeps them, written from `preferences`; nothing else of the
  * driver's own preparation. The directory goes with the scope.
+ * `environmentOverrides` are passed on as `launch` takes them.
  */
-export const launchWithPreferences = Effect.fn("Launch.launchWithPreferences")(function*(preferences: unknown) {
+export const launchWithPreferences = Effect.fn("Launch.launchWithPreferences")(function*(
+  preferences: unknown,
+  environmentOverrides: Readonly<Record<string, string>> = {}
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-preferences-" })
   yield* fileSystem.makeDirectory(`${directory}/Default`)
   yield* fileSystem.writeFileString(`${directory}/Default/Preferences`, JSON.stringify(preferences))
-  return yield* launch([], directory)
+  return yield* launch([], directory, environmentOverrides)
 })
 
 /**
