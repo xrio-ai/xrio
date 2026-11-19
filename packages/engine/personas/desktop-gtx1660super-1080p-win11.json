@@ -26,7 +26,9 @@
       "availableLeft": 0,
       "availableTop": 0,
       "colorGamut": "srgb",
-      "highDynamicRange": false
+      "highDynamicRange": false,
+      "label": "24G2W1G4",
+      "isInternal": false
     },
     "input": {
       "maxTouchPoints": 0,
@@ -119,7 +121,7 @@
     }
   },
   "weight": 2,
-  "model": "Desktop with a Core i5-10400F (6 cores, 12 threads), a GeForce GTX 1660 SUPER, 16 GB and a 1920x1080 monitor at 100%, on Windows 11",
+  "model": "Desktop with a Core i5-10400F (6 cores, 12 threads), a GeForce GTX 1660 SUPER, 16 GB and an AOC 24G2 1920x1080 monitor at 100%, on Windows 11",
   "commonness": "Turing with twelve threads on a 1920x1080 monitor at 100% is among the most common combinations on Windows 11 in reference statistics of Windows Chrome devices, and the GTX 1660 SUPER is the most common GeForce GTX 16 card in Steam's Hardware Survey after the GTX 1650 (1.39%, October 2026)",
   "sources": [
     {
@@ -231,6 +233,27 @@
         "hardware"
       ],
       "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://github.com/linuxhw/EDID/blob/9c0c1bffc9c0f1cb2044115149a5ecb1652803f8/Digital/AOC/AOC2402/009F7481224D"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/win/screen_win.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "An AOC 24G2, a common 24-inch 1920x1080 gaming monitor, whose EDID names it 24G2W1G4, on DisplayPort or HDMI, so Chrome on Windows counts it as not built in"
     }
   ]
 }

@@ -114,6 +114,10 @@ third_party/dawn src/dawn/gpu_info.json 596889d3d4e3965130233e970450bf3a21c01c8a
 . gpu/command_buffer/service/webgpu_decoder_impl.cc 02a3f6f90b62e0ddae6ee9425e08f9c1410587e7 packages/engine/personas
 . media/gpu/windows/supported_profile_helpers.cc 01b833a0f0d7ab25b51150d02a873cb817a00b0d packages/engine/personas
 . third_party/blink/common/device_memory/approximated_device_memory.cc 7fd53ebba0dc53be6e085620010edc962de37f9e packages/engine/personas
+. ui/base/x/x11_display_util.cc 3015bca58499033bd62a6fa8a58961fbcbeea39b packages/engine/personas
+. ui/display/win/screen_win.cc 2c11ea99b73956ca50811eff4f9f947eea38e9f8 packages/engine/personas
+. ui/ozone/platform/wayland/host/wayland_screen.cc bd66860972da33ea445e6a1c0be91eb0aae15b5b packages/engine/personas
+. ui/strings/ui_strings.grd 9b4c51210a8d5afc853652d1993692c01afc529d packages/engine/personas
 third_party/dawn src/dawn/native/Adapter.cpp 2274cb737edb011f44519689b3bd03092095ccb3 packages/engine/personas
 third_party/dawn src/dawn/native/Features.cpp fc4029b873afc1c79ba31f391aa81ee79edcffa3 packages/engine/personas
 third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 141a35eaeada6e5662b0020c09031e16dff3a29f packages/engine/personas

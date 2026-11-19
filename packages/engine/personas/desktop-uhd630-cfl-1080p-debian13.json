@@ -27,7 +27,9 @@
       "availableLeft": 0,
       "availableTop": 0,
       "colorGamut": "srgb",
-      "highDynamicRange": false
+      "highDynamicRange": false,
+      "label": "Dell Inc. 24\"",
+      "isInternal": false
     },
     "input": {
       "maxTouchPoints": 0,
@@ -95,7 +97,7 @@
     }
   },
   "weight": 3,
-  "model": "Small office desktop with a Core i5-9500 (6 cores, 6 threads) and its UHD Graphics 630, 8 GB and a 1920x1080 monitor at 100%, on Debian 13 with GNOME 48 on Wayland",
+  "model": "Small office desktop with a Core i5-9500 (6 cores, 6 threads) and its UHD Graphics 630, 8 GB and a Dell E2420H 1920x1080 monitor at 100%, on Debian 13 with GNOME 48 on Wayland",
   "commonness": "Debian was about 7% of Linux hardware probes in December 2025, with Intel 43% of its GPUs, and former office desktops of the Dell OptiPlex 7070 class, a six-core i5 without hyper-threading and 8 GB, are typical Debian machines. No public data joins GPU, threads, memory and screen for Linux Chrome users, so the combination is the named product's stock configuration, which is judgment",
   "sources": [
     {
@@ -252,6 +254,41 @@
         "mediaDevices"
       ],
       "reason": "A desktop with speakers or a headset for output and no microphone or camera"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://github.com/linuxhw/EDID/blob/9c0c1bffc9c0f1cb2044115149a5ecb1652803f8/Digital/Dell/DELF11A/4E50B390B8A1"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://gitlab.gnome.org/GNOME/mutter/-/blob/48.0/src/backends/meta-monitor.c"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://github.com/systemd/systemd/blob/v257/hwdb.d/20-acpi-vendor.hwdb"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/ozone/platform/wayland/host/wayland_screen.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "A Dell E2420H, a common 24-inch 1920x1080 office monitor, of 53 by 30 cm, which GNOME 48 names by its maker as systemd's hardware database gives it, Dell Inc., and its diagonal rounded to 24 inches, and which Chrome under Wayland counts as not built in"
     }
   ]
 }

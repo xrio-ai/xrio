@@ -26,7 +26,9 @@
       "availableLeft": 0,
       "availableTop": 0,
       "colorGamut": "srgb",
-      "highDynamicRange": false
+      "highDynamicRange": false,
+      "label": "LG ULTRAGEAR",
+      "isInternal": false
     },
     "input": {
       "maxTouchPoints": 0,
@@ -124,7 +126,7 @@
     }
   },
   "weight": 6,
-  "model": "Desktop with a Core i5-12400F (6 cores, 12 threads), a GeForce RTX 3060 (LHR), 16 GB and a 1920x1080 monitor at 100%, on Windows 11",
+  "model": "Desktop with a Core i5-12400F (6 cores, 12 threads), a GeForce RTX 3060 (LHR), 16 GB and an LG UltraGear 24-inch 1920x1080 monitor at 100%, on Windows 11",
   "commonness": "The RTX 3060 is among the five most common GPUs in Steam's Hardware Survey (3.78%, October 2026), and most report the LHR device id; prebuilt desktops pair it with a six-core, twelve-thread CPU and a 1920x1080 monitor; checked against reference statistics of Windows Chrome devices at review",
   "sources": [
     {
@@ -249,6 +251,27 @@
         "hardware"
       ],
       "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://github.com/linuxhw/EDID/blob/9c0c1bffc9c0f1cb2044115149a5ecb1652803f8/Digital/Goldstar/GSM5C89/0719C8545389"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/win/screen_win.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "An LG UltraGear 24-inch, of the monitor line with the most distinct EDIDs among 1920x1080 monitors of 23 to 24.6 inches made since 2018 in linuxhw's public EDID repository at 9c0c1bff, whose EDID names it LG ULTRAGEAR, on DisplayPort or HDMI, so Chrome on Windows counts it as not built in"
     }
   ]
 }

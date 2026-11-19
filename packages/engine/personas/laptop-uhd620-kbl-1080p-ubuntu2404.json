@@ -26,7 +26,9 @@
       "availableLeft": 0,
       "availableTop": 0,
       "colorGamut": "srgb",
-      "highDynamicRange": false
+      "highDynamicRange": false,
+      "label": "Built-in display",
+      "isInternal": false
     },
     "input": {
       "maxTouchPoints": 0,
@@ -246,6 +248,27 @@
         "mediaDevices"
       ],
       "reason": "A laptop's built-in microphone, camera and speakers"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://gitlab.gnome.org/GNOME/mutter/-/blob/46.0/src/backends/meta-monitor.c"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/ozone/platform/wayland/host/wayland_screen.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "Its built-in panel, which GNOME names \"Built-in display\", here in English, and Chrome under Wayland counts as not built in, as Google Chrome 155.0.8059.84 read the built-in panel of an Ubuntu 26.04.1 laptop with Intel Ice Lake graphics under GNOME 50 on Wayland"
     }
   ]
 }

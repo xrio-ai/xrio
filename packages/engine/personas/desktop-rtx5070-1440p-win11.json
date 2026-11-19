@@ -26,7 +26,9 @@
       "availableLeft": 0,
       "availableTop": 0,
       "colorGamut": "srgb",
-      "highDynamicRange": false
+      "highDynamicRange": false,
+      "label": "LG ULTRAGEAR",
+      "isInternal": false
     },
     "input": {
       "maxTouchPoints": 0,
@@ -124,7 +126,7 @@
     }
   },
   "weight": 8,
-  "model": "Desktop with a Ryzen 5 7600 (6 cores, 12 threads), a GeForce RTX 5070, 32 GB and a 2560x1440 monitor at 100%, on Windows 11",
+  "model": "Desktop with a Ryzen 5 7600 (6 cores, 12 threads), a GeForce RTX 5070, 32 GB and an LG UltraGear 27-inch 2560x1440 monitor at 100%, on Windows 11",
   "commonness": "The RTX 5070 is level with the RTX 3060 as the most common GPU in Steam's Hardware Survey (3.78%, October 2026), where 2560x1440 is the second most common resolution (21.82%) and 32 GB the second most common memory (37.06%); prebuilt desktops pair it with a twelve-thread Ryzen 5; an architecture newer than the reference statistics, so its commonness rests on current aggregates",
   "sources": [
     {
@@ -257,6 +259,27 @@
         "hardware"
       ],
       "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://github.com/linuxhw/EDID/blob/9c0c1bffc9c0f1cb2044115149a5ecb1652803f8/Digital/Goldstar/GSM5C87/C48B4E222997"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/win/screen_win.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "An LG UltraGear 27-inch, of the monitor line with the most distinct EDIDs among 2560x1440 monitors of 26.5 to 27.5 inches made since 2018 in linuxhw's public EDID repository at 9c0c1bff, whose EDID names it LG ULTRAGEAR, on DisplayPort or HDMI, so Chrome on Windows counts it as not built in"
     }
   ]
 }

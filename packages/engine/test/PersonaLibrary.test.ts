@@ -50,7 +50,10 @@ const device: Device = {
     availableLeft: 0,
     availableTop: 0,
     colorGamut: "srgb",
-    highDynamicRange: false
+    highDynamicRange: false,
+    // A laptop's built-in panel, whose EDID gives no name.
+    label: "",
+    isInternal: true
   },
   input: { maxTouchPoints: 0, pointer: "fine", hover: true },
   window: maximized,
@@ -129,7 +132,10 @@ const linuxDevice: Device = {
     height: 1080,
     availableWidth: 1920,
     availableHeight: 1080,
-    devicePixelRatio: 1
+    devicePixelRatio: 1,
+    // GNOME's name for a laptop's panel, which Chrome under Wayland counts as not built in.
+    label: "Built-in display",
+    isInternal: false
   },
   window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 945, height: 1060 },
   graphics: {
@@ -157,7 +163,7 @@ const withLinux = (changes: Partial<Device>): Entry => ({ ...linuxEntry, device:
 const linuxX11: Device = {
   ...linuxDevice,
   id: "test-linux-desktop",
-  display: { ...linuxDevice.display, availableHeight: 1040 },
+  display: { ...linuxDevice.display, availableHeight: 1040, label: "DELL P2419H" },
   window: { state: "normal", bookmarksBar: false, x: 10, y: 10, width: 945, height: 1020 },
   graphics: {
     gpu: { vendorId: 0x10de, deviceId: 0x2504, description: "NVIDIA GeForce RTX 3060/PCIe/SSE2" },
@@ -181,7 +187,10 @@ const broken = (subject: Entry) => check(subject).map((breach) => breach.rule)
 
 describe("check", () => {
   it("passes a device that breaks no rule", () => {
+    // The fixture's screen is a Windows laptop's unnamed built-in panel.
     assert.deepStrictEqual(check(entry), [])
+    // A monitor with the longest name an EDID holds.
+    assert.deepStrictEqual(check(withDisplay({ label: "DELL S2721DGF", isInternal: false })), [])
     assert.deepStrictEqual(check(linuxEntry), [])
     assert.deepStrictEqual(check({ ...linuxEntry, device: linuxX11 }), [])
     // Ubuntu's top bar and dock, which its compositor keeps from a maximized window.
@@ -700,6 +709,11 @@ describe("check", () => {
         window: { state: "normal", bookmarksBar: false, x: 0, y: 0, width: 663, height: 364 }
       }),
       "panel"
+    ],
+    [
+      "a Windows monitor named longer than its EDID holds",
+      withDisplay({ label: "DELL S2721DGFX", isInternal: false }),
+      "windowsScreen"
     ],
     [
       "no audio output on Linux, with Chrome's substitute",
@@ -1243,7 +1257,8 @@ describe("uncovered", () => {
         }
       ]
     }
-    assert.deepStrictEqual(uncovered(partly), ["media"])
+    // A source for the display's size vouches for nothing of the monitor's name.
+    assert.deepStrictEqual(uncovered(partly), ["display.identity", "media"])
     assert.deepStrictEqual(uncovered(entry), [])
   })
 
@@ -1351,6 +1366,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
     return directory
   })
   const second = withDevice({ id: "a-desktop" })
+  const { label: _label, ...unnamedDisplay } = device.display
+  const { isInternal: _isInternal, ...unflaggedDisplay } = device.display
 
   it.effect("reads every entry, in the order of their file names, and ignores other files", () =>
     Effect.gen(function*() {
@@ -1379,6 +1396,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("load", (it) => {
         })
       },
       "no source covers operatingSystem"
+    ],
+    [
+      "leaving out its screen's label",
+      { "test-laptop.json": json(withDevice({ display: unnamedDisplay })) },
+      "states its screen's label and whether it is built in"
+    ],
+    [
+      "leaving out whether its screen is built in",
+      { "test-laptop.json": json(withDevice({ display: unflaggedDisplay })) },
+      "states its screen's label and whether it is built in"
     ],
     ["breaking a rule", { "test-laptop.json": json(withGpu({ deviceId: 0x19a49 })) }, "gpuDeviceId:"],
     [

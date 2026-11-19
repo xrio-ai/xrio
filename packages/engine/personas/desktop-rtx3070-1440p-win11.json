@@ -26,7 +26,9 @@
       "availableLeft": 0,
       "availableTop": 0,
       "colorGamut": "srgb",
-      "highDynamicRange": false
+      "highDynamicRange": false,
+      "label": "DELL S2721DGF",
+      "isInternal": false
     },
     "input": {
       "maxTouchPoints": 0,
@@ -124,7 +126,7 @@
     }
   },
   "weight": 3,
-  "model": "Desktop with a Ryzen 7 5800X (8 cores, 16 threads), a GeForce RTX 3070 (LHR), 16 GB and a 2560x1440 monitor at 100%, on Windows 11",
+  "model": "Desktop with a Ryzen 7 5800X (8 cores, 16 threads), a GeForce RTX 3070 (LHR), 16 GB and a Dell S2721DGF 2560x1440 monitor at 100%, on Windows 11",
   "commonness": "Ampere with sixteen threads on a 2560x1440 monitor at 100% appears in reference statistics of Windows Chrome devices; Steam's Hardware Survey lists the RTX 3070 at 1.98% and 2560x1440 as the second most common resolution (21.82%, October 2026)",
   "sources": [
     {
@@ -264,6 +266,27 @@
         "hardware"
       ],
       "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://github.com/linuxhw/EDID/blob/9c0c1bffc9c0f1cb2044115149a5ecb1652803f8/Digital/Dell/DEL41D9/02643764FD92"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/win/screen_win.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "A Dell S2721DGF, a common 27-inch 2560x1440 gaming monitor, whose EDID names it DELL S2721DGF, on DisplayPort or HDMI, so Chrome on Windows counts it as not built in"
     }
   ]
 }

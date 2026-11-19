@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Persona, PersonaFonts, PersonaPreferences } from "@xrio/contract"
+import { Persona, PersonaDisplay, PersonaFonts, PersonaPreferences } from "@xrio/contract"
 import { Effect, FileSystem, Path, Schema, Struct } from "effect"
 import { gpuDeviceSets } from "./generated/gpuArchitectures.ts"
 import { packFamilies, windows10Families, windows11Families } from "./WindowsFonts.ts"
@@ -10,10 +10,18 @@ import { windowsLanguage } from "./WindowsLanguages.ts"
  * is its Chrome installation's field-trial groups, the color scheme its user
  * picked and, for a Windows device, the font packs and voices of the language
  * its Windows is installed in. A Linux device gets no font pack, no voice and
- * the light scheme, and holds its desktop (`linuxDesktop`).
+ * the light scheme, and holds its desktop (`linuxDesktop`). It states its
+ * screen's label and whether it is built in, which a Persona may leave out.
  */
 export const Device = Persona.mapFields(Struct.omit(["speech", "fieldTrials"])).mapFields((fields) => ({
   ...fields,
+  display: PersonaDisplay.check(
+    Schema.makeFilter((display) =>
+      display.label !== undefined && display.isInternal !== undefined
+        ? undefined
+        : "a library device states its screen's label and whether it is built in"
+    )
+  ),
   fonts: PersonaFonts.mapFields(Struct.omit(["packs"])),
   preferences: PersonaPreferences.mapFields(Struct.omit(["colorScheme"]))
 }))
@@ -58,11 +66,16 @@ export const complete = (
   }
 }
 
-/** The parts of a device a source can vouch for. */
+/**
+ * The parts of a device a source can vouch for. `display.identity` is the
+ * screen's label and whether it is built in, which name a monitor or panel
+ * that the rest of the display does not.
+ */
 export const devicePartNames = [
   "operatingSystem",
   "hardware",
   "display",
+  "display.identity",
   "input",
   "window",
   "preferences",
@@ -104,7 +117,8 @@ const plausibilityRuleNames = [
   "av1Decoder",
   "hevcDecoder",
   "panel",
-  "windowInWorkArea"
+  "windowInWorkArea",
+  "windowsScreen"
 ] as const
 
 /**
@@ -153,7 +167,8 @@ const windowsOnly: ReadonlySet<RuleName> = new Set([
   "h264Decoder",
   "extraFamilies",
   "webgpuSupport",
-  "windowsWebgpu"
+  "windowsWebgpu",
+  "windowsScreen"
 ])
 const linuxOnly: ReadonlySet<RuleName> = new Set([
   "linuxArchitecture",
@@ -473,6 +488,13 @@ const invisibleBorder = 8
 
 type Rule = (device: Device) => string | undefined
 
+/**
+ * The characters an EDID's monitor name descriptor holds, which Chrome's EDID
+ * parser reads
+ * (https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/util/edid_parser.cc).
+ */
+const edidNameLength = 13
+
 const rules: { readonly [Name in RuleName]: Rule } = {
   operatingSystem: ({ operatingSystem }) =>
     operatingSystem.name === "windows" || operatingSystem.name === "linux"
@@ -656,25 +678,25 @@ const rules: { readonly [Name in RuleName]: Rule } = {
   },
   // Under X11, Chrome counts an `eDP` or `LVDS` output as built in and names
   // it "Built-in display", its message `IDS_DISPLAY_NAME_INTERNAL`, localized,
-  // and names any other screen by its EDID's monitor name, whose descriptor
-  // holds 13 characters
+  // and names any other screen by its EDID's monitor name
   // (https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/base/x/x11_display_util.cc,
-  // https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/strings/ui_strings.grd,
-  // https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/util/edid_parser.cc).
+  // https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/strings/ui_strings.grd).
   // Under Wayland it takes the compositor's description and counts no screen
   // as built in
   // (https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/ozone/platform/wayland/host/wayland_screen.cc).
   // The library's Sessions present it in English.
   linuxScreen: ({ display, linuxDesktop }) => {
+    // Without a desktop the display server is unknown, which `linuxDesktop` reports.
+    if (linuxDesktop === undefined) return undefined
     const label = display.label ?? ""
-    const wayland = linuxDesktop?.displayServer === "wayland"
+    const wayland = linuxDesktop.displayServer === "wayland"
     if (display.isInternal === true) {
       if (wayland) return "Chrome under Wayland reports no screen built in"
       return label === "Built-in display" ? undefined : "Chrome under X11 names a built-in screen \"Built-in display\""
     }
-    return wayland || label.length <= 13
+    return wayland || label.length <= edidNameLength
       ? undefined
-      : "Chrome under X11 names a screen by its EDID's monitor name, of 13 characters at most"
+      : `Chrome under X11 names a screen by its EDID's monitor name, of ${edidNameLength} characters at most`
   },
   // Chrome on Linux gives a WebGPU adapter only to Intel's Gen 12 and later
   // (https://developer.chrome.com/blog/new-in-webgpu-144) and, under Wayland,
@@ -758,6 +780,15 @@ const rules: { readonly [Name in RuleName]: Rule } = {
       : windowsScales.has(scale) && isPanel((length) => Math.ceil(length / scale))
     return fits ? undefined : "the display is not a common panel at one of its desktop's common scales"
   },
+  // Chrome on Windows names a screen by the name Windows takes from its EDID
+  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/win/screen_win.cc).
+  // Unlike under X11, where Chrome's own parser reads the EDID, Windows gives
+  // the name, and Chromium's source doesn't show Windows' limit, so the
+  // descriptor's 13 characters are a plausibility rule here.
+  windowsScreen: ({ display }) =>
+    (display.label ?? "").length <= edidNameLength
+      ? undefined
+      : `Chrome on Windows names a screen by its EDID's monitor name, of ${edidNameLength} characters at most`,
   windowInWorkArea: (device) => {
     const { display, window } = device
     if (window.state === "maximized") return undefined
