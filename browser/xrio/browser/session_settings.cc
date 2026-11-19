@@ -529,6 +529,10 @@ display::ScreenInfos SessionSettings::GetScreenInfos(
           ? display::mojom::ScreenOrientation::kLandscapePrimary
           : display::mojom::ScreenOrientation::kPortraitPrimary;
   screen.is_primary = true;
+  // The screen's name and whether it is built in, which pages granted window
+  // management read, are the Persona's whatever screen the host has.
+  screen.label = display.label.value_or(std::string());
+  screen.is_internal = display.is_internal.value_or(false);
   display::ScreenInfos screens(screen);
   // Windows uses a 32-DIP default for SVG cursors without intrinsic dimensions.
   // Other desktop platforms supply an empty size and skip those cursor images.

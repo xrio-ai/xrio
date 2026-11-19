@@ -349,22 +349,11 @@ std::optional<std::string_view> ValidateLaunchGraphics(const Persona& persona) {
 }
 
 std::optional<std::string_view> ValidateDisplay(const PersonaDisplay& display) {
-  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kHeadless)) {
-    return "display: assigned Sessions require a headless launch";
-  }
   if (display.high_dynamic_range) {
     return "display/highDynamicRange: HDR output is not supported";
   }
   if (display.text_scale.value_or(1.0) != 1.0) {
     return "display/textScale: non-default text size is not supported";
-  }
-  // A Session's screen is still headless Chrome's, unnamed and external, so
-  // only a Persona that names that screen is presented as it asks.
-  if (!display.label.value_or("").empty()) {
-    return "display/label: screen labels are not supported";
-  }
-  if (display.is_internal.value_or(false)) {
-    return "display/isInternal: built-in screens are not supported";
   }
   if (display.available_left + display.available_width > display.width ||
       display.available_top + display.available_height > display.height) {

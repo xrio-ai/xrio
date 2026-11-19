@@ -4,9 +4,9 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingHttpHeaders } from "node:http"
-import { linuxSessionsFor, screenSessionsFor, windowsSession } from "../persona/Sessions.ts"
+import { linuxSessionsFor, screenIdentitySessionsFor, screenSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 
@@ -152,6 +152,56 @@ const readDetails = Effect.fn("SessionDisplay.readDetails")(function*(page: Page
   return yield* Schema.decodeUnknownEffect(Details)(evaluation.result.value)
 })
 
+/**
+ * Gives every Session the window management permission on `url`'s site and
+ * checks, one Session at a time, that its page reads its Persona's one screen,
+ * at the origin, with the Persona's label and built-in flag, while the regular
+ * profile's page goes on reading what it read first. Returns that baseline.
+ */
+const assertEachSessionsScreen = Effect.fn("SessionDisplay.assertEachSessionsScreen")(function*(
+  connection: Launched,
+  url: string,
+  sessions: ReadonlyArray<BrowserContext.SessionSettings>
+) {
+  const permission = { permission: { name: "window-management" as const }, setting: "granted" as const, origin: url }
+  yield* connection.send("Browser.setPermission", permission)
+  const regular = yield* openRegularPage(connection, url)
+  const baseline = yield* readDetails(regular)
+  for (const session of sessions) {
+    yield* Effect.gen(function*() {
+      const context = yield* BrowserContext.make(connection, { session })
+      yield* connection.send("Browser.setPermission", { ...permission, browserContextId: context.id })
+      const page = yield* Page.open(context)
+      yield* Page.navigate(page, url, { maxWait: "15 seconds" })
+      const { display } = session.persona
+      const expected = {
+        width: display.width,
+        height: display.height,
+        availableWidth: display.availableWidth,
+        availableHeight: display.availableHeight,
+        availableLeft: display.availableLeft,
+        availableTop: display.availableTop,
+        colorDepth: display.colorDepth,
+        pixelDepth: display.pixelDepth,
+        devicePixelRatio: display.devicePixelRatio,
+        left: 0,
+        top: 0,
+        label: display.label ?? "",
+        internal: display.isInternal ?? false,
+        primary: true
+      }
+      assert.deepStrictEqual(
+        yield* readDetails(page),
+        { extended: false, screens: [expected], current: expected },
+        session.persona.id
+      )
+      assert.deepStrictEqual(yield* readDetails(regular), baseline)
+    }).pipe(Effect.scoped)
+  }
+  assert.deepStrictEqual(yield* readDetails(regular), baseline)
+  return baseline
+})
+
 const paintColors = Effect.fn("SessionDisplay.paintColors")(function*(page: Page.Page) {
   const evaluation = yield* page.send("Runtime.evaluate", {
     expression: `(() => {
@@ -235,23 +285,12 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.deepStrictEqual(yield* read(regular), baseline)
     }).pipe(Effect.scoped))
 
-  it.effect("permissioned screen details isolate assigned identity from labeled internal host screens", () =>
+  it.effect("permissioned screen details give each Session its Persona's screen, not the host's labeled, built-in screens", () =>
     Effect.gen(function*() {
       const connection = yield* launch([
         "--screen-info={1920x1080 isInternal=true label='Host display'}{1920,0 1280x720 label='Host auxiliary'}"
       ])
       const site = yield* serve()
-      const permission = {
-        permission: { name: "window-management" as const },
-        setting: "granted" as const,
-        origin: site.url
-      }
-      yield* connection.send("Browser.setPermission", permission)
-      const regular = yield* openRegularPage(connection, site.url)
-      const baseline = yield* readDetails(regular)
-      assert.isTrue(baseline.extended)
-      assert.lengthOf(baseline.screens, 2)
-      assert.deepInclude(baseline.current, { label: "Host display", internal: true, primary: true })
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
       const windows = windowsSession(version)
@@ -265,31 +304,14 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           display: { ...windows.persona.display, label: "", isInternal: false }
         }
       }
-      const sessions = [...screenSessionsFor(version), explicit]
-      for (const session of sessions) {
-        yield* Effect.gen(function*() {
-          const context = yield* BrowserContext.make(connection, { session })
-          yield* connection.send("Browser.setPermission", { ...permission, browserContextId: context.id })
-          const page = yield* Page.open(context)
-          yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
-          const {
-            textScale: _textScale,
-            colorGamut: _colorGamut,
-            highDynamicRange: _hdr,
-            label: _label,
-            isInternal: _isInternal,
-            ...display
-          } = session.persona.display
-          const expected = { ...display, left: 0, top: 0, label: "", internal: false, primary: true }
-          assert.deepStrictEqual(
-            yield* readDetails(page),
-            { extended: false, screens: [expected], current: expected },
-            session.persona.id
-          )
-          assert.deepStrictEqual(yield* readDetails(regular), baseline)
-        }).pipe(Effect.scoped)
-      }
-      assert.deepStrictEqual(yield* readDetails(regular), baseline)
+      const baseline = yield* assertEachSessionsScreen(connection, site.url, [
+        ...screenSessionsFor(version),
+        explicit,
+        ...screenIdentitySessionsFor(version)
+      ])
+      assert.isTrue(baseline.extended)
+      assert.lengthOf(baseline.screens, 2)
+      assert.deepInclude(baseline.current, { label: "Host display", internal: true, primary: true })
     }).pipe(Effect.scoped))
 
   it.effect("each Session's native display reaches pages, cross-site frames and popups without changing the regular profile", () =>
@@ -499,6 +521,19 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }
     }).pipe(Effect.scoped))
 
+  it.effect("a headed launch creates each Session with its Persona's screen and keeps the regular display", () =>
+    Effect.gen(function*() {
+      // Ozone supplies a virtual screen while Chrome's headed mode stays active.
+      const connection = yield* launch(["--ozone-platform=headless"], undefined, {}, undefined, undefined, false)
+      const site = yield* serve()
+      const { product } = yield* connection.send("Browser.getVersion", {})
+      yield* assertEachSessionsScreen(
+        connection,
+        site.url,
+        screenIdentitySessionsFor(product.slice(product.indexOf("/") + 1))
+      )
+    }).pipe(Effect.scoped))
+
   it.effect("clearing explicit metrics and media overrides restores the assigned native snapshot", () =>
     Effect.gen(function*() {
       const connection = yield* launch()
@@ -576,34 +611,13 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         display: { textScale: 1.25 },
         switches: [],
         reason: "display/textScale: non-default text size is not supported"
-      },
-      {
-        name: "a screen label",
-        display: { label: "DELL P2419H" },
-        switches: [],
-        reason: "display/label: screen labels are not supported"
-      },
-      {
-        name: "a built-in screen",
-        display: { isInternal: true },
-        switches: [],
-        reason: "display/isInternal: built-in screens are not supported"
-      },
-      {
-        name: "a headed launch",
-        display: {},
-        // Ozone supplies a virtual screen while Chrome's headed mode stays active.
-        switches: ["--ozone-platform=headless"],
-        headless: false,
-        reason: "display: assigned Sessions require a headless launch"
       }
     ]
   ) {
     const { name, display, switches, reason } = fixture
     it.effect(`${name} refuses before allocation and preserves the regular display`, () =>
       Effect.gen(function*() {
-        const headless = "headless" in fixture ? fixture.headless : true
-        const connection = yield* launch(switches, undefined, {}, undefined, undefined, headless)
+        const connection = yield* launch(switches)
         const site = yield* serve()
         const regular = yield* openRegularPage(connection, site.url)
         const native = yield* read(regular)

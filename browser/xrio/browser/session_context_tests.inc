@@ -39,8 +39,8 @@
 namespace content {
 namespace {
 
-// Assigned Sessions are accepted only in a headless launch, on the WebGL
-// headless Chrome chooses for itself, which it names on its command line.
+// A headless launch, on the WebGL headless Chrome chooses for itself, which it
+// names on its command line, as the driver's launch is.
 void AppendHeadlessLaunch(base::test::ScopedCommandLine& command_line) {
   command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
   command_line.GetProcessCommandLine()->AppendSwitchASCII(
