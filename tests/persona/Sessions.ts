@@ -364,16 +364,17 @@ interface SessionsRead<A> {
 }
 
 /**
- * Starts the browser and the probe site, and reads each Session that
- * `sessionsFor` returns for the running browser's version with `reader`,
- * all at once, as the Engine runs them, so that a value that leaks from one
- * Session into another shows.
+ * Starts the browser, headless unless asked otherwise, and the probe site,
+ * and reads each Session that `sessionsFor` returns for the running browser's
+ * version with `reader`, all at once, as the Engine runs them, so that a
+ * value that leaks from one Session into another shows.
  */
 export const readEachSession = Effect.fn("Sessions.readEachSession")(function*<A, E, R>(
   sessionsFor: (browserVersion: string) => ReadonlyArray<BrowserContext.SessionSettings>,
-  reader: (browser: Browser.Browser, site: Site, session: BrowserContext.SessionSettings) => Effect.Effect<A, E, R>
+  reader: (browser: Browser.Browser, site: Site, session: BrowserContext.SessionSettings) => Effect.Effect<A, E, R>,
+  headless: boolean = true
 ) {
-  const browser = yield* launch()
+  const browser = yield* launch(headless)
   const site = yield* serve()
   const version = runningVersion(browser)
   const results = yield* Effect.forEach(
@@ -386,8 +387,10 @@ export const readEachSession = Effect.fn("Sessions.readEachSession")(function*<A
 })
 
 /** Reads the probe page of each Session that `sessionsFor` returns, as `readEachSession` does. */
-export const readSessions = (sessionsFor: (browserVersion: string) => ReadonlyArray<BrowserContext.SessionSettings>) =>
-  readEachSession(sessionsFor, read)
+export const readSessions = (
+  sessionsFor: (browserVersion: string) => ReadonlyArray<BrowserContext.SessionSettings>,
+  headless: boolean = true
+) => readEachSession(sessionsFor, read, headless)
 
 /** Reads two Windows Sessions with distinct locale, hardware and input at once. */
 export const readBothSessions = readSessions((version) => [windowsSession(version), otherWindowsSession(version)])

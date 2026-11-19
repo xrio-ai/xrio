@@ -5,8 +5,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { implemented } from "./implemented.ts"
+import { windowsUsKeyboardLayout } from "./Measured.ts"
 import { usKeyboardLayout } from "./MeasuredLinux.ts"
-import { readBothSessions, readLinuxSessions } from "./Sessions.ts"
+import {
+  linuxSessionsFor,
+  operatingSystemSessionsFor,
+  readBothSessions,
+  readLinuxSessions,
+  readSessions
+} from "./Sessions.ts"
 import { windowScopes } from "./Site.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
@@ -40,4 +47,35 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         }
       }).pipe(Effect.scoped)
   )
+
+  for (
+    const { headless, name } of [
+      { headless: true, name: "a headless launch" },
+      { headless: false, name: "a launch with windows" }
+    ]
+  ) {
+    it.effect.skipIf(!implemented.has("keyboard") || !implemented.has("linuxKeyboard"))(
+      `in ${name}, a Windows Session's page reads Chrome on Windows' US layout map beside Linux Sessions' own, which a cross-site frame may not read`,
+      () =>
+        Effect.gen(function*() {
+          // Each Windows identity, and the Linux Sessions read at once beside
+          // them, so that neither system's map reaches the other's Sessions.
+          const { results } = yield* readSessions(
+            (version) => [...operatingSystemSessionsFor(version), ...linuxSessionsFor(version)],
+            headless
+          )
+          // One comparison of every Session, so that a failure lists each one that differs.
+          assert.deepStrictEqual(
+            Object.fromEntries(results.map(({ report, session }) => [session.persona.id, {
+              page: report.page.view?.keyboardLayout,
+              frame: report.frame.view?.keyboardLayout
+            }])),
+            Object.fromEntries(results.map(({ session }) => [session.persona.id, {
+              page: session.persona.operatingSystem.name === "windows" ? windowsUsKeyboardLayout : usKeyboardLayout,
+              frame: null
+            }]))
+          )
+        }).pipe(Effect.scoped)
+    )
+  }
 })

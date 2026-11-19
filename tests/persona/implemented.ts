@@ -30,6 +30,7 @@ export type Surface =
   | "fieldTrials"
   | "lineEndings"
   | "webAuthn"
+  | "keyboard"
   | "linuxIdentity"
   | "linuxHardware"
   | "linuxWindow"

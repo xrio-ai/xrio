@@ -949,3 +949,31 @@ export const linuxSystemColors = {
     controls: { select: "rgb(107, 107, 107)", range: "rgb(157, 150, 142)" }
   }
 } as const
+
+/**
+ * The 48 keys of the US layout's map, as `navigator.keyboard` gave it in
+ * Google Chrome 155.0.8059.40 on the same Windows 11 laptop, in 26H2 with the
+ * US layout, in October 2026. Windows' US layout types a backslash on
+ * `IntlBackslash`, where XKB's types `<`, and nothing on `IntlYen`, which
+ * Chrome's own table of writing-system keys lists. An Arm, 32-bit, WOW64 or
+ * Windows 10 Session is expected to read the same, though none was measured:
+ * Chrome on Windows builds the map by asking the active layout what each key
+ * types (`ui/events/keycodes/dom/dom_keyboard_layout_map_win.cc`), with no
+ * case for the device's architecture or the system's release.
+ */
+export const windowsUsKeyboardLayout: ReadonlyArray<readonly [string, string]> = [
+  ["Backquote", "`"],
+  ["Backslash", "\\"],
+  ["BracketLeft", "["],
+  ["BracketRight", "]"],
+  ["Comma", ","],
+  ...Array.from({ length: 10 }, (_, digit) => [`Digit${digit}`, String(digit)] as const),
+  ["Equal", "="],
+  ["IntlBackslash", "\\"],
+  ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (letter) => [`Key${letter}`, letter.toLowerCase()] as const),
+  ["Minus", "-"],
+  ["Period", "."],
+  ["Quote", "'"],
+  ["Semicolon", ";"],
+  ["Slash", "/"]
+]
