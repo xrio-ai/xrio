@@ -7,27 +7,45 @@ import { type Command, Flag } from "effect/cli"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 
-// Where packages/engine/tools/fetch-location-database.sh saves DB-IP Lite City.
-const defaultLocationDatabase = Config.String("XDG_CACHE_HOME").pipe(
-  Config.withDefault(join(homedir(), ".cache")),
-  Config.map((cache) => join(cache, "xrio", "dbip-city-lite.mmdb"))
-)
+/**
+ * A per-user folder of the kind each system gives applications: on macOS,
+ * `where.macOS` in `~/Library`; on Linux, and on any other system until it has
+ * its own, the directory the XDG Base Directory Specification's variable
+ * `where.variable` names, or `where.fallback` in the home folder when it is
+ * unset, empty or relative, which the specification says to ignore.
+ */
+const userFolder = (
+  platform: NodeJS.Platform,
+  where: { readonly macOS: string; readonly variable: string; readonly fallback: string }
+): Config.Config<string> =>
+  platform === "darwin"
+    ? Config.succeed(join(homedir(), "Library", where.macOS))
+    : Config.option(Config.String(where.variable)).pipe(
+      Config.map((value) => Option.getOrElse(Option.filter(value, isAbsolute), () => join(homedir(), where.fallback)))
+    )
+
+/**
+ * Where the location database is by default, in the system's folder for an
+ * application's caches, where packages/engine/tools/fetch-location-database.sh
+ * saves DB-IP Lite City: `xrio/dbip-city-lite.mmdb` in `~/Library/Caches` on
+ * macOS; on Linux, and on any other system until it has its own, in
+ * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative.
+ */
+export const defaultLocationDatabase = (platform: NodeJS.Platform): Config.Config<string> =>
+  userFolder(platform, { macOS: "Caches", variable: "XDG_CACHE_HOME", fallback: ".cache" }).pipe(
+    Config.map((cache) => join(cache, "xrio", "dbip-city-lite.mmdb"))
+  )
 
 /**
  * Where the Engine keeps its state by default, in the system's folder for an
- * application's data: on macOS, `~/Library/Application Support/xrio`; on
- * Linux, and on any other system until it has its own, such as Windows,
- * `xrio` in `XDG_DATA_HOME`, or in `~/.local/share` when that is unset, empty
- * or relative, as the XDG Base Directory Specification says.
+ * application's data: `xrio` in `~/Library/Application Support` on macOS; on
+ * Linux, and on any other system until it has its own, such as Windows, in
+ * `XDG_DATA_HOME`, or in `~/.local/share` when that is unset, empty or
+ * relative.
  */
 export const defaultStateDirectory = (platform: NodeJS.Platform): Config.Config<string> =>
-  platform === "darwin" ?
-    Config.succeed(join(homedir(), "Library", "Application Support", "xrio")) :
-    Config.option(Config.String("XDG_DATA_HOME")).pipe(
-      Config.map((dataHome) =>
-        join(Option.getOrElse(Option.filter(dataHome, isAbsolute), () => join(homedir(), ".local", "share")), "xrio")
-      )
-    )
+  userFolder(platform, { macOS: "Application Support", variable: "XDG_DATA_HOME", fallback: join(".local", "share") })
+    .pipe(Config.map((data) => join(data, "xrio")))
 
 /**
  * The settings of the Engine that `xrio` runs, as flags that fall back to
@@ -40,10 +58,13 @@ export const settingsFlags = {
     Flag.withDescription("The browser to run, a build of Xrio Browser (or XRIO_BROWSER_PATH)")
   ),
   locationDatabase: Flag.String("location-database").pipe(
-    Flag.withFallbackConfig(Config.String("XRIO_LOCATION_DATABASE").pipe(Config.orElse(() => defaultLocationDatabase))),
+    Flag.withFallbackConfig(
+      Config.String("XRIO_LOCATION_DATABASE").pipe(Config.orElse(() => defaultLocationDatabase(process.platform)))
+    ),
     Flag.withDescription(
-      "The location database, a MaxMind DB file (or XRIO_LOCATION_DATABASE; by default "
-        + "~/.cache/xrio/dbip-city-lite.mmdb, where packages/engine/tools/fetch-location-database.sh saves it)"
+      "The location database, a MaxMind DB file (or XRIO_LOCATION_DATABASE; by default xrio/dbip-city-lite.mmdb "
+        + "in ~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
+        + "packages/engine/tools/fetch-location-database.sh saves it)"
     )
   ),
   echoEndpoint: Flag.String("echo-endpoint").pipe(

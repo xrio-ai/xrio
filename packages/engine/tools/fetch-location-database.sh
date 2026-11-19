@@ -6,10 +6,13 @@
 #
 # Usage: fetch-location-database.sh [file]
 #
-# The file is $XDG_CACHE_HOME/xrio/dbip-city-lite.mmdb if not given, that is
-# ~/.cache/xrio/dbip-city-lite.mmdb. An existing file is replaced only once
-# the new one has downloaded whole. Tests that use the database find it
-# through XRIO_LOCATION_DATABASE.
+# The file is, if not given, xrio/dbip-city-lite.mmdb in the system's folder
+# for an application's caches, where the xrio command looks by default:
+# ~/Library/Caches on macOS; on Linux $XDG_CACHE_HOME, or ~/.cache when that
+# is unset, empty or relative, which the XDG Base Directory Specification
+# says to ignore. An existing file is replaced only once the new one has
+# downloaded whole. Tests that use the database find it through
+# XRIO_LOCATION_DATABASE.
 #
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
@@ -20,7 +23,14 @@ die() {
   exit 1
 }
 
-file=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/xrio/dbip-city-lite.mmdb}
+if [[ $(uname -s) == Darwin ]]; then
+  cache=$HOME/Library/Caches
+elif [[ ${XDG_CACHE_HOME:-} == /* ]]; then
+  cache=$XDG_CACHE_HOME
+else
+  cache=$HOME/.cache
+fi
+file=${1:-$cache/xrio/dbip-city-lite.mmdb}
 directory=$(dirname "$file")
 mkdir -p "$directory"
 

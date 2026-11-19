@@ -70,6 +70,7 @@ jobs:
       - run: bash browser/tools/test-dependency-patches.sh
       - run: bash browser/tools/test-followed-upstream.sh
       - run: bash packages/engine/tools/test-fetch-chrome-for-testing.sh
+      - run: bash packages/engine/tools/test-fetch-location-database.sh
       # The build of Xrio Browser made from this commit's browser/, which the
       # build server stages under the hash of its inputs, and the location
       # database beside it, both mounted read-only.

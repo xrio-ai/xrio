@@ -191,6 +191,18 @@ env -u XDG_CACHE_HOME HOME="$work/home" XRIO_TEST_SYSTEM=Darwin XRIO_TEST_MACHIN
 [[ $(<"$work/stdout") == "$work/home/.cache/xrio/chrome-for-testing/1.2.3.4/$mac_executable" ]] ||
   fail "without XDG_CACHE_HOME, the browser went to $(<"$work/stdout")"
 
+# An empty or relative XDG_CACHE_HOME is ignored too: a relative one would put
+# the browser under the current directory, and print a path that holds only
+# from there.
+for cache_home in "" cache; do
+  mkdir -p "$work/relative-$cache_home"
+  (cd "$work/relative-$cache_home" && XDG_CACHE_HOME=$cache_home HOME="$work/home-$cache_home" XRIO_TEST_SYSTEM=Darwin \
+    XRIO_TEST_MACHINE=arm64 bash "$tools/fetch-chrome-for-testing.sh" >"$work/stdout" 2>"$work/stderr") ||
+    fail "fetching with XDG_CACHE_HOME='$cache_home' failed"
+  [[ $(<"$work/stdout") == "$work/home-$cache_home/.cache/xrio/chrome-for-testing/1.2.3.4/$mac_executable" ]] ||
+    fail "with XDG_CACHE_HOME='$cache_home', the browser went to $(<"$work/stdout")"
+done
+
 # The repository's own checksums pin browser/chromium_version.txt's version for
 # the two platforms Xrio is developed on, and the same linux64 archive as the
 # CI runner image's reference, so that a Chromium version update that misses

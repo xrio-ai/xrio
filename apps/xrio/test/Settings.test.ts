@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Relay } from "@xrio/engine"
-import { ConfigProvider, Effect, Option, Schema } from "effect"
+import { type Config, ConfigProvider, Effect, Option, Schema } from "effect"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { defaultStateDirectory, engineOptions, type Settings } from "../src/Settings.ts"
+import { defaultLocationDatabase, defaultStateDirectory, engineOptions, type Settings } from "../src/Settings.ts"
 
 const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings => ({
   browser: "/opt/xrio/chrome",
@@ -22,11 +22,19 @@ describe("engineOptions", () => {
   })
 })
 
+/** What `config` reads in an environment of `env` alone. */
+const readWith = <A>(config: Config.Config<A>, env: Record<string, string>) =>
+  Effect.gen(function*() {
+    return yield* config
+  }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })))
+
 /** The default state directory on `platform`, in an environment of `env` alone. */
 const stateDirectoryWith = (platform: NodeJS.Platform, env: Record<string, string>) =>
-  Effect.gen(function*() {
-    return yield* defaultStateDirectory(platform)
-  }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })))
+  readWith(defaultStateDirectory(platform), env)
+
+/** The default location database on `platform`, in an environment of `env` alone. */
+const locationDatabaseWith = (platform: NodeJS.Platform, env: Record<string, string>) =>
+  readWith(defaultLocationDatabase(platform), env)
 
 describe("defaultStateDirectory", () => {
   it.effect("is xrio in XDG_DATA_HOME on Linux, or in ~/.local/share when that is unset, empty or relative", () =>
@@ -43,5 +51,26 @@ describe("defaultStateDirectory", () => {
       const expected = join(homedir(), "Library", "Application Support", "xrio")
       assert.strictEqual(yield* stateDirectoryWith("darwin", {}), expected)
       assert.strictEqual(yield* stateDirectoryWith("darwin", { XDG_DATA_HOME: "/srv/data" }), expected)
+    }))
+})
+
+describe("defaultLocationDatabase", () => {
+  it.effect("is under xrio in XDG_CACHE_HOME on Linux, or in ~/.cache when that is unset, empty or relative", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(
+        yield* locationDatabaseWith("linux", { XDG_CACHE_HOME: "/srv/cache" }),
+        "/srv/cache/xrio/dbip-city-lite.mmdb"
+      )
+      const fallback = join(homedir(), ".cache", "xrio", "dbip-city-lite.mmdb")
+      assert.strictEqual(yield* locationDatabaseWith("linux", {}), fallback)
+      assert.strictEqual(yield* locationDatabaseWith("linux", { XDG_CACHE_HOME: "" }), fallback)
+      assert.strictEqual(yield* locationDatabaseWith("linux", { XDG_CACHE_HOME: "cache" }), fallback)
+    }))
+
+  it.effect("is under xrio in ~/Library/Caches on macOS, whatever XDG_CACHE_HOME says", () =>
+    Effect.gen(function*() {
+      const expected = join(homedir(), "Library", "Caches", "xrio", "dbip-city-lite.mmdb")
+      assert.strictEqual(yield* locationDatabaseWith("darwin", {}), expected)
+      assert.strictEqual(yield* locationDatabaseWith("darwin", { XDG_CACHE_HOME: "/srv/cache" }), expected)
     }))
 })

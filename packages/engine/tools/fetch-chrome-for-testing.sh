@@ -11,9 +11,11 @@
 # machine's platform must have the SHA-256 that chrome-for-testing-checksums.txt,
 # beside this script, gives for that version and platform, and a version or
 # platform without one is refused. The browser goes in
-# $XDG_CACHE_HOME/xrio/chrome-for-testing/<version>/, that is under
-# ~/.cache/xrio by default, only once its archive has downloaded whole and
-# passed that check, and a browser already there is kept. The script prints the
+# $XDG_CACHE_HOME/xrio/chrome-for-testing/<version>/ only once its archive has
+# downloaded whole and passed that check, and a browser already there is kept.
+# An unset, empty or relative XDG_CACHE_HOME, which the XDG Base Directory
+# Specification says to ignore, means ~/.cache, on macOS too: this is a test
+# tool's download, not Xrio's own data. The script prints the
 # browser's executable, for the tests' XRIO_BROWSER_PATH, and nothing else on
 # standard output. Run the tests only if it succeeds, since they take an empty
 # XRIO_BROWSER_PATH for a browser that fails to start:
@@ -58,7 +60,9 @@ if [[ -z $sha256 ]]; then
 fi
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die "$checksums has a malformed line for Chrome for Testing $version on $platform"
 
-directory=${XDG_CACHE_HOME:-$HOME/.cache}/xrio/chrome-for-testing/$version
+cache=$HOME/.cache
+[[ ${XDG_CACHE_HOME:-} != /* ]] || cache=$XDG_CACHE_HOME
+directory=$cache/xrio/chrome-for-testing/$version
 installed=$directory/chrome-$platform
 if [[ -e $installed ]]; then
   [[ -x $directory/$executable ]] || die "$installed has no executable $executable; remove it and run again"
