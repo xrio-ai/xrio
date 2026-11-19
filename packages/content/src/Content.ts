@@ -91,13 +91,16 @@ const headingFor = (document: Document, main: MainContent): string | undefined =
 const withHeading = (body: string, top: string | undefined): string =>
   [top, body].filter((part) => part !== undefined && part !== "").join("\n\n")
 
-/** Parses a page, with its shadow roots put where a browser shows them. */
-const parsePage = (html: string): Document => {
-  const parsed = parseDocument(html)
+/**
+ * Parses a page as a browser running scripts or not, as `scripting` says,
+ * with its shadow roots put where a browser shows them.
+ */
+const parsePage = (html: string, options: { readonly scripting: boolean }): Document => {
+  const parsed = parseDocument(html, options)
   // Shadow content moved into its host can form what no parser builds, such
   // as a table row outside any table, which the Markdown converter fails on;
   // parsed again, the page is one a browser could have parsed.
-  return flattenShadowRoots(parsed) ? parseDocument(serialize(parsed)) : parsed
+  return flattenShadowRoots(parsed) ? parseDocument(serialize(parsed), options) : parsed
 }
 
 /**
@@ -146,10 +149,15 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
   if (![...wanted].some((format) => format !== "rawHtml")) return rendered
 
   const pageUrl = yield* pageUrlOf(source)
-  const document = yield* Effect.try({ try: () => parsePage(source.html), catch: unreadable })
+  // In `http` Mode no script ran, so the page is parsed as a browser with
+  // scripting off builds it.
+  const scriptsRan = options.mode !== "http"
+  const document = yield* Effect.try({
+    try: () => parsePage(source.html, { scripting: scriptsRan }),
+    catch: unreadable
+  })
   const base = baseUrlOf(document, pageUrl)
   yield* Effect.try({ try: () => clean(document, base), catch: unreadable })
-  const scriptsRan = options.mode !== "http"
   const wantsMarkdown = wanted.has("markdown")
   const wantsText = wanted.has("text")
   // Readability reads a copy taken while `<noscript>` is still there, so that
@@ -194,7 +202,9 @@ const inspect = Effect.fn("Content.inspect")(function*(source: Source) {
   yield* pageUrlOf(source)
   return yield* Effect.try({
     try: () => {
-      const document = parsePage(source.html)
+      // With scripting, `<noscript>` keeps all it holds inside it, even in
+      // `<head>`, so that removing it takes all of it, in every Mode.
+      const document = parsePage(source.html, { scripting: true })
       removeUnshown(document)
       removeNoscript(document)
       return signalsOf(document)

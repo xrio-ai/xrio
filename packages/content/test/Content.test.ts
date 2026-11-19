@@ -263,6 +263,40 @@ describe("Content.render, the other Formats", () => {
 
 describe("Content.render, <noscript>", () => {
   const sentences = ["The tide came in slowly over the flats.", "By evening the water had reached the dunes."]
+  // A counting pixel in the `<head>`, as analytics snippets place it. Without
+  // scripting, the image closes the head and goes into the body.
+  const headPixel = `<!DOCTYPE html><html><head>
+<noscript><img src="https://example.com/pixel.gif" alt="Counted"></noscript><title>Status</title></head>
+<body><p>All systems normal.</p></body></html>`
+
+  it.effect("leaves out a <noscript> image in the <head> in a browser Mode, where it stays in the head", () =>
+    Effect.gen(function*() {
+      const { markdown = "", text = "", html = "", metadata } = yield* render(headPixel, [
+        "markdown",
+        "text",
+        "html",
+        "metadata"
+      ], { fullPage: true })
+      // The title after the pixel stays in the head too.
+      assert.strictEqual(metadata?.title, "Status")
+      for (const output of [markdown, text, html]) assert.notInclude(output, "Counted", output)
+      assert.notInclude(markdown, "pixel.gif")
+      assert.notInclude(html, "pixel.gif")
+      assert.strictEqual(markdown, "All systems normal.")
+    }))
+
+  it.effect("keeps the page after a <noscript> left with an element open in it, in a browser Mode", () =>
+    Effect.gen(function*() {
+      const page = `<body><noscript><div>Please turn on JavaScript.</noscript><p>Welcome to the shop.</p></body>`
+      const { text = "" } = yield* render(page, ["text"], { fullPage: true })
+      assert.strictEqual(text, "Welcome to the shop.")
+    }))
+
+  it.effect("shows a <noscript> image in the <head> in http Mode, in the body, as a browser with scripting off does", () =>
+    Effect.gen(function*() {
+      const { markdown = "" } = yield* render(headPixel, ["markdown"], { fullPage: true, mode: "http" })
+      assert.include(markdown, "![Counted](https://example.com/pixel.gif)")
+    }))
 
   it.effect("keeps what <noscript> holds for a page read in http Mode, where no script ran", () =>
     Effect.gen(function*() {

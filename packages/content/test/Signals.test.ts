@@ -29,6 +29,46 @@ describe("Content.inspect", () => {
       })
     }))
 
+  it.effect("counts no words in a <noscript> in the page's <head>, which keeps its text there", () =>
+    Effect.gen(function*() {
+      // Parsed without scripting, such text would close the head and go into the body.
+      const page = `<head><noscript>Please turn on JavaScript to continue.</noscript></head><body></body>`
+      assert.strictEqual((yield* inspect(page)).words, 0)
+    }))
+
+  it.effect("counts no words in the rest of a <head> after a <noscript> image there", () =>
+    Effect.gen(function*() {
+      // Parsed without scripting, the image would end the head, and the title
+      // after it would go into the body with it.
+      const page = `<head><noscript><img src="https://example.com/pixel.gif"></noscript><title>Welcome</title></head>`
+      assert.strictEqual((yield* inspect(page)).words, 0)
+    }))
+
+  it.effect("reads no refresh from a <noscript> in the <head> after a title there", () =>
+    Effect.gen(function*() {
+      // Parsed without scripting, the title would end the `<noscript>`, and the
+      // refresh after it would stay in the head, outside it.
+      const page = `<head><noscript><title>Redirecting</title>
+<meta http-equiv="refresh" content="0; url=/enable-javascript"></noscript></head><body></body>`
+      assert.strictEqual((yield* inspect(page)).refreshAfter, undefined)
+    }))
+
+  it.effect("counts the words after a <noscript> left with an element open in it", () =>
+    Effect.gen(function*() {
+      // Parsed without scripting, the open `<div>` would keep `</noscript>`
+      // from ending it, and the rest of the page would go inside.
+      const page = `<body><noscript><div>Please turn on JavaScript.</noscript><p>Welcome to the shop.</p></body>`
+      assert.strictEqual((yield* inspect(page)).words, 4)
+    }))
+
+  it.effect("counts no words in a <noscript> whose element would end the paragraph around it", () =>
+    Effect.gen(function*() {
+      // Parsed without scripting, the `<div>` would close the `<p>`, and the
+      // `<noscript>` with it, and stay in the body.
+      const page = `<body><p>Read on.<noscript><div>Please turn on JavaScript.</div></noscript></p></body>`
+      assert.strictEqual((yield* inspect(page)).words, 2)
+    }))
+
   it.effect("counts words in languages that put no spaces between them", () =>
     Effect.gen(function*() {
       // A Chinese sentence: twelve words, no spaces.

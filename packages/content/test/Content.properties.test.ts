@@ -177,12 +177,20 @@ describe("Content.render, for any markup", () => {
   )
 
   it.effect.prop(
-    "keeps every word a page shows in its Mode, and none it holds without showing",
-    [Schema.Array(ChildSchema).check(Schema.isMaxLength(6)), ResolvedMode],
-    ([children, mode]) =>
+    "keeps every word a page shows in its Mode, and none it holds without showing, in its head or body",
+    [
+      Schema.Array(ChildSchema).check(Schema.isMaxLength(3)),
+      Schema.Array(ChildSchema).check(Schema.isMaxLength(6)),
+      ResolvedMode
+    ],
+    ([head, body, mode]) =>
       Effect.gen(function*() {
-        const html = `<!DOCTYPE html><html><body>${children.map(markupOf).join("")}</body></html>`
+        // What the head cannot hold ends it and goes into the body, as a browser shows it.
+        const html = `<!DOCTYPE html><html><head>${head.map(markupOf).join("")}</head><body>${
+          body.map(markupOf).join("")
+        }</body></html>`
         const { markdown = "", text = "", html: cleaned = "" } = yield* render(html, true, mode)
+        const children = [...head, ...body]
         const shown = new Set(children.flatMap((child) => wordsOf(child, mode, true)))
         const unshown = children.flatMap((child) => wordsOf(child, mode, false)).filter((word) => !shown.has(word))
         for (const output of [markdown, text, cleaned]) {
