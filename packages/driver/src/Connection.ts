@@ -92,6 +92,14 @@ export interface Connection extends Channel {
   ) => Effect.Effect<Stream.Stream<ChannelEventMessage<E>>, never, Scope.Scope>
   /** Completes when the connection has ended. */
   readonly closed: Effect.Effect<void>
+  /**
+   * Ends the connection at once, for `reason`, without waiting for the
+   * browser: every command waiting for an answer, and every later one, fails
+   * with `CdpConnectionClosed`, and `closed` completes. For a browser that no
+   * longer answers, whose scope would otherwise wait out each command it
+   * sends as it closes. Closing that scope still stops the browser.
+   */
+  readonly abandon: (reason: string) => Effect.Effect<void>
 }
 
 /** How long a command waits for the browser's answer unless it says otherwise. */
@@ -297,7 +305,8 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         Effect.map(Stream.map((received) => received as ChannelEventMessage<E>))
       ),
-    closed: Deferred.await(closed)
+    closed: Deferred.await(closed),
+    abandon: shutDown
   }
   return connection
 })

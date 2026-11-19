@@ -69,6 +69,24 @@ describe("Connection", () => {
       assert.deepStrictEqual([error._tag, error._tag === "CdpTimeout" ? error.timeoutMs : 0], ["CdpTimeout", 5_000])
     }))
 
+  it.effect("abandoned, fails the commands waiting and every later one at once, and ends", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      const waiting = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+      yield* browser.nextSent
+      yield* connection.abandon("It stopped answering")
+      // No clock moves: neither waits for its timeout.
+      const errors = [yield* Fiber.join(waiting), yield* Effect.flip(connection.send("Browser.getVersion"))]
+      for (const error of errors) {
+        assert.deepStrictEqual(
+          [error._tag, error._tag === "CdpConnectionClosed" ? error.reason : ""],
+          ["CdpConnectionClosed", "It stopped answering"]
+        )
+      }
+      yield* connection.closed
+    }))
+
   it.effect("reports a timeout shorter than a millisecond in whole milliseconds", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser()

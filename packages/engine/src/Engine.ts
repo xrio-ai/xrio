@@ -5,6 +5,7 @@ import type { Browser } from "@xrio/driver"
 import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import * as Batcher from "./Batcher.ts"
+import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import type { NameResolverUrl } from "./DnsOverHttps.ts"
@@ -98,6 +99,13 @@ export interface EngineOptions {
    */
   readonly pinnedModes?: Playbook.PinnedModesSettings
   /**
+   * When the Session Pool replaces its browser: one that stops answering,
+   * at once, and one that has started a number of Sessions or grown past a
+   * memory size, once its open Sessions end. Each limit left out takes its
+   * default, as `BrowserHealth.BrowserLimits` gives it.
+   */
+  readonly browserLimits?: BrowserHealth.BrowserLimitsSettings
+  /**
    * The maximum age, in milliseconds, of the cached results a request that
    * names none takes: 0 unless given, so that every page is fetched live.
    */
@@ -159,6 +167,7 @@ export const cachePartition = (options: EngineOptions): string => {
  */
 export type EngineUnavailable =
   | Guard.InvalidAllowEntry
+  | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
   | Cache.InvalidCacheSettings
@@ -194,7 +203,8 @@ export const layer = (
   const pool = SessionPool.layer({
     browser: options.browser,
     ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
-    ...(options.echoEndpoint === undefined ? {} : { echoEndpoint: options.echoEndpoint })
+    ...(options.echoEndpoint === undefined ? {} : { echoEndpoint: options.echoEndpoint }),
+    ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits })
   }).pipe(
     Layer.provide(Layer.mergeAll(
       Relay.layer(options.nameResolver === undefined ? {} : { nameResolver: options.nameResolver }).pipe(

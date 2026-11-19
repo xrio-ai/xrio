@@ -15,6 +15,7 @@ import { Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, S
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
 import { fileURLToPath } from "node:url"
+import * as BrowserHealth from "./BrowserHealth.ts"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
@@ -50,6 +51,11 @@ export interface SessionPoolOptions {
   readonly proxySource?: ProxySource
   /** The IP echo endpoint; the default one if not given. */
   readonly echoEndpoint?: string
+  /**
+   * When a browser is replaced; each limit left out takes its default, as
+   * `BrowserHealth.BrowserLimits` gives it.
+   */
+  readonly browserLimits?: BrowserHealth.BrowserLimitsSettings
 }
 
 /** What a Fresh Session must be. */
@@ -132,10 +138,15 @@ export class SessionPool extends Context.Service<SessionPool, {
    * or timezone still cannot be learned is handed out, with a warning, since
    * its pages may well load: then its pages keep the browser's own timezone.
    *
-   * If the browser's connection ends, its Sessions fail and its resources
-   * are released. The next Fresh Session starts a replacement browser;
-   * concurrent requests share that launch. A failed replacement reports a
-   * connection error and the next request may try again.
+   * If the browser's connection ends, or it does not answer a check within
+   * its time, its Sessions fail and its resources are released. A browser
+   * that has started its number of Sessions, or grown past its memory
+   * limit, takes no new Sessions, and is released once its open ones end
+   * (`BrowserHealth.BrowserLimits`). Either way, the next Fresh Session
+   * starts a replacement browser; concurrent requests share that launch. A
+   * failed replacement reports a connection error and the next request may
+   * try again. Releasing a browser removes its user data directory, with
+   * whatever its Sessions left there.
    */
   readonly fresh: (
     options?: FreshOptions
@@ -429,13 +440,18 @@ const sessionSettings = Effect.fn("SessionPool.sessionSettings")(
   }
 )
 
-/** Builds the Session Pool, releasing disconnected browsers and replacing them on demand. */
+/**
+ * Builds the Session Pool, which replaces a browser that disconnects or stops
+ * answering at once, and one past its other limits once its open Sessions
+ * end, launching the replacement with the next Session.
+ */
 export const make = Effect.fn("SessionPool.make")(function*(options: SessionPoolOptions) {
   const relay = yield* Relay
   const locations = yield* LocationDatabase
   const content = yield* Content.Content
   const { proxySource } = options
   const direct = proxySource === undefined
+  const limits = yield* BrowserHealth.decodeLimits(options.browserLimits)
 
   if (proxySource !== undefined) {
     // Now, so that a mistake shows before the browser starts, not with the first Session.
@@ -465,53 +481,146 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     Context.omit(Scope.Scope)
   )
   const owner = yield* Scope.Scope
-  const changing = yield* Semaphore.make(1)
-  let current:
-    | (Effect.Success<ReturnType<typeof startBrowser>> & {
-      readonly scope: Scope.Closeable
-      disconnected: boolean
-    })
-    | undefined
+  const launching = yield* Semaphore.make(1)
 
-  const getBrowser = Effect.fn("SessionPool.getBrowser")(() =>
-    changing.withPermits(1)(Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function*() {
-        if (owner.state._tag === "Closed") return yield* Effect.interrupt
-        if (current !== undefined && !current.disconnected) return current
-        if (current !== undefined) {
-          yield* Scope.close(current.scope, Exit.void)
-          current = undefined
-        }
-        const scope = yield* Scope.fork(owner)
-        const started = yield* restore(startBrowser().pipe(Effect.provide(launchServices))).pipe(
-          Scope.provide(scope),
-          Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
-        )
-        if (scope.state._tag === "Closed") return yield* Effect.interrupt
-        const browser = { ...started, scope, disconnected: false }
-        current = browser
-        // Owned by the pool, so closing the browser's scope never interrupts
-        // the fiber doing its cleanup. The lock also keeps a new launch from
-        // racing the old browser's last writers.
-        yield* browser.connection.closed.pipe(
-          Effect.andThen(Effect.sync(() => {
-            browser.disconnected = true
-          })),
-          Effect.andThen(Effect.logWarning("The browser connection closed; discarding its Sessions")),
-          Effect.andThen(
-            changing.withPermits(1)(Effect.gen(function*() {
-              if (current !== browser) return
-              yield* Scope.close(browser.scope, Exit.void)
-              current = undefined
-            }))
-          ),
-          Effect.forkIn(owner)
-        )
-        return browser
-      })
-    ))
+  /** A browser the pool started, until its scope closes. */
+  type Running = Effect.Success<ReturnType<typeof startBrowser>> & {
+    readonly scope: Scope.Closeable
+    /** Its Sessions not yet discarded. */
+    open: number
+    /** How many Sessions it has started. */
+    served: number
+    /** Whether it takes no new Sessions, and closes once its open ones end. */
+    retired: boolean
+    closing: boolean
+  }
+  // The browser that new Sessions go to, until it is retired or closed; the
+  // next Session launches one when there is none.
+  let current: Running | undefined
+
+  /**
+   * Closes `browser`, its open Sessions failing, in a fiber of the pool's:
+   * closing its scope interrupts its own fibers, such as its checks', and a
+   * browser that hangs takes seconds to stop, which no Session waits for.
+   */
+  const close = Effect.fn("SessionPool.close")(function*(browser: Running) {
+    if (browser.closing) return
+    browser.closing = true
+    if (current === browser) current = undefined
+    yield* Scope.close(browser.scope, Exit.void).pipe(Effect.forkIn(owner))
+  })
+
+  /** Gives `browser` no new Sessions, and closes it once its open ones have ended. */
+  const retire = Effect.fn("SessionPool.retire")(function*(browser: Running, reason: string) {
+    if (browser.retired) return
+    browser.retired = true
+    if (current === browser) current = undefined
+    yield* Effect.logInfo("Replacing the browser for new Sessions; it closes once its open ones end").pipe(
+      Effect.annotateLogs({ reason, openSessions: browser.open })
+    )
+    if (browser.open === 0) yield* close(browser)
+  })
+
+  /** Checks `browser` every `checkIntervalMs`, until it closes or stops answering. */
+  const watch = (browser: Running) =>
+    Effect.sleep(Duration.millis(limits.checkIntervalMs)).pipe(
+      // Its memory only while it takes new Sessions: a retired browser only waits for its open ones.
+      Effect.andThen(Effect.suspend(() => BrowserHealth.check(browser.connection, limits, !browser.retired))),
+      Effect.tap((health) =>
+        health._tag === "Unanswered"
+          ? Effect.logWarning("The browser stopped answering; replacing it and discarding its Sessions").pipe(
+            Effect.annotateLogs({ reason: `it did not answer within ${limits.answerTimeoutMs} ms` }),
+            // So that closing it waits for no answer, its Sessions' included.
+            Effect.andThen(
+              browser.connection.abandon(`The browser did not answer within ${limits.answerTimeoutMs} ms`)
+            ),
+            Effect.andThen(close(browser))
+          )
+          : health._tag === "Grown"
+          ? retire(
+            browser,
+            `its processes except its renderers take ${
+              Math.round(health.bytes / 1024 / 1024)
+            } MiB, past the limit of ${limits.maxMemoryMiB} MiB`
+          )
+          : Effect.void
+      ),
+      Effect.repeat({ while: (health) => health._tag !== "Unanswered" && health._tag !== "Disconnected" })
+    )
+
+  /**
+   * The browser that takes new Sessions, launched if there is none, with a
+   * Session counted on it if `opensSession`: in the same step that finds it,
+   * so that no check can retire and close it, with no Session counted, in
+   * between. Run under `launching`, so that concurrent Sessions share one
+   * launch.
+   */
+  const running = (
+    restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+    opensSession: boolean
+  ) => {
+    const counted = (browser: Running) => {
+      if (opensSession) {
+        browser.open += 1
+        browser.served += 1
+      }
+      return browser
+    }
+    return Effect.gen(function*() {
+      if (owner.state._tag === "Closed") return yield* Effect.interrupt
+      if (current !== undefined) return counted(current)
+      const scope = yield* Scope.fork(owner)
+      const started = yield* restore(startBrowser().pipe(Effect.provide(launchServices))).pipe(
+        Scope.provide(scope),
+        Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
+      )
+      if (scope.state._tag === "Closed") return yield* Effect.interrupt
+      const browser = counted({ ...started, scope, open: 0, served: 0, retired: false, closing: false })
+      current = browser
+      // Owned by the pool, so that closing the browser's scope never
+      // interrupts the fiber doing its cleanup.
+      yield* browser.connection.closed.pipe(
+        Effect.andThen(Effect.suspend(() =>
+          browser.closing
+            ? Effect.void
+            : Effect.andThen(
+              Effect.logWarning("The browser connection closed; discarding its Sessions"),
+              close(browser)
+            )
+        )),
+        Effect.forkIn(owner)
+      )
+      yield* watch(browser).pipe(Effect.provide(launchServices), Effect.forkIn(scope))
+      return browser
+    })
+  }
+
+  /**
+   * A Session's place on the browser that takes new Sessions, which keeps
+   * it open until the scope closes. The browser is retired once it has
+   * started `sessionsPerBrowser`. Waiting for a launch, and the launch, can
+   * be interrupted, as when a Fetch runs out of time; the place, once taken,
+   * is released with the scope.
+   */
+  const enter = launching.withPermits(1)(Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function*() {
+      const browser = yield* running(restore, true)
+      yield* Effect.addFinalizer(() =>
+        Effect.suspend(() => {
+          browser.open -= 1
+          return browser.retired && browser.open === 0 ? close(browser) : Effect.void
+        })
+      )
+      if (browser.served >= limits.sessionsPerBrowser) {
+        yield* retire(browser, `it has started ${browser.served} Sessions, its limit`)
+      }
+      return browser
+    })
+  )).pipe(Effect.withSpan("SessionPool.enter"))
+
+  const { xrioBrowser, library: initialLibrary } = yield* launching.withPermits(1)(
+    Effect.uninterruptibleMask((restore) => running(restore, false))
   )
-  const { xrioBrowser, library: initialLibrary } = yield* getBrowser()
   yield* initialLibrary === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
     : Effect.logInfo(`Sessions present Personas from a library of ${initialLibrary.length} devices`)
@@ -520,7 +629,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
-      const { connection, library, timezones } = yield* getBrowser().pipe(
+      const { connection, library, timezones } = yield* enter.pipe(
         Effect.mapError((error) =>
           new CdpConnectionClosed({ reason: `Could not restart the browser: ${error.message}` })
         )

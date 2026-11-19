@@ -82,6 +82,8 @@ export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchI
       return `The Persona library's ${error.entry} does not fit this browser: ${error.reason}`
     case "InvalidSiteLimits":
       return `The Site limits cannot be used: ${error.reason}`
+    case "InvalidBrowserLimits":
+      return `The browser limits cannot be used: ${error.reason}`
     case "InvalidPinnedModes":
       return `The pinned Modes cannot be used: ${error.reason}`
     case "InvalidJobSettings":

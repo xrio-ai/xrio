@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export * as Batcher from "./Batcher.ts"
+export * as BrowserHealth from "./BrowserHealth.ts"
 export * as Cache from "./Cache.ts"
 export * as Diagnostic from "./Diagnostic.ts"
 export * as Engine from "./Engine.ts"

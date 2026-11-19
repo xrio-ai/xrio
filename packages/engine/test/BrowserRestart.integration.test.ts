@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Content } from "@xrio/content"
+import { FetchRequest } from "@xrio/contract"
+import { Browser, BrowserMemory, type Connection, Page } from "@xrio/driver"
+import { Clock, Effect, Exit, FileSystem, Layer, Logger, Option, Path, Schedule, Schema, Scope } from "effect"
+import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
+import * as Engine from "../src/Engine.ts"
+import * as Fetcher from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
+import * as LocationDatabase from "../src/LocationDatabase.ts"
+import * as Relay from "../src/Relay.ts"
+import * as SessionPool from "../src/SessionPool.ts"
+import { page } from "./BlockSite.ts"
+import { browserDirectory, isXrioBrowser } from "./Browsers.ts"
+import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { makeTextSite } from "./Servers.ts"
+
+// The browser to test, usually a build of Xrio Browser.
+const executablePath = process.env["XRIO_BROWSER_PATH"]
+
+// The operating system a Session presents as the machine.
+const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+const maxWait = "10 seconds"
+
+// A local IP echo endpoint, and a page to load.
+const site = makeTextSite({
+  "/trace": { status: 200, body: "ip=93.184.216.34\n" },
+  "/article": {
+    status: 200,
+    body: page("<article><h1>Rivers of Europe</h1><p>The river runs to the sea.</p></article>"),
+    type: "text/html"
+  }
+})
+
+const berlin = {
+  city: { names: { en: "Berlin" } },
+  country: { iso_code: "DE" },
+  location: { latitude: 52.5244, longitude: 13.4105 }
+}
+
+const replacing = "Replacing the browser for new Sessions; it closes once its open ones end"
+const stoppedAnswering = "The browser stopped answering; replacing it and discarding its Sessions"
+
+/**
+ * Runs a test with a logger that keeps the messages logged, each with when it
+ * was logged: the Session Pool logs in the fibers of its callers, and in
+ * fibers of its own forked from them.
+ */
+const withLog = <A, E, R>(
+  test: (logged: ReadonlyArray<{ readonly message: string; readonly at: number }>) => Effect.Effect<A, E, R>
+) =>
+  Effect.suspend(() => {
+    const logged: Array<{ readonly message: string; readonly at: number }> = []
+    const logger = Logger.make((options) => {
+      logged.push({ message: String(options.message), at: options.date.getTime() })
+    })
+    return test(logged).pipe(Effect.provide(Logger.layer([logger])))
+  })
+
+/**
+ * A Session Pool on the browser under test, with `browserLimits`. Its Guard
+ * opens loopback, where the local site stands in for the echo endpoint and
+ * for sites.
+ */
+const makePool = (browserLimits: BrowserLimitsSettings, browserPath = executablePath ?? "") =>
+  Effect.gen(function*() {
+    const { origin } = yield* site
+    const pool = yield* SessionPool.make({
+      browser: {
+        executablePath: browserPath,
+        headless: true,
+        screen: { width: 1920, height: 1080 },
+        environment: Browser.environmentFrom(process.env)
+      },
+      echoEndpoint: `${origin}/trace`,
+      browserLimits
+    }).pipe(
+      Effect.provide(Layer.mergeAll(
+        // Its own UDP sockets on the loopback, so that nothing listens on the machine's network.
+        Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
+          Layer.provide(Guard.layer({ allow: ["127.0.0.1", "localhost"] }))
+        ),
+        LocationDatabase.layer(yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]]))),
+        Content.layer
+      ))
+    )
+    return { pool, origin }
+  })
+
+/** A word quoted for a POSIX shell. */
+const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`
+
+/** Whether a page of the Session loads the article. */
+const loads = (session: SessionPool.Session, origin: string) =>
+  Effect.scoped(Effect.gen(function*() {
+    const opened = yield* session.openPage
+    yield* Page.navigate(opened, `${origin}/article`, { maxWait })
+    return (yield* Page.content(opened)).includes("Rivers of Europe")
+  }))
+
+/** The process id of the browser on `connection`, its main process. */
+const browserProcess = (connection: Connection.Connection) =>
+  Effect.gen(function*() {
+    const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo")
+    const browser = processInfo.find((info) => info.type === "browser")
+    assert.isDefined(browser)
+    return browser?.id ?? 0
+  })
+
+/** Waits until `directory` is gone, as a closed browser's user data directory goes. */
+const removed = (directory: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    yield* fileSystem.exists(directory).pipe(
+      Effect.filterOrFail((exists) => !exists, () => `${directory} remains`),
+      Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 300 })
+    )
+  })
+
+/**
+ * The entries of the browser's `Xrio Sessions` in `directory`, which in Xrio
+ * Browser holds the empty file each ended Session leaves. In any other
+ * browser it is made here and given such a file, so that removing it is
+ * tested there too.
+ */
+const sessionsLeft = (connection: Connection.Connection, directory: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const sessions = path.join(directory, "Xrio Sessions")
+    if (!(yield* isXrioBrowser(connection))) {
+      yield* fileSystem.makeDirectory(sessions, { recursive: true })
+      yield* fileSystem.writeFileString(path.join(sessions, "ended-session"), "")
+    }
+    return yield* fileSystem.readDirectory(sessions)
+  })
+
+layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser limits", (it) => {
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "replaces a browser that stops answering, within its check's time, and serves the next Sessions",
+    () =>
+      withLog((logged) =>
+        Effect.gen(function*() {
+          const checkIntervalMs = 500
+          const answerTimeoutMs = 2_000
+          const { pool, origin } = yield* makePool({ checkIntervalMs, answerTimeoutMs })
+          const stopped = yield* pool.fresh({ os: machine })
+          const { connection } = stopped.browserContext
+          const directory = yield* browserDirectory(connection)
+          const processId = yield* browserProcess(connection)
+          const stoppedAt = yield* Clock.currentTimeMillis
+          // Stopped, it answers nothing, and only the pool's SIGKILL ends it.
+          process.kill(processId, "SIGSTOP")
+          yield* removed(directory)
+          const found = logged.find((entry) => entry.message === stoppedAnswering)
+          assert.isDefined(found)
+          // One interval until the check that cannot be answered, and its time,
+          // with a second's leeway for a loaded machine.
+          assert.isBelow((found?.at ?? Infinity) - stoppedAt, checkIntervalMs + answerTimeoutMs + 1_000)
+          assert.strictEqual((yield* Effect.flip(stopped.openPage))._tag, "CdpConnectionClosed")
+          const next = yield* pool.fresh({ os: machine })
+          assert.notStrictEqual(next.browserContext.connection, connection)
+          assert.isTrue(yield* loads(next, origin))
+        })
+      )
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives new Sessions to a replacement once a browser has started its number of Sessions, and closes it once they end",
+    () =>
+      withLog((logged) =>
+        Effect.gen(function*() {
+          const { pool, origin } = yield* makePool({ sessionsPerBrowser: 2 })
+          const scope = yield* Scope.Scope
+          const [firstScope, secondScope] = [yield* Scope.fork(scope), yield* Scope.fork(scope)]
+          const first = yield* pool.fresh({ os: machine }).pipe(Scope.provide(firstScope))
+          const second = yield* pool.fresh({ os: machine }).pipe(Scope.provide(secondScope))
+          const { connection } = first.browserContext
+          assert.strictEqual(second.browserContext.connection, connection)
+          assert.isTrue(logged.some((entry) => entry.message === replacing))
+          const directory = yield* browserDirectory(connection)
+          assert.isNotEmpty(yield* sessionsLeft(connection, directory))
+
+          const third = yield* pool.fresh({ os: machine })
+          assert.notStrictEqual(third.browserContext.connection, connection)
+          // The retired browser's open Sessions go on, one after the other has ended.
+          assert.isTrue(yield* loads(first, origin))
+          assert.isTrue(yield* loads(second, origin))
+          yield* Scope.close(firstScope, Exit.void)
+          assert.isTrue(yield* loads(second, origin))
+          assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(directory))
+          // Its last Session ends: it closes, its user data directory going
+          // with whatever its Sessions left there.
+          yield* Scope.close(secondScope, Exit.void)
+          yield* removed(directory)
+          yield* connection.closed.pipe(Effect.timeout("10 seconds"))
+          assert.isTrue(yield* loads(third, origin))
+        })
+      )
+  )
+
+  it.effect.skipIf(executablePath === undefined || !BrowserMemory.measurable)(
+    "gives new Sessions to a replacement once a browser has grown past its memory limit, and closes it once they end",
+    () =>
+      withLog((logged) =>
+        Effect.gen(function*() {
+          // Every browser takes more, so each is retired at its first check.
+          const { pool, origin } = yield* makePool({ checkIntervalMs: 500, maxMemoryMiB: 1 })
+          const scope = yield* Scope.fork(yield* Scope.Scope)
+          const open = yield* pool.fresh({ os: machine }).pipe(Scope.provide(scope))
+          const { connection } = open.browserContext
+          const directory = yield* browserDirectory(connection)
+          yield* Effect.sync(() => logged.some((entry) => entry.message === replacing)).pipe(
+            Effect.filterOrFail((retired) => retired, () => "not retired"),
+            Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 100 })
+          )
+          const next = yield* pool.fresh({ os: machine })
+          assert.notStrictEqual(next.browserContext.connection, connection)
+          assert.isTrue(yield* loads(open, origin))
+          yield* Scope.close(scope, Exit.void)
+          yield* removed(directory)
+          assert.isTrue(yield* loads(next, origin))
+        })
+      )
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "lets a Session that waits for a replacement's launch give up when its time runs out",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const wrapper = path.join(directory, "browser")
+        const slow = path.join(directory, "slow")
+        // Five seconds slow to start while `slow` exists, as a replacement
+        // can be on a loaded machine.
+        yield* fileSystem.writeFileString(
+          wrapper,
+          `#!/bin/sh\nif [ -e ${quote(slow)} ]; then sleep 5; fi\nexec ${quote(executablePath ?? "")} "$@"\n`
+        )
+        yield* fileSystem.chmod(wrapper, 0o755)
+        const { pool, origin } = yield* makePool({ sessionsPerBrowser: 1 }, wrapper)
+        // It retires its browser, which closes as it ends.
+        yield* Effect.scoped(pool.fresh({ os: machine }))
+        yield* fileSystem.writeFileString(slow, "")
+        const started = yield* Clock.currentTimeMillis
+        const waited = yield* Effect.scoped(pool.fresh({ os: machine })).pipe(Effect.timeoutOption("500 millis"))
+        assert.isTrue(Option.isNone(waited))
+        assert.isBelow((yield* Clock.currentTimeMillis) - started, 3_000)
+        yield* fileSystem.remove(slow)
+        assert.isTrue(yield* loads(yield* pool.fresh({ os: machine }), origin))
+      })
+  )
+})
+
+const request = Schema.decodeUnknownEffect(FetchRequest)
+
+layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser limits", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "fails no Fetch when every Session's browser is replaced once it has started one",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const fileSystem = yield* FileSystem.FileSystem
+        const replaced: Array<string> = []
+        const logger = Logger.make((options) => {
+          if (String(options.message) === replacing) replaced.push(String(options.message))
+        })
+        const engine = Engine.layer({
+          browser: {
+            executablePath: executablePath ?? "",
+            headless: true,
+            screen: { width: 1920, height: 1080 },
+            environment: Browser.environmentFrom(process.env)
+          },
+          locationDatabase: yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]])),
+          stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+          echoEndpoint: `${origin}/trace`,
+          allow: ["127.0.0.1", "localhost"],
+          siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 },
+          browserLimits: { sessionsPerBrowser: 1 }
+        })
+        const results = yield* Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const fetch = Effect.flatMap(request({ url: `${origin}/article` }), (decoded) => fetcher.fetch(decoded))
+          return yield* Effect.all(Array.from({ length: 6 }, () => fetch), { concurrency: 3 })
+        }).pipe(Effect.provide(Layer.mergeAll(engine, Logger.layer([logger]))))
+        for (const result of results) assert.include(result.data.markdown ?? "", "Rivers of Europe")
+        assert.strictEqual(replaced.length, 6)
+      })
+  )
+})

@@ -12,7 +12,7 @@ import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
-import { browserWith, isXrioBrowser } from "./Browsers.ts"
+import { browserDirectory, browserWith, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
@@ -223,28 +223,6 @@ const timezoneIn = (page: Page.Page, origin: string) =>
 /** The timezone and offset a Session's page shows. */
 const timezoneShown = (session: SessionPool.Session, origin: string) =>
   Effect.flatMap(session.openPage, (page) => timezoneIn(page, origin))
-
-/** The real browser's directory, read from its version page without exposing it through the pool. */
-const browserDirectory = (connection: Connection.Connection) =>
-  Effect.gen(function*() {
-    const path = yield* Path.Path
-    const { targetId } = yield* connection.send("Target.createTarget", { url: "chrome://version" })
-    const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
-    const profile = yield* connection.attached(sessionId).send("Runtime.evaluate", {
-      expression: "document.getElementById('profile_path')?.textContent",
-      returnByValue: true
-    }).pipe(
-      Effect.flatMap(({ result }) =>
-        typeof result.value === "string" && result.value.length > 0
-          ? Effect.succeed(result.value)
-          : Effect.fail("version page not ready")
-      ),
-      Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 100 })
-    )
-    assert.isTrue(path.isAbsolute(profile), "the browser reports an absolute profile path")
-    yield* connection.send("Target.closeTarget", { targetId })
-    return path.dirname(profile)
-  })
 
 /** Crash the browser and require its directory to disappear before the Engine closes. */
 const crashBrowser = (connection: Connection.Connection, directory: string) =>

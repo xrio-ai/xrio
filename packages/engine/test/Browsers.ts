@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { assert } from "@effect/vitest"
 import { Browser, type Connection } from "@xrio/driver"
-import { Effect, FileSystem, Path } from "effect"
+import { Effect, FileSystem, Path, Schedule } from "effect"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 
 /**
@@ -50,3 +51,28 @@ export const isXrioBrowserAt = (executablePath: string) =>
     })
     return yield* isXrioBrowser(connection)
   }))
+
+/**
+ * The directory of the browser on `connection`, read from its version page,
+ * as the Session Pool does not expose it.
+ */
+export const browserDirectory = (connection: Connection.Connection) =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    const { targetId } = yield* connection.send("Target.createTarget", { url: "chrome://version" })
+    const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
+    const profile = yield* connection.attached(sessionId).send("Runtime.evaluate", {
+      expression: "document.getElementById('profile_path')?.textContent",
+      returnByValue: true
+    }).pipe(
+      Effect.flatMap(({ result }) =>
+        typeof result.value === "string" && result.value.length > 0
+          ? Effect.succeed(result.value)
+          : Effect.fail("version page not ready")
+      ),
+      Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 100 })
+    )
+    assert.isTrue(path.isAbsolute(profile), "the browser reports an absolute profile path")
+    yield* connection.send("Target.closeTarget", { targetId })
+    return path.dirname(profile)
+  })
