@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Duration, Effect, Exit, Option, Ref, Schema, Scope, Stream } from "effect"
+import { Clock, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Stream } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
+import { defaultTimeout } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
-import type { Network, Page as PageDomain, Target } from "./generated/protocol.ts"
+import type { Fetch, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 
 /** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
@@ -26,6 +27,15 @@ export class NavigationError extends Schema.TaggedError<NavigationError>()("Navi
    * navigation on, the browser's own included, such as an upgrade to HTTPS.
    */
   requestSent: Schema.Boolean
+}) {}
+
+/**
+ * The browser loaded a held navigation's page instead of holding its
+ * response at the DevTools Fetch domain, as it was asked to: Xrio's failure,
+ * not the network's.
+ */
+export class NotHeld extends Schema.TaggedError<NotHeld>()("NotHeld", {
+  url: Schema.String
 }) {}
 
 /** The page's renderer process crashed while it loaded. */
@@ -116,7 +126,7 @@ export const open = Effect.fn("Page.open")(function*(browserContext: BrowserCont
     const page: Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
     yield* page.send("Page.enable")
     yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
-    // Response bodies are never read, so the browser keeps none in memory.
+    // Response bodies are never read through the Network domain, so the browser keeps none in memory.
     yield* page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
     yield* page.send("Inspector.enable")
     return page
@@ -194,6 +204,30 @@ const isWebUrl = (url: string): boolean => {
   return parsed !== null && (parsed.protocol === "http:" || parsed.protocol === "https:")
 }
 
+/** The error for a URL the page is never navigated to. */
+const notWebUrl = (url: string) =>
+  new NavigationError({ url, reason: "Only http and https URLs can be loaded", download: false, requestSent: false })
+
+/**
+ * Sends the page to `url`, arriving from `options.referrer` if given. The
+ * browser answers once the navigation commits or fails, so the command has
+ * no time limit of its own: its caller bounds it.
+ */
+const startNavigation = Effect.fn("Page.startNavigation")(
+  function*(page: Page, url: string, options: Pick<NavigateOptions, "referrer" | "referrerPolicy">) {
+    const { referrer, referrerPolicy } = options
+    return yield* page.send(
+      "Page.navigate",
+      {
+        url,
+        ...(referrer === undefined ? {} : { referrer }),
+        ...(referrerPolicy === undefined ? {} : { referrerPolicy })
+      },
+      { timeout: Duration.infinity }
+    )
+  }
+)
+
 /**
  * Chrome's answer to an HTTP error with an empty body: it shows its own error
  * page instead. The response still arrived, so the navigation carries it.
@@ -214,6 +248,62 @@ const emptyHttpError = "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
  */
 const reportTasks = 3
 
+/** The page's reports of the requests it sent, in a scope of their own, so that the watch can end early. */
+interface SentRequests {
+  readonly scope: Scope.Closeable
+  readonly reports: Stream.Stream<
+    EventMessage<"Network.requestWillBeSent" | "Network.requestWillBeSentExtraInfo">
+  >
+}
+
+/**
+ * Starts watching the page's requests and its reports of those it sent: for
+ * a navigation that fails, until the browser has reported each of the
+ * navigation's own requests, which tells whether one reached a server;
+ * otherwise up to the browser's answer.
+ */
+const watchSentRequests = Effect.fn("Page.watchSentRequests")(function*(page: Page) {
+  const scope = yield* Scope.fork(yield* Scope.Scope)
+  const reports = yield* page.listenAll(["Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo"]).pipe(
+    Scope.provide(scope)
+  )
+  const watched: SentRequests = { scope, reports }
+  return watched
+})
+
+/**
+ * The error for a navigation the browser answered with a failure, telling
+ * whether a request of it reached a server. Past a navigation's `maxWait` if
+ * need be, since the browser has answered already. A command the browser
+ * answers itself waits behind every task queued before it at the ordinary
+ * priority, so each answer means at least one more of a report's tasks has
+ * run: after one per task, the browser has reported every request of the
+ * navigation it wrote.
+ */
+const navigationFailure = Effect.fn("Page.navigationFailure")(function*(
+  page: Page,
+  url: string,
+  answer: PageDomain.NavigateResult,
+  sentRequests: SentRequests
+) {
+  for (let task = 0; task < reportTasks; task++) yield* page.send("Browser.getVersion")
+  yield* Scope.close(sentRequests.scope, Exit.void)
+  // The navigation's own request has the loader's id.
+  const sent = sentRequests.reports.pipe(
+    Stream.filter((event) =>
+      event.method === "Network.requestWillBeSentExtraInfo"
+        ? event.params.requestId === answer.loaderId
+        : event.params.loaderId === answer.loaderId && event.params.redirectResponse !== undefined
+    )
+  )
+  return yield* new NavigationError({
+    url,
+    reason: answer.errorText ?? "",
+    download: answer.isDownload === true,
+    requestSent: Option.isSome(yield* Stream.runHead(sent))
+  })
+})
+
 /**
  * Navigates the page and waits for it to load and the network to go quiet,
  * following redirects, scripted ones included, to the final document, for at
@@ -224,43 +314,18 @@ const reportTasks = 3
  * script in the page.
  */
 export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: string, options: NavigateOptions) {
-  if (!isWebUrl(url)) {
-    return yield* new NavigationError({
-      url,
-      reason: "Only http and https URLs can be loaded",
-      download: false,
-      requestSent: false
-    })
-  }
+  if (!isWebUrl(url)) return yield* notWebUrl(url)
   // Scoped, so that the subscription ends when the navigation does.
   return yield* Effect.scoped(Effect.gen(function*() {
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
-    // The page's requests, and its reports of those it sent: for a navigation
-    // that fails, until the browser has reported each of the navigation's own
-    // requests, which tells whether one reached a server; otherwise up to the
-    // browser's answer.
-    const requestsScope = yield* Scope.fork(yield* Scope.Scope)
-    const requests = yield* page.listenAll(["Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo"]).pipe(
-      Scope.provide(requestsScope)
-    )
+    const sentRequests = yield* watchSentRequests(page)
     const until = options.until ?? "networkQuiet"
     const startedAt = yield* Clock.currentTimeMillis
 
     // Bounded by `maxWait`, not by a timeout of its own.
-    const { referrer, referrerPolicy } = options
-    const answer = yield* page.send(
-      "Page.navigate",
-      {
-        url,
-        ...(referrer === undefined ? {} : { referrer }),
-        ...(referrerPolicy === undefined ? {} : { referrerPolicy })
-      },
-      { timeout: Duration.infinity }
-    ).pipe(
-      Effect.timeoutOption(options.maxWait)
-    )
+    const answer = yield* startNavigation(page, url, options).pipe(Effect.timeoutOption(options.maxWait))
     if (Option.isNone(answer)) {
       // The server never answered: stop the navigation, so that the page does
       // not change after it has been given up.
@@ -271,29 +336,9 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const started = answer.value
     const failure = started.errorText ?? ""
     if (failure !== "" && failure !== emptyHttpError) {
-      // Past `maxWait` if need be, since the browser has answered already. A
-      // command the browser answers itself waits behind every task queued
-      // before it at the ordinary priority, so each answer means at least one
-      // more of a report's tasks has run: after one per task, the browser has
-      // reported every request of the navigation it wrote.
-      for (let task = 0; task < reportTasks; task++) yield* page.send("Browser.getVersion")
-      yield* Scope.close(requestsScope, Exit.void)
-      // The navigation's own request has the loader's id.
-      const sent = requests.pipe(
-        Stream.filter((event) =>
-          event.method === "Network.requestWillBeSentExtraInfo"
-            ? event.params.requestId === started.loaderId
-            : event.params.loaderId === started.loaderId && event.params.redirectResponse !== undefined
-        )
-      )
-      return yield* new NavigationError({
-        url,
-        reason: failure,
-        download: started.isDownload === true,
-        requestSent: Option.isSome(yield* Stream.runHead(sent))
-      })
+      return yield* navigationFailure(page, url, started, sentRequests)
     }
-    yield* Scope.close(requestsScope, Exit.void)
+    yield* Scope.close(sentRequests.scope, Exit.void)
     // Without a loader, the navigation stayed within the document, such as to an anchor.
     if (started.loaderId === undefined) {
       const navigation: Navigation = { url, loaded: true, networkQuiet: true, errorPage: false }
@@ -326,6 +371,140 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       return toNavigation(reached)
     }).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, left))))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
+  }))
+})
+
+/** The response a held navigation stopped at: the document as the server sent it. */
+export interface HeldResponse {
+  /** The response's URL, after every redirect. */
+  readonly url: string
+  readonly status: number
+  /** The response's headers, in the order received; a name may come more than once, as `Set-Cookie` does. */
+  readonly headers: ReadonlyArray<Fetch.HeaderEntry>
+  /** The body, without the content encoding it was sent with, such as gzip, and otherwise as sent. */
+  readonly body: Uint8Array
+}
+
+/** How to navigate to a page held at its response, and how long to wait for it. */
+export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy"> & {
+  /**
+   * How long the whole navigation may take, its redirects and the body
+   * included. A navigation that fails within it fails as `navigate`'s
+   * `maxWait` describes. Once its response is held, the browser's answer to
+   * the navigation, which ends it, is waited for past `maxWait` if need be,
+   * for at most a command's usual 30 seconds.
+   */
+  readonly maxWait: Duration.Input
+  /**
+   * Runs once the final response is held, with its status and headers, as
+   * they arrive and before its body is read: a body that is slow to come, or
+   * never comes within `maxWait`, delays nothing it does.
+   */
+  readonly onHeld?: (response: Pick<HeldResponse, "url" | "status" | "headers">) => Effect.Effect<void>
+}
+
+/**
+ * The statuses Chrome follows a `Location` header for. A 300 is not one:
+ * Chrome shows its page of choices.
+ */
+const redirectStatuses: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
+
+/** Whether a response names where it redirects to: a `Location` header that is not empty, as Chrome reads one. */
+const isRedirectTarget = (headers: ReadonlyArray<Fetch.HeaderEntry>) =>
+  headers.some((header) => header.name.toLowerCase() === "location" && header.value !== "")
+
+/**
+ * Navigates the page to `url` and holds its document at the response, so
+ * that the browser sends the request a navigation sends, its referrer
+ * included, and nothing renders: no script runs and no subresource loads.
+ * After a redirect, Chromium's DevTools interception, which holds the
+ * response, leaves the client hints of the next request where the first
+ * request had them, where a navigation moves them to the end.
+ * Each redirect is followed as the browser follows it, its cookies stored,
+ * and the final response's body is read and then failed, so the page stays
+ * on the document it had. Its request is held at the response stage of the
+ * DevTools Fetch domain, which the page has only for the navigation.
+ *
+ * `None` when no final response arrived within `maxWait`; the navigation is
+ * then stopped. Fails as `navigate` does when the browser cannot load the
+ * page at all, a redirect the network refuses included, and with `NotHeld`
+ * should the browser load the page without holding it.
+ */
+export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page, url: string, options: HoldOptions) {
+  if (!isWebUrl(url)) return yield* notWebUrl(url)
+  return yield* Effect.scoped(Effect.gen(function*() {
+    const paused = yield* page.listen("Fetch.requestPaused")
+    const sentRequests = yield* watchSentRequests(page)
+    // Released by stopping the navigation first: the Fetch domain lets a
+    // response it holds through when it is disabled, and the page then
+    // renders it, as Chrome for Testing 156 did with a response whose body
+    // nobody had asked for. That is the moment between its pause and the
+    // request for its body, which an interruption can fall in.
+    yield* Effect.acquireRelease(
+      page.send("Fetch.enable", {
+        patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }]
+      }),
+      () => Effect.ignore(page.send("Page.stopLoading")).pipe(Effect.andThen(Effect.ignore(page.send("Fetch.disable"))))
+    )
+    const navigating = yield* startNavigation(page, url, options).pipe(Effect.forkScoped)
+
+    // Each response of the page's document: a redirect goes on, a failed
+    // response goes on to fail the navigation, and any other is the one held.
+    const held = paused.pipe(
+      Stream.mapEffect((event) => {
+        const status = event.responseStatusCode
+        const headers = event.responseHeaders ?? []
+        const goesOn = event.frameId !== page.targetId || event.responseErrorReason !== undefined ||
+          status === undefined ||
+          (redirectStatuses.has(status) && isRedirectTarget(headers))
+        if (goesOn) {
+          return page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
+        }
+        return Effect.gen(function*() {
+          if (options.onHeld !== undefined) yield* options.onHeld({ url: event.request.url, status, headers })
+          // Bounded by `maxWait`, as the whole body may take long to come.
+          const read = yield* page.send(
+            "Fetch.getResponseBody",
+            { requestId: event.requestId },
+            { timeout: Duration.infinity }
+          )
+          yield* page.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "Aborted" })
+          const response: HeldResponse = {
+            url: event.request.url,
+            status,
+            headers,
+            body: Buffer.from(read.body, read.base64Encoded ? "base64" : "utf8")
+          }
+          return response
+        })
+      }),
+      Stream.filter((response) => response !== undefined),
+      Stream.runHead,
+      // The events end before a response is held only when the connection closes.
+      Effect.flatMap(Option.match({
+        onNone: () =>
+          Effect.fail(new CdpConnectionClosed({ reason: "The connection closed while the page was loading" })),
+        onSome: Effect.succeed
+      }))
+    )
+    // The browser answers the navigation only once it ends, so an answer
+    // before a response is held is a failure.
+    const ended = Fiber.join(navigating).pipe(Effect.map((answer) => ({ _tag: "Ended" as const, answer })))
+    const reached = yield* Effect.raceFirst(
+      held.pipe(Effect.map((response) => ({ _tag: "Held" as const, response }))),
+      ended
+    ).pipe(Effect.timeoutOption(options.maxWait))
+    if (Option.isNone(reached)) return Option.none<HeldResponse>()
+    if (reached.value._tag === "Ended") {
+      const { answer } = reached.value
+      if (answer.errorText === undefined) return yield* new NotHeld({ url })
+      return yield* navigationFailure(page, url, answer, sentRequests)
+    }
+    // The failed response ends the navigation, which the browser answers at
+    // once; within a command's usual time, so that a browser that stops
+    // answering cannot hold the caller. The release stops it if need be.
+    yield* Fiber.join(navigating).pipe(Effect.timeoutOption(defaultTimeout))
+    return Option.some(reached.value.response)
   }))
 })
 

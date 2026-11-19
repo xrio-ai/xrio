@@ -94,7 +94,8 @@ export interface Connection extends Channel {
   readonly closed: Effect.Effect<void>
 }
 
-const defaultTimeout = Duration.seconds(30)
+/** How long a command waits for the browser's answer unless it says otherwise. */
+export const defaultTimeout = Duration.seconds(30)
 
 // Messages from the browser are validated as protocol frames. Their payloads
 // are typed by the generated protocol rather than validated field by field:

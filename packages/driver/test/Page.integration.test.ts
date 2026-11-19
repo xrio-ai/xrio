@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Fiber, Stream } from "effect"
+import { Duration, Effect, Fiber, Option, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -65,6 +65,112 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         assert.include(yield* Page.content(page), "HTTP ERROR 403")
         const home = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
         assert.isFalse(home.errorPage)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "holds a navigation at its response: the body as sent, each redirect's cookies kept, and nothing rendered",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const held = yield* Page.navigateHeld(page, `${server.origin}/held-hop-1`, { maxWait })
+        assert.isTrue(Option.isSome(held))
+        const response = Option.getOrThrow(held)
+        assert.deepStrictEqual([response.url, response.status], [`${server.origin}/held`, 200])
+        assert.include(Buffer.from(response.body).toString("utf8"), "<p id=\"marker\">Held</p>")
+        assert.deepInclude(response.headers, { name: "content-type", value: "text/html; charset=utf-8" })
+        const { cookies } = yield* page.send("Network.getCookies", { urls: [server.origin] })
+        assert.sameMembers(cookies.map(({ name, value }) => `${name}=${value}`), ["first=1", "second=2", "held=3"])
+        // A page that rendered would ask for its subresources and its favicon.
+        yield* Effect.sleep("1 second")
+        assert.deepStrictEqual(server.received, ["/held-hop-1", "/held-hop-2", "/held"])
+        const { frameTree } = yield* page.send("Page.getFrameTree")
+        assert.strictEqual(frameTree.frame.url, "about:blank")
+        // The page loads as before once the navigation is done.
+        const loaded = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        assert.strictEqual(loaded.response?.status, 200)
+        assert.include(yield* Page.content(page), "<p id=\"marker\">Home</p>")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "fails a held navigation the browser cannot load, telling whether a server read a request of it",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const port = yield* unusedPort
+        const refused = yield* Effect.flip(
+          Page.navigateHeld(yield* openPage(), `http://127.0.0.1:${port}/`, { maxWait })
+        )
+        assert.deepInclude(refused, { reason: "net::ERR_CONNECTION_REFUSED", requestSent: false })
+        const redirected = yield* Effect.flip(
+          Page.navigateHeld(
+            yield* openPage(),
+            `${server.origin}/redirect-to/${encodeURIComponent(`http://127.0.0.1:${port}/`)}`,
+            { maxWait }
+          )
+        )
+        assert.deepInclude(redirected, { reason: "net::ERR_CONNECTION_REFUSED", requestSent: true })
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "holds a 300 as Chrome shows it, its page rather than its Location",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const held = yield* Page.navigateHeld(yield* openPage(), `${server.origin}/held-choices`, { maxWait })
+        const response = Option.getOrThrow(held)
+        assert.deepStrictEqual([response.url, response.status], [`${server.origin}/held-choices`, 300])
+        assert.include(Buffer.from(response.body).toString("utf8"), "Choices")
+        yield* Effect.sleep("1 second")
+        assert.deepStrictEqual(server.received, ["/held-choices"])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a held body for as long as maxWait allows, past the connection's usual limit on a command",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const held = yield* Page.navigateHeld(yield* openPage(), `${server.origin}/held-slow-body`, {
+          maxWait: "50 seconds"
+        })
+        assert.strictEqual(
+          Buffer.from(Option.getOrThrow(held).body).toString("utf8"),
+          "<p id=\"marker\">Slow body</p>"
+        )
+      }),
+    { timeout: 90_000 }
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives up a held response whose body does not come in time, and leaves the page on its document",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        // Held at its headers, its body still coming when the time runs out.
+        const held = yield* Page.navigateHeld(page, `${server.origin}/held-slow-body`, { maxWait: "1 second" })
+        assert.isTrue(Option.isNone(held))
+        yield* Effect.sleep("1 second")
+        const { frameTree } = yield* page.send("Page.getFrameTree")
+        assert.strictEqual(frameTree.frame.url, "about:blank")
+        assert.deepStrictEqual(server.received, ["/held-slow-body"])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives up a held navigation whose response does not come in time, and leaves the page on its document",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const held = yield* Page.navigateHeld(page, `${server.origin}/hang`, { maxWait: "1 second" })
+        assert.isTrue(Option.isNone(held))
+        const { frameTree } = yield* page.send("Page.getFrameTree")
+        assert.strictEqual(frameTree.frame.url, "about:blank")
       })
   )
 

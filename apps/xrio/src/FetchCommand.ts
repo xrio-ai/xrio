@@ -49,7 +49,9 @@ const fetchFlags = {
   ),
   mode: Flag.Literals("mode", Mode.literals).pipe(
     Flag.withDefault("auto"),
-    Flag.withDescription("How to fetch; for now auto and headless, which are the same")
+    Flag.withDescription(
+      "How to fetch: http for the page as the server sent it, without running it; headless to load it; auto, for now the same as headless; headed comes later"
+    )
   ),
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),

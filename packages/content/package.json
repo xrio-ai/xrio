@@ -13,13 +13,16 @@
     "@mozilla/readability": "catalog:",
     "@xrio/contract": "workspace:*",
     "effect": "catalog:",
+    "html-encoding-sniffer": "catalog:",
     "linkedom": "catalog:",
-    "parse5": "catalog:"
+    "parse5": "catalog:",
+    "whatwg-mimetype": "catalog:"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "@types/whatwg-mimetype": "catalog:",
     "@xrio/driver": "workspace:*",
     "vitest": "catalog:"
   }

@@ -126,12 +126,19 @@ const stores = `<script>
 })()
 </script>`
 
+/** What the test server records: the URLs asked of it as a proxy, and the target of every request. */
+interface Records {
+  readonly proxied: Array<string>
+  readonly received: Array<string>
+}
+
 /** The pages every integration test can use. */
-const route = (proxied: Array<string>) => (request: IncomingMessage, response: ServerResponse) => {
+const route = (records: Records) => (request: IncomingMessage, response: ServerResponse) => {
   const target = request.url ?? "/"
+  records.received.push(target)
   // A browser sends a proxy the absolute URL it wants.
   if (target.startsWith("http://")) {
-    proxied.push(target)
+    records.proxied.push(target)
     return send(response, 200, `<p id="marker">Via the proxy: ${target}</p>`)
   }
   // Redirects to the URL the rest of the path names, encoded as a component.
@@ -147,6 +154,29 @@ const route = (proxied: Array<string>) => (request: IncomingMessage, response: S
     case "/cached":
       response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "max-age=3600" })
       return response.end(Buffer.alloc(2 * 1024 * 1024))
+    case "/held":
+      // A page that asks for more once it renders: its subresources, and the favicon the browser asks for itself.
+      return send(
+        response,
+        200,
+        `<link rel="stylesheet" href="/held-style.css"><p id="marker">Held</p><img src="/held-image.png"><script src="/held-script.js"></script>`,
+        { "set-cookie": "held=3; Path=/" }
+      )
+    case "/held-choices":
+      // A page of choices, which Chrome shows rather than follow its `Location`.
+      return send(response, 300, "<p id=\"marker\">Choices</p><img src=\"/held-image.png\">", { location: "/" })
+    case "/held-slow-body":
+      // Headers at once, and the rest of the body past the connection's usual 30-second limit on a command.
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      response.write("<p id=\"marker\">Slow")
+      setTimeout(() => response.end(" body</p>"), 31_000)
+      return
+    case "/held-hop-1":
+      response.writeHead(302, { location: "/held-hop-2", "set-cookie": "first=1; Path=/" })
+      return response.end()
+    case "/held-hop-2":
+      response.writeHead(301, { location: "/held", "set-cookie": "second=2; Path=/" })
+      return response.end()
     case "/missing":
       return send(response, 404, "<p id=\"marker\">Not found</p>")
     case "/redirect":
@@ -235,13 +265,14 @@ customElements.define("x-secret", class extends HTMLElement {
 /**
  * A local web server for integration tests, on a free port until the scope
  * closes. It also acts as a plain HTTP proxy, recording in `proxied` every
- * URL requested through it.
+ * URL requested through it. `received` records the target of every request.
  */
 export const makeTestServer = Effect.gen(function*() {
   const proxied: Array<string> = []
+  const received: Array<string> = []
   const server = yield* Effect.acquireRelease(
     Effect.callback<ReturnType<typeof createServer>>((resume) => {
-      const created = createServer(route(proxied))
+      const created = createServer(route({ proxied, received }))
       created.listen(0, "127.0.0.1", () => resume(Effect.succeed(created)))
     }),
     (running) =>
@@ -252,7 +283,7 @@ export const makeTestServer = Effect.gen(function*() {
   )
   const address = server.address()
   if (address === null || typeof address === "string") return yield* Effect.die("The test server has no port")
-  return { origin: `http://127.0.0.1:${address.port}`, proxied }
+  return { origin: `http://127.0.0.1:${address.port}`, proxied, received }
 })
 
 /** A local port that nothing listens on: free a moment ago, and allowed by Chrome. */

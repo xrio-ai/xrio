@@ -72,7 +72,9 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
     Effect.gen(function*() {
       const cases = [
         [["http://10.0.0.1/"], exitCodes.forbidden_target],
-        [["https://example.com/", "--mode", "http"], exitCodes.invalid_request],
+        [["https://example.com/", "--mode", "headed"], exitCodes.invalid_request],
+        // A Mode the Fetcher carries out gets as far as starting the Engine.
+        [["https://example.com/", "--mode", "http"], engineUnavailable],
         [["https://example.com/", "--country", "de"], exitCodes.invalid_request],
         [["https://example.com/", "--os", "android"], usageError],
         // Elsewhere than on Linux, only the machine's own; on Linux, it depends on the browser.

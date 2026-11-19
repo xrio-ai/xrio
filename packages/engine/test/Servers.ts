@@ -606,9 +606,10 @@ export const makeHttpSite = (headers: Readonly<Record<string, string>> = {}) =>
 /** An answer for one path: plain text unless `type` says otherwise, with any other `headers`. */
 export interface TextAnswer {
   readonly status: number
-  readonly body: string
+  readonly body: string | Uint8Array
   readonly type?: string
-  readonly headers?: Readonly<Record<string, string>>
+  /** Each header's value, or its values, sent each on a line of its own. */
+  readonly headers?: Readonly<Record<string, string | Array<string>>>
 }
 
 /** Answers each path with its text, and 404 for any other, recording each request in `received`. */
@@ -620,13 +621,16 @@ const textAnswers =
     res.end(answer.body)
   }
 
-/** A site answering each path with its text, and 404 for any other, which records each request it receives. */
-export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>) =>
+/**
+ * A site answering each path with its text, and 404 for any other, which
+ * records each request it receives, on `host`, 127.0.0.1 by default.
+ */
+export const makeTextSite = (answers: Readonly<Record<string, TextAnswer>>, host = "127.0.0.1") =>
   Effect.gen(function*() {
     const received: Array<Received> = []
     const connections = new Set<Socket>()
-    const port = yield* listen(createHttpServer(textAnswers(answers, received)), connections)
-    return { origin: `http://127.0.0.1:${port}`, received }
+    const port = yield* listen(createHttpServer(textAnswers(answers, received)), connections, host)
+    return { origin: `http://${host.includes(":") ? `[${host}]` : host}:${port}`, received }
   })
 
 /**

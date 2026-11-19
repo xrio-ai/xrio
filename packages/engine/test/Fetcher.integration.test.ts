@@ -64,6 +64,18 @@ const html = (status: number, body: string, headers: Readonly<Record<string, str
   headers
 })
 
+// The page of `/held-article`, as the server sends it: its stylesheet, image
+// and script, and the browser's own favicon, are asked for only if it renders.
+const heldArticle = page(
+  `<article><h1>Rivers of Europe</h1><p>${paragraph}</p><img src="/held-image.png"><script src="/held-script.js"></script></article>`,
+  "<title>Rivers</title><link rel=\"stylesheet\" href=\"/held-style.css\">"
+)
+
+const onePixel = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64"
+)
+
 const arrival = html(
   200,
   page(
@@ -151,6 +163,23 @@ const site = makeTextSite({
     type: "text/csv",
     body: "a,b\n1,2\n",
     headers: { "content-disposition": "attachment; filename=data.csv" }
+  },
+  // Redirects that set a cookie each, to an article, for each Mode.
+  ...Object.fromEntries((["http", "headless"] as const).flatMap((mode) => [
+    [`/${mode}-hop-1`, { status: 302, body: "", headers: { location: `/${mode}-hop-2`, "set-cookie": "first=1" } }],
+    [`/${mode}-hop-2`, { status: 307, body: "", headers: { location: `/${mode}-hop-3`, "set-cookie": "second=2" } }],
+    [`/${mode}-hop-3`, html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))]
+  ])),
+  "/held-refusal": html(403, page("<h1>Request refused</h1>")),
+  "/held-json": { status: 200, type: "application/json", body: "{\"river\":\"<Danube>\"}" },
+  "/held-text": { status: 200, type: "text/plain; charset=utf-8", body: "The Danube & the Rhine\n" },
+  "/held-image": { status: 200, type: "image/png", body: onePixel },
+  "/held-pdf": { status: 200, type: "application/pdf", body: "%PDF-1.4\n%%EOF\n" },
+  "/held-attachment": {
+    status: 200,
+    type: "text/html",
+    body: page("<p>Saved, not shown</p>"),
+    headers: { "content-disposition": "attachment; filename=page.html" }
   }
 })
 
@@ -354,6 +383,10 @@ const headersOf = (received: ReadonlyArray<Received>, path: string) => {
   assert.lengthOf(sent, 1, path)
   return sent[0]?.headers.map((header) => header.toLowerCase()) ?? []
 }
+
+/** The client hints among a request's headers, in lower case, and its other headers, each in order. */
+const hints = (headers: ReadonlyArray<string>) => headers.filter((header) => header.startsWith("sec-ch-ua"))
+const rest = (headers: ReadonlyArray<string>) => headers.filter((header) => !header.startsWith("sec-ch-ua"))
 
 /** How a Fetch ended: `ok` for a response, whatever its Verdict, or its error's tag. */
 const ended = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
@@ -869,6 +902,123 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notInclude(messages, retryWarning)
         }))
 
+      it.effect("fetches a page in http Mode as the server sent it, asking for nothing after its document", () =>
+        Effect.gen(function*() {
+          // A site of its own, which no other test's page asks for anything later.
+          const { origin, received } = yield* makeTextSite({ "/held-article": html(200, heldArticle) })
+          const fetcher = yield* Fetcher.Fetcher
+          const fetched = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/held-article`,
+              mode: "http",
+              formats: ["rawHtml", "markdown", "links", "metadata"]
+            })
+          )
+          assert.deepStrictEqual(
+            [fetched.data.url, fetched.data.rawHtml, fetched.meta.mode, fetched.meta.status, fetched.meta.verdict],
+            [`${origin}/held-article`, heldArticle, "http", 200, "ok"]
+          )
+          assert.include(fetched.data.markdown, "old stone bridges")
+          assert.deepStrictEqual(fetched.data.metadata?.title, "Rivers")
+          // A page that rendered would ask for its stylesheet, image and script, and the browser for its favicon.
+          yield* Effect.sleep("1 second")
+          assert.deepStrictEqual(received.map(({ line }) => line), ["GET /held-article HTTP/1.1"])
+        }))
+
+      it.effect("sends in http Mode what a headless Fetch sends, through each redirect, whose cookies the Session keeps", () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* LocalSite
+          const held = yield* fetchPath("/http-hop-1", { mode: "http", formats: ["text"] })
+          const loaded = yield* fetchPath("/headless-hop-1", { mode: "headless", formats: ["text"] })
+          assert.deepStrictEqual([held.data.url, held.meta.status], [`${origin}/http-hop-3`, 200])
+          assert.include(held.data.text, "old stone bridges")
+          for (const hop of [1, 2, 3]) {
+            const sent = headersOf(received, `/http-hop-${hop}`)
+            const loadedSent = headersOf(received, `/headless-hop-${hop}`)
+            // After a redirect, Chrome's navigation sends its client hints
+            // again, last, where the DevTools interception that holds the
+            // navigation keeps them where the first request had them.
+            if (hop === 1) assert.deepStrictEqual(sent, loadedSent, `hop ${hop}`)
+            assert.deepStrictEqual([hints(sent), rest(sent)], [hints(loadedSent), rest(loadedSent)], `hop ${hop}`)
+            const cookie = sent.find((header) => header.startsWith("cookie:"))
+            assert.strictEqual(cookie, [undefined, "cookie: first=1", "cookie: first=1; second=2"][hop - 1])
+          }
+          assert.deepStrictEqual(loaded.data.url, `${origin}/headless-hop-3`)
+        }))
+
+      it.effect("reads a page in http Mode by the last of its repeated types, as a browser does", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* makeTextSite({
+            "/repeated": {
+              status: 200,
+              body: page("<h1>Rivers</h1><p>Read as HTML</p>"),
+              headers: { "content-type": ["text/plain", "text/html"] }
+            }
+          })
+          const fetcher = yield* Fetcher.Fetcher
+          const fetched = yield* fetcher.fetch(
+            yield* request({ url: `${origin}/repeated`, mode: "http", formats: ["text"], fullPage: true })
+          )
+          assert.strictEqual(fetched.data.text, "Rivers\n\nRead as HTML")
+        }))
+
+      it.effect("refuses http Mode for a diagnostic attempt, which loads its page", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const error = yield* Effect.flip(fetcherDiagnose(`${origin}/article`, {}, { mode: "http" }))
+          assert.strictEqual(error._tag, "InvalidRequest")
+        }))
+
+      it.effect("judges a page in http Mode as sent: a refusal is Blocked at once", () =>
+        Effect.gen(function*() {
+          const error = yield* Effect.flip(fetchPath("/held-refusal", { mode: "http" }))
+          assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+        }))
+
+      it.effect("returns text in http Mode as sent, and names each response that is no page", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          const json = yield* fetchPath("/held-json", { mode: "http", formats: ["rawHtml", "text", "markdown"] })
+          assert.deepStrictEqual([json.data.rawHtml, json.data.text], [
+            "{\"river\":\"<Danube>\"}",
+            "{\"river\":\"<Danube>\"}"
+          ])
+          assert.include(json.data.markdown, "<Danube>")
+          const text = yield* fetchPath("/held-text", { mode: "http", formats: ["rawHtml", "text"] })
+          assert.deepStrictEqual([text.data.rawHtml, text.data.text], [
+            "The Danube & the Rhine\n",
+            "The Danube & the Rhine"
+          ])
+          for (
+            const [path, named] of [
+              ["/held-image", "is image/png, not a page"],
+              ["/held-pdf", "is application/pdf, not a page"],
+              ["/held-attachment", "is a file to download"]
+            ] as const
+          ) {
+            const error = yield* Effect.flip(fetchPath(path, { mode: "http" }))
+            assert.strictEqual(error._tag, "InvalidRequest", path)
+            assert.include(error.message, named)
+          }
+          for (const path of ["/held-json", "/held-text", "/held-image", "/held-pdf", "/held-attachment"]) {
+            assert.lengthOf(received.filter(({ line }) => line.startsWith(`GET ${path} `)), 1, path)
+          }
+        }))
+
+      it.effect("refuses in http Mode a redirect to an address the Guard refuses, which gets no request", () =>
+        Effect.gen(function*() {
+          const refused = yield* makeTextSite({ "/private": html(200, page("<p>Private</p>")) }, "::1")
+          const redirecting = yield* makeTextSite({
+            "/away": { status: 302, body: "", headers: { location: `${refused.origin}/private` } }
+          })
+          for (const mode of ["http", "headless"] as const) {
+            const fetcher = yield* Fetcher.Fetcher
+            const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${redirecting.origin}/away`, mode })))
+            assert.strictEqual(error._tag, "NavigationFailed", mode)
+          }
+          assert.isEmpty(refused.received)
+        }))
+
       it.effect(
         "refuses a private address, a file to download, a Mode not available yet, a country the route cannot choose and an operating system no Session can present",
         () =>
@@ -878,7 +1028,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const cases = [
               [{ url: "http://10.0.0.1/" }, "ForbiddenTarget"],
               [{ url: `${origin}/data.csv` }, "InvalidRequest"],
-              [{ url: `${origin}/article`, mode: "http" }, "InvalidRequest"],
+              [{ url: `${origin}/article`, mode: "headed" }, "InvalidRequest"],
               [{ url: `${origin}/article`, country: "FR" }, "InvalidRequest"],
               // No Persona library holds macOS devices yet, and Linux is no other machine's own.
               [
@@ -899,6 +1049,24 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), unlimited, { "pinned-only.example": "http" }),
     { excludeTestServices: true }
   )("and its Playbooks", (it) => {
+    it.effect("teaches the Site's Playbook how each attempt in http Mode ended, under http", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const fetcher = yield* Fetcher.Fetcher
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const outcomes = [
+          yield* ended(fetchPath("/article", { mode: "http" })),
+          yield* ended(fetchPath("/diagnostic-refusal", { mode: "http" })),
+          yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/`, mode: "http" }))),
+          // A response that is no page tells nothing of the Site.
+          yield* ended(fetchPath("/held-image", { mode: "http" }))
+        ]
+        assert.deepStrictEqual(outcomes, ["ok", "Blocked", "NavigationFailed", "InvalidRequest"])
+        const playbook = yield* playbooks.show(local)
+        assert.deepStrictEqual(playbook.modes, { http: { attempts: 3, succeeded: 1, successRate: 1 / 3 } })
+      }))
+
     it.effect("teaches the Site's Playbook how each attempt ended, and how long a check took to clear", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
@@ -1109,6 +1277,81 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+    excludeTestServices: true
+  })("and a Site that answers a held navigation with a 429", (it) => {
+    it.effect("holds the Site for the Retry-After of a response held in http Mode", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        const limiting = yield* makeTextSite({
+          "/limited": { ...html(429, page("<h1>Too many requests</h1>")), headers: { "retry-after": "600" } }
+        })
+        const error = yield* Effect.flip(
+          fetcher.fetch(yield* request({ url: `${limiting.origin}/limited`, mode: "http" }))
+        )
+        assert.strictEqual(error._tag, "Blocked")
+        const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article`, mode: "http" })))
+        assert.include(held.message, "its errors or its Retry-After hold it")
+      }))
+  })
+
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+    excludeTestServices: true
+  })("and a Site that answers a held navigation with a 429 that never ends", (it) => {
+    it.effect("holds the Site from the moment a held 429's Retry-After arrives, while its body still comes", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        const stalled = yield* makeStalledSite("x".repeat(4_096), { status: 429, headers: { "retry-after": "600" } })
+        const loading = yield* Effect.forkChild(
+          fetcher.fetch(yield* request({ url: stalled.origin, mode: "http", timeoutMs: 60_000 }))
+        )
+        const error = yield* firstHold(`${origin}/article`)
+        assert.include(error.message, "its errors or its Retry-After hold it")
+        assert.isUndefined(loading.pollUnsafe())
+        yield* Fiber.interrupt(loading)
+      }))
+  })
+
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+    excludeTestServices: true
+  })("and a Site that answers a held navigation with a 429 whose body never comes in time", (it) => {
+    it.effect("holds the Site for a held 429's Retry-After after its Fetch has run out of time", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        const stalled = yield* makeStalledSite("x".repeat(4_096), { status: 429, headers: { "retry-after": "600" } })
+        const error = yield* Effect.flip(
+          fetcher.fetch(yield* request({ url: stalled.origin, mode: "http", timeoutMs: 3_000 * timeScale }))
+        )
+        assert.strictEqual(error._tag, "Timeout")
+        const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article` })))
+        assert.include(held.message, "its errors or its Retry-After hold it")
+      }))
+  })
+
+  layer(
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+      ...unlimited,
+      backoffMs: 600_000,
+      maxBackoffMs: 600_000
+    }),
+    { excludeTestServices: true }
+  )("and a backoff, and a held navigation the network refuses", (it) => {
+    it.effect("counts a held navigation that got no answer as the Site's error", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        const refused = yield* Effect.flip(
+          fetcher.fetch(yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/`, mode: "http" }))
+        )
+        assert.strictEqual(refused._tag, "NavigationFailed")
+        const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article` })))
+        assert.include(held.message, "its errors or its Retry-After hold it")
+      }))
+  })
+
   layer(
     fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
       ...unlimited,
@@ -1224,6 +1467,26 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           yield* eventually(() => proxy.open() === 0)
           assert.isAbove(meta.cost.bytes, proxy.exchanged(second))
           assert.isAtMost(meta.cost.bytes, proxy.exchanged())
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "loads the page again in http Mode in a new Session when its exit breaks after the Session's check",
+      () =>
+        Effect.gen(function*() {
+          // Under a long backoff, so that a failure on the exit counted as the Site's error
+          // would hold the Site, and the new Session would get no turn.
+          const { fetcher, httpsSite } = yield* throughProxy(["breaking"], {
+            ...unlimited,
+            backoffMs: 600_000,
+            maxBackoffMs: 600_000
+          })
+          const { value: { data, meta }, messages } = yield* logging(
+            fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article`, mode: "http" }))
+          )
+          assert.match(data.markdown ?? "", /^# Rivers of Europe/)
+          assert.strictEqual(meta.mode, "http")
+          assert.include(messages, retryWarning)
         })
     )
 

@@ -56,11 +56,19 @@ export class Fetcher extends Context.Service<Fetcher, {
    * once that time is up, within `timeoutMs`; Chrome's own error page for a
    * refusal without a body runs nothing of the site's, and is not waited for.
    *
-   * For now there is one attempt, in `headless` Mode, which `auto` means.
-   * When its page fails on its Session's exit before any site has read the
-   * request (see {@link failedOnItsExit}), the attempt loads the page once
-   * more, in a new Session on another exit, if Sessions leave through a
-   * Proxy Source and the request has time left.
+   * For now there is one attempt, in `headless` Mode, which `auto` means, or
+   * in `http` Mode when the request asks for it. In `http` Mode the
+   * Session's page navigates with its document held at the response, so the
+   * site gets a navigation's request and nothing after it, and the Formats
+   * are made of what the server sent; see `Page.navigateHeld` for how a
+   * redirect's requests differ. A refusal is judged as sent, since nothing of
+   * it runs. A response that is neither HTML nor text, such as an image or a
+   * PDF, or a file to download, is the error `InvalidRequest`, which names it.
+   *
+   * In either Mode, when the page fails on its Session's exit before any site
+   * has read the request (see {@link failedOnItsExit}), the attempt loads the
+   * page once more, in a new Session on another exit, if Sessions leave
+   * through a Proxy Source and the request has time left.
    *
    * Each page loaded is one of its Site's requests, under the politeness
    * limits (`Politeness`): it waits for its turn, and a Fetch that gets none
@@ -77,6 +85,7 @@ export class Fetcher extends Context.Service<Fetcher, {
    * again only as Fetch does, after it failed on its Session's exit, and
    * notes it. Each page loaded waits for its turn among its Site's requests
    * as a Fetch's does, and one that gets none in time fails with `Timeout`.
+   * It loads its page, so it refuses `http` Mode.
    */
   readonly diagnose: (
     request: FetchRequest,
@@ -114,10 +123,8 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
  */
 export const checkRequest = Effect.fn("Fetcher.checkRequest")(
   function*(request: FetchRequest, guard: Guard["Service"]) {
-    if (request.mode === "http" || request.mode === "headed") {
-      return yield* new InvalidRequest({
-        message: `The ${request.mode} Mode is not available yet; use auto or headless`
-      })
+    if (request.mode === "headed") {
+      return yield* new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" })
     }
     return yield* guard.checkHost(new URL(request.url).hostname).pipe(
       Effect.asVoid,
@@ -267,6 +274,20 @@ const timeLeft = Effect.fn("Fetcher.timeLeft")(function*(request: FetchRequest, 
   return request.timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt)
 })
 
+/**
+ * A held response's headers as the browser's DevTools reports a response's:
+ * one entry a name, the values of a repeated one joined by line breaks.
+ */
+const joinedHeaders = (headers: ReadonlyArray<{ readonly name: string; readonly value: string }>) => {
+  const joined: Record<string, string> = {}
+  for (const { name, value } of headers) {
+    const known = Object.keys(joined).find((candidate) => candidate.toLowerCase() === name.toLowerCase()) ?? name
+    const before = joined[known]
+    joined[known] = before === undefined ? value : `${before}\n${value}`
+  }
+  return joined
+}
+
 /** Reads which document the page holds, as `Page.observeDocument` returns it. */
 type DocumentSnapshot = Effect.Success<ReturnType<typeof Page.observeDocument>>
 
@@ -368,7 +389,10 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   const politeness = yield* Politeness
   const playbooks = yield* Playbooks
 
-  const inspect = Effect.fn("Fetcher.inspect")(function*(source: Content.Source, response: Protocol.Network.Response) {
+  const inspect = Effect.fn("Fetcher.inspect")(function*(
+    source: Content.Source,
+    response: Pick<Protocol.Network.Response, "status" | "headers">
+  ) {
     const refreshHeader = headerOf(response.headers, "refresh")
     return Verdict.judge({
       _tag: "Loaded",
@@ -465,6 +489,21 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     }
   })
 
+  /** Fails with `Timeout` when the time for the page ran out while its Session was prepared. */
+  const checkTimeLeft = Effect.fn("Fetcher.checkTimeLeft")(function*(request: FetchRequest, deadline: number) {
+    return yield* Clock.currentTimeMillis.pipe(
+      Effect.filterOrFail(
+        (now) => now < deadline,
+        () =>
+          new Timeout({
+            message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session`,
+            timeoutMs: request.timeoutMs
+          })
+      ),
+      Effect.asVoid
+    )
+  })
+
   /**
    * Opens the Session's page and navigates it to the request's URL, in its
    * turn among its Site's requests, by `deadline`, watching its documents
@@ -475,12 +514,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
     function*(request: FetchRequest, session: Session, turn: Turn, deadline: number) {
-      if (deadline <= (yield* Clock.currentTimeMillis)) {
-        return yield* new Timeout({
-          message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session`,
-          timeoutMs: request.timeoutMs
-        })
-      }
+      yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
       yield* startInTurn(request, turn)
@@ -581,18 +615,80 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     )
   })
 
-  const run = Effect.fn("Fetcher.fetch")(function*(request: FetchRequest, requestId: string) {
-    const startedAt = yield* Clock.currentTimeMillis
-    const { formats, fullPage, timeoutMs, url } = request
-    // For now every attempt runs in this Mode, which `auto` means.
-    const mode: ResolvedMode = "headless"
-    yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
+  /**
+   * Opens the Session's page and navigates it to the request's URL held at
+   * its response, in its turn among its Site's requests, by `deadline`:
+   * `None` when no response came in time. It tells the Site's limits how the
+   * site answered, as `navigateInTurn` does for a loaded page: the held
+   * response as its headers arrive, before its body, or no answer when the
+   * navigation failed on the network, unless it failed on the Session's exit,
+   * which no site saw. A navigation the browser could not load at all is
+   * returned, for `inSession` to read.
+   */
+  const holdIn = Effect.fn("Fetcher.holdIn")(
+    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number) {
+      yield* checkTimeLeft(request, deadline)
+      const page = yield* session.openPage
+      yield* startInTurn(request, turn)
+      // The time left read now, once the page is open and the request has
+      // started, so that the navigation ends by `deadline`.
+      const held = yield* Page.navigateHeld(page, request.url, {
+        maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
+        ...navigateOptions(request, pool),
+        // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
+        onHeld: ({ status, headers }) =>
+          turn.answered({ _tag: "Responded", status, retryAfter: headerOf(joinedHeaders(headers), "retry-after") })
+      }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
+      if (held instanceof Page.NavigationError && !failedOnItsExit(held)) yield* turn.answered({ _tag: "NoResponse" })
+      return held
+    }
+  )
 
-    yield* checkRequest(request, guard)
-    yield* checkReferer(request, pool)
+  /**
+   * Reads the response a held navigation reached as a page and judges it as
+   * sent: nothing of it ran, so a refusal cannot replace itself. A navigation
+   * the browser could not load fails with its error, a block is the error
+   * `Blocked`, and a response that is no page, `InvalidRequest`.
+   */
+  const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
+    function*(request: FetchRequest, held: Option.Option<Page.HeldResponse> | Page.NavigationError) {
+      if (held instanceof Page.NavigationError) return yield* held
+      if (Option.isNone(held)) {
+        return yield* new Timeout({
+          message: `${withoutQuery(request.url)} did not answer in time`,
+          timeoutMs: request.timeoutMs
+        })
+      }
+      const { url, status, body } = held.value
+      const headers = joinedHeaders(held.value.headers)
+      const served = Content.readServed({ body, headers: held.value.headers })
+      if (served._tag === "Download") {
+        return yield* new InvalidRequest({
+          message: `${withoutQuery(url)} is a file to download, ${served.mediaType}; Xrio fetches pages`
+        })
+      }
+      if (served._tag === "NotAPage") {
+        return yield* new InvalidRequest({
+          message: `${withoutQuery(url)} is ${served.mediaType}, not a page; Xrio fetches pages`
+        })
+      }
+      const source = { html: served.html, url }
+      const verdict = yield* inspect(source, { status, headers })
+      yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
+      if (isBlock(verdict)) {
+        return yield* new Blocked({
+          message: `The site refused ${withoutQuery(url)} (HTTP ${status})`,
+          verdict,
+          attempts: 1
+        })
+      }
+      return { url, status, verdict, source, rawHtml: served.text }
+    }
+  )
 
-    const fetched = Effect.scoped(Effect.gen(function*() {
-      const deadline = pageDeadline(request, startedAt)
+  /** The page a Fresh Session loads in `headless` Mode, judged. */
+  const loadedPage = Effect.fn("Fetcher.loadedPage")(
+    function*(request: FetchRequest, startedAt: number, deadline: number) {
       const { session, loaded } = yield* inSession(
         request,
         startedAt,
@@ -605,12 +701,47 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         loaded.snapshot,
         loaded.navigation,
         deadline
-      ).pipe(Effect.onExit((exit) => learn(request, mode, exit)))
-      const rendered = yield* content.render(source, { formats, fullPage })
+      ).pipe(Effect.onExit((exit) => learn(request, "headless", exit)))
+      return {
+        session,
+        mode: "headless" as const,
+        page: { url: navigation.url, status: response.status, verdict, source, rawHtml: source.html }
+      }
+    }
+  )
+
+  /** The page a Fresh Session's navigation held at its response gives in `http` Mode, judged. */
+  const heldPage = Effect.fn("Fetcher.heldPage")(
+    function*(request: FetchRequest, startedAt: number, deadline: number) {
+      const { session, loaded } = yield* inSession(
+        request,
+        startedAt,
+        (candidate, turn) => holdIn(request, candidate, turn, deadline),
+        (held) => held instanceof Page.NavigationError ? held : undefined
+      )
+      const page = yield* attemptHeld(request, loaded).pipe(Effect.onExit((exit) => learn(request, "http", exit)))
+      return { session, mode: "http" as const, page }
+    }
+  )
+
+  const run = Effect.fn("Fetcher.fetch")(function*(request: FetchRequest, requestId: string) {
+    const startedAt = yield* Clock.currentTimeMillis
+    const { formats, fullPage, timeoutMs, url } = request
+    yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
+
+    yield* checkRequest(request, guard)
+    yield* checkReferer(request, pool)
+
+    const fetched = Effect.scoped(Effect.gen(function*() {
+      const deadline = pageDeadline(request, startedAt)
+      const { session, mode, page } = request.mode === "http"
+        ? yield* heldPage(request, startedAt, deadline)
+        : yield* loadedPage(request, startedAt, deadline)
+      const rendered = yield* content.render(page.source, { formats, fullPage })
       const meta: Meta = {
         requestId,
-        status: response.status,
-        verdict,
+        status: page.status,
+        verdict: page.verdict,
         mode,
         session: {
           id: session.id,
@@ -621,7 +752,9 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         timingsMs: { total: (yield* Clock.currentTimeMillis) - startedAt },
         cost: { bytes: yield* session.transferred, llmTokens: 0 }
       }
-      const result: FetchResponse = { data: { url: navigation.url, ...rendered }, meta }
+      // In `http` Mode, the HTML before cleaning is what the server sent, even text the page shows in a `<pre>`.
+      const data = { url: page.url, ...rendered, ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }) }
+      const result: FetchResponse = { data, meta }
       return result
     }))
 
@@ -650,6 +783,10 @@ export const make = Effect.fn("Fetcher.make")(function*() {
           )
       ),
       Effect.catchTag(
+        "NotHeld",
+        () => Effect.fail(new Internal({ message: `The browser loaded ${withoutQuery(url)} instead of holding it` }))
+      ),
+      Effect.catchTag(
         "UnreadableContent",
         (error) => Effect.fail(new Internal({ message: `The page could not be read: ${error.reason}` }))
       ),
@@ -665,6 +802,11 @@ export const make = Effect.fn("Fetcher.make")(function*() {
 
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
     const startedAt = yield* Clock.currentTimeMillis
+    if (request.mode !== "auto" && request.mode !== "headless") {
+      return yield* new InvalidRequest({
+        message: `A diagnostic attempt loads its page in headless Mode, not ${request.mode}: use auto or headless`
+      })
+    }
     yield* checkRequest(request, guard)
     yield* checkReferer(request, pool)
     return yield* Effect.scoped(Effect.gen(function*() {

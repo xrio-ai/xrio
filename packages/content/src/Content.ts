@@ -11,6 +11,8 @@ import { flattenShadowRoots } from "./ShadowRoots.ts"
 import { type PageSignals, signalsOf } from "./Signals.ts"
 import { textOf } from "./Text.ts"
 
+export { readServed } from "./Served.ts"
+export type { Served, ServedResponse } from "./Served.ts"
 export { refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"
 
@@ -18,7 +20,7 @@ export type { PageSignals } from "./Signals.ts"
  * A page's HTML, and the URL it was finally loaded from, which its relative
  * URLs resolve against. Read from a browser, the HTML is the document as the
  * browser built it, shadow roots included; read without one, it is what the
- * server sent.
+ * server sent, or for text such as JSON, the document a browser shows it in.
  */
 export interface Source {
   readonly html: string
