@@ -57,3 +57,37 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
       fail: (reason: string) => Queue.fail(toClient, new CdpConnectionClosed({ reason }))
     }
   })
+
+/** A fake browser, as `makeFakeBrowser` makes it. */
+export type FakeBrowser = Effect.Success<ReturnType<typeof makeFakeBrowser>>
+
+/** A target of `browserContextId` as the browser describes it, a pop-up of `openerId` if given. */
+export const targetInfo = (targetId: string, type: string, browserContextId = "C1", url = "", openerId?: string) => ({
+  targetId,
+  type,
+  title: "",
+  url,
+  attached: true,
+  canAccessOpener: openerId !== undefined,
+  browserContextId,
+  ...(openerId === undefined ? {} : { openerId })
+})
+
+/** The browser attaching `info` as `sessionId`, on the channel of `parent`, the browser's without one. */
+export const attach = (
+  browser: FakeBrowser,
+  parent: string | undefined,
+  sessionId: string,
+  info: ReturnType<typeof targetInfo>,
+  waitingForDebugger = true
+) => browser.emit("Target.attachedToTarget", { sessionId, targetInfo: info, waitingForDebugger }, parent)
+
+/** The next `count` commands, sent at once in any order, each as its channel and method. */
+export const nextAtOnce = (browser: FakeBrowser, count: number) =>
+  Effect.map(
+    Effect.replicateEffect(browser.nextSent, count),
+    (commands) => commands.map((command) => `${command.sessionId ?? "browser"} ${command.method}`).toSorted()
+  )
+
+/** A command sent after those a test expects, so that the next one is known to be this. */
+export const marker = (connection: Connection.Connection) => connection.send("Browser.getVersion")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Browser, BrowserContext, Connection, Page, PipeTransport } from "@xrio/driver"
+import { Browser, BrowserContext, Connection, Page, PipeTransport, Targets } from "@xrio/driver"
 import { Guard, Relay } from "@xrio/engine"
 import { Duration, Effect, FileSystem, Layer } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -227,8 +227,8 @@ const trustFixture = (fixture: Fixture) => `--ignore-certificate-errors-spki-lis
  * the driver's switches and request settings for the Engine's options, plus
  * the switch that trusts the HTTPS fixture, in a Session presenting the
  * machine, or made with `persona` through `Xrio.createSessionContext`, whose
- * requests go through the Relay on `route`, and whose page the driver opens
- * and navigates.
+ * requests go through the Relay on `route`, whose targets the driver follows
+ * as the Engine does, and whose page the driver opens and navigates.
  */
 export const readXrio = Effect.fn("Browsers.readXrio")(function*(
   fixture: Fixture,
@@ -274,12 +274,13 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(
       ? { _tag: "Direct" }
       : { _tag: "ProxySource", url: fixture.proxyUrl.replace("http://", `http://user-session-${run}:secret@`) }
   )
-  const page = yield* Page.open(
-    yield* BrowserContext.make(connection, {
-      proxyServer,
-      ...(persona === undefined ? {} : { session: persona(version) })
-    })
-  )
+  const browserContext = yield* BrowserContext.make(connection, {
+    proxyServer,
+    ...(persona === undefined ? {} : { session: persona(version) })
+  })
+  // Every target of the Session followed, as the Engine follows them.
+  yield* (yield* Targets.make(connection)).follow(browserContext)
+  const page = yield* Page.open(browserContext)
   fixture.begin(run)
   const navigate = (url: string) => Page.navigate(page, url, { maxWait: Duration.seconds(30) })
   yield* navigate(fixture.url(run))

@@ -7,6 +7,7 @@ import { Duration, Effect, Schema } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
+import * as Targets from "../src/Targets.ts"
 import * as Timezones from "../src/Timezones.ts"
 import { makeTestServer } from "./TestServer.ts"
 
@@ -69,10 +70,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { connection } = yield* launch
-        const timezones = yield* Timezones.make(connection)
+        const targets = yield* Targets.make(connection)
         const given = yield* BrowserContext.make(connection)
         const refusals: Array<string> = []
-        yield* timezones.give(given, timezone, (reason) => Effect.sync(() => refusals.push(reason)))
+        yield* Timezones.give(targets, given, timezone, (reason) => Effect.sync(() => refusals.push(reason)))
         const other = yield* BrowserContext.make(connection)
 
         const page = yield* openScopes(given, server.origin)
@@ -111,13 +112,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { connection } = yield* launch
-        const timezones = yield* Timezones.make(connection)
+        const targets = yield* Targets.make(connection)
         // The first frame, removed or sent to a third site, had given the
         // process they share its timezone.
         const port = new URL(server.origin).port
         for (const change of ["remove", `http://third.localhost:${port}`]) {
           const browserContext = yield* BrowserContext.make(connection)
-          yield* timezones.give(browserContext, timezone, () => Effect.void)
+          yield* Timezones.give(targets, browserContext, timezone, () => Effect.void)
           const page = yield* openScopes(browserContext, server.origin)
           const sibling = yield* read(page, `readSibling(${JSON.stringify(change)})`, Sibling)
           assert.deepStrictEqual(
@@ -136,8 +137,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
         const server = yield* makeTestServer
         const { connection } = yield* launch
         yield* Effect.scoped(Effect.gen(function*() {
-          const timezones = yield* Timezones.make(connection)
-          yield* timezones.give(yield* BrowserContext.make(connection), timezone, () => Effect.void)
+          const targets = yield* Targets.make(connection)
+          yield* Timezones.give(targets, yield* BrowserContext.make(connection), timezone, () => Effect.void)
         }))
         // Held until let run, it would never load.
         const page = yield* Page.open(yield* BrowserContext.make(connection))
@@ -152,10 +153,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { connection } = yield* launch
-        const timezones = yield* Timezones.make(connection)
+        const targets = yield* Targets.make(connection)
         const browserContext = yield* BrowserContext.make(connection)
         const refusals: Array<string> = []
-        yield* timezones.give(browserContext, "asia/tokyo", (reason) => Effect.sync(() => refusals.push(reason)))
+        yield* Timezones.give(
+          targets,
+          browserContext,
+          "asia/tokyo",
+          (reason) => Effect.sync(() => refusals.push(reason))
+        )
         const scopes = yield* read(yield* openScopes(browserContext, server.origin), "readScopes()", Scopes)
         assert.lengthOf(refusals, 1)
         assert.include(refusals[0], "timezone")

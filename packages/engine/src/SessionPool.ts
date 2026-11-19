@@ -9,6 +9,7 @@ import {
   type Connection,
   Page,
   Scopes,
+  Targets,
   Timezones
 } from "@xrio/driver"
 import { Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Semaphore } from "effect"
@@ -97,6 +98,14 @@ export interface Session {
    * as `RelayPort.transferred` counts them.
    */
   readonly transferred: Effect.Effect<number>
+  /**
+   * The Session's targets now: its pages, pop-ups included, their frames in
+   * processes apart from their parents', as frames from other sites are,
+   * and the dedicated workers they start, each set up
+   * before it ran and attached until it goes, in the order they were
+   * attached, so that the Engine can read and act in them (see `Targets`).
+   */
+  readonly targets: Effect.Effect<ReadonlyArray<Targets.Target>>
   /** Opens a page in the Session. Closing the scope closes the page. */
   readonly openPage: Effect.Effect<Page.Page, CdpError, Scope.Scope>
 }
@@ -475,10 +484,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     const library = xrioBrowser && process.platform === "linux"
       ? yield* PersonaLibrary.load(personasDirectory, version.product.replace(/^[^/]*\//, ""))
       : undefined
-    // Xrio Browser sets a Persona's timezone itself; other Sessions need
-    // DevTools attachments belonging to this browser connection.
-    const timezones = yield* Timezones.make(connection)
-    return { connection, xrioBrowser, library, timezones }
+    // One per connection, since it owns the browser's auto-attach there.
+    const targets = yield* Targets.make(connection)
+    return { connection, xrioBrowser, library, targets }
   })
   const launchServices = (yield* Effect.context<Effect.Services<ReturnType<typeof startBrowser>>>()).pipe(
     Context.omit(Scope.Scope)
@@ -635,7 +643,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
-      const { connection, library, timezones } = yield* enter.pipe(
+      const { connection, library, targets } = yield* enter.pipe(
         Effect.mapError((error) =>
           new CdpConnectionClosed({ reason: `Could not restart the browser: ${error.message}` })
         )
@@ -750,9 +758,13 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           carriesUdp ? { ...settings, proxyCarriesUdp: true } : settings,
           warn
         )
+      // Before its first page, so that every target of the Session is followed.
+      const followed = yield* targets.follow(browserContext)
       if (settings === undefined && location.timezone !== undefined) {
-        // The browser may not know a name that this machine's newer ICU does.
-        yield* timezones.give(
+        // Xrio Browser sets a Persona's timezone itself. The browser may not
+        // know a name that this machine's newer ICU does.
+        yield* Timezones.give(
+          targets,
           browserContext,
           location.timezone,
           (reason) => warn("The Session keeps the browser's own timezone", reason)
@@ -785,6 +797,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         location,
         exitCountry,
         transferred: Effect.map(relayPort.transferred, (bytes) => bytes + carriedByClosed),
+        targets: followed.targets,
         openPage
       }
       return session

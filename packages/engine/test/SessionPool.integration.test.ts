@@ -123,6 +123,17 @@ addEventListener("load", () => setTimeout(() => { const end = Date.now() + 4000;
     body: `<!DOCTYPE html><script>${reading}opener.postMessage(read(), "*")</script>`,
     type: "text/html"
   },
+  // A frame from localhost, another site, which the page's load waits for.
+  "/framed": {
+    status: 200,
+    body: `<!DOCTYPE html><p id="marker">Parent</p><script>
+const frame = document.createElement("iframe")
+frame.src = location.origin.replace("127.0.0.1", "localhost") + "/framed-frame"
+document.body.append(frame)
+</script>`,
+    type: "text/html"
+  },
+  "/framed-frame": { status: 200, body: "<!DOCTYPE html><p id=\"marker\">Frame</p>", type: "text/html" },
   "/scopes-dedicated.js": script("postMessage(read())"),
   "/scopes-shared.js": script("onconnect = (event) => event.ports[0].postMessage(read())"),
   "/scopes-service.js": script("onmessage = (event) => event.ports[0].postMessage(read())")
@@ -502,6 +513,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const plain = yield* BrowserContext.make(connection)
         const own = yield* Effect.flatMap(Page.open(plain), (page) => timezoneIn(page, origin))
         assert.strictEqual(shown, own)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "follows every target of a Session, and hands them out: the document of a frame from another site is read there",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        // A Session given no timezone, which only the Session Pool's own
+        // following follows, in any browser and whatever it presents.
+        const pool = yield* makePool({ echoEndpoint: `${origin}/broken` })
+        const session = yield* pool.fresh()
+        assert.isUndefined(session.location.timezone)
+        const page = yield* session.openPage
+        yield* Page.navigate(page, `${origin}/framed`, { until: "load", maxWait })
+        const targets = yield* session.targets
+        assert.deepStrictEqual(
+          targets.map((target) => [target.type, target.targetId === page.targetId, target.parentId === page.targetId]),
+          [["page", true, false], ["iframe", false, true]]
+        )
+        const frame = targets[1]!
+        const { root } = yield* frame.send("DOM.getDocument", { depth: 0 })
+        const { outerHTML } = yield* frame.send("DOM.getOuterHTML", { nodeId: root.nodeId })
+        assert.include(outerHTML, "<p id=\"marker\">Frame</p>")
       })
   )
 

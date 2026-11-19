@@ -58,6 +58,15 @@ const sendWorker = (response: ServerResponse, script: string) => {
 }
 
 /**
+ * The origin of the page's other site, as `otherSite`: localhost and
+ * 127.0.0.1 are two sites, so a frame of the other has a renderer of its own.
+ */
+const otherSite = `const otherSite = location.hostname === "localhost"
+  ? location.origin.replace("localhost", "127.0.0.1")
+  : location.origin.replace("127.0.0.1", "localhost")
+`
+
+/**
  * The page of `/scopes`. `readScopes()` reads the timezone in the page, in a
  * frame and a pop-up from another site and in each kind of worker.
  * `readSibling(change)` adds two frames of one other site, which share its
@@ -70,11 +79,8 @@ const fromFrame = (frame) => new Promise((resolve) => addEventListener("message"
   removeEventListener("message", answered)
   resolve(event.data)
 }))
-// localhost and 127.0.0.1 are two sites, so a frame of the other has a renderer of its own; the
-// pop-up's site, a third, gives it one apart from theirs. The browser itself resolves *.localhost.
-const otherSite = location.hostname === "localhost"
-  ? location.origin.replace("localhost", "127.0.0.1")
-  : location.origin.replace("127.0.0.1", "localhost")
+${otherSite}
+// The pop-up's site, a third, gives it a renderer apart from theirs. The browser itself resolves *.localhost.
 const popupSite = location.origin.replace(location.hostname, "popup.localhost")
 const addFrame = async () => {
   const frame = document.createElement("iframe")
@@ -270,6 +276,20 @@ addEventListener("message", answer)
       return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
     case "/scopes-service.js":
       return sendWorker(response, "onmessage = (event) => event.ports[0].postMessage(readTimezone())")
+    case "/nested-worker":
+      // `readNested()` starts a dedicated worker that starts one of its own, and reads the second's timezone.
+      return send(
+        response,
+        200,
+        `<script>window.readNested = () => new Promise((resolve) => {
+  const outer = new Worker("/nested-outer.js")
+  outer.onmessage = (event) => resolve(event.data)
+})</script>`
+      )
+    case "/nested-outer.js":
+      return sendWorker(response, "new Worker(\"/nested-inner.js\").onmessage = (event) => postMessage(event.data)")
+    case "/nested-inner.js":
+      return sendWorker(response, "postMessage(readTimezone())")
     case "/world":
       // Writes, every 20 milliseconds, each global the page did not have
       // when it loaded and each method of its console that changed, and counts its
@@ -301,6 +321,17 @@ setInterval(() => {
       return send(response, 200, `<pre id="watched"></pre><script>${watchLookups}</script>`)
     case "/world-frame":
       return send(response, 200, "<p id=\"marker\">Frame</p>")
+    case "/other-site-frame":
+      // `/world-frame` of the other site, which the page's load waits for.
+      return send(
+        response,
+        200,
+        `<p id="marker">Parent</p><script>${otherSite}
+const frame = document.createElement("iframe")
+frame.src = otherSite + "/world-frame"
+document.body.append(frame)
+</script>`
+      )
     case "/shadow":
       // Web components with an open and a closed shadow root, next to
       // elements whose controls live in the browser's own shadow roots.
