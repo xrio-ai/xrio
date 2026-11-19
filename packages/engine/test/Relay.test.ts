@@ -1039,7 +1039,10 @@ const refusedRequest = (port: number) =>
     assert.deepStrictEqual(result, { _tag: "Closed" })
   })
 
-/** A loopback port free at the moment, for a client to bind. */
+/**
+ * A loopback port free at the moment, for a client to bind. Any listener that
+ * asks for a free port may take it before the client binds it.
+ */
 const freePort = Effect.callback<number>((resume) => {
   const server = createServer()
   server.listen(0, "127.0.0.1", () => {
@@ -1052,15 +1055,20 @@ const freePort = Effect.callback<number>((resume) => {
 /**
  * Connects to `port` from `localPort`, sends a plain-HTTP request, which a
  * Relay that admitted the connection would forward, and waits until the
- * Relay closes the connection.
+ * Relay closes the connection. Whether `localPort` was free to connect
+ * from: another socket may have taken it first.
  */
 const closedFrom = (port: number, localPort: number) =>
-  Effect.callback<void>((resume) => {
+  Effect.callback<boolean>((resume) => {
+    let taken = false
     const socket = connect({ port, host: "127.0.0.1", localPort, localAddress: "127.0.0.1" }, () => {
       socket.write("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
     })
-    socket.on("error", () => socket.destroy())
-    socket.on("close", () => resume(Effect.void))
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      taken = error.code === "EADDRINUSE"
+      socket.destroy()
+    })
+    socket.on("close", () => resume(Effect.succeed(!taken)))
     // Reads any answer, so that the connection can end.
     socket.resume()
     return Effect.sync(() => socket.destroy())
@@ -1127,14 +1135,18 @@ describe.runIf(process.platform === "linux")("Relay users", () => {
         Effect.gen(function*() {
           const { port } = yield* relay.open(proxySource(proxy.port))
           // The table lists the client's end with no process holding it, as
-          // Linux does once the browser has closed a connection.
-          const localPort = yield* freePort
-          const address = [127, 0, 0, 1]
-          yield* writeTables(
-            directory,
-            tableOf([{ local: [address, localPort], remote: [address, port], user: 0, inode: 0 }], endianness())
-          )
-          yield* closedFrom(port, localPort)
+          // Linux does once the browser has closed a connection. A port taken
+          // before the client binds it is never connected from: try another.
+          let free = false
+          while (!free) {
+            const localPort = yield* freePort
+            const address = [127, 0, 0, 1]
+            yield* writeTables(
+              directory,
+              tableOf([{ local: [address, localPort], remote: [address, port], user: 0, inode: 0 }], endianness())
+            )
+            free = yield* closedFrom(port, localPort)
+          }
         }),
         ["Info", "Warn"]
       )

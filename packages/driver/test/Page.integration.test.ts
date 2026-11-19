@@ -99,15 +99,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
-        const port = yield* unusedPort
         const refused = yield* Effect.flip(
-          Page.navigateHeld(yield* openPage(), `http://127.0.0.1:${port}/`, { maxWait })
+          Page.navigateHeld(yield* openPage(), `http://127.0.0.1:${unusedPort}/`, { maxWait })
         )
         assert.deepInclude(refused, { reason: "net::ERR_CONNECTION_REFUSED", requestSent: false })
         const redirected = yield* Effect.flip(
           Page.navigateHeld(
             yield* openPage(),
-            `${server.origin}/redirect-to/${encodeURIComponent(`http://127.0.0.1:${port}/`)}`,
+            `${server.origin}/redirect-to/${encodeURIComponent(`http://127.0.0.1:${unusedPort}/`)}`,
             { maxWait }
           )
         )
@@ -237,7 +236,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
 
   it.effect.skipIf(executablePath === undefined)("fails when nothing answers", () =>
     Effect.gen(function*() {
-      const url = `http://127.0.0.1:${yield* unusedPort}/`
+      const url = `http://127.0.0.1:${unusedPort}/`
       const error = yield* Effect.flip(Page.navigate(yield* openPage(), url, { maxWait }))
       assert.deepStrictEqual([error._tag, error._tag === "NavigationError" ? error.reason : ""], [
         "NavigationError",
@@ -250,7 +249,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
-        const nowhere = `http://127.0.0.1:${yield* unusedPort}/`
+        const nowhere = `http://127.0.0.1:${unusedPort}/`
         const page = yield* openPage()
         const failures = [
           yield* Effect.flip(Page.navigate(page, nowhere, { maxWait })),
@@ -297,7 +296,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         yield* Page.navigate(page, "http://xrio.test/", { maxWait })
         assert.include(yield* Page.content(page), "Via the proxy: http://xrio.test/")
         // Loopback too, which Chrome would otherwise reach directly.
-        const loopback = `http://127.0.0.1:${yield* unusedPort}/`
+        const loopback = `http://127.0.0.1:${unusedPort}/`
         yield* Page.navigate(page, loopback, { maxWait })
         assert.include(proxy.proxied, loopback)
       })

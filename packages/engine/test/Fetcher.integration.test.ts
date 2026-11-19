@@ -288,7 +288,7 @@ const fetcherLayer = (
  */
 const throughProxy = (failingExits: ReadonlyArray<FailingExit> = [], siteLimits?: SiteLimitsSettings) =>
   Effect.gen(function*() {
-    const nowhere = `https://127.0.0.1:${yield* unusedPort}/`
+    const nowhere = `https://127.0.0.1:${unusedPort}/`
     const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
     const httpsSite = yield* makeTlsTextSite({
       "/article": html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)),
@@ -720,7 +720,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(partial.notes, "load event timed out")
           assert.include(partial.notes, "network idle timed out")
           const failed = yield* fetcher.diagnose(
-            yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/` }),
+            yield* request({ url: `http://127.0.0.1:${unusedPort}/` }),
             options
           )
           assert.strictEqual(failed.verdict, "error")
@@ -952,7 +952,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("fails with NavigationFailed when the page cannot be loaded, with the browser's reason", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
-          const url = `http://127.0.0.1:${yield* unusedPort}/`
+          const url = `http://127.0.0.1:${unusedPort}/`
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url })))
           // The Relay closes a plain-HTTP request it cannot forward without an answer.
           assert.deepStrictEqual(
@@ -1131,7 +1131,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const outcomes = [
           yield* ended(fetchPath("/article", { mode: "http" })),
           yield* ended(fetchPath("/diagnostic-refusal", { mode: "http" })),
-          yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/`, mode: "http" }))),
+          yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${unusedPort}/`, mode: "http" }))),
           // A response that is no page tells nothing of the Site.
           yield* ended(fetchPath("/held-image", { mode: "http" }))
         ]
@@ -1156,7 +1156,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // blocked, timeout and error.
           yield* ended(fetchPath("/diagnostic-refusal", { timeoutMs: 3_000 * timeScale })),
           yield* ended(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 }))),
-          yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/` }))),
+          yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${unusedPort}/` }))),
           // Neither a file to download nor a TLS handshake that failed before any
           // request was sent tells anything of the Site.
           yield* ended(fetchPath("/data.csv")),
@@ -1417,7 +1417,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const fetcher = yield* Fetcher.Fetcher
         const { origin } = yield* LocalSite
         const refused = yield* Effect.flip(
-          fetcher.fetch(yield* request({ url: `http://127.0.0.1:${yield* unusedPort}/`, mode: "http" }))
+          fetcher.fetch(yield* request({ url: `http://127.0.0.1:${unusedPort}/`, mode: "http" }))
         )
         assert.strictEqual(refused._tag, "NavigationFailed")
         const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article` })))

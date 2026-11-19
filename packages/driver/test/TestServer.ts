@@ -286,13 +286,11 @@ export const makeTestServer = Effect.gen(function*() {
   return { origin: `http://127.0.0.1:${address.port}`, proxied, received }
 })
 
-/** A local port that nothing listens on: free a moment ago, and allowed by Chrome. */
-export const unusedPort = Effect.callback<number>((resume) => {
-  const server = createServer()
-  server.listen(0, "127.0.0.1", () => {
-    const address = server.address()
-    server.close(() =>
-      resume(address === null || typeof address === "string" ? Effect.die("No port") : Effect.succeed(address.port))
-    )
-  })
-})
+/**
+ * A loopback port that nothing listens on. A port that was free a moment ago
+ * can be given to the next listener that asks for any free port, a test's own
+ * site among them, and then leads somewhere. The system gives listeners and
+ * connections that ask for any port one from a range above 1023 by default,
+ * and no test listens on this one, so it leads nowhere. Chrome allows it.
+ */
+export const unusedPort = 2
