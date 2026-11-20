@@ -7,7 +7,17 @@ import { UnreadableContent } from "./Errors.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
-import { baseOf, baseUrlOf, collapseWhiteSpace, isDocument, isWebUrl, madeNoscript, parseDocument } from "./Parsing.ts"
+import {
+  baseOf,
+  baseUrlOf,
+  childrenOf,
+  collapseWhiteSpace,
+  isDocument,
+  isElement,
+  isWebUrl,
+  madeNoscript,
+  parseDocument
+} from "./Parsing.ts"
 import { serialize } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
 import { type PageSignals, signalsOf } from "./Signals.ts"
@@ -50,11 +60,13 @@ export type Rendered = typeof Rendered.Type
 /**
  * How Markdown and text found what to cover: the whole page as asked
  * (`fullPage`), or its main content, which was `found`, `notFound`, not looked
- * for in a page too large to search (`tooLarge`), or `failed`, the reason
- * given, so that they cover the whole page.
+ * for in a page too large (`tooLarge`) or too deep (`tooDeep`) to search, or
+ * `failed`, the reason given, so that they cover the whole page.
  */
 export const MainContentOutcome = Schema.Union([
-  Schema.TaggedStruct("Outcome", { outcome: Schema.Literals(["fullPage", "tooLarge", "found", "notFound"]) }),
+  Schema.TaggedStruct("Outcome", {
+    outcome: Schema.Literals(["fullPage", "tooLarge", "tooDeep", "found", "notFound"])
+  }),
   Schema.TaggedStruct("Failed", { reason: Schema.String })
 ])
 export type MainContentOutcome = typeof MainContentOutcome.Type
@@ -74,8 +86,39 @@ export type RenderedPage = typeof RenderedPage.Type
 
 // Pages larger than this are not searched for their main content: Readability
 // takes about 0.3 seconds a megabyte, measured on a 2 MB page, and holds the
-// thread it runs on meanwhile.
+// thread it runs on meanwhile. Pages made to cost it more take far longer:
+// 5 MiB of nested divs, within the depth below, took 81 seconds of processor
+// time in the CI runner's image.
 const largestPageForMainContent = 5 * 1024 * 1024
+
+// Pages whose copy for the search, cleaned with its `<noscript>` kept, has an
+// element deeper than this, `<html>` being 1, are not searched for their main
+// content either. Readability reads the text of every list, table and div of
+// a page, and of each such element inside them again, so that its time grows
+// with about the cube of how deep they nest: 2.4 seconds for 512 nested
+// lists, 35 for 1,024, a page of 9 KB. Within this depth, on the pages
+// measured, nested chains of lists, tables, divs, blockquotes and spans side
+// by side, and 30 or 62 nested lists 1,000 to 4,000 items wide, it grew about
+// as the page did. 128 is twice the depth of the deepest real page measured,
+// 64 levels, among about 8,900 pages of 134 hosts.
+const deepestPageForMainContent = 128
+
+/** Markdown and text of the whole page, and why: none of the page was searched for its main content. */
+const wholePage = (outcome: "fullPage" | "tooLarge" | "tooDeep") =>
+  ({ main: undefined, outcome: { _tag: "Outcome", outcome } as const }) as const
+
+/** How deep the deepest element under `root` is, its children being 1 deep, walked without recursion. */
+const depthOf = (root: Node): number => {
+  let deepest = 0
+  const pending: Array<{ readonly node: Node; readonly depth: number }> = [{ node: root, depth: 0 }]
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    deepest = Math.max(deepest, entry.depth)
+    for (const child of childrenOf(entry.node)) {
+      if (isElement(child)) pending.push({ node: child, depth: entry.depth + 1 })
+    }
+  }
+  return deepest
+}
 
 const unreadable = (error: unknown) =>
   new UnreadableContent({ reason: error instanceof Error ? error.message : String(error) })
@@ -152,7 +195,9 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
 
 /**
  * The main content of a cleaned page, found in `copy`, or undefined when there
- * is none to look for or none found, with how it went.
+ * is none to look for or none found, with how it went. A page larger than
+ * `largestPageForMainContent` characters, or with an element deeper than
+ * `deepestPageForMainContent`, is not searched.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   copy: Document,
@@ -160,9 +205,8 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   base: URL,
   scriptsRan: boolean
 ) {
-  if (size > largestPageForMainContent) {
-    return { main: undefined, outcome: { _tag: "Outcome", outcome: "tooLarge" } as const }
-  }
+  if (size > largestPageForMainContent) return wholePage("tooLarge")
+  if (depthOf(copy) > deepestPageForMainContent) return wholePage("tooDeep")
   return yield* Effect.try({ try: () => mainContentOf(copy, base, { scriptsRan }), catch: unreadable }).pipe(
     Effect.map((main) => ({
       main,
@@ -234,7 +278,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   yield* Effect.try({ try: () => removeTitles(document), catch: unreadable })
 
   const found = copy === undefined
-    ? { main: undefined, outcome: { _tag: "Outcome", outcome: "fullPage" } as const }
+    ? wholePage("fullPage")
     : yield* findMainContent(copy, cleaned.length, base, scriptsRan)
   const { main } = found
   const element = main?.element ?? bodyOf(document)

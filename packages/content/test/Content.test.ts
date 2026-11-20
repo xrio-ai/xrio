@@ -4,6 +4,7 @@ import type { Format, ResolvedMode } from "@xrio/contract"
 import { Effect } from "effect"
 import * as Content from "../src/Content.ts"
 import * as Pages from "./Pages.ts"
+import { spansOf } from "./Spans.ts"
 
 const pageUrl = "https://example.com/blog/tides"
 
@@ -711,6 +712,43 @@ describe("Content.render, large and deep pages", () => {
       assert.strictEqual(text, "Bottom link")
       assert.deepStrictEqual(links, ["https://example.com/deep"])
     }), { timeout: 60_000 })
+})
+
+/** How each render of `effect` found what Markdown and text cover, as its span records it. */
+const mainContentOutcomes = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(spansOf(effect), ({ spans, value }) => ({
+    outcomes: spans.filter((span) => span.name === "Content.render").map((span) =>
+      span.attributes.get("content.mainContent")
+    ),
+    value
+  }))
+
+// An article between a navigation and a footer, inside `levels` divs, so that
+// its deepest elements, its paragraphs and the navigation's link, are
+// `levels + 4` deep, `<html>` being 1.
+const articleInside = (levels: number) =>
+  `<!doctype html><html><head><title>Tides</title></head><body>${"<div>".repeat(levels)}<nav><a href="/">Home</a></nav>`
+  + `<article><h1>How tides work</h1>${
+    "<p>Tides rise and fall twice a day, pulled by the moon and the sun, and the coast changes with them.</p>"
+      .repeat(8)
+  }</article><footer>Copyright</footer>${"</div>".repeat(levels)}</body></html>`
+
+describe("Content.render, how deep a page is searched for its main content", () => {
+  it.effect("searches a page 128 elements deep, and gives the whole page of one deeper, as tooDeep", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const searched = yield* mainContentOutcomes(render(articleInside(124), ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(searched.outcomes, ["found"], mode)
+        const deeper = yield* mainContentOutcomes(render(articleInside(125), ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(deeper.outcomes, ["tooDeep"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(searched.value[format], "How tides work", `${mode} ${format}`)
+          assert.notInclude(searched.value[format], "Copyright", `${mode} ${format}`)
+          assert.include(deeper.value[format], "How tides work", `${mode} ${format}`)
+          assert.include(deeper.value[format], "Copyright", `${mode} ${format}`)
+        }
+      }
+    }))
 })
 
 describe("Content.render, any input", () => {

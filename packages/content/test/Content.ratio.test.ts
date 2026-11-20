@@ -57,3 +57,43 @@ describe("Content.render, large pages", () => {
     { timeout: 120_000 }
   )
 })
+
+/** A page of `body`, with a title. */
+const page = (body: string) => `<!DOCTYPE html><html><head><title>t</title></head><body>${body}</body></html>`
+
+describe("Content.render, deep pages", () => {
+  // The same 512 lists of one item each, nested in one another or side by
+  // side, built once, so that only rendering is measured.
+  const lists = 512
+  const pages = { nested: page("<ul><li>a".repeat(lists)), sideBySide: page("<ul><li>a</li></ul>".repeat(lists)) }
+
+  it.effect("renders 512 nested lists in about the time of 512 lists side by side", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      const fastest = { nested: Number.POSITIVE_INFINITY, sideBySide: Number.POSITIVE_INFINITY }
+      // Markdown and text of the main content, which Readability finds, in
+      // processor time, each page's fastest of three, taken in turn, as the
+      // test above measures.
+      for (let round = 0; round < 3; round++) {
+        for (const shape of ["nested", "sideBySide"] as const) {
+          const before = process.cpuUsage()
+          const { text = "" } = yield* content.render(
+            { html: pages[shape], url: "https://example.com/" },
+            { formats: ["markdown", "text"], fullPage: false, mode: "http" }
+          )
+          const spent = process.cpuUsage(before)
+          fastest[shape] = Math.min(fastest[shape], spent.user + spent.system)
+          // Every item, so that a render cut short cannot pass as a fast one.
+          assert.strictEqual(text.split("a").length - 1, lists)
+        }
+      }
+      // Searched for their main content, the nested lists took 70 times as
+      // long as the lists side by side on an Apple M4 Pro at a load of 60,
+      // and 38 to 52 times in the CI runner's image on an AMD EPYC 9455
+      // beside 64 busy processes, since Readability's time grows with about
+      // the cube of how deep they nest; left unsearched for being deeper than
+      // it searches, 0.29 and 0.27 to 0.29 times. The bound is more than twice
+      // the second and less than half the first.
+      assert.isBelow(fastest.nested / fastest.sideBySide, 4, JSON.stringify(fastest))
+    }).pipe(Effect.provide(Content.layer)), { timeout: 120_000 })
+})

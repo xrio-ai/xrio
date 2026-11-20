@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import * as Content from "../src/Content.ts"
 import { longestHold } from "./Holds.ts"
 import * as Pages from "./Pages.ts"
+import { spansOf } from "./Spans.ts"
 
 const pageUrl = "https://example.com/blog/tides"
 const allFormats: ReadonlyArray<Format> = ["markdown", "html", "rawHtml", "text", "links", "metadata"]
@@ -33,21 +34,6 @@ const readBothWays = (html: string, mode: ResolvedMode) =>
     }))
     const rendered = yield* content.render(source, { formats: allFormats, fullPage: false, mode })
     return { ...inspected, renderedAlone: rendered }
-  })
-
-/** The spans `effect` starts, in order, with whatever it gives. */
-const spansOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function*() {
-    const spans: Array<Tracer.Span> = []
-    const tracer = Tracer.make({
-      span(options) {
-        const span = Tracer.nativeTracer.span(options)
-        spans.push(span)
-        return span
-      }
-    })
-    const value = yield* effect.pipe(Effect.provideService(Tracer.Tracer, tracer))
-    return { spans, value }
   })
 
 /** How many times the page was parsed, by the spans of its parses: the calling thread's alone. */

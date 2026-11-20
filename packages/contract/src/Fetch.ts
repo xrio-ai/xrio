@@ -226,7 +226,14 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   referer: Schema.optionalKey(Schema.NullOr(HttpUrl)),
   /**
    * Markdown and text of the whole page instead of its main content. A
-   * PDF's Markdown and text are of the whole PDF either way.
+   * PDF's Markdown and text are of the whole PDF either way, and so are those
+   * of a page whose main content is not found, or that is too large or too
+   * deep to search: one whose cleaned HTML is more than 5,242,880
+   * characters, or whose cleaned tree has an element more than 128 levels
+   * deep, counting `<html>` as the first and the elements a `<noscript>`
+   * holds. The search's time grows with a page's size, and far faster with
+   * how deep it nests; 128 is twice the depth of the deepest of about 8,900
+   * real pages measured.
    */
   fullPage: Schema.Boolean.pipe(
     Schema.withDecodingDefault(defaultFullPage),
@@ -384,7 +391,7 @@ export type PageMetadata = typeof PageMetadata.Type
 export const FetchData = Schema.Struct({
   /** The URL of the page that was finally loaded, after redirects. */
   url: Schema.String,
-  /** The page's main content as Markdown, or the whole page with `fullPage`. */
+  /** The page's main content as Markdown, or the whole page, as `fullPage` says. */
   markdown: Schema.optionalKey(Schema.String),
   /**
    * The whole page, without what it never shows (scripts, styles, comments),
