@@ -86,10 +86,11 @@ export class TargetNotSetUp extends Schema.TaggedError<TargetNotSetUp>()("Target
  * sets up or hears of (see `follow`): `setUp` once, then, while it still
  * follows, `navigated` each time the target navigates and `detached` once,
  * each after the one before has ended, so that `detached` is the last it
- * hears of the target. `navigated` and `detached` may not fail: one that
- * dies is logged, and cuts no other follower short. One still running when
- * the scope of `make` closes is interrupted, and that close does not wait
- * for it to end.
+ * hears of the target; and, for a page this module closes, `closing` before
+ * it asks the browser to. `navigated`, `detached` and `closing` may not
+ * fail: one that dies is logged, and cuts no other follower short. One still
+ * running when the scope of `make` closes is interrupted, and that close
+ * does not wait for it to end.
  */
 export interface Follower {
   /**
@@ -107,6 +108,15 @@ export interface Follower {
   readonly navigated?: (target: Target) => Effect.Effect<void>
   /** Runs when a target has gone, or left its process: its channel no longer reaches it. */
   readonly detached?: (target: Target) => Effect.Effect<void>
+  /**
+   * Runs before this module asks the browser to close a page that this
+   * follower set up, while its attachment still holds what was set up: the
+   * close waits for every follower's `closing`, run at the same time, within
+   * the close's bound, and one still running past it is interrupted and not
+   * waited for. Not for a page closed otherwise, such as by the scope of
+   * `Page.open`.
+   */
+  readonly closing?: (page: Target) => Effect.Effect<void>
 }
 
 /** A BrowserContext that `follow` follows. */
@@ -127,11 +137,12 @@ export interface Followed {
  * stays attached to it until it goes.
  *
  * The Runtime domain is never enabled, and no script runs in any target:
- * what a page could observe is only the time a target waits. Its followers'
- * set-ups and the following of its own frames and workers run at the same
- * time, so it waits as long as the slowest of them, at least one round
- * trip, and then for the one message that lets it run. A target never runs
- * without its set-up: past `setUpBound`, its page is closed instead.
+ * what a page could observe of this module itself is only the time a target
+ * waits; what its followers send in `setUp` and `closing` is theirs. Its
+ * followers' set-ups and the following of its own frames and workers run at
+ * the same time, so it waits as long as the slowest of them, at least one
+ * round trip, and then for the one message that lets it run. A target never
+ * runs without its set-up: past `setUpBound`, its page is closed instead.
  *
  * A target's set-up lasts only as long as the attachment that made it, so no
  * attachment ends while a page that holds it is open: when the last `follow`
@@ -365,7 +376,8 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
    * it has gone: its attachment, and what was set up through it, hold until
    * then, through its unload handlers. Its going is what counts, not the
    * browser's answer, which a close it refuses or never answers would hold
-   * up; a connection that has ended leaves nothing to wait for.
+   * up; a connection that has ended leaves nothing to wait for. Its
+   * followers' `closing` runs first.
    */
   const closePage = Effect.fn("Targets.closePage")(function*(page: Attached) {
     const gone = Effect.raceFirst(Deferred.await(page.gone), connection.closed)
@@ -373,7 +385,13 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       yield* gone
     } else {
       page.closeAsked = true
-      const ask = connection.send("Target.closeTarget", { targetId: page.target.targetId }).pipe(
+      const ask = Effect.forEach(
+        page.followers.filter((follower) => follows(page, follower)),
+        // Apart, so that a close cut short at its bound waits for no follower's cleanup.
+        (follower) => apart(guarded(follower.closing?.(page.target), page.target)),
+        { concurrency: "unbounded", discard: true }
+      ).pipe(
+        Effect.andThen(connection.send("Target.closeTarget", { targetId: page.target.targetId })),
         Effect.ignore,
         Effect.andThen(Effect.never)
       )

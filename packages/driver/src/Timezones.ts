@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
+import type { Channel } from "./Connection.ts"
+import type { Page } from "./Page.ts"
 import type { Target, Targets } from "./Targets.ts"
 
 // JSON-RPC's code for invalid parameters: the browser's answer to a timezone its ICU does not know.
@@ -45,6 +47,10 @@ const invalidParams = -32602
  * changes its URL. A script in another frame of that process may read the
  * machine's timezone in between, and one that moves without changing its URL,
  * as a reload into a new process does, is not given it again.
+ *
+ * A page given the timezone is frozen before it closes, which a page sees
+ * (see `Given`): when `targets` closes it, and when `Page.open`'s scope does,
+ * given `Given.beforeClose`.
  */
 export const give = Effect.fn("Timezones.give")(function*(
   targets: Targets,
@@ -90,6 +96,49 @@ export const give = Effect.fn("Timezones.give")(function*(
   yield* targets.follow(browserContext, {
     setUp,
     navigated: giveAgain,
-    detached: (target) => given.delete(target) ? giveAgain() : Effect.void
+    detached: (target) => given.delete(target) ? giveAgain() : Effect.void,
+    closing: (page) => given.has(page) ? freeze(page) : Effect.void
   })
+
+  const gave: Given = {
+    beforeClose: (page) => [...given].some((target) => target.targetId === page.targetId) ? freeze(page) : Effect.void
+  }
+  return gave
+})
+
+/**
+ * A BrowserContext given a timezone by `give`.
+ *
+ * Its pages given the timezone are frozen before the driver closes them: when
+ * `targets` closes them, and when `Page.open`'s scope does, given
+ * `beforeClose`. Their timers, and the rest of the work freezing defers, stop.
+ * The timezone lasts only as long as the attachment that gave it. A closing
+ * page's document stays live after its unload handlers have run, until the
+ * browser destroys it, and the browser ends every attachment to the page then,
+ * or once its unload handlers have taken half a second, whatever its renderer
+ * is doing. A renderer that runs a timer of the page's after that, as one kept
+ * busy does, or one that a loaded machine leaves alive a little longer, then
+ * reads the machine's timezone. The renderer takes the freeze, the close and
+ * the end of the attachment in the order they were sent, so the page's unload
+ * handlers still run with the timezone, and its timers, frozen, never run
+ * again.
+ *
+ * The page sees it: the browser hides a page before it freezes it, so the
+ * page gets `visibilitychange` to hidden and `freeze` before its `pagehide`,
+ * where a page closed in Chrome gets `pagehide`, then `visibilitychange`. So
+ * only pages given a timezone this way are frozen, and none of a
+ * BrowserContext whose timezone the browser refused. Should the browser
+ * refuse the freeze, the page still closes.
+ */
+export interface Given {
+  /**
+   * For `Page.open`'s `beforeClose`: freezes `page`, opened in the
+   * BrowserContext, if it was given the timezone.
+   */
+  readonly beforeClose: (page: Page) => Effect.Effect<void>
+}
+
+// Freezes a page through its channel, as `Given` says.
+const freeze = Effect.fn("Timezones.freeze")(function*(page: Channel) {
+  yield* Effect.ignore(page.send("Page.setWebLifecycleState", { state: "frozen" }))
 })

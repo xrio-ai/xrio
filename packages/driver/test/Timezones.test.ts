@@ -139,6 +139,7 @@ describe("Timezones", () => {
       yield* Effect.replicateEffect(browser.nextSent, 2)
       // Refused for another reason than the name: never run without it.
       yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      // Not given the timezone, so not frozen before its close.
       assert.deepStrictEqual(yield* nextAtOnce(browser, 3), [
         "S1 Emulation.setTimezoneOverride",
         "S1 Target.setAutoAttach",
@@ -187,6 +188,78 @@ describe("Timezones", () => {
       yield* Fiber.join(closing)
       // Every page gone, so that the module's own close at the end waits for none.
       yield* browser.emit("Target.detachedFromTarget", { sessionId: "S2" })
+    }))
+
+  it.effect("freezes a page it gave the timezone before its close, and closes it all the same when the browser refuses", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command: SentCommand): Answer =>
+        command.method === "Page.setWebLifecycleState"
+          ? { error: { code: -32000, message: "Not attached to an active page" } }
+          : { result: {} }
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      yield* Timezones.give(targets, { id: "C1", connection }, timezone, () => Effect.void)
+      yield* Effect.replicateEffect(browser.nextSent, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* Effect.replicateEffect(browser.nextSent, 3)
+      // The module's own close closes the page, and the timezone's follow, beyond it, still follows.
+      yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      const commands = yield* Effect.replicateEffect(browser.nextSent, 2)
+      assert.deepStrictEqual(commands.map((command) => `${command.sessionId ?? "browser"} ${command.method}`), [
+        "S1 Page.setWebLifecycleState",
+        "browser Target.closeTarget"
+      ])
+    }))
+
+  it.effect("freezes, through Page.open's own channel, a page it gave the timezone and no other, when beforeClose runs", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const targets = yield* Targets.make(connection)
+      const given = yield* Timezones.give(targets, { id: "C1", connection }, timezone, () => Effect.void)
+      yield* Effect.replicateEffect(browser.nextSent, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* Effect.replicateEffect(browser.nextSent, 3)
+      // Page.open's own attachment to the page, another channel than the one that gave it the timezone.
+      yield* given.beforeClose({ type: "page", targetId: "P1", cdpSessionId: "S9", ...connection.attached("S9") })
+      // Read one at a time: without the freeze, the first is the marker, and the diff shows it.
+      yield* marker(connection)
+      const frozen = yield* browser.nextSent
+      assert.deepStrictEqual([frozen.sessionId, frozen.method, frozen.params], [
+        "S9",
+        "Page.setWebLifecycleState",
+        { state: "frozen" }
+      ])
+      assert.deepStrictEqual(yield* nextAtOnce(browser, 1), ["browser Browser.getVersion"])
+      // A page not given it, as one of another BrowserContext: nothing.
+      yield* given.beforeClose({ type: "page", targetId: "P2", cdpSessionId: "S8", ...connection.attached("S8") })
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextAtOnce(browser, 1), ["browser Browser.getVersion"])
+    }))
+
+  it.effect("freezes no page of a BrowserContext whose timezone the browser refused", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command: SentCommand): Answer =>
+        command.method === "Emulation.setTimezoneOverride"
+          ? { error: { code: -32602, message: "Invalid timezone ID" } }
+          : { result: {} }
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const given = yield* Timezones.give(targets, { id: "C1", connection }, "asia/tokyo", () => Effect.void)
+      yield* Effect.replicateEffect(browser.nextSent, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* Effect.replicateEffect(browser.nextSent, 3)
+      // Nor through the scope of Page.open.
+      yield* given.beforeClose({ type: "page", targetId: "P1", cdpSessionId: "S1", ...connection.attached("S1") })
+      yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      const commands = yield* Effect.replicateEffect(browser.nextSent, 1)
+      assert.deepStrictEqual(commands.map((command) => `${command.sessionId ?? "browser"} ${command.method}`), [
+        "browser Target.closeTarget"
+      ])
     }))
 
   it.effect("stops giving a BrowserContext its timezone when the scope closes", () =>

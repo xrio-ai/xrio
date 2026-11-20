@@ -179,6 +179,57 @@ layer(NodeServices.layer, { excludeTestServices: true })("Targets", (it) => {
     )
   }
 
+  for (const closing of ["the module's scope", "the last follow of its BrowserContext"] as const) {
+    it.effect.skipIf(executablePath === undefined)(
+      `reports only its Session's timezone from a page whose renderer is busy as it closes, when ${closing} closes`,
+      () =>
+        Effect.gen(function*() {
+          const server = yield* makeTestServer
+          const { connection } = yield* launch
+          const browserContext = yield* BrowserContext.make(connection)
+          const scope = yield* Scope.make()
+          const targets = closing === "the module's scope"
+            ? yield* Scope.provide(Targets.make(connection), scope)
+            : yield* Targets.make(connection)
+          yield* Timezones.give(targets, browserContext, timezone, () => Effect.void).pipe(
+            Scope.provide(closing === "the module's scope" ? yield* Scope.Scope : scope)
+          )
+          const page = yield* Page.open(browserContext)
+          yield* Page.navigate(page, `${server.origin}/reporting`, { until: "load", maxWait })
+          yield* Effect.sleep("300 millis")
+          // Busy for twice as long as the browser waits for a page's unload
+          // handlers, from just before its close, which waits for the page to
+          // say so: the browser closes the page, and ends its attachments,
+          // before its renderer has run any of them.
+          yield* page.send("Runtime.evaluate", {
+            expression: `setTimeout(() => {
+              navigator.sendBeacon("/busy")
+              const end = Date.now() + 1000
+              while (Date.now() < end);
+            })`
+          })
+          yield* Effect.gen(function*() {
+            while (!server.received.includes("/busy")) yield* Effect.sleep("5 millis")
+          }).pipe(Effect.timeout(maxWait))
+          yield* Scope.close(scope, Exit.void)
+          // Time for the renderer to run what it still has to once free: its
+          // unload handlers, in a browser that keeps a closed page's renderer
+          // until it has run them, as Chrome does, and none in one that ends
+          // the renderer with the close.
+          yield* Effect.sleep("1500 millis")
+          const reports = server.received
+            .filter((request) => request.startsWith("/report?"))
+            .map((request) => new URLSearchParams(request.slice("/report?".length)))
+          assert.deepStrictEqual([...new Set(reports.map((report) => report.get("zone")))], [shown])
+          // The frame, not kept busy, unloaded as the page closed.
+          assert.include(
+            reports.filter((report) => report.get("when") === "pagehide").map((report) => report.get("from")),
+            "frame"
+          )
+        })
+    )
+  }
+
   it.effect.skipIf(executablePath === undefined)(
     "never lets a frame held when the module's scope closes run its script",
     () =>

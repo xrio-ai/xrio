@@ -188,19 +188,29 @@ export const answerPopUpDialogs = Effect.fn("Page.answerPopUpDialogs")(
   }
 )
 
+/** How `open` opens a page. */
+export interface OpenOptions {
+  /**
+   * Runs when the scope closes, before the page is asked to close, while its
+   * attachment holds, such as `Timezones.Given`'s `beforeClose` for a page
+   * given a timezone through DevTools. Not for a page whose opening failed.
+   */
+  readonly beforeClose?: (page: Page) => Effect.Effect<void>
+}
+
 /**
  * Opens a page in a BrowserContext and attaches to it. Closing the scope
- * closes the page; if opening fails, the page is closed before the error
- * returns. Each dialog the page or its frames open is answered at once: an
- * alert and the question before leaving a page are accepted, and a confirm
- * and a prompt are dismissed.
+ * closes the page, after `options.beforeClose`; if opening fails, the page is
+ * closed before the error returns. Each dialog the page or its frames open is
+ * answered at once: an alert and the question before leaving a page are
+ * accepted, and a confirm and a prompt are dismissed.
  *
  * Only the Page, Network and Inspector domains are enabled, to follow
  * navigations, notice crashes and answer the page's dialogs. None of them
  * changes anything a page can observe but how its dialogs are answered, as
  * above. The Runtime domain, which would, is never enabled.
  */
-export const open = Effect.fn("Page.open")(function*(browserContext: BrowserContext) {
+export const open = Effect.fn("Page.open")(function*(browserContext: BrowserContext, options: OpenOptions = {}) {
   return yield* releaseOnFailure(Effect.gen(function*() {
     const { connection } = browserContext
     const { targetId } = yield* Effect.acquireRelease(
@@ -216,6 +226,9 @@ export const open = Effect.fn("Page.open")(function*(browserContext: BrowserCont
     // Response bodies are never read through the Network domain, so the browser keeps none in memory.
     yield* page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
     yield* page.send("Inspector.enable")
+    // Added after the close, so that it runs before it.
+    const { beforeClose } = options
+    if (beforeClose !== undefined) yield* Effect.addFinalizer(() => beforeClose(page))
     return page
   }))
 })

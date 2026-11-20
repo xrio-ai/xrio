@@ -468,6 +468,32 @@ describe("Targets", () => {
       assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
     }))
 
+  it.effect("runs the closing of each follower that set a page up before asking the browser to close it, and only theirs", () =>
+    Effect.gen(function*() {
+      const { browser, connection } = yield* closesNothing
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      // Followed beyond the module's scope, so that its own close is what closes the page.
+      yield* targets.follow({ id: "C1", connection }, {
+        closing: (page) => Effect.ignore(page.send("Page.setWebLifecycleState", { state: "frozen" }))
+      })
+      yield* targets.follow({ id: "C1", connection })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      // Follows only once the page is set up, so it set nothing up there: never asked.
+      yield* targets.follow({ id: "C1", connection }, {
+        closing: (page) => Effect.ignore(page.send("Page.bringToFront"))
+      })
+      yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      assert.deepStrictEqual(yield* nextCommands(browser, 2), [
+        ["S1", "Page.setWebLifecycleState", { state: "frozen" }],
+        [undefined, "Target.closeTarget", { targetId: "P1" }]
+      ])
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+    }))
+
   it.effect("leaves every attachment when a page does not go by the bound as its scope closes, closing what attaches meanwhile", () =>
     Effect.gen(function*() {
       const { browser, connection } = yield* closesNothing
@@ -882,6 +908,31 @@ describe("Targets", () => {
       yield* Deferred.await(navigating)
       const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
       assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      const within = yield* Effect.forkChild(Fiber.await(closing).pipe(Effect.timeoutOption(Targets.setUpBound)))
+      yield* settle
+      yield* TestClock.adjust(Targets.setUpBound)
+      assert.isTrue(Option.isSome(yield* Fiber.join(within)))
+      yield* Deferred.succeed(gate, undefined)
+    }))
+
+  it.effect("closes its scope within the bound though a follower's closing never ends and its cleanup stalls", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const gate = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      // A closing that never ends, whose cleanup, which its interruption runs, waits for the test.
+      yield* targets.follow({ id: "C1", connection }, {
+        closing: () =>
+          Effect.andThen(Deferred.succeed(started, undefined), Effect.never.pipe(Effect.ensuring(Deferred.await(gate))))
+      })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* Deferred.await(started)
       const within = yield* Effect.forkChild(Fiber.await(closing).pipe(Effect.timeoutOption(Targets.setUpBound)))
       yield* settle
       yield* TestClock.adjust(Targets.setUpBound)

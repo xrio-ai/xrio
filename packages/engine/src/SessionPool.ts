@@ -129,7 +129,11 @@ export interface Session {
    * (see `Targets`); it never succeeds.
    */
   readonly failed: Effect.Effect<never, Targets.TargetNotSetUp>
-  /** Opens a page in the Session. Closing the scope closes the page. */
+  /**
+   * Opens a page in the Session. Closing the scope closes the page, first
+   * freezing it in a Session given its timezone through DevTools, which the
+   * page sees (see `Timezones.Given`).
+   */
   readonly openPage: Effect.Effect<Page.Page, CdpError, Scope.Scope>
 }
 
@@ -852,16 +856,17 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // followed. The timezone first, so that its follow ends last: while it
       // closes the Session's pages, it still hears its pages and frames go,
       // and gives the timezone again to a process whose holder has gone.
-      if (settings === undefined && location.timezone !== undefined) {
-        // Xrio Browser sets a Persona's timezone itself. The browser may not
-        // know a name that this machine's newer ICU does.
-        yield* Timezones.give(
+      //
+      // Xrio Browser sets a Persona's timezone itself. The browser may not
+      // know a name that this machine's newer ICU does.
+      const timezoneGiven = settings === undefined && location.timezone !== undefined
+        ? yield* Timezones.give(
           targets,
           browserContext,
           location.timezone,
           (reason) => warn("The Session keeps the browser's own timezone", reason)
         )
-      }
+        : undefined
       // A pop-up a click opens may share its opener's process, which its dialog would hold.
       yield* Page.answerPopUpDialogs(targets, browserContext)
       const followed = yield* targets.follow(browserContext)
@@ -879,7 +884,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         "session.timezone": location.timezone ?? "unknown"
       })
 
-      const openPage = Page.open(browserContext).pipe(
+      // A page given its timezone through DevTools is frozen before it closes,
+      // so that none of its timers runs once its attachments have ended.
+      const openPage = Page.open(
+        browserContext,
+        timezoneGiven === undefined ? {} : { beforeClose: timezoneGiven.beforeClose }
+      ).pipe(
         Effect.withSpan("Session.openPage", { attributes: { "session.id": id } })
       )
 

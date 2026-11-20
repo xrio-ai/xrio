@@ -29,7 +29,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browserWith, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { makeFakeProxy, makeHttpSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { eventually, makeFakeProxy, makeHttpSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -111,6 +111,26 @@ window.readScopes = async () => {
 
 const script = (body: string) => ({ status: 200, body: `${reading}${body}`, type: "text/javascript" })
 
+// A page that reports its timezone, as `/lifecycle-report` requests, each
+// time it changes, checked every millisecond, every 10 milliseconds anyway,
+// and when the page is hidden, frozen and unloaded.
+const lifecyclePage = `<!DOCTYPE html><script>${reading}
+const report = (when) => navigator.sendBeacon("/lifecycle-report?" + new URLSearchParams({ when, zone: read()[0] }))
+let reported = ""
+setInterval(() => { if (read()[0] !== reported) { reported = read()[0]; report("change") } }, 1)
+setInterval(() => report("beat"), 10)
+for (const type of ["visibilitychange", "freeze", "pagehide"]) addEventListener(type, () => report(type), { capture: true })
+</script>`
+
+/** What `/lifecycle` pages reported to the site, each as when and in which timezone. */
+const lifecycleReports = (received: ReadonlyArray<{ readonly line: string }>) =>
+  received.flatMap(({ line }) => {
+    const target = line.split(" ")[1] ?? ""
+    if (!target.startsWith("/lifecycle-report?")) return []
+    const report = new URLSearchParams(target.slice("/lifecycle-report?".length))
+    return [{ when: report.get("when"), zone: report.get("zone") }]
+  })
+
 // A local IP echo endpoint, and pages that show their timezone and hardware.
 const site = makeTextSite({
   "/trace": { status: 200, body: "h=127.0.0.1\nip=93.184.216.34\nloc=de\n" },
@@ -128,6 +148,7 @@ addEventListener("load", () => setTimeout(() => { const end = Date.now() + 4000;
   "/hardware": { status: 200, body: hardwarePage, type: "text/html" },
   "/renderer": { status: 200, body: rendererPage, type: "text/html" },
   "/scopes": { status: 200, body: scopesPage, type: "text/html" },
+  "/lifecycle": { status: 200, body: lifecyclePage, type: "text/html" },
   "/scopes-frame": {
     status: 200,
     body: `<!DOCTYPE html><script>${reading}parent.postMessage(read(), "*")</script>`,
@@ -573,6 +594,60 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           assert.isDefined(languages[0], session.os)
           assert.deepStrictEqual(languages, scopePaths.map(() => languages[0]), session.os)
         }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "freezes a Session's page before it closes only when its timezone is given through DevTools",
+    () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        // In Xrio Browser on Linux, a Persona, whose timezone the browser
+        // sets itself; elsewhere, the machine, whose timezone DevTools gives.
+        const session = yield* pool.fresh()
+        received.length = 0
+        yield* Effect.scoped(Effect.gen(function*() {
+          const page = yield* session.openPage
+          yield* Page.navigate(page, `${origin}/lifecycle`, { until: "load", maxWait })
+          yield* Effect.sleep("300 millis")
+        }))
+        yield* Effect.sleep("300 millis")
+        const events = lifecycleReports(received).map((report) => report.when).filter((when) => when !== "beat")
+        assert.include(events, "pagehide", session.os)
+        assert.strictEqual(events.includes("freeze"), session.personaId === undefined, session.os)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "shows only a Session's timezone in its page as its Fetch closes it, though its renderer is too busy to unload it in time",
+    () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const session = yield* pool.fresh()
+        received.length = 0
+        yield* Effect.scoped(Effect.gen(function*() {
+          const page = yield* session.openPage
+          yield* Page.navigate(page, `${origin}/lifecycle`, { until: "load", maxWait })
+          yield* Effect.sleep("300 millis")
+          // Busy for twice as long as the browser waits for a page's unload
+          // handlers, from just before its close, which waits for the page to
+          // say so: the browser closes the page, and ends its attachments,
+          // before its renderer has run any of them.
+          yield* page.send("Runtime.evaluate", {
+            expression: `setTimeout(() => {
+              navigator.sendBeacon("/busy")
+              const end = Date.now() + 1000
+              while (Date.now() < end);
+            })`
+          })
+          yield* eventually(() => received.some(({ line }) => line.startsWith("POST /busy ")), maxWait)
+        }))
+        // Time for the renderer to run what it still has to once free.
+        yield* Effect.sleep("1500 millis")
+        const zones = [...new Set(lifecycleReports(received).map((report) => report.zone))]
+        assert.deepStrictEqual(zones, ["Europe/Berlin -60"], session.os)
       })
   )
 

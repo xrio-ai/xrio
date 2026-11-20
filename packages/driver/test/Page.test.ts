@@ -723,6 +723,26 @@ describe("Page", () => {
       assert.deepStrictEqual(closing.map((command) => command.params), [{ targetId: "F1" }, { browserContextId: "C1" }])
     }))
 
+  it.effect("runs what it is given to run before the page closes, through the page, and then closes it", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({}))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      yield* Page.open(yield* BrowserContext.make(connection), {
+        beforeClose: (page) => Effect.ignore(page.send("Page.setWebLifecycleState", { state: "frozen" }))
+      }).pipe(Scope.provide(scope))
+      yield* browser.waitFor("Inspector.enable")
+      yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      const frozen = yield* browser.nextSent
+      const closed = yield* browser.nextSent
+      assert.deepStrictEqual(
+        [frozen, closed].map((command) => [command.sessionId, command.method, command.params]),
+        [["S1", "Page.setWebLifecycleState", { state: "frozen" }], [undefined, "Target.closeTarget", {
+          targetId: "F1"
+        }]]
+      )
+    }))
+
   it.effect("closes the page at once when opening it fails", () =>
     Effect.gen(function*() {
       const answer = answers({})
