@@ -262,11 +262,15 @@ export const Cost = Schema.Struct({
   /**
    * Bytes sent and received through the request's routes, as a metered
    * Proxy Source counts them: those of every Session the request used, the
-   * ones its Retry Rules closed included. A connection closed while it still
-   * held bytes to send counts them as sent, though they never left, so a
-   * request whose upload was cut off counts more than its route carried: up
-   * to about 64 KiB more on Linux, and on macOS as much as all of the upload
-   * that was left.
+   * ones its Retry Rules closed included. Bytes that a connection which has
+   * opened holds to send can count as sent, though they may never leave, so
+   * a request whose upload was cut off counts more than its route carried.
+   * A connection counted while it is open or still closing, as those of the
+   * Session that gave the result are, among others, can count all it holds
+   * then. Once one has finished closing, it still counts up to about 64 KiB
+   * of what it held on Linux, and on macOS all of it. A request counts this
+   * excess for each of its connections, in one Session or across its
+   * attempts.
    */
   bytes: NonNegativeInt,
   /**
