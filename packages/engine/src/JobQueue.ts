@@ -16,6 +16,7 @@ import {
   Stream
 } from "effect"
 import { SqlError } from "effect/sql/SqlError"
+import type * as Statement from "effect/sql/Statement"
 import { randomUUID } from "node:crypto"
 import { Site } from "./Site.ts"
 import { reasonOf, Storage } from "./Storage.ts"
@@ -103,8 +104,11 @@ export interface JobSummary {
   readonly submittedAt: DateTime.Utc
   readonly endedAt: DateTime.Utc | undefined
   /**
-   * When the queue removes it, once it has ended: `keepEndedFor` after it
-   * ended, as the Engine that ended it was set.
+   * When the queue stops finding it, once it has ended: `keepEndedFor`
+   * after it ended, as the Engine that ended it was set, or sooner by as
+   * much as the clock of another Engine on the same database is ahead,
+   * since that Engine then removes it sooner. It is removed within a minute
+   * after.
    */
   readonly expiresAt: DateTime.Utc | undefined
   readonly items: { readonly total: number } & { readonly [Status in ItemStatus]: number }
@@ -341,9 +345,10 @@ export interface JobQueueOptions<R> {
   readonly maxAttempts?: number
   /**
    * How long a job that this Engine ends is kept, with its items' outcomes
-   * and its events: 7 days by default. Then any Engine's queue removes it,
-   * within a minute, and it is no longer found. A job keeps the time it was
-   * given as it ended, whatever another Engine's setting.
+   * and its events: 7 days by default. Then it is no longer found, and any
+   * Engine's queue removes it within a minute. A job keeps the time it was
+   * given as it ended, which its summary told its client, whatever the
+   * setting of another Engine, or of this one later.
    */
   readonly keepEndedFor?: Duration.Input
   /**
@@ -401,6 +406,25 @@ const ClaimRows = Schema.Array(Schema.Struct({
   site: Schema.NullOr(Site)
 }))
 
+const DueRows = Schema.Array(Schema.Struct({ id: JobId }))
+
+const ItemSizeRows = Schema.Array(Schema.Struct({ id: Schema.Int, bytes: Count }))
+
+/**
+ * The first of `items`, in order, whose sizes together fit `bytes`, and
+ * always the first, however large: the items one transaction removes.
+ */
+const itemsWithin = (items: ReadonlyArray<{ readonly id: number; readonly bytes: number }>, bytes: number) => {
+  const chosen: Array<number> = []
+  let total = 0
+  for (const item of items) {
+    if (chosen.length > 0 && total + item.bytes > bytes) break
+    chosen.push(item.id)
+    total += item.bytes
+  }
+  return chosen
+}
+
 const NextExpiryRows = Schema.Tuple([Schema.Struct({ next: Schema.NullOr(Schema.Int) })])
 
 const DataVersionRows = Schema.Tuple([Schema.Struct({ data_version: Schema.Int })])
@@ -441,6 +465,24 @@ const recheckEvery = Duration.seconds(1)
 
 // How often an Engine removes the jobs it no longer keeps.
 const removeEvery = Duration.minutes(1)
+
+// How many rows, of a job's events, items and its own, one transaction
+// removes, and how many bytes of items' inputs and outcomes, but for one
+// item, however large, when the rows leave room for one. SQLite runs a
+// statement without yielding, so the jobs past their time, which a Batch
+// of 10,000 pages with their content makes large, are removed in short
+// transactions, between which the Engine's Fetches and item loops take
+// their turns. A transaction's time grows with the bytes it removes, which
+// `secure_delete` overwrites, so both are bounded. Measured on an Apple M4
+// Pro: a job of 1,000 pages of 200 KB each held the thread 592 to 1,221 ms
+// in one transaction, 199 to 238 ms in transactions of 100 rows and 18 to
+// 22 ms in transactions of 20; a job of 60 pages of 5 MB each, 919 to 1,044
+// ms in one transaction and 340 to 396 ms in transactions of 20 rows. Under
+// 2 MB as well, the first held 11 to 14 ms, nine pages at a time, and the
+// second 17 to 20 ms, a page at a time, but for one run's 233 ms at a load
+// average of 17.
+const removePerTransaction = 20
+const removeBytesPerTransaction = 2_000_000
 
 // Waits for `job` to be cancelled in this Engine, as `cancelled` tells.
 const cancellationOf = (cancelled: PubSub.Subscription<JobId>, job: JobId) =>
@@ -552,8 +594,39 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
       )
 
+      // Whether the job a query names `j` is still kept at `now`: a job past
+      // its time is no longer found, though its removal, which takes several
+      // transactions for a large job, may not have ended. A removal sets its
+      // job's time to the epoch in the transaction that removes its first
+      // rows, so a statement that reads a job and its rows together, with
+      // this, finds either all of it or nothing, whatever time it read.
+      const jobStillKept = (now: number) => sql`(j.expires_at IS NULL OR j.expires_at > ${now})`
+
+      // The `columns` of a job's items, in order, read in one statement with
+      // `jobStillKept`, so that they are all its items, or none once its
+      // removal has begun. Reads the job again when there are none, which
+      // fails if it is gone.
+      const itemsOfKeptJob = <Row, Encoded>(
+        job: JobId,
+        kind: string,
+        columns: Statement.Fragment,
+        rows: Schema.Codec<ReadonlyArray<Row>, Encoded>
+      ) =>
+        Effect.gen(function*() {
+          yield* findJob(job, kind)
+          const now = yield* Clock.currentTimeMillis
+          const found = yield* sql`SELECT ${columns} FROM job_items i
+            WHERE i.job_id = ${job} AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${jobStillKept(now)})
+            ORDER BY i.position`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
+          if (found.length === 0) yield* findJob(job, kind)
+          return found
+        })
+
       const findJob = (job: JobId, kind?: string) =>
-        sql`SELECT kind, status FROM jobs WHERE id = ${job}`.pipe(
+        Effect.flatMap(
+          Clock.currentTimeMillis,
+          (now) => sql`SELECT kind, status FROM jobs j WHERE id = ${job} AND ${jobStillKept(now)}`
+        ).pipe(
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(JobRows)),
           Effect.flatMap(([row]) =>
@@ -596,7 +669,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       })
 
       const summaries = (job?: JobId) =>
-        sql`SELECT j.id, j.kind, j.status, j.submitted_at, j.ended_at, j.expires_at,
+        Effect.flatMap(
+          Clock.currentTimeMillis,
+          (now) =>
+            sql`SELECT j.id, j.kind, j.status, j.submitted_at, j.ended_at, j.expires_at,
             COUNT(i.position) AS total,
             COUNT(CASE WHEN i.status = 'queued' THEN 1 END) AS queued,
             COUNT(CASE WHEN i.status = 'running' THEN 1 END) AS running,
@@ -605,8 +681,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             COUNT(CASE WHEN i.status = 'abandoned' THEN 1 END) AS abandoned,
             COUNT(CASE WHEN i.status = 'cancelled' THEN 1 END) AS cancelled
           FROM jobs j LEFT JOIN job_items i ON i.job_id = j.id
-          ${job === undefined ? sql`` : sql`WHERE j.id = ${job}`}
-          GROUP BY j.sequence ORDER BY j.sequence`.pipe(
+          WHERE ${jobStillKept(now)} ${job === undefined ? sql`` : sql`AND j.id = ${job}`}
+          GROUP BY j.sequence ORDER BY j.sequence`
+        ).pipe(
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(SummaryRows)),
           Effect.map((rows) =>
@@ -633,11 +710,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         kind: JobKind<Item, Result, Failure>,
         job: JobId
       ) {
-        yield* findJob(job, kind.name)
-        const rows = yield* sql`SELECT position, input, status, attempts, outcome FROM job_items
-          WHERE job_id = ${job} ORDER BY position`.pipe(
-          Effect.mapError(storageFailed),
-          Effect.flatMap(decode(ItemRows))
+        const rows = yield* itemsOfKeptJob(
+          job,
+          kind.name,
+          sql`i.position, i.input, i.status, i.attempts, i.outcome`,
+          ItemRows
         )
         const decodeInput = decode(kind.itemJson)
         const decodeOutcome = decode(kind.outcomeJson)
@@ -658,11 +735,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         kind: JobKind<Item, Result, Failure>,
         job: JobId
       ) {
-        yield* findJob(job, kind.name)
-        const rows = yield* sql`SELECT input FROM job_items WHERE job_id = ${job} ORDER BY position`.pipe(
-          Effect.mapError(storageFailed),
-          Effect.flatMap(decode(InputRows))
-        )
+        const rows = yield* itemsOfKeptJob(job, kind.name, sql`i.input`, InputRows)
         return yield* Effect.forEach(rows, (row) => decode(kind.itemJson)(row.input))
       })
 
@@ -691,11 +764,15 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             return Effect.fail(new JobQueueFailed({ reason: `event ${sequence} of job ${job} does not match its job` }))
           }
           const read = (after: number) =>
-            sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
+            Effect.flatMap(
+              Clock.currentTimeMillis,
+              (now) =>
+                sql`SELECT e.sequence, e.type, e.position, i.outcome, j.status AS job_status
               FROM job_events e JOIN jobs j ON j.id = e.job_id
               LEFT JOIN job_items i ON i.job_id = e.job_id AND i.position = e.position
-              WHERE e.job_id = ${job} AND e.sequence > ${after}
-              ORDER BY e.sequence LIMIT ${eventPage}`.pipe(
+              WHERE e.job_id = ${job} AND e.sequence > ${after} AND ${jobStillKept(now)}
+              ORDER BY e.sequence LIMIT ${eventPage}`
+            ).pipe(
               Effect.mapError(storageFailed),
               Effect.flatMap(decode(EventRows)),
               Effect.flatMap(Effect.forEach(toEvent))
@@ -712,7 +789,12 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 if (last !== undefined) {
                   return [page, last._tag === "JobEnded" ? Option.none() : Option.some(last.sequence)] as const
                 }
-                if (status !== "running") return [page, Option.none<number>()] as const
+                if (status !== "running") {
+                  // Its events read as none once its removal has begun, so
+                  // it is read again, which fails if it is gone.
+                  yield* findJob(job)
+                  return [page, Option.none<number>()] as const
+                }
                 yield* PubSub.takeAll(changed)
               }
             }))
@@ -967,19 +1049,61 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
       })
 
-      // Removes the jobs whose time to be kept has passed, with their items
-      // and events, now and then every `removeEvery`.
+      // Removes, from the first job whose time to be kept passed by `now`, up
+      // to `removePerTransaction` rows, and only as many of its items as fit
+      // `removeBytesPerTransaction` of inputs and outcomes, at least one when
+      // the rows leave room for one: its events, then its items, then the
+      // job itself once nothing of it is left. It looks for the job before
+      // taking the database's write lock, and takes it only when there is
+      // one: SQLite waits for another Engine's lock without yielding, which
+      // holds this Engine's every fiber, so a look that finds nothing due
+      // never waits. Gives whether it found none, removed some of one, or
+      // removed the last of one.
+      const removeSome = Effect.fn("JobQueue.removeSome")(function*(now: number) {
+        const [due] = yield* sql`SELECT id FROM jobs WHERE expires_at <= ${now} ORDER BY expires_at LIMIT 1`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(DueRows))
+        )
+        if (due === undefined) return "none" as const
+        return yield* transaction(Effect.gen(function*() {
+          // So that no reader finds the job once any of it is gone ({@link jobStillKept}).
+          yield* sql`UPDATE jobs SET expires_at = 0 WHERE id = ${due.id}`
+          const removedEvents = yield* sql`DELETE FROM job_events WHERE rowid IN (
+            SELECT rowid FROM job_events WHERE job_id = ${due.id} LIMIT ${removePerTransaction}) RETURNING sequence`
+          const left = removePerTransaction - removedEvents.length
+          if (left === 0) return "part" as const
+          // The next items' sizes, which SQLite keeps beside each value, so
+          // reading them reads none of the content.
+          const next = yield* sql`SELECT rowid AS id, octet_length(input) + COALESCE(octet_length(outcome), 0) AS bytes
+            FROM job_items WHERE job_id = ${due.id} ORDER BY position LIMIT ${left}`.pipe(
+            Effect.flatMap(decode(ItemSizeRows))
+          )
+          const chosen = itemsWithin(next, removeBytesPerTransaction)
+          if (chosen.length > 0) yield* sql`DELETE FROM job_items WHERE ${sql.in("rowid", chosen)}`
+          if (next.length === left || chosen.length < next.length) return "part" as const
+          // Another Engine on the database may have removed it meanwhile.
+          const removedJob = yield* sql`DELETE FROM jobs WHERE id = ${due.id} RETURNING id`
+          return removedJob.length > 0 ? "whole" as const : "part" as const
+        }))
+      })
+
+      // Removes every job whose time to be kept has passed, with its items
+      // and events, a few rows at a time, now and then every `removeEvery`.
+      // A job keeps the time it was given as it ended, which its summary
+      // gave its client, so a setting lowered since, here or in another
+      // Engine, never removes it sooner.
       const removeExpired = Effect.gen(function*() {
         const now = yield* Clock.currentTimeMillis
-        const removed = yield* transaction(Effect.gen(function*() {
-          const expired = sql`SELECT id FROM jobs WHERE expires_at <= ${now}`
-          yield* sql`DELETE FROM job_events WHERE job_id IN (${expired})`
-          yield* sql`DELETE FROM job_items WHERE job_id IN (${expired})`
-          return yield* sql`DELETE FROM jobs WHERE id IN (${expired}) RETURNING id`
-        }))
-        if (removed.length > 0) {
+        let removed = 0
+        while (true) {
+          const some = yield* removeSome(now)
+          if (some === "none") break
+          if (some === "whole") removed++
+          yield* Effect.yieldNow
+        }
+        if (removed > 0) {
           yield* Effect.logInfo("The job queue removed the jobs it no longer keeps").pipe(
-            Effect.annotateLogs({ jobs: removed.length })
+            Effect.annotateLogs({ jobs: removed })
           )
           yield* notify
         }

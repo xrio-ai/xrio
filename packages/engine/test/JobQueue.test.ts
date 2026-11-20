@@ -14,6 +14,8 @@ import {
   FileSystem,
   Layer,
   Logger,
+  Option,
+  Path,
   Ref,
   Schema,
   Scope,
@@ -22,6 +24,7 @@ import {
 import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
+import { DatabaseSync } from "node:sqlite"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
@@ -513,6 +516,226 @@ describe("JobQueue", () => {
       yield* later("9 minutes")
       assert.strictEqual((yield* Effect.flip(brief.get(job)))._tag, "JobNotFound")
     }).pipe(Effect.scoped))
+
+  it.effect("finds no job once its time has passed, though it has not been removed yet", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 1, keepEndedFor: "30 seconds" })
+      const job = yield* queue.submit(Echo, ["one", "two"])
+      yield* queue.cancel(job)
+      yield* later("31 seconds")
+      // The queue next looks for what it no longer keeps at a minute, so the
+      // job's rows are still there, but no reader finds it.
+      const [rows] = yield* storage.sql<{ readonly items: number }>`SELECT COUNT(*) AS items FROM job_items`
+      assert.strictEqual(rows?.items, 2)
+      assert.strictEqual((yield* Effect.flip(queue.get(job)))._tag, "JobNotFound")
+      assert.strictEqual((yield* Effect.flip(queue.items(Echo, job)))._tag, "JobNotFound")
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("gives a reader all of a job or none of it while another Engine, whose clock is ahead, removes it", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const reading = yield* openQueue<never>(yield* diskStorage(directory), {
+        handlers: [],
+        concurrency: 0,
+        keepEndedFor: "1 minute"
+      })
+      // Another Engine on the same database, whose clock is 30 seconds
+      // ahead. Both look for what they no longer keep as they open, at 0
+      // seconds by this Engine's clock, and then every minute.
+      const clock = yield* Clock.Clock
+      const skew = 30_000
+      const ahead: Clock.Clock = {
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + skew,
+        currentTimeMillis: Effect.sync(() => clock.currentTimeMillisUnsafe() + skew),
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe() + BigInt(skew) * 1_000_000n,
+        currentTimeNanos: Effect.sync(() => clock.currentTimeNanosUnsafe() + BigInt(skew) * 1_000_000n),
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        sleep: (duration) => clock.sleep(duration)
+      }
+      yield* openQueue<never>(yield* diskStorage(directory), { handlers: [], concurrency: 0 }).pipe(
+        Effect.provideService(Clock.Clock, ahead)
+      )
+      const job = yield* reading.submit(Echo, Array.from({ length: 250 }, (_, index) => `word ${index}`))
+      // Ended at 10 seconds, so kept until 70. The other Engine's look at
+      // 60 seconds, 90 by its clock, removes it a few rows at a time, while
+      // this Engine still keeps it.
+      yield* later("10 seconds")
+      yield* reading.cancel(job)
+      yield* later("49 seconds")
+      // From just before that look, reads the job as often as the removal
+      // lets other fibers run, until it is gone.
+      const sizes: Array<number> = []
+      const watching = yield* Effect.forkChild(Effect.gen(function*() {
+        while (true) {
+          const read = yield* Effect.exit(reading.items(Echo, job))
+          if (Exit.isFailure(read)) return
+          sizes.push(read.value.length)
+          yield* Effect.yieldNow
+        }
+      }))
+      yield* later("2 seconds")
+      yield* Fiber.join(watching)
+      assert.isAbove(sizes.length, 0)
+      assert.deepStrictEqual([...new Set(sizes)], [250])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives a reader all of a job or none of it when a removal commits between the reader's statements", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      // Another Engine's connection, which starts removing the job as the
+      // reader reads, as another Engine whose clock is ahead would: in one
+      // transaction, the job's time set to the epoch and 20 of its items.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      let job: JobQueue.JobId | undefined
+      let removing = false
+      const startRemoving = () => {
+        if (removing || job === undefined) return
+        removing = true
+        other.exec("BEGIN IMMEDIATE")
+        other.prepare("UPDATE jobs SET expires_at = 0 WHERE id = ?").run(job)
+        other.prepare("DELETE FROM job_items WHERE rowid IN (SELECT rowid FROM job_items WHERE job_id = ? LIMIT 20)")
+          .run(job)
+        other.exec("COMMIT")
+      }
+      // The reader's statements, but that the removal commits as it builds
+      // its read of the job's items: after it found the job, before it reads them.
+      const sql = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          if (Array.isArray(strings) && strings.join("").includes("FROM job_items")) startRemoving()
+          return Reflect.apply(target, self, args)
+        }
+      })
+      const reading = yield* openQueue<never>({ ...storage, sql }, { handlers: [], concurrency: 0 })
+      job = yield* reading.submit(Echo, Array.from({ length: 250 }, (_, index) => `word ${index}`))
+      yield* reading.cancel(job)
+      const read = yield* Effect.exit(reading.items(Echo, job))
+      assert.isTrue(removing)
+      if (Exit.isSuccess(read)) {
+        assert.strictEqual(read.value.length, 250)
+      } else {
+        assert.deepStrictEqual(
+          Exit.findErrorOption(read).pipe(Option.map((error) => error._tag)),
+          Option.some("JobNotFound")
+        )
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("removes a large job a few rows at a time, each in a transaction of its own", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const queue = yield* openQueue<never>(yield* diskStorage(directory), {
+        handlers: [],
+        concurrency: 1,
+        keepEndedFor: "30 seconds"
+      })
+      const job = yield* queue.submit(Echo, Array.from({ length: 250 }, (_, index) => `word ${index}`))
+      yield* queue.cancel(job)
+      // Another connection reads what each committed transaction left, as
+      // often as the removal lets other fibers run.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      const Count = Schema.Struct({ n: Schema.Number })
+      const rowsLeft = () =>
+        Schema.decodeUnknownSync(Count)(
+          other.prepare(`SELECT
+            (SELECT COUNT(*) FROM job_items) + (SELECT COUNT(*) FROM job_events) + (SELECT COUNT(*) FROM jobs) AS n`)
+            .get()
+        ).n
+      const seen: Array<number> = [rowsLeft()]
+      const watching = yield* Effect.forkChild(Effect.gen(function*() {
+        while (seen.at(-1) !== 0) {
+          const left = rowsLeft()
+          if (left !== seen.at(-1)) seen.push(left)
+          yield* Effect.yieldNow
+        }
+      }))
+      yield* later("1 minute")
+      yield* Fiber.join(watching)
+      // 250 items, the cancel's event and the job.
+      assert.strictEqual(seen[0], 252)
+      assert.strictEqual(seen.at(-1), 0)
+      for (const [index, left] of seen.entries()) {
+        if (index > 0) assert.isAtMost((seen[index - 1] ?? 0) - left, 20, JSON.stringify(seen))
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("removes a job's large items no more than about 2 MB at a time, and one alone if it is larger", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const queue = yield* openQueue<never>(yield* diskStorage(directory), {
+        handlers: [],
+        concurrency: 1,
+        keepEndedFor: "30 seconds"
+      })
+      // Ten items of 600 KB, and one of 3 MB, larger than a transaction takes.
+      const words = [
+        ...Array.from({ length: 10 }, (_, index) => `${index}`.padEnd(600_000, "x")),
+        "y".repeat(3_000_000)
+      ]
+      const job = yield* queue.submit(Echo, words)
+      yield* queue.cancel(job)
+      // Another connection reads what each committed transaction left.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      const Bytes = Schema.Struct({ bytes: Schema.Number })
+      const bytesLeft = () =>
+        Schema.decodeUnknownSync(Bytes)(
+          other.prepare("SELECT COALESCE(SUM(octet_length(input)), 0) AS bytes FROM job_items").get()
+        ).bytes
+      const seen: Array<number> = [bytesLeft()]
+      const watching = yield* Effect.forkChild(Effect.gen(function*() {
+        while (seen.at(-1) !== 0) {
+          const left = bytesLeft()
+          if (left !== seen.at(-1)) seen.push(left)
+          yield* Effect.yieldNow
+        }
+      }))
+      yield* later("1 minute")
+      yield* Fiber.join(watching)
+      const steps = seen.slice(1).map((left, index) => (seen[index] ?? 0) - left)
+      // Three items of 600 KB at a time, as JSON with their quotes, and the large one alone.
+      assert.deepStrictEqual(steps, [1_800_006, 1_800_006, 1_800_006, 600_002, 3_000_002], JSON.stringify(steps))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("never waits for another Engine's write lock in a look that finds nothing to remove", () =>
+    Effect.gen(function*() {
+      const warnings = warningsOf("The job queue could not remove the jobs it no longer keeps")
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 hour" }).pipe(
+        Effect.provide(warnings.logger)
+      )
+      const job = yield* queue.submit(Echo, ["one"])
+      yield* queue.cancel(job)
+      // Storage empties its write-ahead log within a minute, so that its
+      // checkpoints after that, with nothing written, never wait either.
+      yield* later("1 minute")
+      // Another connection, which runs no checkpoint of its own and writes
+      // nothing as it opens, holds the write lock, as another Engine's job
+      // queue or Playbooks do in each of their transactions.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      // Each of the 58 looks until the job's time finds nothing to remove,
+      // so takes no write lock: had one waited, SQLite would have given up
+      // after its busy timeout of seconds, and the look would have warned.
+      yield* later("58 minutes")
+      assert.strictEqual(yield* warnings.count, 0)
+      other.exec("ROLLBACK")
+      yield* later("2 minutes")
+      const [rows] = yield* storage.sql<{ readonly jobs: number }>`SELECT COUNT(*) AS jobs FROM jobs`
+      assert.strictEqual(rows?.jobs, 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("gives a job that ended before its database had expiries 7 days from its end", () =>
     Effect.gen(function*() {
