@@ -158,6 +158,50 @@ describe("Content.render, the main content", () => {
       assert.notInclude(html, pageUrl)
     }))
 
+  it.effect("reads a table that Readability turned into a block as blocks, each cell apart, in every Mode", () =>
+    Effect.gen(function*() {
+      // Readability turns the thread's table into a `<div>`, leaving its rows
+      // outside any table, which the Markdown converter failed on.
+      const posts = [
+        "marina",
+        "Posts: 12",
+        "Where can I find this month's tide tables?",
+        "harbormaster",
+        "Posts: 340",
+        "The port office prints them every month."
+      ]
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "", text = "" } = yield* render(Pages.threadInTable, ["markdown", "text"], { mode })
+        for (const [output, heading] of [[markdown, "# Tide tables"], [text, "Tide tables"]] as const) {
+          const blocks = output.split("\n\n").map((block) => block.split(" The water rises")[0])
+          assert.deepStrictEqual(blocks, [heading, ...posts], `${mode}: ${output}`)
+        }
+      }
+    }))
+
+  it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
+    Effect.gen(function*() {
+      const sentence = "Islands, inlets and jetties line the quiet northern coast."
+      for (const group of ["thead", "tbody", "tfoot"]) {
+        const page = `<table><${group}><tr><th>marina</th><td>${sentence}</td></tr></${group}></table>`
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"])
+        assert.strictEqual(markdown, `marina\n\n${sentence}`, page)
+        assert.strictEqual(text, `marina\n${sentence}`, page)
+      }
+    }))
+
+  it.effect("keeps a table inside a cell that Readability left without its row as a Markdown table", () =>
+    Effect.gen(function*() {
+      // Readability keeps the layout's cell but not its row, and the
+      // Markdown converter wrote the listing's table inside it as HTML.
+      const { markdown = "" } = yield* render(Pages.listingInLayoutTable, ["markdown"])
+      assert.include(
+        markdown,
+        "| 1. | [Tide tables for the coming month](https://example.com/item/1) (example.org) |\n| --- | --- |\n"
+      )
+      assert.notInclude(markdown, "<t")
+    }))
+
   it.effect("leaves hidden content out of the main content, as Readability does, and keeps it in the whole page", () =>
     Effect.gen(function*() {
       const page = Pages.articleWith("Field notes", `<p>Question?</p><div style="display:none">Collapsed answer</div>`)
@@ -647,6 +691,25 @@ describe("Content.render, large and deep pages", () => {
         assert.isBelow(fastest.large / fastest.small, 6.5, JSON.stringify(fastest))
       }),
     { timeout: 120_000 }
+  )
+
+  it.effect(
+    "finds the main content in a table whose <tbody> holds 150,000 children, which Readability turned into a block",
+    () =>
+      Effect.gen(function*() {
+        // Too many children of its <tbody> to pass to one call as arguments,
+        // which overflowed the stack, so that the whole page stood in for the
+        // main content.
+        const rows = "<tr><td>Islands, inlets and jetties line the coast.</td></tr>\n".repeat(75_000)
+        const page = `<nav>Home</nav><table><tbody>${rows}</tbody></table><footer>Copyright</footer>`
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"])
+        for (const output of [markdown, text]) {
+          assert.isTrue(output.startsWith("Islands, inlets and jetties line the coast.\n"), output.slice(0, 80))
+          assert.notInclude(output, "Home")
+          assert.notInclude(output, "Copyright")
+        }
+      }),
+    { timeout: 60_000 }
   )
 
   it.effect(

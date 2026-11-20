@@ -93,6 +93,9 @@ const Href = Schema.Union([
 // and templates hold; the two never share a letter sequence. The no-script
 // fallback shows its words only where no script ran, in `http` Mode.
 const Word = Schema.Literals(["apple", "bridge", "candle", "dragon", "engine", "forest", "garden", "harbor"])
+// Text long enough for Readability to score what holds it, so that it finds
+// main content in a page and builds it of the page's own elements.
+const Sentence = Schema.Literal("Islands, inlets and jetties line the quiet northern coast.")
 const Secret = Schema.Literals(["qqsecretone", "qqsecrettwo"])
 const Hidden = Schema.TaggedStruct("Hidden", {
   container: Schema.Literals(["script", "style", "noscript", "template"]),
@@ -121,19 +124,50 @@ interface Element {
   readonly tag: typeof Tag.Type
   readonly children: ReadonlyArray<Child>
 }
-type Child = typeof Word.Type | typeof Hidden.Type | Element
+/**
+ * A table laid out as a page's content, as older sites lay out a forum thread
+ * or a whole page: rows of data or header cells, in a row group or with the
+ * parser's own `<tbody>`. The elements above make one only rarely, and
+ * Readability can take one whole as the main content.
+ */
+interface Table {
+  readonly _tag: "Table"
+  readonly rowGroup: typeof RowGroup.Type
+  readonly rows: ReadonlyArray<ReadonlyArray<Cell>>
+}
+interface Cell {
+  readonly tag: typeof CellTag.Type
+  readonly children: ReadonlyArray<Child>
+}
+const RowGroup = Schema.Literals(["none", "thead", "tbody", "tfoot"])
+const CellTag = Schema.Literals(["td", "th"])
+type Child = typeof Word.Type | typeof Sentence.Type | typeof Hidden.Type | Element | Table
 
-const ElementSchema: Schema.Codec<Element> = Schema.TaggedStruct("Element", {
-  tag: Tag,
-  children: Schema.Array(Schema.suspend((): Schema.Codec<Child> => ChildSchema)).check(Schema.isMaxLength(4))
+const Children = Schema.Array(Schema.suspend((): Schema.Codec<Child> => ChildSchema)).check(Schema.isMaxLength(4))
+const ElementSchema: Schema.Codec<Element> = Schema.TaggedStruct("Element", { tag: Tag, children: Children })
+const oneToThree = [Schema.isMinLength(1), Schema.isMaxLength(3)] as const
+const CellSchema: Schema.Codec<Cell> = Schema.Struct({ tag: CellTag, children: Children })
+const TableSchema: Schema.Codec<Table> = Schema.TaggedStruct("Table", {
+  rowGroup: RowGroup,
+  rows: Schema.Array(Schema.Array(CellSchema).check(...oneToThree)).check(...oneToThree)
 })
-const ChildSchema: Schema.Codec<Child> = Schema.Union([Word, Hidden, ElementSchema])
+const ChildSchema: Schema.Codec<Child> = Schema.Union([Word, Sentence, Hidden, ElementSchema, TableSchema])
 
 const markupOf = (child: Child): string => {
   if (typeof child === "string") return ` ${child} `
   if (child._tag === "Hidden") return `<${child.container}>${child.secret}</${child.container}>`
+  if (child._tag === "Table") {
+    const cellOf = (cell: Cell) => `<${cell.tag}>${cell.children.map(markupOf).join("")}</${cell.tag}>`
+    const rows = child.rows.map((cells) => `<tr>${cells.map(cellOf).join("")}</tr>`).join("")
+    const group = child.rowGroup
+    return group === "none" ? `<table>${rows}</table>` : `<table><${group}>${rows}</${group}></table>`
+  }
   return `<${child.tag}>${child.children.map(markupOf).join("")}</${child.tag}>`
 }
+
+/** What a child holds: an element's children, or a table's cells' children. */
+const childrenOf = (child: Element | Table): ReadonlyArray<Child> =>
+  child._tag === "Table" ? child.rows.flat().flatMap((cell) => cell.children) : child.children
 
 const shownIn = (mode: ResolvedMode, hidden: typeof Hidden.Type): boolean =>
   hidden.container === "noscript" && mode === "http"
@@ -142,19 +176,23 @@ const shownIn = (mode: ResolvedMode, hidden: typeof Hidden.Type): boolean =>
 const wordsOf = (child: Child, mode: ResolvedMode, shown: boolean): Array<string> => {
   if (typeof child === "string") return shown ? [child] : []
   if (child._tag === "Hidden") return shownIn(mode, child) === shown ? [child.secret] : []
-  return child.children.flatMap((grandchild) => wordsOf(grandchild, mode, shown))
+  return childrenOf(child).flatMap((grandchild) => wordsOf(grandchild, mode, shown))
 }
 
 describe("Content.render, for any markup", () => {
   it.effect.prop(
     "never fails to render or inspect, whatever the markup",
-    [TagSoup, Schema.String, Schema.Boolean, ResolvedMode],
-    ([soup, text, fullPage, mode]) =>
+    [TagSoup, Schema.String, Schema.Array(ChildSchema).check(Schema.isMaxLength(6)), ResolvedMode],
+    ([soup, text, page, mode]) =>
       Effect.gen(function*() {
         // Two lone low surrogates in a row, which a parser can take for one
         // code point past the last, are in every run, not left to chance.
-        for (const html of [soup, text, `${soup}\udc00\udc00${text}`]) {
-          assert.isTrue(Exit.isSuccess(yield* Effect.exit(render(html, fullPage, mode))), JSON.stringify(html))
+        // Tag soup rarely holds text Readability scores, so a page built of
+        // elements, with such text, is where it finds main content to read.
+        for (const html of [soup, text, `${soup}\udc00\udc00${text}`, page.map(markupOf).join("")]) {
+          for (const fullPage of [false, true]) {
+            assert.isTrue(Exit.isSuccess(yield* Effect.exit(render(html, fullPage, mode))), JSON.stringify(html))
+          }
           assert.isTrue(Exit.isSuccess(yield* Effect.exit(inspect(html))), JSON.stringify(html))
         }
       })

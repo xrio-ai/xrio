@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { childrenOf, collapseWhiteSpace, isElement, isHtmlElement, titlesOf } from "./Parsing.ts"
+import { appendAll, childrenOf, collapseWhiteSpace, isElement, isHtmlElement, titlesOf } from "./Parsing.ts"
 
 /** A page's main content, and the title Readability found for it. */
 export interface MainContent {
@@ -20,8 +20,45 @@ const retag = (element: Element, tag: string): void => {
   for (const attribute of element.attributes) {
     if (attribute.name !== topHeadingMark) replacement.setAttribute(attribute.name, attribute.value)
   }
-  replacement.append(...childrenOf(element))
+  // A `<tbody>` can hold more children than one call takes as arguments.
+  appendAll(replacement, childrenOf(element))
   element.replaceWith(replacement)
+}
+
+// The parent each part of a table that holds rows or cells needs, as a
+// parser places it: a parser puts every row in a row group. A `<caption>`
+// outside a table holds no row or cell, and the Markdown converter reads it as
+// any block; a `<colgroup>` holds only `<col>`s, which it writes nothing for.
+const tablePartParents: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["thead", new Set(["table"])],
+  ["tbody", new Set(["table"])],
+  ["tfoot", new Set(["table"])],
+  ["tr", new Set(["thead", "tbody", "tfoot"])],
+  ["td", new Set(["tr"])],
+  ["th", new Set(["tr"])]
+])
+
+/**
+ * Turns every part of a table that is not where a table holds it into a
+ * `<div>`. Readability turns the element it builds the main content around,
+ * and each sibling of it that it keeps, into a `<div>` unless it is a
+ * `<div>`, `<article>`, `<section>`, `<p>`, `<ol>` or `<ul>` (`_grabArticle`
+ * in Readability.js), so that its later cleaning keeps them. A `<table>` or a
+ * row group so turned leaves its rows outside any table, which no parser
+ * builds and the Markdown converter fails on, as it does on a header cell
+ * outside one. A row so turned leaves its cells outside any row, and the
+ * converter writes a table inside such a cell as HTML. Those parts then
+ * read as the `<div>` Readability made of their table does, as blocks, each
+ * on its own: a cell's text stays apart from the next cell's. They are taken
+ * in document order, so that the rows of a row group turned here are turned
+ * too, and a whole table inside a cell stays a table.
+ */
+const turnStrayTablePartsIntoDivs = (content: Element): void => {
+  for (const part of content.querySelectorAll([...tablePartParents.keys()].join(", "))) {
+    const parent = part.parentElement
+    const fits = isHtmlElement(parent) && tablePartParents.get(part.localName)?.has(parent.localName) === true
+    if (isHtmlElement(part) && !fits) retag(part, "div")
+  }
 }
 
 /**
@@ -91,7 +128,9 @@ const removeTextareas = (document: Document): void => {
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
- * page's own `<h1>`s become `<h1>` again. Readability also writes the URLs of
+ * page's own `<h1>`s become `<h1>` again. The parts of a table that
+ * Readability left outside any table become `<div>`s, as
+ * `turnStrayTablePartsIntoDivs` says. Readability also writes the URLs of
  * lazily loaded images as the page wrote them, so they are made absolute.
  */
 export const mainContentOf = (
@@ -107,6 +146,7 @@ export const mainContentOf = (
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
+  turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
   const title = collapseWhiteSpace(article?.title ?? "")
   return { element: content, title: title === "" ? undefined : title }

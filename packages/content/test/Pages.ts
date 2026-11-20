@@ -100,3 +100,41 @@ ${paragraph("By evening the water had reached the dunes.")}
 </article></noscript>
 <script src="/app.js"></script>
 </body></html>`
+
+/**
+ * A forum thread laid out as a table, as older forum software builds one: a
+ * row for each post, its author in one cell and its text in the next.
+ */
+export const threadInTable = `<!DOCTYPE html><html><head><title>Tide tables | Coastal Forum</title></head><body>
+<nav><a href="/">Home</a> <a href="/forum">Forum</a></nav>
+<h1>Tide tables</h1>
+<table class="thread"><tbody>
+<tr><td class="author"><p>marina</p><p>Posts: 12</p></td><td class="post">${
+  paragraph("Where can I find this month's tide tables?")
+}</td></tr>
+<tr><td class="author"><p>harbormaster</p><p>Posts: 340</p></td><td class="post">${
+  paragraph("The port office prints them every month.")
+}</td></tr>
+</tbody></table>
+<footer>Copyright Coastal Forum.</footer>
+</body></html>`
+
+const listingItem = (rank: number, title: string) =>
+  `<tr><td>${rank}.</td><td><a href="/item/${rank}">${title}</a> (example.org)</td></tr>
+<tr><td></td><td>${rank * 10} points by sailor, 2 hours ago, with comments from readers along the coast</td></tr>`
+
+/**
+ * A listing laid out inside a table that lays out the whole page, as some
+ * news sites build their front page: the listing's own table sits in a cell
+ * of the page's.
+ */
+export const listingInLayoutTable = `<!DOCTYPE html><html><head><title>Coastal News</title></head><body>
+<table id="layout">
+<tr><td><a href="/">Coastal News</a> | <a href="/new">new</a></td></tr>
+<tr><td><table class="items">
+${listingItem(1, "Tide tables for the coming month")}
+${listingItem(2, "A new lighthouse opens on the point")}
+${listingItem(3, "Harbor dredging starts in spring")}
+</table></td></tr>
+<tr><td>Guidelines | FAQ</td></tr>
+</table></body></html>`
