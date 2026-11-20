@@ -159,11 +159,11 @@ const forgetEvery = Duration.minutes(1)
 // AMD EPYC 9455 in Linux, at 100,000 Sites with 60 attempts each, in the
 // order the look takes them after an upgrade, a transaction of 5 Sites held
 // the thread for 5.2 to 5.4 ms on average, against 107 ms at 100 Sites, in
-// about the same time in all. Where the Sites come in the order they were
-// fetched, 5 Sites a transaction took about twice as long in all as 100, for
-// an average hold below a millisecond. The longest hold at 100,000 Sites, 122
-// to 132 ms at 5 Sites, came at every size, one Site a transaction included,
-// and is not yet explained.
+// about the same time in all, and its longest hold was 122 to 132 ms; a hold
+// over 120 ms came at every size in that order, 147 ms at 1 Site and 247 ms
+// at 100, not yet explained. Where the Sites come in the order they were
+// fetched, 5 Sites a transaction took 1.4 to 2.5 times as long in all as 100,
+// for an average hold below a millisecond.
 const forgetPerTransaction = 5
 
 const median = (sorted: ReadonlyArray<number>): number => {
