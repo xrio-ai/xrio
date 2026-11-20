@@ -3,6 +3,7 @@ import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { connect, createServer, type Server } from "node:net"
 import { hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
+import { decimal, statusField } from "./ProcStatus.ts"
 
 /**
  * How the temporary directories that `make` creates, one per launch, are
@@ -84,9 +85,9 @@ const here = Effect.fn("UserDataDir.here")(function*() {
 })
 
 /**
- * Reads a line of `/proc/<id>/stat` or `/proc/<id>/task/<id>/stat`: whether
- * the thread has ended, as a zombie or dead, when it started, and its
- * process group. The fields follow the command's name, in parentheses,
+ * Reads a line of `/proc/<id>/stat`: whether the process's first thread has
+ * ended, as a zombie or dead, when the process started, and its process
+ * group. The fields follow the command's name, in parentheses,
  * which may itself hold spaces and parentheses.
  */
 export const parseStat = (
@@ -96,9 +97,21 @@ export const parseStat = (
   return { ended: ["Z", "X"].includes(fields[0] ?? ""), started: fields[19] ?? "", processGroup: fields[2] ?? "" }
 }
 
-/** A thread's `parseStat`, from `/proc/<path>/stat` on Linux; none elsewhere. */
-const threadStatus = Effect.fn("UserDataDir.threadStatus")(function*(path: string) {
-  const stat = yield* (yield* FileSystem.FileSystem).readFileString(`/proc/${path}/stat`).pipe(Effect.option)
+/** The count of threads in a status file, of the digits Linux writes. */
+const decodeThreadCount = Schema.decodeUnknownOption(decimal(/^[0-9]+$/))
+
+/**
+ * How many threads `/proc/<id>/status` counts for a process: its first,
+ * ended or not, and each other one not yet gone. A thread leaves the count
+ * only once it has finished, its files closed, so a process whose first
+ * thread has ended has ended once the count is 1.
+ */
+export const parseThreadCount = (text: string): number | undefined =>
+  Option.getOrUndefined(decodeThreadCount(statusField(text, "Threads")))
+
+/** A process's `parseStat`, from `/proc/<id>/stat` on Linux; none elsewhere. */
+const processStat = Effect.fn("UserDataDir.processStat")(function*(processId: number) {
+  const stat = yield* (yield* FileSystem.FileSystem).readFileString(`/proc/${processId}/stat`).pipe(Effect.option)
   return Option.map(stat, parseStat)
 })
 
@@ -108,23 +121,23 @@ const threadStatus = Effect.fn("UserDataDir.threadStatus")(function*(path: strin
  * all its threads have: its first thread shows as a zombie from when it
  * ends, while the others may still be running, with the process's files
  * open, and the process stays a zombie until its parent collects it, which
- * some parents never do. With `started`, it runs only if it started then,
+ * some parents never do. So its other threads are counted from
+ * `/proc/<id>/status`: listing `/proc/<id>/task` while threads exit can miss
+ * one that still runs. With `started`, it runs only if it started then,
  * so that an ended process's id given to another does not count; without
  * it, or off Linux, a reused id counts as running.
  */
 export const isRunning = Effect.fn("UserDataDir.isRunning")(function*(processId: number, started?: string) {
-  const status = yield* threadStatus(`${processId}`)
+  const status = yield* processStat(processId)
   if (Option.isSome(status)) {
     if (started !== undefined && status.value.started !== started) return false
     if (!status.value.ended) return true
-    const threads = yield* (yield* FileSystem.FileSystem).readDirectory(`/proc/${processId}/task`).pipe(
-      Effect.orElseSucceed(() => [])
+    // Unreadable once the process is gone, as its stat would be.
+    const threads = yield* (yield* FileSystem.FileSystem).readFileString(`/proc/${processId}/status`).pipe(
+      Effect.map(parseThreadCount),
+      Effect.orElseSucceed(() => undefined)
     )
-    for (const thread of threads) {
-      const threadState = yield* threadStatus(`${processId}/task/${thread}`)
-      if (Option.isSome(threadState) && !threadState.value.ended) return true
-    }
-    return false
+    return threads !== undefined && threads > 1
   }
   return yield* Effect.try({
     try: () => process.kill(processId, 0),
@@ -279,7 +292,7 @@ export const recordBrowser = Effect.fn("UserDataDir.recordBrowser")(function*(
   processId: number
 ) {
   if (!holdsDirectories) return
-  const started = Option.getOrUndefined(Option.map(yield* threadStatus(`${processId}`), (status) => status.started))
+  const started = Option.getOrUndefined(Option.map(yield* processStat(processId), (status) => status.started))
   yield* writeRecord(launchDirectory, { ...yield* here(), processId, ...(started === undefined ? {} : { started }) })
 })
 

@@ -513,9 +513,48 @@ describe("parseStat", () => {
   })
 })
 
+/** A process's `/proc/<id>/status` in Linux's format, cut to a few of its lines: the name first, the count of threads fifth. */
+const statusOf = (name: string, threads: number) =>
+  [`Name:\t${name}`, "Umask:\t0022", "State:\tZ (zombie)", "Tgid:\t4242", `Threads:\t${threads}`, "SigQ:\t0/63445", ""]
+    .join("\n")
+
+// Linux escapes a line break in a process's name, so a name holds any character but `\n`.
+const StatusName = Schema.String.check(Schema.isMaxLength(15), Schema.isPattern(/^[^\n]*$/))
+const ThreadCount = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000 }))
+
+describe("parseThreadCount", () => {
+  it.prop(
+    "reads the count of threads whatever the process's name holds",
+    [StatusName, ThreadCount],
+    ([name, threads]) => {
+      assert.strictEqual(UserDataDir.parseThreadCount(statusOf(name, threads)), threads)
+    }
+  )
+
+  it("reads the count past a name that holds what ends a line in a regular expression", () => {
+    for (const name of ["a\rb", "a\u2028b\u2029c", "x\rThreads:\t9"]) {
+      assert.strictEqual(UserDataDir.parseThreadCount(statusOf(name, 1)), 1, JSON.stringify(name))
+    }
+  })
+
+  it("reads none from a status without the count", () => {
+    assert.isUndefined(UserDataDir.parseThreadCount("Name:\tnode\nState:\tZ (zombie)\n"))
+  })
+
+  // A process judged by such a count would be counted running, or ended, wrongly.
+  it("reads none from a count that Linux does not write", () => {
+    for (const count of ["", " 2", "-1", "1.5", "0x2"]) {
+      assert.isUndefined(
+        UserDataDir.parseThreadCount(`Name:\tnode\nThreads:\t${count}\n`),
+        JSON.stringify(count)
+      )
+    }
+  })
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("isRunning", (it) => {
   it.effect.skipIf(process.platform !== "linux")(
-    "counts a process as running while any of its threads runs, though its first has ended",
+    "counts a process as running while any of its threads runs, though its first has ended and a listing of its threads misses the others",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -536,11 +575,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("isRunning", (it) => {
           }),
           Effect.timeout("10 seconds")
         )
-        assert.isTrue(yield* UserDataDir.isRunning(handle.pid))
+        // The real file system, but listing the process's threads misses the
+        // one still running, as such a listing can while threads exit.
+        const missing: FileSystem.FileSystem = {
+          ...fileSystem,
+          readDirectory: (path, options) =>
+            path === `/proc/${handle.pid}/task`
+              ? Effect.succeed([`${handle.pid}`])
+              : fileSystem.readDirectory(path, options)
+        }
+        const isRunning = (processId: number) =>
+          UserDataDir.isRunning(processId).pipe(Effect.provideService(FileSystem.FileSystem, missing))
+        assert.isTrue(yield* isRunning(handle.pid))
 
         yield* handle.kill({ killSignal: "SIGKILL" })
         yield* handle.exitCode.pipe(Effect.ignore)
-        assert.isFalse(yield* UserDataDir.isRunning(handle.pid))
+        assert.isFalse(yield* isRunning(handle.pid))
       }),
     { timeout: 30_000 }
   )
