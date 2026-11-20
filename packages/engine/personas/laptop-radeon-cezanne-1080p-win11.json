@@ -117,7 +117,7 @@
   },
   "weight": 8,
   "model": "14-inch business laptop with a Ryzen 5 5600U (6 cores, 12 threads) and its Radeon graphics, 16 GB in two channels and a non-touch 1920x1080 panel at 125%, on Windows 11",
-  "commonness": "AMD Radeon(TM) Graphics with twelve threads on a 1920x1080 panel at 125% is the most common single laptop configuration in reference statistics of Windows Chrome devices, and AMD Radeon Graphics is among Steam's top GPUs (1.75%, October 2026)",
+  "commonness": "AMD Radeon(TM) Graphics with twelve threads on a 1920x1080 panel at 125% is the most common single laptop configuration in reference statistics of Windows Chrome devices, and AMD Radeon(TM) Graphics, the name Windows gives this GPU and AMD's other integrated GPUs, holds 0.97% of Steam's Hardware Survey (October 2026)",
   "sources": [
     {
       "kind": "documented",

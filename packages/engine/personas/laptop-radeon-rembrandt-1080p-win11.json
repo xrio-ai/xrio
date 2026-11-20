@@ -1,0 +1,276 @@
+{
+  "device": {
+    "schemaVersion": 1,
+    "id": "laptop-radeon-rembrandt-1080p-win11",
+    "browserVersion": "156.0.8078.80",
+    "operatingSystem": {
+      "name": "windows",
+      "platformVersion": "19.0.0",
+      "architecture": "x86",
+      "bitness": "64",
+      "wow64": false
+    },
+    "hardware": {
+      "concurrency": 12,
+      "deviceMemory": 16,
+      "cpuPerformance": 4
+    },
+    "display": {
+      "width": 1536,
+      "height": 864,
+      "availableWidth": 1536,
+      "availableHeight": 816,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "devicePixelRatio": 1.25,
+      "availableLeft": 0,
+      "availableTop": 0,
+      "colorGamut": "srgb",
+      "highDynamicRange": false,
+      "label": "",
+      "isInternal": true
+    },
+    "input": {
+      "maxTouchPoints": 0,
+      "pointer": "fine",
+      "hover": true
+    },
+    "window": {
+      "state": "maximized",
+      "bookmarksBar": false
+    },
+    "preferences": {
+      "reducedMotion": false,
+      "reducedTransparency": false
+    },
+    "fonts": {
+      "extraFamilies": []
+    },
+    "graphics": {
+      "gpu": {
+        "vendorId": 4098,
+        "deviceId": 5761,
+        "description": "AMD Radeon(TM) Graphics"
+      },
+      "webgl": {
+        "maxSamples": 8
+      },
+      "webgpu": {
+        "subgroupMinSize": 32,
+        "subgroupMaxSize": 64,
+        "optionalFeatures": [
+          "timestamp-query",
+          "shader-f16",
+          "subgroups",
+          "subgroup-size-control",
+          "bgra8unorm-storage",
+          "texture-formats-tier2",
+          "texture-compression-unaligned"
+        ]
+      }
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "maxChannelCount": 2,
+      "periodFrames": 480,
+      "outputLatencyMs": {
+        "interactive": 48,
+        "balanced": 40,
+        "playback": 48
+      }
+    },
+    "mediaDevices": {
+      "audioInput": true,
+      "videoInput": true,
+      "audioOutput": true
+    },
+    "media": {
+      "videoDecoders": [
+        {
+          "profile": "h264",
+          "maxResolution": "4096x4096",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile0",
+          "maxResolution": "8192x4352",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile2",
+          "maxResolution": "8192x4352",
+          "portrait": false
+        },
+        {
+          "profile": "av1Main",
+          "maxResolution": "8192x4352",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain",
+          "maxResolution": "8192x4352",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain10",
+          "maxResolution": "8192x4352",
+          "portrait": false
+        }
+      ],
+      "videoEncoders": []
+    }
+  },
+  "weight": 4,
+  "model": "15.6-inch gaming laptop with a Ryzen 5 7535HS (6 cores, 12 threads) and its Radeon 660M graphics, 16 GB and a non-touch 1920x1080 panel at 125%, on Windows 11; Chrome renders with the Radeon by default, beside the laptop's GeForce GPU",
+  "commonness": "Judged above 10 in 10,000, at 0.25% to 1.3%, as the 2023 reference statistics can't count it. It is in 79 of the 5,973 VS Code Windows issues of 2026 with a GPU list, high as developers file them, and 68 of the 596 naming a GPU AMD Radeon(TM) Graphics, a name AMD's other integrated GPUs share; 333 of the 596 list a discrete GPU, which Steam lists instead, so Steam's 0.97% for the name scales to 0.25%. The statistics' top laptop setup is that name with twelve threads on a 1920x1080 panel at 125%",
+  "sources": [
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu",
+        "graphics.webgl",
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=1653"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgl",
+        "graphics.webgpu"
+      ],
+      "reason": "Report 1653 is of a 12-compute-unit Radeon 680M with the same device id as the Ryzen 5 7535HS's 6-compute-unit Radeon 660M; the compute units don't change these answers, as reports of RDNA 2 GPUs with 2 compute units (1217, 1567) and 28 (1243) give the same values; it allows 8 samples for every format WebGL needs, and ANGLE reports the smallest maximum among them"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://github.com/microsoft/vscode/issues/335395"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/8114a24a35eed1db88d1d897e8bd193a8c334712/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/wiki/GPU-and-APU-HW-Features-and-Support"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://github.com/torvalds/linux/blob/v7.4-rc3/drivers/gpu/drm/amd/amdgpu/nv.c"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/media/gpu/windows/supported_profile_helpers.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "H.264 at 4096x4096, the largest step of Chrome's ladder within the 4096x4096 the Linux driver allows Rembrandt, as on AMD's other GPUs in the library; no published capture gives this GPU's"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "Chrome lists no hardware video encoder on the Windows reference device, which has two, and why is not known, so no entry claims one"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://www.amd.com/en/products/processors/laptop/ryzen/7000-series/amd-ryzen-5-7535hs.html"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware",
+        "display"
+      ],
+      "reference": "https://psref.lenovo.com/syspool/Sys/PDF/IdeaPad/IdeaPad_Gaming_3_15ARH7/IdeaPad_Gaming_3_15ARH7_Spec.pdf"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display"
+      ],
+      "reference": "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dpi-related-apis-and-registry-settings"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "operatingSystem",
+        "display"
+      ],
+      "reason": "Windows 11 24H2 or later, platform version 19 as measured on the Windows reference device, with its 48-pixel taskbar at the bottom of the 1920x1080 panel at 125%"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "input",
+        "window",
+        "preferences",
+        "fonts"
+      ],
+      "reason": "A laptop without a touch screen used with its touchpad, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "audio"
+      ],
+      "reason": "The output device's shared-mode format and latencies measured on the Windows reference device with Chrome 154: 48 kHz stereo with a 10 ms period are Windows' defaults for common output devices"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "mediaDevices"
+      ],
+      "reason": "A laptop's built-in microphone, camera and speakers"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/content/browser/cpu_performance/cpu_performance.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/win/screen_win.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "Its built-in panel, connected internally, so Chrome on Windows counts it as built in and names it only by its EDID's monitor name, which most laptop panels lack: in linuxhw's public EDID repository at 9c0c1bff, 22 of a sample of 200 panels by laptop panel makers, 17.5 inches at most and made since 2017, give one; a Windows 11 laptop's built-in CSOT panel gives none, which Google Chrome 157.0.8103.79 read as an empty label, built in"
+    }
+  ]
+}
