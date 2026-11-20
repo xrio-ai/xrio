@@ -87,8 +87,9 @@ export default defineConfig({
           // More workers without a CPU limit are unmeasured.
           // Vitest runs projects with different worker counts in separate
           // groups, so a run of several projects takes this one after the
-          // others, except the reference project, whose files run one at a
-          // time after it.
+          // others, except Persona, which has a group of its own after it, and
+          // the reference and leak projects, whose files run one at a time
+          // after both.
           maxWorkers: 12,
           sequence: { groupOrder: 1 },
           testTimeout: 120_000,
@@ -135,6 +136,21 @@ export default defineConfig({
           name: "persona",
           include: ["tests/persona/**/*.test.ts"],
           exclude: ["tests/persona/**/*.unit.test.ts", "**/node_modules/**"],
+          // Four files at once, so that the suite's memory is bounded by its
+          // four heaviest files, not by how many files it has. Each file runs
+          // a browser of its own with several Sessions, and files running
+          // together hold up to the sum of what each holds alone. Measured on
+          // 2026-11-19 and 20, on a DCHECK build in containers of CI's runner
+          // image, less page cache: every file at once, Vitest's default on a
+          // CI runner's 96 threads, held 14,269 to 16,526 MiB, up to past the
+          // runner's 16,384 MiB limit, which once ended a CI job; the four
+          // heaviest files' peaks alone add up to 11,900 MiB; four at once
+          // held 6,879 to 9,284 MiB. The suite took 137 to 142 seconds at four
+          // and 154 at every file, since its longest file takes about 140 by
+          // itself. A worker count of its own needs a group of its own: Vitest
+          // refuses projects with different worker counts in one group.
+          maxWorkers: 4,
+          sequence: { groupOrder: 2 },
           testTimeout: 120_000,
           hookTimeout: 120_000
         }
