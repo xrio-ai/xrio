@@ -7,14 +7,16 @@ const budget = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 
 /**
  * Wait budgets for one diagnostic attempt. Zero skips an optional wait.
  *
- * After a first document the Verdict reads as a block, the network-idle wait
- * also waits, until its budget ends, for the page to navigate itself, as a
- * page running a check does once the check passes; the attempt then reads the
- * document it brings. A block that never navigates is waited for until the
- * budget ends.
+ * After a first document the Verdict reads as a block, the attempt waits, as
+ * the request's Retry Rules' `wait` lasts, for the page to navigate itself, as
+ * a page running a check does once the check passes; the network-idle budget,
+ * and the end of the rules' `wait`, then bound the wait for the network of the
+ * document it brings, which the attempt reads. A page still a block when an
+ * action of the rules could follow waits for its network and its assertion no
+ * longer than the rules' `wait`.
  *
- * Selector assertions test attachment. Text assertions use the Content
- * module's whole-page text, which can differ from rendered `innerText`.
+ * Selector assertions test attachment. Text assertions use the Content module's
+ * whole-page text, which can differ from rendered `innerText`.
  */
 export class DiagnosticOptions extends Schema.Class<DiagnosticOptions>("DiagnosticOptions")({
   loadTimeoutMs: budget,
@@ -25,13 +27,14 @@ export class DiagnosticOptions extends Schema.Class<DiagnosticOptions>("Diagnost
 }) {}
 
 /**
- * Evidence from one Fresh Session, even when the site's Verdict is a block.
- * The page timing ends at HTML capture, before inspection and screenshot.
- * Session preparation includes the Route and Exit IP check, a first
- * Session closed because its page failed on its exit, when the page loaded
- * again in a new one, and the wait for the page's turn among its Site's
- * requests under the politeness limits. Browser startup belongs to the
- * Engine Layer's caller and is not included here.
+ * Evidence from the last attempt's Fresh Session, even when the site's Verdict
+ * is a block; the notes say how each attempt before it ended and what the Retry
+ * Rules did then, and the last too when the attempt its action began got no
+ * turn or no time for its page. The page timing ends at HTML capture, before
+ * inspection and screenshot. Session preparation includes every attempt before
+ * the last, the Route and Exit IP check, and the wait for the page's turn among
+ * its Site's requests under the politeness limits. Browser startup belongs to
+ * the Engine Layer's caller and is not included here.
  */
 export const DiagnosticResult = Schema.Struct({
   url: Schema.String,

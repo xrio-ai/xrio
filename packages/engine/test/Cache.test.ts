@@ -24,6 +24,7 @@ import {
 } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
+import { createHash } from "node:crypto"
 import * as Cache from "../src/Cache.ts"
 import * as Storage from "../src/Storage.ts"
 
@@ -40,6 +41,7 @@ const loaded = (verdict: Verdict, requestId: string): FetchResponse => ({
     mode: "headless",
     session: { id: "session-1", os: "windows" },
     cached: false,
+    attempts: 1,
     timingsMs: { total: 1_200 },
     cost: { bytes: 52_000, llmTokens: 0 }
   }
@@ -1073,6 +1075,41 @@ describe("Cache", () => {
       assert.deepStrictEqual(missing.messages, [])
       assert.isTrue((yield* fetch({ maxAgeMs: minute })).meta.cached)
       assert.strictEqual(yield* loads, 3)
+    })))
+
+  it.effect("leaves a result kept before results carried their attempts unread, and loads live without a warning", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      // The key the earlier format gave the request: its fields under the number 1.
+      const fetched = request()
+      const earlierKey = createHash("sha256").update(JSON.stringify([
+        1,
+        "",
+        new URL(fetched.url).href,
+        fetched.formats.toSorted(),
+        fetched.fullPage,
+        fetched.mode,
+        null,
+        null,
+        { default: true }
+      ])).digest("hex")
+      // A result in the earlier format, with no `meta.attempts`, kept in its row and its file.
+      const { attempts: _, ...earlierMeta } = loaded("ok", "request-earlier").meta
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${earlierKey}, 0, ${hour})`
+      }))
+      yield* fileSystem.makeDirectory(`${directory}/cache`)
+      yield* fileSystem.writeFileString(
+        `${directory}/cache/${earlierKey}.json`,
+        JSON.stringify({ storedAt: 0, response: { data: loaded("ok", "request-earlier").data, meta: earlierMeta } })
+      )
+      const { fetch, loads } = yield* fetchingThrough(yield* open(directory))
+      const live = yield* logging(fetch({ maxAgeMs: minute }))
+      assert.isFalse(live.value.meta.cached)
+      assert.deepStrictEqual(live.messages, [])
+      assert.strictEqual(yield* loads, 1)
     })))
 
   it.effect("starts with a cache it cannot use, loads live, and says so only when a request allows a maximum age", () =>

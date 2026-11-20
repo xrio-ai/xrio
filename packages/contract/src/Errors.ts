@@ -28,10 +28,16 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited"
   message: Schema.String
 }) {}
 
-/** Every attempt ended blocked, challenged or on a CAPTCHA. */
+/**
+ * The site refused the page: the last attempt ended blocked, challenged or on
+ * a CAPTCHA, and the Retry Rules had nothing left to take, or no time or turn
+ * among the Site's requests for it.
+ */
 export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   message: Schema.String,
+  /** The last attempt's Verdict. */
   verdict: BlockVerdict,
+  /** Every attempt the Fetch made, the first included, whatever each ended with. */
   attempts: Schema.Int
 }) {}
 

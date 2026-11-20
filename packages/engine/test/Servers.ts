@@ -58,9 +58,11 @@ const parseHead = (head: string): Received => {
  * then answers whatever comes through it as a CDN's plain-HTTP port answers
  * a TLS handshake, as some exits of a residential pool were seen to do for
  * every site. A `breaking` one does so for every target but the first it
- * tunnels to, as others did right after a Session's Exit IP check.
+ * tunnels to, as others did right after a Session's Exit IP check. A
+ * `stalling` one opens a tunnel to every target but the first and never
+ * carries anything through it, as an exit that has stopped answering does.
  */
-export type FailingExit = "broken" | "breaking"
+export type FailingExit = "broken" | "breaking" | "stalling"
 
 /**
  * How a fake proxy answers: opens tunnels (echoing what is sent through
@@ -140,6 +142,10 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
           if (failing === "broken" || (failing === "breaking" && firstTargets.get(credentials ?? "") !== authority)) {
             socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
             socket.once("data", () => socket.end(plainHttpRefusal))
+            return
+          }
+          if (failing === "stalling" && firstTargets.get(credentials ?? "") !== authority) {
+            socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
             return
           }
           const target = connect(port, "127.0.0.1", () => {

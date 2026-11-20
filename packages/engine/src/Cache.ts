@@ -75,12 +75,14 @@ export class Cache extends Context.Service<Cache, {
  * What makes two requests the same for the cache, as the contract documents
  * on `FetchRequest.maxAgeMs`: a digest of each field of the request that
  * changes what a Fetch returns, and of the Engine's own such settings,
- * `partition`. The first element numbers this choice, so that changing it
- * later leaves the entries of the old one unread rather than misread.
+ * `partition`. The first element numbers this choice and the format of the
+ * result kept under it, so that changing either later leaves the entries of
+ * the old one unread rather than misread: 2 since results carry
+ * `meta.attempts`.
  */
 export const keyOf = (request: FetchRequest, partition = ""): string =>
   createHash("sha256").update(JSON.stringify([
-    1,
+    2,
     partition,
     new URL(request.url).href,
     request.formats.toSorted(),

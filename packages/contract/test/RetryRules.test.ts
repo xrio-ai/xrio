@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Exit, Schema } from "effect"
+import { FetchRequest, HttpUrl, RetryRules } from "../src/index.ts"
+
+const decode = Schema.decodeUnknownEffect(FetchRequest)
+
+const defaults: Readonly<Record<string, unknown>> = {
+  maxAttempts: 4,
+  waitMs: 15_000,
+  challenge: ["wait", "escalate", "new-session"],
+  blocked: ["wait", "new-session", "escalate", "switch-source"],
+  captcha: ["wait", "new-session", "escalate"],
+  empty: ["escalate"],
+  error: ["new-exit"],
+  timeout: ["new-exit"]
+}
+
+/** The rules' values, field by field. */
+const valuesOf = (rules: RetryRules) =>
+  Object.fromEntries(Object.keys(defaults).map((key) => [key, Reflect.get(rules, key)]))
+
+describe("RetryRules", () => {
+  it.effect("fills in every default when a request names none", () =>
+    Effect.gen(function*() {
+      const request = yield* decode({ url: "https://example.com/" })
+      assert.deepStrictEqual(valuesOf(request.retryRules), defaults)
+    }))
+
+  it("fills in the same defaults when constructed in code", () => {
+    const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/") })
+    assert.deepStrictEqual(valuesOf(request.retryRules), defaults)
+    assert.deepStrictEqual(valuesOf(new RetryRules({})), defaults)
+  })
+
+  it.effect("replaces the rules and limits a request gives, and keeps the defaults of the others", () =>
+    Effect.gen(function*() {
+      const request = yield* decode({
+        url: "https://example.com/",
+        retryRules: { maxAttempts: 2, blocked: ["new-session"], error: [] }
+      })
+      assert.deepStrictEqual(valuesOf(request.retryRules), {
+        ...defaults,
+        maxAttempts: 2,
+        blocked: ["new-session"],
+        error: []
+      })
+    }))
+
+  it.effect.each([
+    ["no attempt", { maxAttempts: 0 }],
+    ["more than ten attempts", { maxAttempts: 11 }],
+    ["a fractional attempt limit", { maxAttempts: 2.5 }],
+    ["a negative wait", { waitMs: -1 }],
+    ["a wait above five minutes", { waitMs: 300_001 }],
+    ["an unknown action", { blocked: ["solve"] }],
+    ["an action given twice", { challenge: ["wait", "wait"] }],
+    ["a wait after an empty page", { empty: ["wait"] }],
+    ["a wait after a page that failed", { error: ["wait"] }],
+    ["a wait after a page that did not answer", { timeout: ["wait", "new-exit"] }],
+    ["a Verdict with no rule", { ok: ["new-session"] }]
+  ])("rejects %s", ([, retryRules]) =>
+    Effect.gen(function*() {
+      const exit = yield* Effect.exit(
+        Schema.decodeUnknownEffect(FetchRequest, { onExcessProperty: "error" })({
+          url: "https://example.com/",
+          retryRules
+        })
+      )
+      assert.isTrue(Exit.isFailure(exit))
+    }))
+})

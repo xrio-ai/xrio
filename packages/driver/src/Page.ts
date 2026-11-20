@@ -340,6 +340,15 @@ const navigationFailure = Effect.fn("Page.navigationFailure")(function*(
 })
 
 /**
+ * Stops whatever the page is loading, as the browser's stop button does, so
+ * that a navigation given up changes nothing later. A page that has ended
+ * its connection is left as it is.
+ */
+export const stopLoading = Effect.fn("Page.stopLoading")(function*(page: Page) {
+  yield* Effect.ignore(page.send("Page.stopLoading"))
+})
+
+/**
  * Navigates the page and waits for it to load and the network to go quiet,
  * following redirects, scripted ones included, to the final document, for at
  * most `maxWait`, or for a failed navigation as `maxWait` describes. A page
@@ -366,7 +375,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     if (Option.isNone(answer)) {
       // The server never answered: stop the navigation, so that the page does
       // not change after it has been given up.
-      yield* Effect.ignore(page.send("Page.stopLoading"))
+      yield* stopLoading(page)
       const navigation: Navigation = { url, loaded: false, networkQuiet: false, errorPage: false }
       return navigation
     }
@@ -483,7 +492,7 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
       page.send("Fetch.enable", {
         patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }]
       }),
-      () => Effect.ignore(page.send("Page.stopLoading")).pipe(Effect.andThen(Effect.ignore(page.send("Fetch.disable"))))
+      () => stopLoading(page).pipe(Effect.andThen(Effect.ignore(page.send("Fetch.disable"))))
     )
     const navigating = yield* startNavigation(page, url, options).pipe(Effect.forkScoped)
 

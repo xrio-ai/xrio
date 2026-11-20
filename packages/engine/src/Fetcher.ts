@@ -11,6 +11,7 @@ import {
   type Meta,
   NavigationFailed,
   type ResolvedMode,
+  type RetryAction,
   Timeout,
   type Verdict as VerdictName
 } from "@xrio/contract"
@@ -27,9 +28,10 @@ import { randomUUID } from "node:crypto"
 import { Cache } from "./Cache.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
+import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { Playbooks } from "./Playbook.ts"
-import { type Answer, type NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
+import { type Answer, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Site from "./Site.ts"
@@ -62,44 +64,47 @@ export class SiteHeld extends Schema.TaggedError<SiteHeld>()("SiteHeld", {
 /** Carries out Fetches: one URL in, its content in the requested Formats out. */
 export class Fetcher extends Context.Service<Fetcher, {
   /**
-   * Fetches `request.url` in a Fresh Session and returns its content with
-   * how it was obtained, or, when the request allows a maximum age above 0,
-   * a result cached within it (`Cache`). `timeoutMs` bounds the live load
-   * alone, from its start: reading and writing the cache come on top. A
-   * page the site refused is the error `Blocked`, never a result; the site's
-   * own error pages, such as a 404 with content, are results with their
-   * status.
+   * Fetches `request.url` in a Fresh Session and returns its content with how
+   * it was obtained, or, when the request allows a maximum age above 0, a
+   * result cached within it (`Cache`). `timeoutMs` bounds the live load alone,
+   * from its start: reading and writing the cache come on top. A page the site
+   * refused is the error `Blocked`, never a result; the site's own error pages,
+   * such as a 404 with content, are results with their status.
    *
-   * A site may refuse a page with one that runs a check in the browser and,
-   * once the check passes, replaces itself with the page asked for. So after
-   * a document the Verdict reads as a block, the Fetch waits for the page to
-   * navigate itself, and judges the document it brings, until the time the
-   * request gives the page runs out: `timeoutMs`, less a tenth kept for
-   * reading and rendering. A refusal that never replaces itself is `Blocked`
-   * once that time is up, within `timeoutMs`; Chrome's own error page for a
-   * refusal without a body runs nothing of the site's, and is not waited for.
+   * When an attempt's Verdict is not `ok`, the request's Retry Rules say what
+   * follows (see `RetryRules` in the contract), up to `maxAttempts` attempts,
+   * all within `timeoutMs`. A site may refuse a page with one that runs a check
+   * in the browser and, once the check passes, replaces itself with the page
+   * asked for. So after a document the Verdict reads as a block, the rules'
+   * `wait` waits for the page to navigate itself, and judges each document it
+   * brings: for `waitMs` when an action after it can still run, and otherwise
+   * until the time the request gives the page runs out, `timeoutMs` less a
+   * tenth kept for reading and rendering. Chrome's own error page for a refusal
+   * without a body runs nothing of the site's, and is not waited for.
+   * `new-session` and `new-exit` close the attempt's Session and try again in a
+   * new one. A Fetch whose last attempt was a block fails with `Blocked`.
+   * `meta.attempts` counts the attempts, and `meta.cost` counts the bytes of
+   * every Session the Fetch used. An attempt that a `timeout`'s action could
+   * follow waits for its page's first answer for at most half the page's time
+   * left, so that the rest is left for that action.
    *
-   * For now there is one attempt, in `headless` Mode, which `auto` means, or
-   * in `http` Mode when the request asks for it. In `http` Mode the
-   * Session's page navigates with its document held at the response, so the
-   * site gets a navigation's request and nothing after it, and the Formats
-   * are made of what the server sent; see `Page.navigateHeld` for how a
-   * redirect's requests differ. A refusal is judged as sent, since nothing of
-   * it runs. A response that is neither HTML nor text, such as an image or a
-   * PDF, or a file to download, is the error `InvalidRequest`, which names it.
+   * Each attempt runs in `headless` Mode, which `auto` means for now, or in
+   * `http` Mode when the request asks for it. In `http` Mode the Session's page
+   * navigates with its document held at the response, so the site gets a
+   * navigation's request and nothing after it, and the Formats are made of what
+   * the server sent; see `Page.navigateHeld` for how a redirect's requests
+   * differ. A refusal is judged as sent, since nothing of it runs. A response
+   * that is neither HTML nor text, such as an image or a PDF, or a file to
+   * download, is the error `InvalidRequest`, which names it.
    *
-   * In either Mode, when the page fails on its Session's exit before any site
-   * has read the request (see {@link failedOnItsExit}), the attempt loads the
-   * page once more, in a new Session on another exit, if Sessions leave
-   * through a Proxy Source and the request has time left.
+   * Each attempt is one of its Site's requests, under the politeness limits
+   * (`Politeness`): it waits for its turn. A Fetch whose first attempt gets
+   * none before the time for its page runs out fails with `Timeout`; one whose
+   * later attempt gets none ends with the attempt before it.
    *
-   * Each page loaded is one of its Site's requests, under the politeness
-   * limits (`Politeness`): it waits for its turn, and a Fetch that gets none
-   * before the time for its page runs out fails with `Timeout`.
-   *
-   * The attempt teaches its Site's Playbook how it ended (see
-   * {@link verdictOf}), and the Engine's metrics count it and time the
-   * Fetch (`Telemetry`).
+   * Each attempt teaches its Site's Playbook how it ended (see
+   * {@link verdictOf}), and the Engine's metrics count it and time the Fetch
+   * (`Telemetry`).
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
   /**
@@ -107,20 +112,29 @@ export class Fetcher extends Context.Service<Fetcher, {
    * than not at all and can ask for it again, as the job queue can: a page
    * whose Site's errors or `Retry-After` hold it past the page's time, until
    * no later than `maxSiteWaitMs` from when the page finds the hold, fails
-   * with `SiteHeld` instead of `Timeout`, which says when the hold ends.
+   * with `SiteHeld` instead of `Timeout`, which says when the hold ends. A
+   * later attempt of the Retry Rules that gets no turn leaves the attempt
+   * before it as the Fetch's last, as in `fetch`.
    */
   readonly fetchUnlessHeld: (
     request: FetchRequest,
     options: FetchOptions & { readonly maxSiteWaitMs: number }
   ) => Effect.Effect<FetchResponse, FetchError | SiteHeld>
   /**
-   * Runs one diagnostic attempt through the same Session Pool and Verdict
-   * inspection as Fetch. Retains refused and partial pages for measurement,
-   * without turning them into successful Fetch responses. Loads the page
-   * again only as Fetch does, after it failed on its Session's exit, and
-   * notes it. Each page loaded waits for its turn among its Site's requests
-   * as a Fetch's does, and one that gets none in time fails with `Timeout`.
-   * It loads its page, so it refuses `http` Mode.
+   * Runs diagnostic attempts through the same Session Pool, Verdict inspection
+   * and Retry Rules as Fetch, and returns the last one. Retains refused and
+   * partial pages for measurement, without turning them into successful Fetch
+   * responses. After a document the Verdict reads as a block, the rules' `wait`
+   * waits for the page to replace itself as a Fetch's does; the options'
+   * budgets bound the other waits. After an attempt whose Verdict for the rules
+   * ({@link diagnosticRetryVerdictOf}) is not `ok`, the rules' `new-session`
+   * and `new-exit` start another, and the result notes each attempt before the
+   * last, and the last too when the attempt its action began got no turn or no
+   * time for its page. An attempt whose page is still a block when an action
+   * could follow waits for its network and its assertion no longer than the
+   * rules' wait, so that its time is left for that action. Each attempt waits
+   * for its turn among its Site's requests as a Fetch's does. It loads its
+   * page, so it refuses `http` Mode.
    */
   readonly diagnose: (
     request: FetchRequest,
@@ -133,6 +147,11 @@ export class Fetcher extends Context.Service<Fetcher, {
 // wait for the page ends, for reading and rendering it.
 const checkShare = 0.3
 const renderShare = 0.1
+
+// The share of the page's time left that an attempt waits for its page's
+// first answer when an action of the Retry Rules could follow its `timeout`:
+// an exit that answers nothing then leaves the rest to another.
+const answerShare = 0.5
 
 const isBlock = Schema.is(BlockVerdict)
 
@@ -182,12 +201,19 @@ export const osRefused = (error: OsUnavailable) =>
   new InvalidRequest({ message: `Cannot present ${error.os}: ${error.reason}` })
 
 /**
+ * What a page closed because one of its targets was not set up reports: the
+ * `reason` of a Fetch's `NavigationFailed`, and the `message` of a diagnosis's
+ * error.
+ */
+const targetNotSetUp = "TARGET_NOT_SET_UP"
+
+/**
  * The error for a page closed because one of its targets was not set up, its
  * set-up having failed or taken too long: the browser's failure, which a new
  * Session may not meet.
  */
 export const notSetUp = (error: Targets.TargetNotSetUp) =>
-  new NavigationFailed({ message: error.message, reason: "TARGET_NOT_SET_UP" })
+  new NavigationFailed({ message: error.message, reason: targetNotSetUp })
 
 /**
  * Runs `effect` with the Session's page, failing as soon as one of the
@@ -244,6 +270,29 @@ const respondedWith = (response: Protocol.Network.Response): Answer => ({
   retryAfter: headerOf(response.headers, "retry-after")
 })
 
+/**
+ * An attempt's page gave no answer in time: the Verdict `timeout`, which a
+ * Fetch that ends with it reports as `Timeout`.
+ */
+export class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
+  url: Schema.String
+}) {}
+
+/**
+ * An attempt that could not begin because no time was left for its page once
+ * its Session was ready. Nothing was sent for it, so a Fetch ends with the
+ * attempt before it, or, when it was the first, with `Timeout`. An attempt
+ * whose page gets no turn among its Site's requests (`NoTurnInTime`) has not
+ * begun either.
+ */
+class NotBegun extends Schema.TaggedError<NotBegun>()("NotBegun", {
+  message: Schema.String
+}) {}
+
+/** Whether an attempt failed with `error` before anything was sent for its page. */
+const notBegun = (error: unknown): error is NotBegun | NoTurnInTime =>
+  error instanceof NotBegun || error instanceof NoTurnInTime
+
 /** The error of a request whose page the Site's limits give no turn or start in time. */
 const noTurn = (request: FetchRequest) => (error: NoTurnInTime) =>
   new Timeout({
@@ -265,17 +314,47 @@ const heldOrNoTurn = (request: FetchRequest, maxSiteWaitMs: number) => (error: N
     return yield* noTurn(request)(error)
   })
 
+/** A navigation, with whether the site has answered it yet. */
+interface Watched<A, E, R> {
+  readonly navigation: Effect.Effect<A, E, R>
+  readonly answered: () => boolean
+}
+
 /**
- * Navigates in a turn among the Site's requests, once it has started, and
- * tells the Site's limits how the site answered: every response to the
- * page's documents as it arrives, for as long as the calling scope, the
- * Session's, lasts, so that a `Retry-After` holds the Site while a page
- * still loads, or once it has replaced itself; and that it gave no answer
- * when the navigation failed on the network before any response, unless it
- * failed on the Session's exit, which no site saw, or found a file to
- * download.
+ * `page`'s `navigation`, unless `answerBy` passes before the page has
+ * `answered`: then `NoAnswer`, and the navigation is given up and the page
+ * stopped. Without `answerBy`, the navigation alone, which its own `maxWait`
+ * bounds.
  */
-const navigateInTurn = Effect.fn("Fetcher.navigateInTurn")(
+const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
+  page: Page.Page,
+  { answered, navigation }: Watched<A, E, R>,
+  url: string,
+  answerBy: number | undefined
+) {
+  if (answerBy === undefined) return yield* navigation
+  const reached = yield* Effect.raceFirst(
+    navigation,
+    Effect.gen(function*() {
+      yield* Effect.sleep(Duration.millis(Math.max(0, answerBy - (yield* Clock.currentTimeMillis))))
+      return answered() ? yield* Effect.never : new NoAnswer({ url })
+    })
+  )
+  if (reached instanceof NoAnswer) yield* Page.stopLoading(page)
+  return reached
+})
+
+/**
+ * Starts watching a navigation in a turn among the Site's requests, once it
+ * has started, and gives the navigation, with whether the site has answered
+ * it yet. It tells the Site's limits how the site answered: every response to
+ * the page's documents as it arrives, for as long as the calling scope, the
+ * Session's, lasts, so that a `Retry-After` holds the Site while a page still
+ * loads, or once it has replaced itself; and that it gave no answer when the
+ * navigation failed on the network before any response, unless it failed on
+ * the Session's exit, which no site saw, or found a file to download.
+ */
+const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
   function*(turn: Turn, page: Page.Page, url: string, options: Page.NavigateOptions) {
     let responded = false
     const responses = yield* Page.observeDocumentResponses(page)
@@ -283,13 +362,14 @@ const navigateInTurn = Effect.fn("Fetcher.navigateInTurn")(
       responded = true
       return turn.answered(respondedWith(response))
     }))
-    return yield* Page.navigate(page, url, options).pipe(
+    const navigation = Page.navigate(page, url, options).pipe(
       Effect.tapError((error) =>
         error instanceof Page.NavigationError && !responded && !toldNothingOfItsSite(error)
           ? turn.answered({ _tag: "NoResponse" })
           : Effect.void
       )
     )
+    return { navigation, answered: () => responded }
   }
 )
 
@@ -297,14 +377,12 @@ const navigateInTurn = Effect.fn("Fetcher.navigateInTurn")(
 const errorName = (reason: string) => reason.replace(/^net::/, "")
 
 /**
- * The browser's errors for a navigation that failed on its route, which
- * another exit can cure: its TLS handshake failed, or the proxy opened no
- * tunnel to the site. Some exits of a residential pool pass a Session's Exit
- * IP check and then fail every TLS handshake, answering it with plain HTTP or
- * a TLS alert, while another exit of the pool loads the page. A site that
- * refuses a request it has read, by closing or resetting the connection,
- * gives other errors, which a route can give too: those are never tried
- * again, so that a site's refusal never is.
+ * The browser's errors for a navigation that failed on its route: its TLS
+ * handshake failed, or the proxy opened no tunnel to the site. Some exits of a
+ * residential pool pass a Session's Exit IP check and then fail every TLS
+ * handshake, answering it with plain HTTP or a TLS alert, while another exit
+ * of the pool loads the page. Such a failure tells nothing of the site, so
+ * neither its politeness limits nor its Playbook learn from it.
  */
 const exitFailures: ReadonlySet<string> = new Set([
   "net::ERR_SSL_PROTOCOL_ERROR",
@@ -317,8 +395,7 @@ const exitFailures: ReadonlySet<string> = new Set([
  * request: with one of the route's errors, which come before a request is
  * sent, and with none of its requests sent or redirected first. Chrome gives
  * the same errors for a TLS connection that breaks after the request, so the
- * error alone does not tell. Loading the page again on another exit then
- * sends no site a request twice.
+ * error alone does not tell.
  */
 export const failedOnItsExit = (error: Page.NavigationError): boolean =>
   !error.requestSent && exitFailures.has(error.reason)
@@ -355,6 +432,55 @@ const joinedHeaders = (headers: ReadonlyArray<{ readonly name: string; readonly 
 
 /** Reads which document the page holds, as `Page.observeDocument` returns it. */
 type DocumentSnapshot = Effect.Success<ReturnType<typeof Page.observeDocument>>
+
+/** An attempt's page, judged, as a Fetch returns it. */
+interface Fetched {
+  readonly url: string
+  readonly status: number
+  readonly verdict: VerdictName
+  readonly source: Content.Source
+  /** The HTML before cleaning: the document as the browser built it, or in `http` Mode what the server sent. */
+  readonly rawHtml: string
+}
+
+/** How the Retry Rules shape one attempt, for it to carry out. */
+interface AttemptPlan {
+  /**
+   * When the rules' `wait` after a page read as `verdict` ends, the wait then
+   * taken; or undefined, when the rules take no `wait` next.
+   */
+  readonly waitUntil: (verdict: BlockVerdict) => Effect.Effect<number | undefined>
+  /** Whether an action of the rules could follow, once the page has ended as `verdict`. */
+  readonly actionCanFollow: (verdict: VerdictName) => boolean
+  /**
+   * The share of the page's time left that it may take to give its first
+   * answer: below 1 when an action of the rules could follow a `timeout`.
+   */
+  readonly answerShare: number
+}
+
+/** An attempt the Retry Rules acted on: how it ended, how long it took, and what they did then. */
+interface Retried {
+  readonly verdict: VerdictName
+  readonly action: RetryAction
+  readonly tookMs: number
+  /** Whether the attempt the action began went on to load its page: false when it got no turn or no time. */
+  readonly begun: boolean
+}
+
+/** How a Fetch's attempts ended: the last one's outcome and Session, and how many were made. */
+interface Ended<A, E> {
+  readonly outcome: Exit.Exit<A, E>
+  readonly session: Session
+  readonly attempts: number
+  /** The bytes of every Session the attempts used, one prepared for an attempt that did not begin included. */
+  readonly bytes: Effect.Effect<number>
+  /**
+   * The attempts the rules acted on, in order: those before the last, and
+   * the last too when the attempt its action began did not begin.
+   */
+  readonly retried: ReadonlyArray<Retried>
+}
 
 /**
  * The page's current document and its HTML, both of the same document: a
@@ -422,30 +548,57 @@ const diagnosticError = (error: { readonly _tag: string }) => ({
     : error._tag
 })
 
+/** How an attempt ended: its page, with its Verdict, or its error. */
+type AttemptExit = Exit.Exit<{ readonly verdict: VerdictName }, { readonly _tag: string }>
+
+/**
+ * The Verdict an attempt ended with, for the Retry Rules to act on: its
+ * page's, a block's included; `error` when the page could not be loaded, or
+ * its renderer crashed; `timeout` when it did not answer in time. An attempt
+ * that ends the Fetch whatever the rules say has none: a file to download; in
+ * `http` Mode, a response that is no page, such as an image or a PDF; a page
+ * closed because one of its targets was not set up; a failure of the Engine's
+ * own; and an attempt cut short.
+ */
+export const retryVerdictOf = (exit: AttemptExit): VerdictName | undefined => {
+  if (Exit.isSuccess(exit)) return exit.value.verdict
+  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+  if (error instanceof Blocked) return error.verdict
+  if (error instanceof Page.NavigationError) return error.download ? undefined : "error"
+  if (error instanceof NavigationFailed || error instanceof Page.PageCrashed) return "error"
+  if (error instanceof NoAnswer) return "timeout"
+  return undefined
+}
+
+/**
+ * The Verdict a diagnostic attempt ended with, for the Retry Rules to act on:
+ * its page's, `error` for a page that could not be loaded or crashed. A file to
+ * download, a page closed because one of its targets was not set up, and the
+ * Engine's own failures have none, and end the diagnosis, as they end a Fetch.
+ */
+export const diagnosticRetryVerdictOf = (
+  exit: Exit.Exit<{ readonly verdict: VerdictName; readonly error?: DiagnosticResult["error"] }, unknown>
+): VerdictName | undefined => {
+  if (Exit.isFailure(exit)) return undefined
+  const { error, verdict } = exit.value
+  if (error === undefined) return verdict
+  return error.type === "NavigationFailed" && error.message !== targetNotSetUp ? verdict : undefined
+}
+
 /**
  * The Verdict an attempt ended with, for its Site's Playbook to learn from:
- * its page's, a block's included; `error` when the page could not be loaded,
- * or its renderer crashed; `timeout` when it did not answer in time. An
- * attempt that tells nothing of its Site has none: a file to download; in
- * `http` Mode, a response that is no page, such as an image or a PDF; a
- * failure of the Engine's own; an attempt cut short; and a page that failed
- * with one of the errors of a Session's exit before any request was sent
+ * the one the Retry Rules act on ({@link retryVerdictOf}), unless the
+ * attempt tells nothing of its Site, as also a page that failed with one of
+ * the errors of a Session's exit before any request was sent does
  * ({@link failedOnItsExit}). Through a Proxy Source, such a page failed on
  * its Session's exit, which no site saw. Direct, it may be the site's, but
  * every Mode makes the same handshake in the same browser, so it tells
  * nothing of which Mode works there. Any other failure to load, such as a
  * certificate the browser refuses, is `error`.
  */
-export const verdictOf = (
-  exit: Exit.Exit<{ readonly verdict: VerdictName }, { readonly _tag: string }>
-): VerdictName | undefined => {
-  if (Exit.isSuccess(exit)) return exit.value.verdict
-  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
-  if (error instanceof Blocked) return error.verdict
-  if (error instanceof Page.NavigationError) return toldNothingOfItsSite(error) ? undefined : "error"
-  if (error instanceof NavigationFailed || error instanceof Page.PageCrashed) return "error"
-  if (error instanceof Timeout) return "timeout"
-  return undefined
+export const verdictOf = (exit: AttemptExit): VerdictName | undefined => {
+  const error = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined
+  return error instanceof Page.NavigationError && toldNothingOfItsSite(error) ? undefined : retryVerdictOf(exit)
 }
 
 /** Builds the Fetcher. */
@@ -497,79 +650,141 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   )
 
   /**
-   * A Fresh Session for `request`, its page's turn among its Site's
-   * requests, and what `load` does with them: open its page and navigate it,
-   * telling through `failure` how the navigation failed, if it did. A
-   * navigation that failed on the Session's exit ({@link failedOnItsExit})
-   * loads once more, in a new Session on another exit and a turn of its own,
-   * when Sessions leave through a Proxy Source and the request has time left
-   * for a page. The first Session is closed first, and what it carried
-   * counts in the new one's `transferred`, as the request's cost. Each
-   * Session's Exit IP check gets at most `checkShare` of the time left.
+   * Runs `request`'s attempts under its Retry Rules, each in a Fresh Session
+   * of its own, with its page's turn among its Site's requests, by what
+   * `load` does with them, and returns how the last attempt ended, in which
+   * Session, and how many attempts were made.
+   *
+   * After an attempt whose Verdict is not `ok`, the rules' next action for
+   * it that can run (see `NextAction.next`) closes its Session and begins
+   * another attempt, while the page has time left. One that cannot begin,
+   * with no turn or no time for its page, leaves the attempt before it as
+   * the last. `plan` tells `load` how the rules shape the attempt: when its
+   * `wait` ends, and how long its page may take to answer. Each Session's
+   * Exit IP check gets at most `checkShare` of the request's time left, and
+   * `bytes` counts every Session's, the closed ones' and that of an attempt
+   * that did not begin included.
    */
-  const inSession = Effect.fn("Fetcher.inSession")(function*<A, E>(
-    request: FetchRequest,
-    startedAt: number,
-    load: (session: Session, turn: Turn) => Effect.Effect<A, E, Scope.Scope>,
-    failure: (loaded: A) => Page.NavigationError | undefined
-  ) {
-    const scope = yield* Scope.Scope
-    // Each Session in a scope of its own, so that the first can be closed for the next.
-    const attempt = Effect.fn("Fetcher.attemptInSession")(function*() {
-      const own = yield* Scope.fork(scope)
-      return yield* Effect.gen(function*() {
-        // The page's turn, once the Session is ready, keeps its place in
-        // flight until the page and the Session have closed.
-        const { prepared: session, turn } = yield* turnAfter(
-          politeness,
-          Site.of(request.url),
-          pageDeadline(request, startedAt),
-          Effect.gen(function*() {
-            return yield* pool.fresh({
-              ...(request.country === undefined ? {} : { country: request.country }),
-              ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
-              checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare)
-            })
-          })
-        )
-        return { own, session, loaded: yield* whileSetUp(session, load(session, turn)) }
-      }).pipe(Scope.provide(own))
-    })
-
-    const first = yield* attempt()
-    const failed = failure(first.loaded)
-    if (
-      failed === undefined || !failedOnItsExit(failed) || pool.direct ||
-      (yield* Clock.currentTimeMillis) >= pageDeadline(request, startedAt)
+  const underRetryRules = Effect.fn("Fetcher.underRetryRules")(
+    function*<A extends { readonly verdict: VerdictName }, E>(
+      request: FetchRequest,
+      startedAt: number,
+      load: (session: Session, turn: Turn, plan: AttemptPlan) => Effect.Effect<A, E, Scope.Scope>,
+      retryVerdict: (exit: Exit.Exit<A, NoInfer<E>>) => VerdictName | undefined
     ) {
-      return { session: first.session, loaded: first.loaded, retried: undefined }
+      const scope = yield* Scope.Scope
+      const rules = request.retryRules
+      const deadline = pageDeadline(request, startedAt)
+      const retried: Array<Retried> = []
+      let carried = 0
+      let before: Ended<A, E> | undefined
+      for (let attempts = 1;; attempts++) {
+        const attemptStartedAt = yield* Clock.currentTimeMillis
+        // Each attempt's Session in a scope of its own, so that it can be closed for the next.
+        const own = yield* Scope.fork(scope)
+        const taken = new Set<RetryAction>()
+        const situation = (pageCanWait: boolean): NextAction.Situation => ({
+          pageCanWait,
+          direct: pool.direct,
+          attemptsLeft: rules.maxAttempts - attempts
+        })
+        // The rules' next action for the page once it has ended as `verdict`.
+        const nextAfter = (verdict: VerdictName) => NextAction.next(rules, verdict, taken, situation(false))
+        const actionCanFollow = (verdict: VerdictName) => nextAfter(verdict) !== undefined
+        const plan: AttemptPlan = {
+          waitUntil: Effect.fn("Fetcher.waitUntil")(function*(verdict: BlockVerdict) {
+            if (NextAction.next(rules, verdict, taken, situation(true)) !== "wait") return undefined
+            taken.add("wait")
+            return actionCanFollow(verdict)
+              ? Math.min((yield* Clock.currentTimeMillis) + rules.waitMs, deadline)
+              : deadline
+          }),
+          actionCanFollow,
+          answerShare: actionCanFollow("timeout") ? answerShare : 1
+        }
+        // The attempt's Session as soon as it is ready, so that its bytes
+        // count even when its page then gets no turn.
+        let prepared: Session | undefined
+        const begun = yield* Effect.exit(
+          Effect.gen(function*() {
+            // The page's turn, once the Session is ready, keeps its place in
+            // flight until the page and the Session have closed.
+            const { prepared: session, turn } = yield* turnAfter(
+              politeness,
+              Site.of(request.url),
+              deadline,
+              Effect.gen(function*() {
+                prepared = yield* pool.fresh({
+                  ...(request.country === undefined ? {} : { country: request.country }),
+                  ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
+                  checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare)
+                })
+                return prepared
+              })
+            )
+            const outcome = yield* Effect.exit(load(session, turn, plan))
+            return { session, outcome }
+          }).pipe(Scope.provide(own))
+        )
+        const failure = Exit.isSuccess(begun)
+          ? Option.getOrUndefined(Exit.findErrorOption(begun.value.outcome))
+          : Option.getOrUndefined(Exit.findErrorOption(begun))
+        if (notBegun(failure) && before !== undefined) {
+          // Annotated, since the assignment inside the effect above is not
+          // one TypeScript narrows by.
+          const preparedSession: Session | undefined = prepared
+          const bytes = carried + (preparedSession === undefined ? 0 : yield* preparedSession.transferred)
+          yield* Scope.close(own, Exit.void)
+          const last = retried.at(-1)
+          if (last !== undefined) retried[retried.length - 1] = { ...last, begun: false }
+          const ended: Ended<A, E> = { ...before, bytes: Effect.succeed(bytes), retried }
+          return ended
+        }
+        if (Exit.isFailure(begun)) return yield* Effect.failCause(begun.cause)
+        const { session, outcome } = begun.value
+        const verdict = retryVerdict(outcome)
+        const action = verdict === undefined ? undefined : nextAfter(verdict)
+        if (verdict === undefined || action === undefined || (yield* Clock.currentTimeMillis) >= deadline) {
+          const ended: Ended<A, E> = {
+            outcome,
+            session,
+            attempts,
+            bytes: Effect.map(session.transferred, (bytes) => bytes + carried),
+            retried
+          }
+          return ended
+        }
+        yield* Effect.logInfo("The attempt's page was not ok, so the Retry Rules try again").pipe(
+          Effect.annotateLogs({ session: session.id, attempt: attempts, verdict, action })
+        )
+        retried.push({ verdict, action, tookMs: (yield* Clock.currentTimeMillis) - attemptStartedAt, begun: true })
+        carried += yield* session.transferred
+        yield* Scope.close(own, Exit.void)
+        before = { outcome, session, attempts, bytes: Effect.succeed(carried), retried }
+      }
     }
-    yield* Effect.logWarning("The page failed on the Session's exit, so it loads again in a new Session").pipe(
-      Effect.annotateLogs({ session: first.session.id, reason: failed.reason })
-    )
-    const carried = yield* first.session.transferred
-    yield* Scope.close(first.own, Exit.void)
-    const { session, loaded } = yield* attempt()
-    return {
-      session: { ...session, transferred: Effect.map(session.transferred, (bytes) => bytes + carried) },
-      loaded,
-      retried: failed
-    }
-  })
+  )
 
-  /** Fails with `Timeout` when the time for the page ran out while its Session was prepared. */
+  /**
+   * Fails with `NotBegun` when the time for the page ran out while its
+   * Session was prepared.
+   */
   const checkTimeLeft = Effect.fn("Fetcher.checkTimeLeft")(function*(request: FetchRequest, deadline: number) {
     return yield* Clock.currentTimeMillis.pipe(
       Effect.filterOrFail(
         (now) => now < deadline,
         () =>
-          new Timeout({
-            message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session`,
-            timeoutMs: request.timeoutMs
-          })
+          new NotBegun({ message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session` })
       ),
       Effect.asVoid
     )
+  })
+
+  /** When the page must give its first answer by, under `plan`: undefined when by `deadline`. */
+  const answerByOf = Effect.fn("Fetcher.answerByOf")(function*(plan: AttemptPlan, deadline: number) {
+    if (plan.answerShare >= 1) return undefined
+    const now = yield* Clock.currentTimeMillis
+    return now + (deadline - now) * plan.answerShare
   })
 
   /**
@@ -577,64 +792,79 @@ export const make = Effect.fn("Fetcher.make")(function*() {
    * turn among its Site's requests, by `deadline`, watching its documents
    * from before the navigation, so that those the page goes on to after it
    * settles are seen too. A navigation the browser could not load at all is
-   * returned, for `inSession` to read, and so is a renderer that crashed
-   * while loading it, for the attempt to fail with.
+   * returned, for the attempt to fail with, and so are a renderer that
+   * crashed while loading it and a page that gave no answer by the time
+   * `plan` gives it.
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
-    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number) {
+    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number, plan: AttemptPlan) {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
       yield* turn.start
       // The time left read now, once the page is open and the request has
       // started, so that the navigation ends by `deadline`.
-      const navigation = yield* navigateInTurn(turn, page, request.url, {
+      const watched = yield* watchInTurn(turn, page, request.url, {
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
         ...navigateOptions(request, pool)
-      }).pipe(Effect.catchTags({
-        NavigationError: (error) => Effect.succeed(error),
-        PageCrashed: (error) => Effect.succeed(error)
-      }))
+      })
+      const answerBy = yield* answerByOf(plan, deadline)
+      const navigation = yield* answeredBy(page, watched, request.url, answerBy).pipe(
+        Effect.catchTags({
+          NavigationError: (error) => Effect.succeed(error),
+          PageCrashed: (error) => Effect.succeed(error)
+        })
+      )
       return { page, snapshot, navigation }
     }
   )
 
   /**
-   * Judges the page a navigation reached, by `deadline`; a navigation the
-   * browser could not load, or whose renderer crashed, fails with its error,
-   * and a block is the error `Blocked`. A page that was first a block and
-   * then replaced itself with one that is not, as a check in the browser
-   * does once it passes, gives how long that took, from the block's Verdict
-   * to the new page's.
+   * Judges the page a navigation reached; a navigation the browser could not
+   * load, or whose renderer crashed, fails with its error, one that got no
+   * answer with `NoAnswer`, and a block is the error `Blocked`. When the Retry
+   * Rules `wait` after a block (`plan`), the page is given until the wait ends
+   * to replace itself, and each document it brings is judged. A page that was
+   * first a block and then replaced itself with one that is not, as a check in
+   * the browser does once it passes, gives how long that took, from the block's
+   * Verdict to the new page's.
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
     page: Page.Page,
     snapshot: DocumentSnapshot,
-    navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed,
-    deadline: number
+    navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer,
+    plan: AttemptPlan
   ) {
     const { url } = request
-    if (navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed) return yield* navigation
+    if (
+      navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
+      navigation instanceof NoAnswer
+    ) return yield* navigation
     if (navigation.response === undefined) {
       return navigation.loaded
         ? yield* new Internal({
           message: `${withoutQuery(url)} went on to a document without an HTTP response, such as a blank page`
         })
-        : yield* new Timeout({ message: `${withoutQuery(url)} did not answer in time`, timeoutMs: request.timeoutMs })
+        : yield* new NoAnswer({ url })
     }
 
     let read = yield* judged(request, page, snapshot)
     const blockedAt = isBlock(read.verdict) ? yield* Clock.currentTimeMillis : undefined
     // A check in a frame of another site can pass after the page's own
     // network has gone quiet, where the navigation ends; the page then
-    // replaces itself. Each document the Verdict reads as a block waits for
-    // that, as long as the page has time. Chrome's own error page runs
-    // nothing of the site's, so it never replaces itself.
-    while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < deadline) {
-      const reached = yield* awaitOwnNavigation(snapshot, read.navigation.loaderId, "networkQuiet", deadline)
-      if (reached.loaderId === read.navigation.loaderId) break
-      read = yield* judged(request, page, snapshot)
+    // replaces itself. While the rules wait, each document the Verdict reads
+    // as a block waits for that. Chrome's own error page runs nothing of the
+    // site's, so it never replaces itself.
+    const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
+      ? yield* plan.waitUntil(read.verdict)
+      : undefined
+    if (waitEnds !== undefined) {
+      while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds) {
+        const reached = yield* awaitOwnNavigation(snapshot, read.navigation.loaderId, "networkQuiet", waitEnds)
+        if (reached.loaderId === read.navigation.loaderId) break
+        read = yield* judged(request, page, snapshot)
+      }
     }
     const { response, verdict } = read
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
@@ -689,27 +919,41 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   /**
    * Opens the Session's page and navigates it to the request's URL held at
    * its response, in its turn among its Site's requests, by `deadline`:
-   * `None` when no response came in time. It tells the Site's limits how the
-   * site answered, as `navigateInTurn` does for a loaded page: the held
-   * response as its headers arrive, before its body, or no answer when the
-   * navigation failed on the network, unless it failed on the Session's exit,
-   * which no site saw. A navigation the browser could not load at all is
-   * returned, for `inSession` to read.
+   * `None` when no response came in time, and `NoAnswer` when none came by
+   * the time `plan` gives it. It tells the Site's limits how the site
+   * answered, as `watchInTurn` does for a loaded page: the held response
+   * as its headers arrive, before its body, or no answer when the navigation
+   * failed on the network, unless it failed on the Session's exit, which no
+   * site saw. A navigation the browser could not load at all is returned,
+   * for the attempt to fail with.
    */
   const holdIn = Effect.fn("Fetcher.holdIn")(
-    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number) {
+    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number, plan: AttemptPlan) {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
       yield* turn.start
+      let answered = false
       // The time left read now, once the page is open and the request has
       // started, so that the navigation ends by `deadline`.
-      const held = yield* Page.navigateHeld(page, request.url, {
+      const navigation = Page.navigateHeld(page, request.url, {
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
         ...navigateOptions(request, pool),
         // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
-        onHeld: ({ status, headers }) =>
-          turn.answered({ _tag: "Responded", status, retryAfter: headerOf(joinedHeaders(headers), "retry-after") })
+        onHeld: ({ status, headers }) => {
+          answered = true
+          return turn.answered({
+            _tag: "Responded",
+            status,
+            retryAfter: headerOf(joinedHeaders(headers), "retry-after")
+          })
+        }
       }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
+      const held = yield* answeredBy(
+        page,
+        { navigation, answered: () => answered },
+        request.url,
+        yield* answerByOf(plan, deadline)
+      )
       if (held instanceof Page.NavigationError && !failedOnItsExit(held)) yield* turn.answered({ _tag: "NoResponse" })
       return held
     }
@@ -718,18 +962,14 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   /**
    * Reads the response a held navigation reached as a page and judges it as
    * sent: nothing of it ran, so a refusal cannot replace itself. A navigation
-   * the browser could not load fails with its error, a block is the error
-   * `Blocked`, and a response that is no page, `InvalidRequest`.
+   * the browser could not load fails with its error, one that got no answer
+   * with `NoAnswer`, a block is the error `Blocked`, and a response that is
+   * no page, `InvalidRequest`.
    */
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
-    function*(request: FetchRequest, held: Option.Option<Page.HeldResponse> | Page.NavigationError) {
-      if (held instanceof Page.NavigationError) return yield* held
-      if (Option.isNone(held)) {
-        return yield* new Timeout({
-          message: `${withoutQuery(request.url)} did not answer in time`,
-          timeoutMs: request.timeoutMs
-        })
-      }
+    function*(request: FetchRequest, held: Option.Option<Page.HeldResponse> | Page.NavigationError | NoAnswer) {
+      if (held instanceof Page.NavigationError || held instanceof NoAnswer) return yield* held
+      if (Option.isNone(held)) return yield* new NoAnswer({ url: request.url })
       const { url, status, body } = held.value
       const headers = joinedHeaders(held.value.headers)
       const served = Content.readServed({ body, headers: held.value.headers })
@@ -757,45 +997,35 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     }
   )
 
-  /** The page a Fresh Session loads in `headless` Mode, judged. */
-  const loadedPage = Effect.fn("Fetcher.loadedPage")(
-    function*(request: FetchRequest, startedAt: number, deadline: number) {
-      const { session, loaded } = yield* inSession(
-        request,
-        startedAt,
-        (candidate, turn) => navigateIn(request, candidate, turn, deadline),
-        ({ navigation }) => navigation instanceof Page.NavigationError ? navigation : undefined
-      )
+  /** An attempt in `headless` Mode: the page its Session loads, judged. */
+  const loadedPage = (request: FetchRequest, deadline: number) =>
+    Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
+      const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan))
       const { navigation, response, source, verdict } = yield* whileSetUp(
         session,
-        attempt(request, loaded.page, loaded.snapshot, loaded.navigation, deadline)
+        attempt(request, loaded.page, loaded.snapshot, loaded.navigation, plan)
       ).pipe(Effect.onExit((exit) => learn(request, "headless", exit)))
-      return {
-        session,
-        mode: "headless" as const,
-        page: { url: navigation.url, status: response.status, verdict, source, rawHtml: source.html }
-      }
-    }
-  )
+      const fetched: Fetched = { url: navigation.url, status: response.status, verdict, source, rawHtml: source.html }
+      return fetched
+    })
 
-  /** The page a Fresh Session's navigation held at its response gives in `http` Mode, judged. */
-  const heldPage = Effect.fn("Fetcher.heldPage")(
-    function*(request: FetchRequest, startedAt: number, deadline: number) {
-      const { session, loaded } = yield* inSession(
-        request,
-        startedAt,
-        (candidate, turn) => holdIn(request, candidate, turn, deadline),
-        (held) => held instanceof Page.NavigationError ? held : undefined
-      )
-      const page = yield* whileSetUp(session, attemptHeld(request, loaded)).pipe(
+  /** An attempt in `http` Mode: the page its Session's navigation held at its response gives, judged. */
+  const heldPage = (request: FetchRequest, deadline: number) =>
+    Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
+      const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan))
+      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held)).pipe(
         Effect.onExit((exit) => learn(request, "http", exit))
       )
-      return { session, mode: "http" as const, page }
-    }
-  )
+      return fetched
+    })
 
-  // The Fetch, whose page's lack of a turn in time fails as `whenNoTurn`
-  // says: `fetch` and `fetchUnlessHeld` each give their own error.
+  /** How an attempt of either Mode can fail. */
+  type AttemptError =
+    | Effect.Error<ReturnType<ReturnType<typeof loadedPage>>>
+    | Effect.Error<ReturnType<ReturnType<typeof heldPage>>>
+
+  // The Fetch, whose first attempt's lack of a turn in time fails as
+  // `whenNoTurn` says: `fetch` and `fetchUnlessHeld` each give their own error.
   const run = Effect.fn("Fetcher.fetch")(function*<E>(
     request: FetchRequest,
     requestId: string,
@@ -814,9 +1044,22 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       // start to its result, but not the time the cache then takes to keep it.
       const loadStartedAt = yield* Clock.currentTimeMillis
       const deadline = pageDeadline(request, loadStartedAt)
-      const { session, mode, page } = request.mode === "http"
-        ? yield* heldPage(request, loadStartedAt, deadline)
-        : yield* loadedPage(request, loadStartedAt, deadline)
+      const mode = request.mode === "http" ? "http" as const : "headless" as const
+      const load: (
+        session: Session,
+        turn: Turn,
+        plan: AttemptPlan
+      ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> = mode === "http"
+        ? heldPage(request, deadline)
+        : loadedPage(request, deadline)
+      const { outcome, session, attempts, bytes } = yield* underRetryRules(request, loadStartedAt, load, retryVerdictOf)
+      const page = yield* outcome.pipe(
+        // A block counts every attempt the Fetch made, not the last alone.
+        Effect.catchTag(
+          "Blocked",
+          (error) => Effect.fail(new Blocked({ message: error.message, verdict: error.verdict, attempts }))
+        )
+      )
       const rendered = yield* content.render(page.source, { formats, fullPage, mode })
       const meta: Meta = {
         requestId,
@@ -829,8 +1072,9 @@ export const make = Effect.fn("Fetcher.make")(function*() {
           ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
         },
         cached: false,
+        attempts,
         timingsMs: { total: (yield* Clock.currentTimeMillis) - startedAt },
-        cost: { bytes: yield* session.transferred, llmTokens: 0 }
+        cost: { bytes: yield* bytes, llmTokens: 0 }
       }
       // In `http` Mode, the HTML before cleaning is what the server sent, even text the page shows in a `<pre>`.
       const data = { url: page.url, ...rendered, ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }) }
@@ -867,6 +1111,12 @@ export const make = Effect.fn("Fetcher.make")(function*() {
             })
           )
       ),
+      Effect.catchTags({
+        NoAnswer: (error) =>
+          Effect.fail(new Timeout({ message: `${withoutQuery(error.url)} did not answer in time`, timeoutMs })),
+        // The first attempt had no time left for its page.
+        NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs }))
+      }),
       Effect.catchTag(
         "NotHeld",
         () => Effect.fail(new Internal({ message: `The browser loaded ${withoutQuery(url)} instead of holding it` }))
@@ -908,58 +1158,68 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     }
     yield* checkRequest(request, guard)
     yield* checkReferer(request, pool)
-    return yield* Effect.scoped(Effect.gen(function*() {
+    // Reserve time for partial-page capture rather than destroying the
+    // Session when a wait consumes the request's entire budget.
+    const remaining = Effect.fn("Fetcher.diagnosticBudget")(function*() {
+      return Math.max(0, pageDeadline(request, startedAt) - (yield* Clock.currentTimeMillis))
+    })
+
+    /** One diagnostic attempt in `session`: its page, its evidence and its Verdict. */
+    const diagnoseIn = Effect.fn("Fetcher.diagnoseIn")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const notes: Array<string> = []
-      // Reserve time for partial-page capture rather than destroying the
-      // Session when a wait consumes the request's entire budget.
-      const remaining = Effect.fn("Fetcher.diagnosticBudget")(function*() {
-        return Math.max(0, pageDeadline(request, startedAt) - (yield* Clock.currentTimeMillis))
-      })
-      const { session, loaded, retried } = yield* inSession(
-        request,
-        startedAt,
-        (candidate, turn) =>
-          Effect.gen(function*() {
-            const page = yield* candidate.openPage
-            const snapshot = yield* Page.observeDocument(page)
-            const waitForNetwork = yield* Page.observeNetwork(page)
-            yield* turn.start
-            const pageStartedAt = yield* Clock.currentTimeMillis
-            const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
-            const navigated = yield* navigateInTurn(turn, page, request.url, {
-              maxWait: Duration.millis(loadBudget),
-              until: "load",
-              ...navigateOptions(request, pool)
-            }).pipe(
-              Effect.map((navigation) => ({ navigation, error: undefined, failure: undefined })),
-              Effect.catchTags({
-                NavigationError: (failure) =>
-                  Effect.succeed({
-                    navigation: undefined,
-                    error: {
-                      type: failure.download ? "InvalidRequest" as const : "NavigationFailed" as const,
-                      message: errorName(failure.reason)
-                    },
-                    failure
-                  }),
-                PageCrashed: () =>
-                  Effect.succeed({
-                    navigation: undefined,
-                    error: { type: "NavigationFailed" as const, message: "PAGE_CRASHED" },
-                    failure: undefined
-                  })
-              })
-            )
-            return { page, snapshot, waitForNetwork, pageStartedAt, navigated }
-          }),
-        ({ navigated }) => navigated.failure
+      // The page opened and navigated while every target of the Session is set
+      // up, as a Fetch's; a target that fails later leaves the page to be
+      // read, with the error below.
+      const { page, snapshot, waitForNetwork, pageStartedAt, navigated } = yield* whileSetUp(
+        session,
+        Effect.gen(function*() {
+          const opened = yield* session.openPage
+          const openedSnapshot = yield* Page.observeDocument(opened)
+          const openedNetwork = yield* Page.observeNetwork(opened)
+          yield* turn.start
+          const openedAt = yield* Clock.currentTimeMillis
+          const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
+          const watched = yield* watchInTurn(turn, opened, request.url, {
+            maxWait: Duration.millis(loadBudget),
+            until: "load",
+            ...navigateOptions(request, pool)
+          })
+          // As a Fetch's attempt does, so that a page that gives no answer leaves time for a new exit.
+          const answerBy = yield* answerByOf(plan, pageDeadline(request, startedAt))
+          const reached = yield* answeredBy(opened, watched, request.url, answerBy).pipe(
+            // No answer by the rules' bound, or by the load budget, which stops the page as it ends.
+            Effect.map((navigation) =>
+              navigation instanceof NoAnswer
+                ? { navigation: undefined, error: undefined, unanswered: true }
+                : { navigation, error: undefined, unanswered: navigation.response === undefined && !navigation.loaded }
+            ),
+            Effect.catchTags({
+              NavigationError: (failure) =>
+                Effect.succeed({
+                  navigation: undefined,
+                  error: {
+                    type: failure.download ? "InvalidRequest" as const : "NavigationFailed" as const,
+                    message: errorName(failure.reason)
+                  },
+                  unanswered: false
+                }),
+              PageCrashed: () =>
+                Effect.succeed({
+                  navigation: undefined,
+                  error: { type: "NavigationFailed" as const, message: "PAGE_CRASHED" },
+                  unanswered: false
+                })
+            })
+          )
+          return {
+            page: opened,
+            snapshot: openedSnapshot,
+            waitForNetwork: openedNetwork,
+            pageStartedAt: openedAt,
+            navigated: reached
+          }
+        })
       )
-      const { page, snapshot, waitForNetwork, pageStartedAt, navigated } = loaded
-      if (retried !== undefined) {
-        notes.push(
-          `the first Session's exit failed the page with ${errorName(retried.reason)}; loaded again in a new Session`
-        )
-      }
       let operationError: DiagnosticResult["error"] = navigated.error
       let retained: {
         navigation: Page.Navigation & {
@@ -1004,40 +1264,69 @@ export const make = Effect.fn("Fetcher.make")(function*() {
           })
         )
       })
-      // Whether the retained document is one the Verdict reads as a block: a
+      // The block the Verdict reads the retained document as, if it is one: a
       // thin page the site refused, which may still run a check. Only a
       // refused page's document is inspected, so other pages cost nothing.
       // A failed inspection waits for nothing; the final inspection, of the
       // document the attempt then reads, records its error.
-      const retainedIsBlock = Effect.fn("Fetcher.retainedIsBlock")(function*() {
+      const retainedBlock = Effect.fn("Fetcher.retainedBlock")(function*() {
         const { navigation, html } = retained
-        if (navigation.response === undefined || !Verdict.refuses(navigation.response.status)) return false
+        if (navigation.response === undefined || !Verdict.refuses(navigation.response.status)) return undefined
         return yield* inspect({ html, url: navigation.url }, navigation.response).pipe(
-          Effect.map(isBlock),
-          Effect.orElseSucceed(() => false)
+          Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
+          Effect.orElseSucceed(() => undefined)
         )
       })
       yield* capture()
       if (navigated.navigation !== undefined && !navigated.navigation.loaded) notes.push("load event timed out")
-      if (operationError === undefined && options.networkIdleTimeoutMs > 0) {
-        const budget = Math.min(options.networkIdleTimeoutMs, yield* remaining())
-        const deadline = (yield* Clock.currentTimeMillis) + budget
-        let quiet = yield* waitForNetwork(Duration.millis(budget))
-        // A site may refuse a page with one that runs a check in the browser
-        // and, once the check passes, replaces itself with the page asked for.
-        // After a document the Verdict reads as a block, the rest of the
-        // budget waits for that navigation, and then for the network of the
-        // page it brings.
-        const status = retained.navigation.response?.status
-        if (
-          (yield* retainedIsBlock()) && (yield* navigatedItself(retained.navigation.loaderId, deadline))
-        ) {
+      // A page that gave no answer has nothing to wait for.
+      if (navigated.unanswered) notes.push("the page gave no answer in time")
+      const waits = operationError === undefined && !navigated.unanswered
+      // A site may refuse a page with one that runs a check in the browser
+      // and, once the check passes, replaces itself with the page asked for.
+      // After a document the Verdict reads as a block, the Retry Rules'
+      // `wait`, as a Fetch's, waits for that navigation, and the network-idle
+      // budget then for the network of the page it brings, until a document
+      // is no block or the wait ends. Chrome's own error page runs nothing of
+      // the site's, so it never replaces itself. The first document's block
+      // and the rules' wait for it are read before any wait, so that every
+      // wait on a page that stays a block can leave its time to the action
+      // that follows.
+      let block = waits && !retained.navigation.errorPage ? yield* retainedBlock() : undefined
+      const waitEnds = block === undefined ? undefined : yield* plan.waitUntil(block)
+      // `budget`, cut to the page's time left and, while the page is a block
+      // that an action of the rules could follow, to the end of their wait,
+      // or to nothing when they took none.
+      const withinRules = Effect.fn("Fetcher.withinRules")(function*(budget: number) {
+        const now = yield* Clock.currentTimeMillis
+        const actionEnds = block !== undefined && plan.actionCanFollow(block) ? waitEnds ?? now : Infinity
+        return Math.max(0, Math.min(budget, yield* remaining(), actionEnds - now))
+      })
+      // Set by `awaitNetwork`. TypeScript does not follow that assignment, so
+      // it reads `quiet` as always true at the check below, which it is not.
+      let quiet = true
+      // Waits for the page's network to go quiet, within the budget and the rules.
+      const awaitNetwork = Effect.fn("Fetcher.awaitNetwork")(function*() {
+        if (options.networkIdleTimeoutMs === 0) return
+        const budget = yield* withinRules(options.networkIdleTimeoutMs)
+        if (budget > 0) quiet = yield* waitForNetwork(Duration.millis(budget))
+      })
+      if (waits) yield* awaitNetwork()
+      if (waitEnds !== undefined) {
+        // A failure to watch or read the page records its error and ends the wait.
+        while (block !== undefined && (yield* Clock.currentTimeMillis) < waitEnds) {
+          const status = retained.navigation.response?.status
+          if (!(yield* navigatedItself(retained.navigation.loaderId, waitEnds))) break
           notes.push(`the page navigated itself after its ${status}`)
-          quiet = yield* waitForNetwork(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+          yield* awaitNetwork()
+          if (!(yield* capture())) break
+          block = retained.navigation.errorPage ? undefined : yield* retainedBlock()
         }
-        if (!quiet) notes.push("network idle timed out")
       }
-      if (operationError === undefined && options.assertionTimeoutMs > 0 && (options.selector || options.text)) {
+      if (!quiet) notes.push("network idle timed out")
+      if (
+        waits && operationError === undefined && options.assertionTimeoutMs > 0 && (options.selector || options.text)
+      ) {
         const assertion = Effect.gen(function*() {
           while (true) {
             const attached = options.selector
@@ -1052,7 +1341,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
           }
         })
         const seen = yield* assertion.pipe(
-          Effect.timeoutOption(Duration.millis(Math.min(options.assertionTimeoutMs, yield* remaining()))),
+          Effect.timeoutOption(Duration.millis(yield* withinRules(options.assertionTimeoutMs))),
           Effect.catch((error) => {
             operationError = diagnosticError(error)
             return Effect.succeed(Option.some(undefined))
@@ -1071,7 +1360,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       // rather than what reading the closed page answered. `failed` has
       // failed already, or does not by the time no time has passed.
       if (Option.isSome(yield* Effect.flip(session.failed).pipe(Effect.timeoutOption(Duration.zero)))) {
-        operationError = { type: "NavigationFailed", message: "TARGET_NOT_SET_UP" }
+        operationError = { type: "NavigationFailed", message: targetNotSetUp }
       }
       const verdict = operationError !== undefined ? "error" : navigation.response === undefined
         ? "timeout"
@@ -1083,12 +1372,37 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         notes.push(`screenshot failed: ${error._tag}`)
         return Effect.succeed(undefined)
       }))
-      const result: DiagnosticResult = {
+      return {
         url,
         ...(navigation.response === undefined ? {} : { status: navigation.response.status }),
         verdict,
         html,
         ...(screenshotBase64 === undefined ? {} : { screenshotBase64 }),
+        pageStartedAt,
+        capturedAt,
+        notes,
+        ...(operationError === undefined ? {} : { error: operationError })
+      }
+    })
+
+    return yield* Effect.scoped(Effect.gen(function*() {
+      const { outcome, session, retried } = yield* underRetryRules(
+        request,
+        startedAt,
+        diagnoseIn,
+        diagnosticRetryVerdictOf
+      )
+      const { pageStartedAt, capturedAt, notes, ...attempted } = yield* outcome
+      const result: DiagnosticResult = {
+        ...attempted,
+        notes: [
+          ...retried.map(({ verdict, action, tookMs, begun }, index) =>
+            `attempt ${index + 1} ended ${verdict} after ${tookMs} ms; the Retry Rules took ${action}${
+              begun ? "" : ", which got no turn or no time for its page"
+            }`
+          ),
+          ...notes
+        ],
         session: {
           id: session.id,
           os: session.os,
@@ -1099,9 +1413,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
           session: pageStartedAt - startedAt,
           page: capturedAt - pageStartedAt,
           total: (yield* Clock.currentTimeMillis) - startedAt
-        },
-        notes,
-        ...(operationError === undefined ? {} : { error: operationError })
+        }
       }
       return result
     })).pipe(

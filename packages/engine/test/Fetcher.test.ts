@@ -3,7 +3,15 @@ import { assert, describe, it } from "@effect/vitest"
 import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Timeout } from "@xrio/contract"
 import { Page, Targets } from "@xrio/driver"
 import { Effect, Exit, Schema } from "effect"
-import { checkRequest, failedOnItsExit, notSetUp, verdictOf } from "../src/Fetcher.ts"
+import {
+  checkRequest,
+  diagnosticRetryVerdictOf,
+  failedOnItsExit,
+  NoAnswer,
+  notSetUp,
+  retryVerdictOf,
+  verdictOf
+} from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 
 const failure = (reason: string, requestSent = false) =>
@@ -65,7 +73,7 @@ describe("verdictOf", () => {
     assert.strictEqual(verdictOf(Exit.fail(failure("net::ERR_SSL_PROTOCOL_ERROR", true))), "error")
     assert.strictEqual(verdictOf(Exit.fail(new NavigationFailed({ message: "", reason: "ERR_UNSAFE_PORT" }))), "error")
     assert.strictEqual(verdictOf(Exit.fail(new Page.PageCrashed({ url: "https://a.test/" }))), "error")
-    assert.strictEqual(verdictOf(Exit.fail(new Timeout({ message: "", timeoutMs: 1_000 }))), "timeout")
+    assert.strictEqual(verdictOf(Exit.fail(new NoAnswer({ url: "https://a.test/" }))), "timeout")
   })
 
   it("is none for an attempt that tells nothing of its Site", () => {
@@ -81,6 +89,34 @@ describe("verdictOf", () => {
     // The browser's failure, not the site's.
     assert.isUndefined(verdictOf(Exit.fail(notSetUpFrame)))
     assert.isUndefined(verdictOf(Exit.interrupt()))
+    // The Fetch's own time running out, or a turn that never came, is no attempt's answer.
+    assert.isUndefined(verdictOf(Exit.fail(new Timeout({ message: "", timeoutMs: 1_000 }))))
+  })
+})
+
+describe("retryVerdictOf", () => {
+  it("is error for a page that failed on its Session's exit, which another exit can cure", () => {
+    assert.strictEqual(retryVerdictOf(Exit.fail(failure("net::ERR_TUNNEL_CONNECTION_FAILED"))), "error")
+    assert.strictEqual(retryVerdictOf(Exit.fail(failure("net::ERR_CONNECTION_RESET", true))), "error")
+  })
+
+  it("is the Verdict of a page, a block's included, and timeout for a page that did not answer", () => {
+    assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "empty" })), "empty")
+    const blocked = new Blocked({ message: "refused", verdict: "captcha", attempts: 1 })
+    assert.strictEqual(retryVerdictOf(Exit.fail(blocked)), "captcha")
+    assert.strictEqual(retryVerdictOf(Exit.fail(new NoAnswer({ url: "https://a.test/" }))), "timeout")
+  })
+
+  it("is none for an outcome no action can change: a file to download, or the Engine's own failure", () => {
+    const download = new Page.NavigationError({
+      url: "https://a.test/file.csv",
+      reason: "net::ERR_ABORTED",
+      download: true,
+      requestSent: true
+    })
+    assert.isUndefined(retryVerdictOf(Exit.fail(download)))
+    assert.isUndefined(retryVerdictOf(Exit.fail(new Internal({ message: "The browser did not answer in time" }))))
+    assert.isUndefined(retryVerdictOf(Exit.interrupt()))
   })
 })
 
@@ -105,4 +141,27 @@ describe("checkRequest", () => {
       assert.notInclude(error.message, "s3cret")
       assert.strictEqual(error.url, request.url)
     }))
+})
+
+describe("diagnosticRetryVerdictOf", () => {
+  it("is the Verdict of a diagnosed page, and error for one that could not be loaded or crashed", () => {
+    assert.strictEqual(diagnosticRetryVerdictOf(Exit.succeed({ verdict: "blocked" })), "blocked")
+    const failed = { type: "NavigationFailed" as const, message: "ERR_CONNECTION_RESET" }
+    assert.strictEqual(diagnosticRetryVerdictOf(Exit.succeed({ verdict: "error", error: failed })), "error")
+    const crashed = { type: "NavigationFailed" as const, message: "PAGE_CRASHED" }
+    assert.strictEqual(diagnosticRetryVerdictOf(Exit.succeed({ verdict: "error", error: crashed })), "error")
+  })
+
+  it("is none for what ends a diagnosis: a target not set up, a file to download, the Engine's own failure", () => {
+    for (
+      const error of [
+        { type: "NavigationFailed" as const, message: notSetUp(notSetUpFrame).reason },
+        { type: "InvalidRequest" as const, message: "ERR_ABORTED" },
+        { type: "Internal" as const, message: "The browser did not answer in time" }
+      ]
+    ) {
+      assert.isUndefined(diagnosticRetryVerdictOf(Exit.succeed({ verdict: "error", error })), error.message)
+    }
+    assert.isUndefined(diagnosticRetryVerdictOf(Exit.fail(new Internal({ message: "" }))))
+  })
 })

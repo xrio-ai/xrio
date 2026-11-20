@@ -105,9 +105,10 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
       const refused = yield* Effect.flip(fetcher.fetch(yield* request(`${site.origin}/refused`, { mode: "http" })))
       assert.strictEqual(refused._tag, "Blocked")
 
+      // Each attempt the Retry Rules make is counted: the refusal's four, each in a new Session.
       assert.deepStrictEqual(
         [yield* attempts("headless", "ok"), yield* attempts("http", "ok"), yield* attempts("http", "blocked")],
-        [1, 1, 1]
+        [1, 1, 4]
       )
       assert.deepStrictEqual([yield* timed("fetched"), yield* timed("Blocked")], [2, 1])
       assert.strictEqual((yield* Metric.value(Telemetry.browsers)).value, 1)
@@ -182,7 +183,7 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
         }
         assert.include(metrics, `{"key":"reason","value":{"stringValue":"refused"}}`)
         const logs = exported("/v1/logs")
-        assert.include(logs, "The page failed on the Session's exit, so it loads again in a new Session")
+        assert.include(logs, "The attempt's page was not ok, so the Retry Rules try again")
         assert.include(logs, `{"key":"requestId","value":{"stringValue":"${requestId}"}}`)
 
         // Everything sent, searched for what must never leave the machine.

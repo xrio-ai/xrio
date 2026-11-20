@@ -7,6 +7,7 @@ import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result, Schema, type Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
+import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
@@ -23,6 +24,7 @@ import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import {
   eventually,
   type FailingExit,
+  listen,
   makeFakeProxy,
   makeStalledSite,
   makeTextSite,
@@ -136,6 +138,15 @@ const site = makeTextSite({
   "/diagnostic-challenge": html(403, challenge),
   "/diagnostic-challenge-429": html(429, challenge),
   "/diagnostic-check": html(200, passingCheckPage(1_500)),
+  // A check that replaces itself with another, which then lets the page through.
+  "/checked-twice": html(
+    403,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/checked-twice-again'), 1000)</script>")
+  ),
+  "/checked-twice-again": html(
+    429,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/diagnostic-final'), 1000)</script>")
+  ),
   // A refusal that replaces itself with a page that settles only after its
   // text has come, and one that replaces itself with a page the browser
   // cannot load.
@@ -294,6 +305,7 @@ const throughProxy = (failingExits: ReadonlyArray<FailingExit> = [], siteLimits?
     const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
     const httpsSite = yield* makeTlsTextSite({
       "/article": html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)),
+      "/blank": html(200, page("")),
       "/away": { status: 302, body: "", headers: { location: nowhere } },
       ...redirectChains
     })
@@ -353,7 +365,7 @@ const slowCacheFiles = (delays: CacheDelays) =>
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
 const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(`${user}:secret`).toString("base64")}`
 
-const retryWarning = "The page failed on the Session's exit, so it loads again in a new Session"
+const retryMessage = "The attempt's page was not ok, so the Retry Rules try again"
 
 /** What `effect` gives, with the messages it logged. */
 const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -432,6 +444,38 @@ const headersOf = (received: ReadonlyArray<Received>, path: string) => {
 /** The client hints among a request's headers, in lower case, and its other headers, each in order. */
 const hints = (headers: ReadonlyArray<string>) => headers.filter((header) => header.startsWith("sec-ch-ua"))
 const rest = (headers: ReadonlyArray<string>) => headers.filter((header) => !header.startsWith("sec-ch-ua"))
+
+/**
+ * A thin refusal that, once loaded, adds an image from `stalled`, a site whose
+ * answers never end, so that the page's network never goes quiet.
+ */
+const refusalNeverQuiet = (stalled: string) =>
+  page(
+    "<h1>Access denied</h1><script>addEventListener(\"load\", () => { document.body.append(Object.assign(new Image(), "
+      + `{ src: "${stalled}" })) })</script>`
+  )
+
+/**
+ * A site that refuses its first request for its page with `refusal`, as a
+ * site may refuse a Session, and serves the article to every request after
+ * it; with the statuses it answered the page's requests with.
+ */
+const refusingFirst = (refusal = page("<h1>Access denied</h1>")) =>
+  Effect.gen(function*() {
+    const statuses: Array<number> = []
+    const server = createServer((incoming, response) => {
+      // The browser's own requests, such as for a favicon, are not the page's.
+      if (incoming.url !== "/") {
+        response.writeHead(404).end()
+        return
+      }
+      const status = statuses.length === 0 ? 403 : 200
+      statuses.push(status)
+      response.writeHead(status, { "content-type": "text/html; charset=utf-8" })
+      response.end(status === 403 ? refusal : page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))
+    })
+    return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, statuses }
+  })
 
 /**
  * Asserts that each hop of the `http` chain sent what the same hop of the
@@ -627,7 +671,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("retains a refused page and viewport JPEG without changing the Fetch error contract", () =>
         Effect.gen(function*() {
-          const result = yield* diagnostic("/diagnostic-refusal")
+          const { origin } = yield* LocalSite
+          // No action after the refusal, so that one attempt is read at once.
+          const result = yield* fetcherDiagnose(`${origin}/diagnostic-refusal`, {}, { retryRules: { blocked: [] } })
           yield* Schema.decodeUnknownEffect(DiagnosticResult)(result)
           assert.deepStrictEqual([result.status, result.verdict, result.error], [403, "blocked", undefined])
           assert.include(result.html, "Request refused")
@@ -656,7 +702,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("pairs a late redirected document with its own HTTP response after an assertion wait", () =>
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
-          const result = yield* diagnostic("/diagnostic-late-redirect", { selector: "#finished" })
+          // No wait of the Retry Rules, so that the assertion's wait is the one that sees the redirect.
+          const result = yield* fetcherDiagnose(`${origin}/diagnostic-late-redirect`, { selector: "#finished" }, {
+            retryRules: { blocked: [] }
+          })
           assert.deepStrictEqual([result.url, result.status, result.verdict], [`${origin}/diagnostic-final`, 201, "ok"])
           assert.include(result.html, "Visible destination content")
           assert.notInclude(result.html, "Checking")
@@ -676,13 +725,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.include(result.html, "Visible destination content")
             assert.deepStrictEqual(result.notes, [`the page navigated itself after its ${status}`])
           }
-          // The budget bounds the wait: a refusal that never navigates is read
-          // once it runs out, counted from after the page's first capture.
-          // Under twice the budget, so a wait that ran the budget again fails.
-          const refused = yield* diagnostic("/diagnostic-refusal", { networkIdleTimeoutMs: 3_000 })
+          // The Retry Rules' wait bounds the wait for the page to replace
+          // itself: with no action after it, a refusal that never navigates
+          // is read once the time the request gives the page runs out.
+          const timeoutMs = 6_000 * timeScale
+          const refused = yield* fetcherDiagnose(`${origin}/diagnostic-refusal`, { networkIdleTimeoutMs: 1_000 }, {
+            timeoutMs,
+            retryRules: { maxAttempts: 1 }
+          })
           assert.deepStrictEqual([refused.status, refused.verdict, refused.notes], [403, "blocked", []])
-          assert.isAtLeast(refused.timingsMs.page, 3_000)
-          assert.isBelow(refused.timingsMs.page, 5_000)
+          assert.isAtLeast(refused.timingsMs.total, timeoutMs * 0.9)
+          assert.isBelow(refused.timingsMs.total, timeoutMs)
         }))
 
       it.effect("reads the page a check in a frame of another site lets through, at the same address", () =>
@@ -698,6 +751,78 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual(
             served.filter((entry) => entry.path === "/passed-in-a-frame").map((entry) => entry.status),
             [403, 200]
+          )
+        }))
+
+      it.effect("waits as the Retry Rules say through each check a page replaces itself with, network-idle budget or none", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          for (const networkIdleTimeoutMs of [1_000, 0]) {
+            const result = yield* diagnostic("/checked-twice", { networkIdleTimeoutMs })
+            assert.deepStrictEqual(
+              [result.url, result.status, result.verdict],
+              [`${origin}/diagnostic-final`, 201, "ok"],
+              String(networkIdleTimeoutMs)
+            )
+            assert.deepStrictEqual(result.notes, [
+              "the page navigated itself after its 403",
+              "the page navigated itself after its 429"
+            ])
+          }
+          const { data, meta } = yield* fetchPath("/checked-twice")
+          assert.deepStrictEqual([data.url, meta.verdict, meta.attempts], [`${origin}/diagnostic-final`, "ok", 1])
+        }))
+
+      it.effect("ends a diagnostic wait for a page that never goes quiet when the Retry Rules' wait ends", () =>
+        Effect.gen(function*() {
+          const stalled = yield* makeStalledSite("x")
+          // A check that replaces itself with a refusal whose network never goes quiet.
+          const { origin } = yield* makeTextSite({
+            "/checking": html(
+              403,
+              page("<h1>Checking</h1><script>setTimeout(() => location.replace('/refused'), 1000)</script>")
+            ),
+            "/refused": html(403, refusalNeverQuiet(stalled.origin))
+          })
+          const timeoutMs = 20_000 * timeScale
+          const result = yield* fetcherDiagnose(
+            `${origin}/checking`,
+            { networkIdleTimeoutMs: timeoutMs, assertionTimeoutMs: 0 },
+            { timeoutMs, retryRules: { maxAttempts: 2, waitMs: 3_000 } }
+          )
+          // The first attempt's wait ended in time for the new Session.
+          assert.match(
+            result.notes[0] ?? "",
+            /^attempt 1 ended blocked after \d+ ms; the Retry Rules took new-session$/
+          )
+        }))
+
+      it.effect("leaves the time of a refused page's network wait to the new Session the Retry Rules take", () =>
+        Effect.gen(function*() {
+          const stalled = yield* makeStalledSite("x")
+          const { origin, statuses } = yield* refusingFirst(refusalNeverQuiet(stalled.origin))
+          const timeoutMs = 20_000 * timeScale
+          const result = yield* fetcherDiagnose(
+            `${origin}/`,
+            { networkIdleTimeoutMs: timeoutMs, assertionTimeoutMs: 0 },
+            { timeoutMs, retryRules: { maxAttempts: 2, waitMs: 2_000 } }
+          )
+          assert.deepStrictEqual([result.status, result.verdict, statuses], [200, "ok", [403, 200]])
+        }))
+
+      it.effect("leaves the time of a refused page's assertion to the new Session the Retry Rules take", () =>
+        Effect.gen(function*() {
+          const { origin, statuses } = yield* refusingFirst()
+          const timeoutMs = 20_000 * timeScale
+          const result = yield* fetcherDiagnose(
+            `${origin}/`,
+            { networkIdleTimeoutMs: 0, assertionTimeoutMs: timeoutMs, selector: "article" },
+            { timeoutMs, retryRules: { maxAttempts: 2, waitMs: 2_000 } }
+          )
+          assert.deepStrictEqual([result.status, result.verdict, statuses], [200, "ok", [403, 200]])
+          assert.match(
+            result.notes[0] ?? "",
+            /^attempt 1 ended blocked after \d+ ms; the Retry Rules took new-session$/
           )
         }))
 
@@ -767,8 +892,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.match(meta.requestId, /^[\da-f-]{36}$/)
           assert.match(meta.session.id, /^[\da-f]{16}$/)
           assert.deepStrictEqual(
-            [meta.status, meta.verdict, meta.mode, meta.cached, meta.session.exitCountry, meta.cost.llmTokens],
-            [200, "ok", "headless", false, "DE", 0]
+            [
+              meta.status,
+              meta.verdict,
+              meta.mode,
+              meta.cached,
+              meta.attempts,
+              meta.session.exitCountry,
+              meta.cost.llmTokens
+            ],
+            [200, "ok", "headless", false, 1, "DE", 0]
           )
           assert.isAbove(meta.cost.bytes, data.markdown?.length ?? 0)
           assert.isAbove(meta.timingsMs.total, 0)
@@ -798,8 +931,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isFalse((yield* fetchPath("/cached")).meta.cached)
           assert.strictEqual(requestsFor("/cached"), 2)
 
+          // One attempt each, with no rule after a refusal, so that each Fetch is one request.
           for (let attempt = 0; attempt < 2; attempt++) {
-            const error = yield* Effect.flip(fetchPath("/cached-refusal", { maxAgeMs: 60_000 }))
+            const error = yield* Effect.flip(
+              fetchPath("/cached-refusal", { maxAgeMs: 60_000, retryRules: { blocked: [] } })
+            )
             assert.strictEqual(error._tag, "Blocked")
           }
           assert.strictEqual(requestsFor("/cached-refusal"), 2)
@@ -828,13 +964,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const { origin, served } = yield* makeBlockSite
           // Every page is fetched, four at a time, before any is compared, so
           // that a failure shows every page that differs. A block is waited
-          // for until its time is up, so each page has less than the default.
+          // for until its time is up, so each page has less than the default,
+          // and one attempt, so that the Retry Rules start no other.
           const timeoutMs = 10_000 * timeScale
           const outcomes = yield* Effect.forEach(
             blockPages,
             ({ path }) =>
               Effect.flatMap(
-                request({ url: `${origin}${path}`, timeoutMs }),
+                request({ url: `${origin}${path}`, timeoutMs, retryRules: { maxAttempts: 1 } }),
                 (fetchRequest) =>
                   fetcher.fetch(fetchRequest).pipe(
                     Effect.map((response): Readonly<Record<string, unknown>> => ({
@@ -892,6 +1029,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const { data, meta } = yield* fetchPath(path)
             assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}${final}`, status, "ok"], path)
             assert.include(data.markdown ?? "", text, path)
+            // Through the Retry Rules' wait, in the attempt's own Session.
+            assert.strictEqual(meta.attempts, 1, path)
           }
         }))
 
@@ -970,6 +1109,57 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([error._tag, error._tag === "Timeout" ? error.timeoutMs : 0], ["Timeout", 3_000])
         }))
 
+      it.effect("fetches the page a site refused the first Session in a new one, through the Retry Rules", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, statuses } = yield* refusingFirst()
+          // The default rules, with a short wait, which the refusal never ends.
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({ url: `${origin}/`, retryRules: { waitMs: 1_000 } })
+          )
+          assert.deepStrictEqual([meta.status, meta.verdict, meta.attempts, statuses], [200, "ok", 2, [403, 200]])
+          assert.include(data.markdown ?? "", "old stone bridges")
+        }))
+
+      it.effect("makes no more attempts than the limit, within the request's time, and counts them in Blocked", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          const sent = () => received.filter(({ line }) => line.startsWith("GET /diagnostic-refusal ")).length
+          const timeoutMs = 20_000 * timeScale
+          // The last attempt's wait, which nothing could follow, lasts until
+          // the page's time runs out, so each Fetch ends within its time, as
+          // Blocked; a rule without a wait or a new Session ends it at the
+          // first refusal.
+          const cases = [
+            [{ waitMs: 500 }, 4],
+            [{ waitMs: 500, maxAttempts: 2 }, 2],
+            [{ blocked: [] }, 1]
+          ] as const
+          for (const [retryRules, attempts] of cases) {
+            const before = sent()
+            const startedAt = yield* Clock.currentTimeMillis
+            const error = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs, retryRules }))
+            assert.deepStrictEqual(
+              [error._tag, error._tag === "Blocked" ? error.attempts : 0, sent() - before],
+              ["Blocked", attempts, attempts],
+              JSON.stringify(retryRules)
+            )
+            const took = (yield* Clock.currentTimeMillis) - startedAt
+            assert.isBelow(took, attempts === 1 ? timeoutMs * 0.9 : timeoutMs, JSON.stringify(retryRules))
+          }
+        }))
+
+      it.effect("waits for a block until the page's time runs out when no action of the rules could follow", () =>
+        Effect.gen(function*() {
+          const timeoutMs = 5_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            fetchPath("/diagnostic-refusal", { timeoutMs, retryRules: { maxAttempts: 1, waitMs: 500 } })
+          )
+          assert.deepStrictEqual([error._tag, error._tag === "Blocked" ? error.attempts : 0], ["Blocked", 1])
+          assert.isAtLeast((yield* Clock.currentTimeMillis) - startedAt, timeoutMs * 0.9)
+        }))
+
       it.effect("fails with NavigationFailed when the page cannot be loaded, with the browser's reason", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
@@ -993,7 +1183,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             [error._tag, error._tag === "NavigationFailed" ? error.reason : ""],
             ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR"]
           )
-          assert.notInclude(messages, retryWarning)
+          assert.notInclude(messages, retryMessage)
         }))
 
       it.effect("fetches a page in http Mode as the server sent it, asking for nothing after its document", () =>
@@ -1175,7 +1365,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         ]
         assert.deepStrictEqual(outcomes, ["ok", "Blocked", "NavigationFailed", "InvalidRequest"])
         const playbook = yield* playbooks.show(local)
-        assert.deepStrictEqual(playbook.modes, { http: { attempts: 3, succeeded: 1, successRate: 1 / 3 } })
+        // Each of the refusal's four attempts, in a new Session each, is one
+        // of its own; a page that could not be loaded takes no new exit, as
+        // Sessions go Direct.
+        assert.deepStrictEqual(playbook.modes, { http: { attempts: 6, succeeded: 1, successRate: 1 / 6 } })
       }))
 
     it.effect("teaches the Site's Playbook how each attempt ended, and how long a check took to clear", () =>
@@ -1657,17 +1850,81 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article` }))
           )
           assert.match(data.markdown ?? "", /^# Rivers of Europe/)
-          assert.include(messages, retryWarning)
+          assert.include(messages, retryMessage)
           // The new Session's own exit, the second, with its Exit IP checked.
           const [, second, ...others] = proxy.exits()
           assert.deepStrictEqual(
-            [second, others.length, meta.session.exitCountry],
-            [credentials(`user-session-${meta.session.id}`), 0, "DE"]
+            [second, others.length, meta.session.exitCountry, meta.attempts],
+            [credentials(`user-session-${meta.session.id}`), 0, "DE", 2]
           )
           // Once every connection has closed, what each exit carried is known:
           // the cost holds the first exit's bytes beside the second's.
           yield* eventually(() => proxy.open() === 0)
           assert.isAbove(meta.cost.bytes, proxy.exchanged(second))
+          assert.isAtMost(meta.cost.bytes, proxy.exchanged())
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "takes a new exit for a page that gives no answer, within half the page's time, and counts the attempts",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite, proxy } = yield* throughProxy(["stalling"])
+          const timeoutMs = 20_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          const { meta } = yield* fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article`, timeoutMs }))
+          assert.deepStrictEqual([meta.status, meta.verdict, meta.attempts, proxy.exits().length], [200, "ok", 2, 2])
+          // The first page waited for its answer for half the time it had, not all of it.
+          assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs * 0.9)
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "diagnoses a page that gives no answer from a new exit, within half the page's time, and notes it",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite, proxy } = yield* throughProxy(["stalling"])
+          const timeoutMs = 20_000 * timeScale
+          // A load budget as long as the request's, which the first exit would take whole.
+          const result = yield* fetcher.diagnose(
+            yield* request({ url: `${httpsSite.origin}/article`, timeoutMs }),
+            yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
+              loadTimeoutMs: timeoutMs,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: 0
+            })
+          )
+          assert.deepStrictEqual([result.status, result.verdict, proxy.exits().length], [200, "ok", 2])
+          assert.match(result.notes[0] ?? "", /^attempt 1 ended timeout after \d+ ms; the Retry Rules took new-exit$/)
+          // A load budget that ends first, with an assertion that would wait out the rest of the page's time.
+          const again = yield* throughProxy(["stalling"])
+          const shortLoad = yield* again.fetcher.diagnose(
+            yield* request({ url: `${again.httpsSite.origin}/article`, timeoutMs }),
+            yield* Schema.decodeUnknownEffect(DiagnosticOptions)({
+              loadTimeoutMs: 1_000,
+              networkIdleTimeoutMs: 0,
+              assertionTimeoutMs: timeoutMs,
+              selector: "article"
+            })
+          )
+          assert.deepStrictEqual([shortLoad.status, shortLoad.verdict, again.proxy.exits().length], [200, "ok", 2])
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "counts the bytes of a Session prepared for an attempt that got no turn",
+      () =>
+        Effect.gen(function*() {
+          // Ten minutes between two of a Site's requests leave the second no turn.
+          const { fetcher, httpsSite, proxy } = yield* throughProxy([], { ...unlimited, intervalMs: 600_000 })
+          const { meta } = yield* fetcher.fetch(
+            yield* request({ url: `${httpsSite.origin}/blank`, retryRules: { empty: ["new-session"] } })
+          )
+          const [first, second] = proxy.exits()
+          assert.deepStrictEqual([meta.verdict, meta.attempts, second === undefined], ["empty", 1, false])
+          // The second Session checked its Exit IP through its own exit before its page got no turn.
+          yield* eventually(() => proxy.open() === 0)
+          assert.isAbove(meta.cost.bytes, proxy.exchanged(first))
           assert.isAtMost(meta.cost.bytes, proxy.exchanged())
         })
     )
@@ -1688,7 +1945,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
           assert.match(data.markdown ?? "", /^# Rivers of Europe/)
           assert.strictEqual(meta.mode, "http")
-          assert.include(messages, retryWarning)
+          assert.include(messages, retryMessage)
         })
     )
 
@@ -1706,58 +1963,69 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
 
     it.effect.skipIf(process.platform === "win32")(
-      "loads a page whose tunnel did not open once more, on another exit, and fails with the last error",
+      "loads a page whose tunnel did not open again, on another exit each time, up to the attempt limit, and fails with the last error",
       () =>
         Effect.gen(function*() {
           const { fetcher, nowhere, proxy } = yield* throughProxy()
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: nowhere })))
           assert.deepStrictEqual(
             [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
-            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 2]
+            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 4]
           )
+          const once = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: nowhere, retryRules: { maxAttempts: 2 } }))
+          )
+          assert.deepStrictEqual([once._tag, proxy.exits().length], ["NavigationFailed", 6])
         })
     )
 
     it.effect.skipIf(process.platform === "win32")(
-      "counts the page loaded again in a new Session as a new request of its Site",
+      "counts each attempt as a new request of its Site, and ends with the one before an attempt that gets no turn",
       () =>
         Effect.gen(function*() {
           // Ten minutes between two of a Site's requests leave the second no turn.
           const { fetcher, httpsSite, proxy } = yield* throughProxy(["breaking"], { ...unlimited, intervalMs: 600_000 })
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article` })))
-          assert.deepStrictEqual([error._tag, proxy.exits().length], ["Timeout", 2])
-          assert.include(error.message, "its requests start 600000 ms apart")
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
+            ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 2]
+          )
         })
     )
 
     it.effect.skipIf(process.platform === "win32")(
-      "does not load a page again when its TLS failed after the site read the request",
+      "loads a page again on another exit when its TLS failed after the site read the request, unless the request's rules say otherwise",
       () =>
         Effect.gen(function*() {
           const { fetcher, proxy, refusingSite } = yield* throughProxy()
+          const outcome = (error: { readonly _tag: string }) => [
+            error._tag,
+            error._tag === "NavigationFailed" && "reason" in error ? error.reason : "",
+            refusingSite.requests(),
+            proxy.exits().length
+          ]
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${refusingSite.origin}/` })))
-          assert.deepStrictEqual(
-            [
-              error._tag,
-              error._tag === "NavigationFailed" ? error.reason : "",
-              refusingSite.requests(),
-              proxy.exits().length
-            ],
-            ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 1, 1]
+          assert.deepStrictEqual(outcome(error), ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 4, 4])
+          const once = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${refusingSite.origin}/`, retryRules: { error: [] } }))
           )
+          assert.deepStrictEqual(outcome(once), ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 5, 5])
         })
     )
 
     it.effect.skipIf(process.platform === "win32")(
-      "does not load a page again after a redirect, whose server read the first request",
+      "takes a new exit as the request's rules say for a page that failed after a redirect",
       () =>
         Effect.gen(function*() {
           const { fetcher, httpsSite, proxy } = yield* throughProxy()
-          const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${httpsSite.origin}/away` })))
+          const error = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${httpsSite.origin}/away`, retryRules: { maxAttempts: 2 } }))
+          )
           assert.deepStrictEqual(
             [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
-            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 1]
+            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 2]
           )
+          assert.lengthOf(httpsSite.received.filter(({ line }) => line.startsWith("GET /away ")), 2)
         })
     )
 
@@ -1778,10 +2046,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             [result.status, result.error, result.session.exitCountry, proxy.exits()[1]],
             [200, undefined, "DE", credentials(`user-session-${result.session.id}`)]
           )
-          assert.include(
-            result.notes,
-            "the first Session's exit failed the page with ERR_SSL_PROTOCOL_ERROR; loaded again in a new Session"
-          )
+          assert.match(result.notes[0] ?? "", /^attempt 1 ended error after \d+ ms; the Retry Rules took new-exit$/)
         })
     )
   })

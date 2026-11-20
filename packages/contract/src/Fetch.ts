@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
 import { CountryCode, Format, HttpUrl, Mode, PersonaOs, ResolvedMode, Verdict } from "./Common.ts"
+import { RetryRules } from "./RetryRules.ts"
 
 // Each default applies when a request is decoded from its wire form, where
 // the field may be left out, and when one is constructed in code.
@@ -8,6 +9,9 @@ const defaultFormats = Effect.succeed<readonly [Format, ...Array<Format>]>(["mar
 const defaultMode = Effect.succeed<Mode>("auto")
 const defaultFullPage = Effect.succeed(false)
 const defaultTimeoutMs = Effect.succeed(60_000)
+// The Retry Rules' defaults, as a request leaves them out and as code makes them.
+const defaultRetryRulesEncoded = Effect.succeed({})
+const defaultRetryRules = Effect.sync(() => new RetryRules({}))
 
 /**
  * How old, in milliseconds, a cached result may be for a request to take it
@@ -96,17 +100,26 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * same `fullPage`, `mode`, `country`, `persona` and `referer`, where
    * leaving `referer` out, which arrives from the default page, and `null`,
    * which arrives from none, differ, and a named one counts as the URL
-   * Standard parses it. `timeoutMs` and `maxAgeMs` do not count. Results are
-   * also kept apart by the Engine's own settings that change them: its
-   * browser and screen, where Sessions learn their location, how they
-   * leave, and the private destinations it lets through, so that a page it
-   * no longer lets through is never returned.
+   * Standard parses it. `timeoutMs`, `maxAgeMs` and `retryRules` do not
+   * count. Results are also kept apart by the Engine's own settings that
+   * change them: its browser and screen, where Sessions learn their
+   * location, how they leave, and the private destinations it lets through,
+   * so that a page it no longer lets through is never returned.
    *
    * The Engine keeps a cached result for a time of its own, 7 days unless
    * its settings say otherwise (`defaultCacheRetentionMs`), and returns it
    * no longer than that, so a request that allows more takes none older.
    */
-  maxAgeMs: Schema.optionalKey(MaxAgeMs)
+  maxAgeMs: Schema.optionalKey(MaxAgeMs),
+  /**
+   * What to do when an attempt's Verdict is not `ok` (see `RetryRules`):
+   * each rule or limit given replaces its default, and the others keep
+   * theirs. Every attempt runs within `timeoutMs`.
+   */
+  retryRules: RetryRules.pipe(
+    Schema.withDecodingDefault(defaultRetryRulesEncoded),
+    Schema.withConstructorDefault(defaultRetryRules)
+  )
 }) {}
 
 /** Facts about a page taken from its markup. */
@@ -162,12 +175,22 @@ export const Meta = Schema.Struct({
   /**
    * With `cached`, how long ago the page was loaded, in milliseconds. A
    * cached result's `status`, `verdict`, `mode` and `session` are those of
-   * that load, and its `cost` is 0, since nothing was loaded for it.
+   * that load, as are its `attempts`, and its `cost` is 0, since nothing was
+   * loaded for it.
    */
   ageMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /**
+   * How many attempts the result took, the first included (see `RetryRules`).
+   * A cached result keeps those of the load it came from.
+   */
+  attempts: Schema.Int,
   timingsMs: Schema.Struct({ total: Schema.Finite }),
   cost: Schema.Struct({
-    /** Bytes sent and received through the request's route, as a metered Proxy Source counts them. */
+    /**
+     * Bytes sent and received through the request's routes, as a metered
+     * Proxy Source counts them: those of every Session the request used,
+     * the ones its Retry Rules closed included.
+     */
     bytes: Schema.Int,
     llmTokens: Schema.Int
   })
