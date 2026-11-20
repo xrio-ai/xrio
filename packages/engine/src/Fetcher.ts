@@ -107,8 +107,20 @@ export class Fetcher extends Context.Service<Fetcher, {
    * navigation's request and nothing after it, and the Formats are made of what
    * the server sent; see `Page.navigateHeld` for how a redirect's requests
    * differ. A refusal is judged as sent, since nothing of it runs. A response
-   * that is neither HTML nor text, such as an image or a PDF, or a file to
+   * that is neither HTML, text nor a PDF, such as an image, or a file to
    * download, is the error `InvalidRequest`, which names it.
+   *
+   * A PDF's text is read from its body, the response to the Session's own
+   * navigation, in both Modes (see `Content.readPdf`), and its Formats are
+   * made of the HTML that gives, all of it, as with `fullPage`. In `http` Mode
+   * that is the body held; in `headless` Mode, the body of a document whose
+   * headers leave it to be a PDF is read as it arrives, before the page gets
+   * it, and the page then loads it in Chrome's PDF viewer, as Chrome does,
+   * but for a PDF Chrome would save as a file, which is held as in `http`
+   * Mode, so that the Session saves nothing.
+   * A PDF that needs a password to open, or that is too damaged or too large
+   * to read, is the error `InvalidRequest`, which says which, whatever the
+   * Retry Rules say: another Session would get the same file.
    *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn. A Fetch whose first attempt gets
@@ -243,6 +255,16 @@ export const countryRefused = (error: CountryUnavailable) =>
 export const osRefused = (error: OsUnavailable) =>
   new InvalidRequest({ message: `Cannot present ${error.os}: ${error.reason}` })
 
+/** The error for a PDF whose text cannot be read, which says why. */
+export const pdfRefused = (url: string, error: Content.UnreadablePdf) => {
+  const why = {
+    needsPassword: "that needs a password to open; Xrio reads PDFs anyone can open",
+    tooLarge: "too large to read",
+    damaged: `too damaged to read: ${error.detail}`
+  }[error.reason]
+  return new InvalidRequest({ message: `${withoutQuery(url)} is a PDF ${why}` })
+}
+
 /**
  * What a page closed because one of its targets was not set up reports: the
  * `reason` of a Fetch's `NavigationFailed`, and the `message` of a diagnosis's
@@ -311,6 +333,16 @@ const respondedWith = (response: Protocol.Network.Response): Answer => ({
   _tag: "Responded",
   status: response.status,
   retryAfter: headerOf(response.headers, "retry-after")
+})
+
+/**
+ * A response paused at the DevTools Fetch domain, to be read or held, as the
+ * politeness limits read it: by its status and headers.
+ */
+const respondedPaused = (response: Pick<Page.HeldResponse, "status" | "headers">): Answer => ({
+  _tag: "Responded",
+  status: response.status,
+  retryAfter: headerOf(joinedHeaders(response.headers), "retry-after")
 })
 
 /**
@@ -405,24 +437,35 @@ const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
  * Session's, lasts, so that a `Retry-After` holds the Site while a page still
  * loads, or once it has replaced itself; and that it gave no answer when the
  * navigation failed on the network before any response, unless it failed on
- * the Session's exit, which no site saw, or found a file to download.
+ * the Session's exit, which no site saw, or found a file to download. The
+ * documents whose responses its caller has told the turn of already, as
+ * ones whose bodies are read before the page gets them, are in `told`, by
+ * their loaders' ids: each counts as the site's answer, and is not told
+ * again when the page gets it, so that each response counts once.
  */
 const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
-  function*(turn: Turn, page: Page.Page, url: string, options: Page.NavigateOptions) {
+  function*(
+    turn: Turn,
+    page: Page.Page,
+    url: string,
+    options: Page.NavigateOptions,
+    told: ReadonlySet<string> = new Set()
+  ) {
     let responded = false
     const responses = yield* Page.observeDocumentResponses(page)
-    yield* Effect.forkScoped(Stream.runForEach(responses, (response) => {
+    yield* Effect.forkScoped(Stream.runForEach(responses, ({ loaderId, response }) => {
       responded = true
-      return turn.answered(respondedWith(response))
+      return told.has(loaderId) ? Effect.void : turn.answered(respondedWith(response))
     }))
+    const answered = () => responded || told.size > 0
     const navigation = Page.navigate(page, url, options).pipe(
       Effect.tapError((error) =>
-        error instanceof Page.NavigationError && !responded && !toldNothingOfItsSite(error)
+        error instanceof Page.NavigationError && !answered() && !toldNothingOfItsSite(error)
           ? turn.answered({ _tag: "NoResponse" })
           : Effect.void
       )
     )
-    return { navigation, answered: () => responded }
+    return { navigation, answered }
   }
 )
 
@@ -489,8 +532,13 @@ interface Fetched {
   readonly status: number
   readonly verdict: VerdictName
   readonly source: Content.Source
-  /** The HTML before cleaning: the document as the browser built it, or in `http` Mode what the server sent. */
+  /**
+   * The HTML before cleaning: the document as the browser built it, or in
+   * `http` Mode what the server sent; for a PDF, the HTML made of its text.
+   */
   readonly rawHtml: string
+  /** Whether the page is a PDF, whose Formats are made of all of its text. */
+  readonly pdf: boolean
 }
 
 /** How the Retry Rules shape one attempt, for it to carry out. */
@@ -545,6 +593,25 @@ interface Ended<A, E> {
    * the last too when the attempt its action began did not begin.
    */
   readonly retried: ReadonlyArray<Retried>
+}
+
+/**
+ * What to do with a response to a page's document in `headless` Mode, by its
+ * headers: read the body of one that may be a PDF Chrome shows, and let it
+ * through to the PDF viewer; hold one that may be a PDF Chrome would save as
+ * a file, as `http` Mode holds a response, so that the Session saves nothing;
+ * and let any other through unread (`Content.mayBePdf`).
+ */
+const pdfReading = (response: Pick<Page.HeldResponse, "headers">): Page.BodyReading => {
+  const pdf = Content.mayBePdf(response.headers)
+  return pdf === "shown" ? "read" : pdf === "saved" ? "held" : "unread"
+}
+
+/** A page a `headless` attempt opened: what follows its document, and what reads its PDFs' bodies. */
+interface OpenedPage {
+  readonly page: Page.Page
+  readonly snapshot: Page.CurrentDocument
+  readonly bodies: Page.DocumentBodies
 }
 
 /**
@@ -648,10 +715,10 @@ type AttemptExit = Exit.Exit<{ readonly verdict: VerdictName }, { readonly _tag:
  * page's, a block's included; `error` when the page could not be loaded, or
  * its renderer crashed; `timeout` when it did not answer in time. An attempt
  * that ends the Fetch whatever the rules say has none: a file to download; in
- * `http` Mode, a response that is no page, such as an image or a PDF; a page
- * closed because one of its targets was not set up; a wait condition the
- * browser cannot read, or that did not hold in the page's time; a failure of
- * the Engine's own; and an attempt cut short.
+ * `http` Mode, a response that is no page, such as an image; a PDF that
+ * cannot be read; a page closed because one of its targets was not set up; a
+ * wait condition the browser cannot read, or that did not hold in the page's
+ * time; a failure of the Engine's own; and an attempt cut short.
  */
 export const retryVerdictOf = (exit: AttemptExit): VerdictName | undefined => {
   if (Exit.isSuccess(exit)) return exit.value.verdict
@@ -727,12 +794,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   })
 
   /**
-   * Reads the page's current document and judges it. A document the browser
-   * could not load, as when a page replaces itself with an unreachable one,
-   * fails with the browser's reason.
+   * Reads the page's current document and judges it: for a PDF, the HTML
+   * made of the text of its body, which `bodies` read as it arrived. A
+   * document the browser could not load, as when a page replaces itself with
+   * an unreachable one, fails with the browser's reason.
    */
   const judged = Effect.fn("Fetcher.judged")(
-    function*(request: FetchRequest, page: Page.Page, snapshot: Page.CurrentDocument) {
+    function*(request: FetchRequest, { bodies, page, snapshot }: OpenedPage) {
       const { navigation, html } = yield* Page.readDocument(page, snapshot)
       const { networkError, response } = navigation
       if (networkError !== undefined) {
@@ -746,8 +814,28 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           message: `${withoutQuery(request.url)} went on to a document without an HTTP response, such as a blank page`
         })
       }
-      const source = { html, url: navigation.url }
-      return { navigation, response, source, verdict: yield* inspect(source, response) }
+      const pdf = Page.showsPdf(navigation)
+      const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
+      return { navigation, response, source, pdf, verdict: yield* inspect(source, response) }
+    }
+  )
+
+  /**
+   * The HTML made of the text of the PDF a document loaded, from the body
+   * `bodies` read as it arrived. Every PDF Chrome shows has a body read, as
+   * its headers leave it to be one (`Content.mayBePdf`), so a PDF without one
+   * is the Engine's failure.
+   */
+  const pdfHtmlOf = Effect.fn("Fetcher.pdfHtmlOf")(
+    function*(
+      document: { readonly url: string; readonly loaderId: Protocol.Network.LoaderId },
+      bodies: Page.DocumentBodies
+    ) {
+      const response = bodies.of(document.loaderId)
+      if (Option.isNone(response)) {
+        return yield* new Internal({ message: `The body of the PDF ${withoutQuery(document.url)} was not read` })
+      }
+      return yield* content.readPdf(response.value.body)
     }
   )
 
@@ -895,8 +983,10 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * Opens the Session's page and navigates it to the request's URL, in its
    * turn among its Site's requests, by `deadline`, watching its documents
    * from before the navigation, so that those the page goes on to after it
-   * settles are seen too. A navigation the browser could not load at all is
-   * returned, for the attempt to fail with, and so are a renderer that
+   * settles are seen too, and reading the body of each that may be a PDF as
+   * it arrives, or holding it (`pdfReading`), each such response the site's
+   * answer as its headers arrive. A navigation the browser could not load at
+   * all is returned, for the attempt to fail with, and so are a renderer that
    * crashed while loading it and a page that gave no answer by the time
    * `plan` gives it. The request's wait condition, if any, is watched from
    * before the navigation, so that a selector the browser cannot read fails
@@ -907,6 +997,22 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
+      // A response whose body is read tells the Site's limits how the site
+      // answered as its headers arrive, before its body, which may be slow;
+      // `watchInTurn` then tells them nothing more of it.
+      const told = new Set<string>()
+      // A held response is read whole only when its headers and first bytes
+      // make it a PDF, as they do for `http` Mode's whole body: any other, such
+      // as a file sent as bytes of no stated kind, fails from its first bytes.
+      const bodies = yield* Page.readDocumentBodies(
+        page,
+        pdfReading,
+        (response) => {
+          told.add(response.loaderId)
+          return turn.answered(respondedPaused(response))
+        },
+        ({ headers }, start) => Content.isPdf({ body: start, headers })
+      )
       const ready = request.waitFor === undefined
         ? undefined
         : yield* WaitCondition.watch(page, request.waitFor, request.url, content)
@@ -916,7 +1022,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       const watched = yield* watchInTurn(turn, page, request.url, {
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
         ...navigateOptions(request, pool)
-      })
+      }, told)
       const answerBy = yield* answerByOf(plan, deadline)
       const navigation = yield* answeredBy(page, watched, request.url, answerBy).pipe(
         Effect.catchTags({
@@ -924,7 +1030,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           PageCrashed: (error) => Effect.succeed(error)
         })
       )
-      return { page, snapshot, navigation, ready }
+      return { page, snapshot, bodies, navigation, ready }
     }
   )
 
@@ -943,14 +1049,15 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
-    page: Page.Page,
-    snapshot: Page.CurrentDocument,
-    navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer,
+    opened: OpenedPage & {
+      readonly navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer
+      readonly ready: WaitCondition.Watched | undefined
+    },
     plan: AttemptPlan,
-    ready: WaitCondition.Watched | undefined,
     deadline: number
   ) {
     const { url } = request
+    const { navigation, ready, snapshot } = opened
     if (
       navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
       navigation instanceof NoAnswer
@@ -963,7 +1070,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         : yield* new NoAnswer({ url })
     }
 
-    let read = yield* judged(request, page, snapshot)
+    let read = yield* judged(request, opened)
     const blockedFor = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
     // A check in a frame of another site can pass after the page's own
     // network has gone quiet, where the navigation ends; the page then
@@ -977,17 +1084,18 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds) {
         const reached = yield* awaitOwnNavigation(snapshot, read.navigation.loaderId, "networkQuiet", waitEnds)
         if (reached.loaderId === read.navigation.loaderId) break
-        read = yield* judged(request, page, snapshot)
+        read = yield* judged(request, opened)
       }
     }
     // How long a block took to clear, before any wait of the caller's.
     const clearedAfterMs = blockedFor === undefined || isBlock(read.verdict) ? undefined : yield* blockedFor
-    if (ready !== undefined && !isBlock(read.verdict)) {
+    // A PDF's text is in its body, read as it arrived, never in the page, so it waits for nothing.
+    if (ready !== undefined && !isBlock(read.verdict) && !read.pdf) {
       if (!(yield* ready.until(deadline))) {
         return yield* new NotReady({ url: read.navigation.url, condition: ready.description })
       }
       // The page may have changed, or gone on to another document, while it was waited for.
-      read = yield* judged(request, page, snapshot)
+      read = yield* judged(request, opened)
     }
     const { response, verdict } = read
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
@@ -1062,13 +1170,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
         ...navigateOptions(request, pool),
         // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
-        onHeld: ({ status, headers }) => {
+        onHeld: (response) => {
           answered = true
-          return turn.answered({
-            _tag: "Responded",
-            status,
-            retryAfter: headerOf(joinedHeaders(headers), "retry-after")
-          })
+          return turn.answered(respondedPaused(response))
         }
       }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
       const held = yield* answeredBy(
@@ -1084,10 +1188,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
   /**
    * Reads the response a held navigation reached as a page and judges it as
-   * sent: nothing of it ran, so a refusal cannot replace itself. A navigation
-   * the browser could not load fails with its error, one that got no answer
-   * with `NoAnswer`, a block is the error `Blocked`, and a response that is
-   * no page, `InvalidRequest`.
+   * sent: nothing of it ran, so a refusal cannot replace itself. A PDF is
+   * read as the HTML made of its text. A navigation the browser could not
+   * load fails with its error, one that got no answer with `NoAnswer`, a
+   * block is the error `Blocked`, and a response that is no page,
+   * `InvalidRequest`.
    */
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(request: FetchRequest, held: Option.Option<Page.HeldResponse> | Page.NavigationError | NoAnswer) {
@@ -1106,7 +1211,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           message: `${withoutQuery(url)} is ${served.mediaType}, not a page; Xrio fetches pages`
         })
       }
-      const source = { html: served.html, url }
+      const html = served._tag === "Pdf" ? yield* content.readPdf(body) : served.html
+      const source = { html, url }
       const verdict = yield* inspect(source, { status, headers })
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) {
@@ -1116,19 +1222,41 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           attempts: 1
         })
       }
-      return { url, status, verdict, source, rawHtml: served.text }
+      const fetched: Fetched = served._tag === "Pdf"
+        ? { url, status, verdict, source, rawHtml: html, pdf: true }
+        : { url, status, verdict, source, rawHtml: served.text, pdf: false }
+      return fetched
     }
   )
 
-  /** An attempt in `headless` Mode: the page its Session loads, judged. */
+  /**
+   * An attempt in `headless` Mode: the page its Session loads, judged; or a
+   * PDF Chrome would save as a file, held at its response, as `http` Mode
+   * holds a response, and read as one.
+   */
   const loadedPage = (request: FetchRequest, deadline: number) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan))
-      const { navigation, response, source, verdict } = yield* whileSetUp(
+      // Holding the response fails the navigation, which then has nothing more to say.
+      const held = loaded.navigation instanceof Page.NavigationError ? loaded.bodies.held() : Option.none()
+      if (Option.isSome(held)) {
+        const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held)).pipe(
+          Effect.onExit((exit) => learn(request, "headless", exit))
+        )
+        return fetched
+      }
+      const { navigation, pdf, response, source, verdict } = yield* whileSetUp(
         session,
-        attempt(request, loaded.page, loaded.snapshot, loaded.navigation, plan, loaded.ready, deadline)
+        attempt(request, loaded, plan, deadline)
       ).pipe(Effect.onExit((exit) => learn(request, "headless", exit)))
-      const fetched: Fetched = { url: navigation.url, status: response.status, verdict, source, rawHtml: source.html }
+      const fetched: Fetched = {
+        url: navigation.url,
+        status: response.status,
+        verdict,
+        source,
+        rawHtml: source.html,
+        pdf
+      }
       return fetched
     })
 
@@ -1183,7 +1311,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           (error) => Effect.fail(new Blocked({ message: error.message, verdict: error.verdict, attempts }))
         )
       )
-      const rendered = yield* content.render(page.source, { formats, fullPage, mode })
+      // A PDF has no menus or other parts around its content to leave out.
+      const rendered = yield* content.render(page.source, { formats, fullPage: fullPage || page.pdf, mode })
       // Read before the total, so that Sessions one after another never count more time than the Fetch took.
       const used = yield* usage
       const meta: Meta = {
@@ -1201,7 +1330,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         timingsMs: { total: yield* elapsed },
         cost: { ...used, llmTokens: 0 }
       }
-      // In `http` Mode, the HTML before cleaning is what the server sent, even text the page shows in a `<pre>`.
+      // In `http` Mode, the HTML before cleaning is what the server sent, even
+      // text the page shows in a `<pre>`; for a PDF, the HTML made of its text.
       const data = { url: page.url, ...rendered, ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }) }
       const result: FetchResponse = { data, meta }
       return result
@@ -1263,6 +1393,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         () => Effect.fail(new Internal({ message: `The browser loaded ${withoutQuery(url)} instead of holding it` }))
       ),
       Effect.catchTag("UnreadableContent", internal),
+      Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTags(failures()),
       Effect.catchTag("NoTurnInTime", whenNoTurn)
     )

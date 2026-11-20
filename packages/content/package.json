@@ -6,7 +6,8 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./test/Pdfs": "./test/Pdfs.ts"
   },
   "dependencies": {
     "@mdream/js": "catalog:",
@@ -16,6 +17,7 @@
     "html-encoding-sniffer": "catalog:",
     "linkedom": "catalog:",
     "parse5": "catalog:",
+    "pdfjs-dist": "catalog:",
     "whatwg-mimetype": "catalog:"
   },
   "devDependencies": {

@@ -620,7 +620,8 @@ export const makeHttpSite = (headers: Readonly<Record<string, string>> = {}) =>
 export interface TextAnswer {
   readonly status: number
   readonly body: string | Uint8Array
-  readonly type?: string
+  /** The `Content-Type`, `text/plain` by default; `null` sends none. */
+  readonly type?: string | null
   /** Each header's value, or its values, sent each on a line of its own. */
   readonly headers?: Readonly<Record<string, string | Array<string>>>
 }
@@ -630,7 +631,10 @@ const textAnswers =
   (answers: Readonly<Record<string, TextAnswer>>, received: Array<Received>): RequestListener => (req, res) => {
     received.push(receivedOf(req))
     const answer = answers[req.url ?? ""] ?? { status: 404, body: "not found" }
-    res.writeHead(answer.status, { "content-type": answer.type ?? "text/plain", ...answer.headers })
+    res.writeHead(answer.status, {
+      ...(answer.type === null ? {} : { "content-type": answer.type ?? "text/plain" }),
+      ...answer.headers
+    })
     res.end(answer.body)
   }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { readServed, type ServedResponse } from "../src/Served.ts"
+import { isPdf, mayBePdf, readServed, type ServedResponse } from "../src/Served.ts"
 
 /**
  * A response with `body`, `contentType`'s values, each a `Content-Type`
@@ -76,8 +76,25 @@ describe("readServed", () => {
     }
   })
 
+  it("reads a PDF as a PDF, whose text is in its body", () => {
+    assert.deepStrictEqual(readServed(served("%PDF-1.4", "application/pdf; name=x")), { _tag: "Pdf" })
+    // Whatever its bytes: the caller reads them, and finds out whether they are a PDF's.
+    assert.deepStrictEqual(readServed(served("<p>Not a PDF</p>", "application/pdf")), { _tag: "Pdf" })
+    // And when its headers ask for it to be saved as a file, sniffed from its first bytes or not.
+    assert.deepStrictEqual(readServed(served("%PDF-1.4", "application/pdf", "attachment; filename=a.pdf")), {
+      _tag: "Pdf"
+    })
+    assert.deepStrictEqual(readServed(served("%PDF-1.4", undefined, "attachment")), { _tag: "Pdf" })
+    // And when it is sent as bytes of no stated kind, which other bytes so sent are not.
+    assert.deepStrictEqual(readServed(served("%PDF-1.4", "application/octet-stream")), { _tag: "Pdf" })
+    assert.deepStrictEqual(readServed(served("PK\x03\x04", "application/octet-stream")), {
+      _tag: "Download",
+      mediaType: "application/octet-stream"
+    })
+  })
+
   it("reads what Chrome shows in a viewer as no page, and any other type as a download, by its media type", () => {
-    for (const type of ["image/png", "application/pdf", "image/webp", "video/mp4", "audio/mpeg"]) {
+    for (const type of ["image/png", "image/webp", "video/mp4", "audio/mpeg"]) {
       assert.deepStrictEqual(readServed(served("%PDF-1.4", `${type}; name=x`)), { _tag: "NotAPage", mediaType: type })
     }
     // The `text/` types Chrome downloads, and images it cannot show, among others it does not show.
@@ -231,8 +248,8 @@ describe("readServed", () => {
       const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("plain words", "utf16le")])
       assert.strictEqual(pageOf(served(utf16, type)).text, "plain words")
       // A PDF and an image are named by their first bytes, and PostScript, which Chrome downloads.
+      assert.deepStrictEqual(readServed(served("%PDF-1.4\n%%EOF\n", type)), { _tag: "Pdf" })
       const signed = [
-        ["%PDF-1.4\n%%EOF\n", "application/pdf"],
         ["\x89PNG\r\n\x1a\n", "image/png"],
         ["GIF89a", "image/gif"],
         ["\xff\xd8\xff\xe0", "image/jpeg"],
@@ -490,4 +507,48 @@ describe("readServed", () => {
       )
     }
   )
+})
+
+/** A response's headers alone, as `mayBePdf` reads them. */
+const headers = (response: ServedResponse) => response.headers
+
+describe("mayBePdf", () => {
+  it("leaves a response to be a PDF when its headers name a PDF's type, or a type Chrome sniffs, or none", () => {
+    for (const type of ["application/pdf", "Application/PDF; name=a.pdf", "unknown/unknown", "application/unknown"]) {
+      assert.strictEqual(mayBePdf(headers(served("", type))), "shown", type)
+    }
+    assert.strictEqual(mayBePdf(headers(served(""))), "shown")
+    // A type that does not parse is none, and a PDF's type named last stands.
+    assert.strictEqual(mayBePdf(headers(served("", "not a type"))), "shown")
+    assert.strictEqual(mayBePdf(headers(served("", ["text/html", "application/pdf"]))), "shown")
+    assert.strictEqual(mayBePdf(headers(forbidding("", "application/pdf"))), "shown")
+  })
+
+  it("says Chrome would save a PDF whose headers ask for that as a file", () => {
+    assert.strictEqual(mayBePdf(headers(served("", "application/pdf", "attachment; filename=a.pdf"))), "saved")
+    assert.strictEqual(mayBePdf(headers(served("", undefined, "attachment"))), "saved")
+    // Bytes of no stated kind, which Chrome saves as a file, may be a PDF.
+    assert.strictEqual(mayBePdf(headers(served("", "application/octet-stream"))), "saved")
+  })
+
+  it("leaves no other response to be a PDF, as Chrome shows or downloads it without its PDF viewer", () => {
+    // Chrome shows a PDF sent as plain text as text.
+    for (const type of ["text/html", "text/plain", "application/x-pdf", "image/png"]) {
+      assert.isUndefined(mayBePdf(headers(served("", type))), type)
+    }
+    // Nothing is sniffed with nosniff, whatever the disposition.
+    assert.isUndefined(mayBePdf(headers(forbidding(""))))
+    assert.isUndefined(mayBePdf(headers(served("", "text/html", "attachment; filename=a.html"))))
+  })
+})
+
+describe("isPdf", () => {
+  it("decides from a body's first bytes as readServed does from the whole: a PDF's type whatever they are", () => {
+    // A PDF's header past a blank line, which a reader finds.
+    assert.isTrue(isPdf(served("\n%PDF", "application/pdf", "attachment; filename=a.pdf")))
+    assert.isTrue(isPdf(served("%PDF-", "application/octet-stream")))
+    assert.isTrue(isPdf(served("%PDF-")))
+    assert.isFalse(isPdf(served("PK\x03\x04", "application/octet-stream")))
+    assert.isFalse(isPdf(served("\n%PDF", "application/octet-stream")))
+  })
 })

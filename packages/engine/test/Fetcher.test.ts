@@ -12,6 +12,7 @@ import {
   failedOnItsExit,
   NoAnswer,
   notSetUp,
+  pdfRefused,
   retryVerdictOf,
   verdictOf
 } from "../src/Fetcher.ts"
@@ -110,7 +111,7 @@ describe("retryVerdictOf", () => {
     assert.strictEqual(retryVerdictOf(Exit.fail(new NoAnswer({ url: "https://a.test/" }))), "timeout")
   })
 
-  it("is none for an outcome no action can change: a file to download, or the Engine's own failure", () => {
+  it("is none for an outcome no action can change: a file to download, a PDF that cannot be read, or the Engine's own failure", () => {
     const download = new Page.NavigationError({
       url: "https://a.test/file.csv",
       reason: "net::ERR_ABORTED",
@@ -118,8 +119,26 @@ describe("retryVerdictOf", () => {
       requestSent: true
     })
     assert.isUndefined(retryVerdictOf(Exit.fail(download)))
+    assert.isUndefined(retryVerdictOf(Exit.fail(new Content.UnreadablePdf({ reason: "needsPassword", detail: "" }))))
     assert.isUndefined(retryVerdictOf(Exit.fail(new Internal({ message: "The browser did not answer in time" }))))
     assert.isUndefined(retryVerdictOf(Exit.interrupt()))
+  })
+})
+
+describe("pdfRefused", () => {
+  it("names why a PDF cannot be read, without the URL's query", () => {
+    const url = "https://a.test/report.pdf?token=secret"
+    const message = (reason: Content.UnreadablePdf["reason"]) =>
+      pdfRefused(url, new Content.UnreadablePdf({ reason, detail: "Invalid PDF structure." })).message
+    assert.deepStrictEqual([message("needsPassword"), message("damaged"), message("tooLarge")], [
+      "https://a.test/report.pdf is a PDF that needs a password to open; Xrio reads PDFs anyone can open",
+      "https://a.test/report.pdf is a PDF too damaged to read: Invalid PDF structure.",
+      "https://a.test/report.pdf is a PDF too large to read"
+    ])
+    assert.strictEqual(
+      pdfRefused(url, new Content.UnreadablePdf({ reason: "damaged", detail: "" }))._tag,
+      "InvalidRequest"
+    )
   })
 })
 

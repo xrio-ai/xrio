@@ -2,7 +2,11 @@
 import { Schema } from "effect"
 import { BlockVerdict } from "./Common.ts"
 
-/** The request itself is malformed or asks for something unsupported. */
+/**
+ * The request itself is malformed or asks for something unsupported, or its
+ * URL answers with something Xrio cannot make Formats of, such as a file to
+ * download or a PDF it cannot read.
+ */
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
   message: Schema.String
 }) {}

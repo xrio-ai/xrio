@@ -93,6 +93,18 @@ export type WaitCondition = typeof WaitCondition.Type
  * Retrieve one URL and return its content in the requested Formats: a Fetch
  * of one URL. A Fetch of several, up to 10, is a `FetchUrlsRequest`.
  *
+ * A URL that answers with a PDF returns the PDF's text, in every Mode: its
+ * headings, paragraphs and lists, in reading order, as read from how its
+ * text is laid out, and the title the PDF names, in `metadata`. Every word of
+ * the pages it can read comes out, page numbers included. Text not read as
+ * a heading or a list is a paragraph, and a numbered or lettered list item
+ * keeps its number or letter. Text in images, as on a scanned page, is not
+ * read, so a PDF with no text of its own returns empty `markdown` and
+ * `text`, with any title it names, and the Verdict `empty`. A PDF that needs
+ * a password to open, or that is too damaged to read or too large for the
+ * memory the Engine gives a PDF's reader, fails with `InvalidRequest`, which
+ * says which.
+ *
  * In a browser Mode, each dialog the page or one of its frames opens is
  * answered at once: an `alert` with OK, and the question before leaving a
  * page with Leave, so that the page goes on; a `confirm` and a `prompt` with
@@ -128,7 +140,10 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * arrives from no page and sends no referer, in any browser.
    */
   referer: Schema.optionalKey(Schema.NullOr(HttpUrl)),
-  /** Markdown and text of the whole page instead of its main content. */
+  /**
+   * Markdown and text of the whole page instead of its main content. A
+   * PDF's Markdown and text are of the whole PDF either way.
+   */
   fullPage: Schema.Boolean.pipe(
     Schema.withDecodingDefault(defaultFullPage),
     Schema.withConstructorDefault(defaultFullPage)
@@ -151,7 +166,8 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * rendering: otherwise the Fetch fails with `Timeout`, and the Retry Rules
    * try no other attempt, since that time has run out. Only a browser Mode
    * renders the page, so `auto` then uses one, and `http` fails the request
-   * with `InvalidRequest`.
+   * with `InvalidRequest`. A PDF is read once its body has arrived, without
+   * the condition: its text is never in the page.
    */
   waitFor: Schema.optionalKey(WaitCondition),
   /**
@@ -193,7 +209,10 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   )
 }) {}
 
-/** Facts about a page taken from its markup. */
+/**
+ * Facts about a page taken from its markup, or for a PDF, from what the PDF
+ * says of itself.
+ */
 export const PageMetadata = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
@@ -218,12 +237,16 @@ export const FetchData = Schema.Struct({
   /**
    * The page's HTML before any cleaning: in a browser Mode, the document as
    * the browser built it, the content of shadow roots included; in `http`
-   * Mode, what the server sent.
+   * Mode, what the server sent. For a PDF, in every Mode, the HTML document
+   * Xrio makes of its text, which the other Formats come from.
    */
   rawHtml: Schema.optionalKey(Schema.String),
   /** The same content as `markdown`, as plain text. */
   text: Schema.optionalKey(Schema.String),
-  /** The pages the page links to: absolute http and https URLs, without fragments, each once. */
+  /**
+   * The pages the page links to: absolute http and https URLs, without
+   * fragments, each once. A PDF's links are not read, so it has none.
+   */
   links: Schema.optionalKey(Schema.Array(Schema.String)),
   metadata: Schema.optionalKey(PageMetadata)
 })

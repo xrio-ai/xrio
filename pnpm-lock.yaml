@@ -72,6 +72,9 @@ catalogs:
     parse5:
       specifier: 8.0.1
       version: 8.0.1
+    pdfjs-dist:
+      specifier: 6.5.438
+      version: 6.5.438
     tldts:
       specifier: 7.5.4
       version: 7.5.4
@@ -176,6 +179,9 @@ importers:
       parse5:
         specifier: 'catalog:'
         version: 8.0.1
+      pdfjs-dist:
+        specifier: 'catalog:'
+        version: 6.5.438
       whatwg-mimetype:
         specifier: 'catalog:'
         version: 5.0.0
@@ -1544,6 +1550,10 @@ packages:
   pathe@2.0.3:
     resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
 
+  pdfjs-dist@6.5.438:
+    resolution: {integrity: sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==}
+    engines: {node: '>=22.13.0 || >=24'}
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -1751,6 +1761,9 @@ packages:
 
   zod@4.6.5:
     resolution: {integrity: sha512-v5l/aFXZQeai4awLbOpSoHecE9UiMrnfx75tEXLjNonXVARxQ5mOeipTjROUchszUNCqnE+hqAMujRsRHsut2Q==}
+
+ignoredOptionalDependencies:
+  - '@napi-rs/canvas'
 
 snapshots:
 
@@ -2713,6 +2726,8 @@ snapshots:
       entities: 8.1.0
 
   pathe@2.0.3: {}
+
+  pdfjs-dist@6.5.438: {}
 
   picocolors@1.1.1: {}
 

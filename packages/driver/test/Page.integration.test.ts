@@ -27,6 +27,14 @@ const openPage = (options: BrowserContext.BrowserContextOptions = {}) =>
 
 const maxWait = "10 seconds"
 
+/** A response's `Content-Type`, empty without one. */
+const typeOf = (headers: ReadonlyArray<{ readonly name: string; readonly value: string }>) =>
+  headers.find(({ name }) => name.toLowerCase() === "content-type")?.value ?? ""
+
+/** A response's body as UTF-8 text, empty for none. */
+const textOf = (response: Option.Option<Page.HeldResponse>) =>
+  Option.isSome(response) ? Buffer.from(response.value.body).toString("utf8") : ""
+
 layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   it.effect.skipIf(executablePath === undefined)("loads a page and reads its HTML", () =>
     Effect.gen(function*() {
@@ -91,6 +99,66 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const loaded = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
         assert.strictEqual(loaded.response?.status, 200)
         assert.include(yield* Page.content(page), "<p id=\"marker\">Home</p>")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the body of each document response picked, letting it through to load as it would have, or holding it",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const snapshot = yield* Page.observeDocument(page)
+        const bodies = yield* Page.readDocumentBodies(page, ({ headers }) =>
+          headers.some(({ name }) =>
+              name.toLowerCase() === "content-disposition"
+            )
+            ? "held"
+            : typeOf(headers).startsWith("text/plain")
+            ? "read"
+            : "unread")
+        // Read after a redirect, which goes through unread, and then loaded.
+        const picked = yield* Page.navigate(page, `${server.origin}/redirect-to/${encodeURIComponent("/plain-text")}`, {
+          maxWait
+        })
+        assert.deepStrictEqual([picked.url, picked.response?.status], [`${server.origin}/plain-text`, 200])
+        const { loaderId: pickedLoader } = yield* snapshot()
+        assert.strictEqual(textOf(bodies.of(pickedLoader ?? "")), "Plain words, as sent")
+        assert.include(yield* Page.content(page), "Plain words, as sent</pre>")
+        assert.isTrue(Option.isNone(bodies.held()))
+        // A page not picked loads with its body unread.
+        const home = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        assert.strictEqual(home.response?.status, 200)
+        const { loaderId: homeLoader } = yield* snapshot()
+        assert.isTrue(Option.isNone(bodies.of(homeLoader ?? "")))
+        // Held: read, then failed, so the page keeps its document and nothing is saved.
+        const error = yield* Effect.flip(Page.navigate(page, `${server.origin}/plain-attachment`, { maxWait }))
+        assert.deepInclude(error, { _tag: "NavigationError", reason: "net::ERR_ABORTED", download: false })
+        assert.strictEqual(textOf(bodies.held()), "Words to save")
+        assert.include(yield* Page.content(page), "<p id=\"marker\">Home</p>")
+        assert.lengthOf(server.received.filter((target) => target === "/plain-attachment"), 1)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "holds a response at once, with its first bytes, when they are none the caller keeps, however slow the rest",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const bodies = yield* Page.readDocumentBodies(
+          page,
+          () => "held",
+          () => Effect.void,
+          (_response, start) => Buffer.from(start).toString("latin1").startsWith("%PDF-")
+        )
+        const started = Date.now()
+        const error = yield* Effect.flip(Page.navigate(page, `${server.origin}/slow-bytes`, { maxWait }))
+        assert.deepInclude(error, { _tag: "NavigationError", reason: "net::ERR_ABORTED", download: false })
+        // Long before the rest of the body comes.
+        assert.isBelow(Date.now() - started, 10_000)
+        const held = bodies.held()
+        assert.strictEqual(Option.isSome(held) ? Buffer.from(held.value.body).toString("latin1") : "", "PK\x03\x04\x00")
       })
   )
 

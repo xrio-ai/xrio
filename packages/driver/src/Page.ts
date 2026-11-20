@@ -4,7 +4,7 @@ import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
 import { defaultTimeout } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
-import type { DOM, Fetch, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
+import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 
 /** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
@@ -604,6 +604,164 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
   }))
 })
 
+// How many of a held body's first bytes `keepHeld` is given: enough for a
+// format's signature, such as a PDF's `%PDF-`.
+const heldStart = 5
+
+/**
+ * Reads a DevTools stream up to `most` bytes of it, or to its end without a
+ * limit: the bytes read, and whether the stream ended. Each read waits for
+ * the bytes to come, so the caller bounds it.
+ */
+const readStream = Effect.fn("Page.readStream")(function*(
+  page: Page,
+  handle: IO.StreamHandle,
+  most: number | undefined
+) {
+  const limit = most ?? Number.POSITIVE_INFINITY
+  const chunks: Array<Buffer> = []
+  let length = 0
+  let ended = false
+  while (!ended && length < limit) {
+    const read = yield* page.send(
+      "IO.read",
+      { handle, size: Math.min(limit - length, 1 << 20) },
+      { timeout: Duration.infinity }
+    )
+    const chunk = Buffer.from(read.data, read.base64Encoded === true ? "base64" : "utf8")
+    chunks.push(chunk)
+    length += chunk.length
+    ended = read.eof
+  }
+  return { bytes: Buffer.concat(chunks), ended }
+})
+
+/** The responses `readDocumentBodies` has read, each by the loader of the document it was the response to. */
+export interface DocumentBodies {
+  /** The response the document `loaderId` loaded, its body read; `None` when it was not read. */
+  readonly of: (loaderId: Network.LoaderId) => Option.Option<HeldResponse>
+  /**
+   * The last response held rather than let through, its body read, or as
+   * much of it as `keepHeld` was given when it kept none; `None` when none
+   * was held.
+   */
+  readonly held: () => Option.Option<HeldResponse>
+}
+
+/**
+ * What `readDocumentBodies` does with a response to one of the page's own
+ * documents: lets it through unread; reads its body and then lets it
+ * through, so that the page loads it as it would have; or reads its body
+ * and fails it, holding it as `navigateHeld` does, so that the page keeps the
+ * document it had and the browser does nothing with the response, such as
+ * save it as a file.
+ */
+export type BodyReading = "unread" | "read" | "held"
+
+/**
+ * Reads the body of each response to the page's own documents, from now
+ * until the calling scope closes, as `decide` says from its headers, as it
+ * arrives and before the page gets it: the navigation's, and every document
+ * the page goes on to. Redirects, frames' documents and failed responses go
+ * through unread. A response read reaches the page only once its whole body
+ * has arrived. A body that cannot be read is left unread, and its response
+ * goes through. `onRead` runs with each response to be read, its status and
+ * headers, and the loader's id of the document it is the response to,
+ * before its body: a body that is slow to come, or never comes, delays
+ * nothing it does. A held response's body is read as a stream: once its
+ * first five bytes have come, or all there are, `keepHeld` says from them
+ * and the response's headers whether the rest is read; one it does not keep
+ * is held with those bytes alone, as soon as they come, however long the
+ * rest would take.
+ *
+ * The responses are held at the response stage of the DevTools Fetch domain,
+ * as `navigateHeld` holds one, so in a Chrome build other than Xrio Browser
+ * a document's request after a redirect carries its client hints where the
+ * first request had them, as `navigateHeld` describes. The responses read
+ * are kept by the request's network id, which for a navigation's document
+ * Chrome makes its loader's id, so that the document a page loaded finds
+ * its response.
+ */
+export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*(
+  page: Page,
+  decide: (response: Pick<HeldResponse, "url" | "status" | "headers">) => BodyReading,
+  onRead: (
+    response: Pick<HeldResponse, "url" | "status" | "headers"> & { readonly loaderId: Network.LoaderId }
+  ) => Effect.Effect<void> = () => Effect.void,
+  keepHeld: (response: Pick<HeldResponse, "url" | "status" | "headers">, start: Uint8Array) => boolean = () => true
+) {
+  const responses = new Map<string, HeldResponse>()
+  let held: HeldResponse | undefined
+  const paused = yield* page.listen("Fetch.requestPaused")
+  // Released by stopping the page's loading first, as `navigateHeld` is: the
+  // Fetch domain lets a response it holds through when it is disabled, and a
+  // response being held would then reach the page, or be saved as a file.
+  yield* Effect.acquireRelease(
+    page.send("Fetch.enable", {
+      patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }]
+    }),
+    () => stopLoading(page).pipe(Effect.andThen(Effect.ignore(page.send("Fetch.disable"))))
+  )
+  yield* paused.pipe(
+    Stream.runForEach((event) => {
+      const { networkId, requestId } = event
+      const status = event.responseStatusCode
+      const headers = event.responseHeaders ?? []
+      const reading = event.frameId === page.targetId && event.responseErrorReason === undefined &&
+          status !== undefined && networkId !== undefined &&
+          !(redirectStatuses.has(status) && isRedirectTarget(headers))
+        ? decide({ url: event.request.url, status, headers })
+        : "unread"
+      // A response the page has gone from cannot go on, and needs not.
+      const goOn = Effect.ignore(page.send("Fetch.continueRequest", { requestId }))
+      if (reading === "unread" || status === undefined || networkId === undefined) return goOn
+      const url = event.request.url
+      const keep = (body: Uint8Array) => {
+        const response: HeldResponse = { url, status, headers, body }
+        responses.set(networkId, response)
+        if (reading === "held") held = response
+      }
+      if (reading === "read") {
+        return onRead({ url, status, headers, loaderId: networkId }).pipe(
+          Effect.andThen(page.send("Fetch.getResponseBody", { requestId }, { timeout: Duration.infinity })),
+          Effect.map((body) => keep(Buffer.from(body.body, body.base64Encoded ? "base64" : "utf8"))),
+          // Unread, it goes on.
+          Effect.ignore,
+          Effect.andThen(goOn)
+        )
+      }
+      // A held response is never let through, so its body can be taken as a
+      // stream. The protocol leaves it undefined to fail a request whose
+      // stream is still open, as this does when the rest is not kept: Chrome
+      // for Testing 156 then ended the navigation at once, with no download,
+      // which the driver's tests check. An attempt that ends while a kept
+      // body is still arriving stops the page's loading, closes the stream
+      // and disables the domain, all before the body has arrived, which the
+      // protocol leaves undefined too, and which was not measured.
+      return onRead({ url, status, headers, loaderId: networkId }).pipe(
+        Effect.andThen(page.send("Fetch.takeResponseBodyAsStream", { requestId })),
+        Effect.flatMap(({ stream }) =>
+          Effect.gen(function*() {
+            const start = yield* readStream(page, stream, heldStart)
+            const rest = start.ended || !keepHeld({ url, status, headers }, start.bytes)
+              ? undefined
+              : yield* readStream(page, stream, undefined)
+            keep(rest === undefined ? start.bytes : Buffer.concat([start.bytes, rest.bytes]))
+          }).pipe(Effect.ensuring(Effect.ignore(page.send("IO.close", { handle: stream }))))
+        ),
+        Effect.ignore,
+        Effect.andThen(Effect.ignore(page.send("Fetch.failRequest", { requestId, errorReason: "Aborted" })))
+      )
+    }),
+    Effect.forkScoped
+  )
+  const read: DocumentBodies = {
+    of: (loaderId) => Option.fromNullishOr(responses.get(loaderId)),
+    held: () => Option.fromNullishOr(held)
+  }
+  return read
+})
+
 /**
  * The page's current HTML, as the browser has built it. Read through the DOM
  * domain, so no script runs in the page.
@@ -727,6 +885,13 @@ export const observeDocument = Effect.fn("Page.observeDocument")(function*(page:
   })
 })
 
+/**
+ * Whether a document is a PDF, which Chrome shows in its PDF viewer, by the
+ * type Chrome reports for it: the viewer's page holds none of the PDF's text.
+ */
+export const showsPdf = (document: Pick<Navigation, "response">): boolean =>
+  document.response?.mimeType === "application/pdf"
+
 /** Reads which document the page holds now, as `observeDocument` returns it. */
 export type CurrentDocument = Effect.Success<ReturnType<typeof observeDocument>>
 
@@ -750,12 +915,13 @@ export class DocumentKeptChanging extends Schema.TaggedError<DocumentKeptChangin
  * A page that went on to another document meanwhile is read again, up to
  * `documentReads` times, and then fails with `DocumentKeptChanging`. When the
  * page holds one of Chrome's own error pages, as for an HTTP error without a
- * body, its HTML is empty: nothing of it is the site's.
+ * body, or its PDF viewer, whose page holds none of the PDF's text, its HTML
+ * is empty: nothing of it is the site's.
  */
 export const readDocument = Effect.fn("Page.readDocument")(function*(page: Page, current: CurrentDocument) {
   for (let read = 0; read < documentReads; read++) {
     const before = yield* current()
-    const html = before.errorPage ? "" : yield* content(page)
+    const html = before.errorPage || showsPdf(before) ? "" : yield* content(page)
     const after = yield* current()
     if (before.loaderId === after.loaderId) return { navigation: after, html }
   }
@@ -765,16 +931,19 @@ export const readDocument = Effect.fn("Page.readDocument")(function*(page: Page,
 /**
  * The responses to the page's documents, from now until the calling scope
  * closes; start watching before navigating. Each comes once, as its headers
- * arrive, before its page has loaded: the response a document's request
- * gets after its redirects, for the navigation and for every document the
- * page goes on to, scripted ones included. Frames' documents are left out.
+ * arrive, before its page has loaded, or, for one whose body
+ * `readDocumentBodies` reads, once that body has been read; one it holds
+ * never comes: the response a document's request gets after its redirects,
+ * for the navigation and for every document the page goes on to, scripted
+ * ones included. Frames' documents are left out. Each comes with the
+ * loader's id of the document it is the response to.
  */
 export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses")(function*(page: Page) {
   const responses = yield* page.listen("Network.responseReceived")
   return responses.pipe(
     // A page target's main frame has the target's id.
     Stream.filter((event) => event.type === "Document" && event.frameId === page.targetId),
-    Stream.map((event) => event.response)
+    Stream.map((event) => ({ loaderId: event.loaderId, response: event.response }))
   )
 })
 

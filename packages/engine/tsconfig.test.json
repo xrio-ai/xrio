@@ -11,6 +11,7 @@
     { "path": "tsconfig.src.json" },
     { "path": "tsconfig.scripts.json" },
     { "path": "../content/tsconfig.src.json" },
+    { "path": "../content/tsconfig.test.json" },
     { "path": "../contract/tsconfig.src.json" },
     { "path": "../driver/tsconfig.src.json" }
   ]

@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
 import type { FetchData, Format, ResolvedMode } from "@xrio/contract"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Semaphore } from "effect"
 import { clean, removeNoscript, removeTitles, removeUnshown, unwrapNoscript } from "./Cleaning.ts"
+import { UnreadableContent } from "./Errors.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import { baseOf, baseUrlOf, collapseWhiteSpace, isDocument, isWebUrl, parseDocument } from "./Parsing.ts"
+import { readPdf, type UnreadablePdf } from "./Pdf.ts"
 import { serialize } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
 import { type PageSignals, signalsOf } from "./Signals.ts"
 import { textOf } from "./Text.ts"
 
-export { readServed } from "./Served.ts"
+export { UnreadableContent } from "./Errors.ts"
+export { UnreadablePdf } from "./Pdf.ts"
+export { isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"
 export { refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"
@@ -45,21 +49,25 @@ export interface RenderOptions {
 /** A page in the requested Formats: the contract's FetchData without the URL. */
 export type Rendered = Omit<FetchData, "url">
 
-/** A page could not be read at all, or its URL is not an absolute http or https URL. */
-export class UnreadableContent extends Schema.TaggedError<UnreadableContent>()("UnreadableContent", {
-  reason: Schema.String
-}) {}
-
 /**
  * Turns a page's HTML into Formats: Markdown and text of its main content or
  * of the whole page, cleaned HTML, the HTML it was given, its links and its
- * metadata. Also measures what a page shows, the
- * signals its Verdict is judged by.
+ * metadata. Also measures what a page shows, the signals its Verdict is
+ * judged by, and reads a PDF's text as a page to render.
  */
 export class Content extends Context.Service<Content, {
   readonly render: (source: Source, options: RenderOptions) => Effect.Effect<Rendered, UnreadableContent>
   /** Measures what the whole page shows, for judging its Verdict. */
   readonly inspect: (source: Source) => Effect.Effect<PageSignals, UnreadableContent>
+  /**
+   * The text of a PDF, given as its bytes, as an HTML document to render:
+   * its headings, paragraphs and lists, in reading order, read from how its
+   * text is laid out, with the title and the language it names. Text in
+   * images is not read, so a PDF with no text of its own is a document with
+   * an empty body. Fails with `UnreadablePdf` for a PDF that needs a
+   * password to open, or that is too damaged or too large to read.
+   */
+  readonly readPdf: (body: Uint8Array) => Effect.Effect<string, UnreadablePdf | UnreadableContent>
 }>()("xrio/content/Content") {}
 
 // Pages larger than this are not searched for their main content: Readability
@@ -222,5 +230,14 @@ const inspect = Effect.fn("Content.inspect")(function*(source: Source) {
   })
 })
 
-/** The Content service, working in the calling process. */
-export const layer = Layer.succeed(Content)(Content.of({ inspect, render }))
+// How many PDFs are read at once, each in a worker of its own: Fetches run
+// side by side, ten in a request of several URLs and more in a Batch, and
+// each reader can take its heap's gigabyte and the buffers outside it. The
+// others wait, within their requests' time.
+const pdfsAtOnce = 2
+
+/** The Content service, working in the calling process, but for PDFs, read in worker threads, two at a time. */
+export const layer = Layer.effect(Content)(Effect.gen(function*() {
+  const reading = yield* Semaphore.make(pdfsAtOnce)
+  return Content.of({ inspect, readPdf: (body) => reading.withPermit(readPdf(body)), render })
+}))

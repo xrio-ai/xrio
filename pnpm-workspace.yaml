@@ -42,6 +42,9 @@ catalog:
   oxlint-tsgolint: 7.0.2003
   # The HTML standard's parsing algorithm, which linkedom does not implement.
   parse5: 8.0.1
+  # Mozilla's PDF reader, pdf.js, in JavaScript: a PDF's text, with each run's
+  # font and position, its metadata and its structure. Apache-2.0.
+  pdfjs-dist: 6.5.438
   # The Public Suffix List, to find a host's registrable domain, its Site.
   tldts: 7.5.4
   typescript: 7.0.2
@@ -61,6 +64,11 @@ minimumReleaseAge: 1440
 # registry; "workspace:" ranges guarantee that.
 linkWorkspacePackages: true
 saveWorkspaceProtocol: rolling
+
+# pdf.js draws pages on a native canvas when one is installed. Xrio reads only
+# a PDF's text, so the canvas and its platform binaries are left out.
+ignoredOptionalDependencies:
+  - "@napi-rs/canvas"
 
 # Packages allowed to run install scripts; everything else is blocked.
 allowBuilds:

@@ -631,7 +631,7 @@ describe("Page.observeNetwork", () => {
 })
 
 describe("Page.observeDocumentResponses", () => {
-  it.effect("gives each response to the page's documents as it arrives, before the page loads, and no frame's", () =>
+  it.effect("gives each response to the page's documents as it arrives, with its loader, before the page loads, and no frame's", () =>
     Effect.gen(function*() {
       const { browser, page, responded } = yield* openPage()
       const responses = yield* Page.observeDocumentResponses(page)
@@ -642,7 +642,13 @@ describe("Page.observeDocumentResponses", () => {
       yield* responded("https://ads.test/frame", 500, "L9", "F2")
       // A document the page goes on to by itself.
       yield* responded("https://a.test/limited", 429, "L2")
-      assert.deepStrictEqual((yield* Fiber.join(statuses)).map((response) => response.status), [200, 429])
+      assert.deepStrictEqual(
+        (yield* Fiber.join(statuses)).map(({ loaderId, response }) => [loaderId, response.status]),
+        [
+          ["L1", 200],
+          ["L2", 429]
+        ]
+      )
       assert.isUndefined(navigation.pollUnsafe())
     }))
 })
@@ -684,6 +690,26 @@ describe("Page", () => {
         "L2",
         "<p>Second</p>"
       ])
+    }))
+
+  it.live("reads no HTML of Chrome's PDF viewer, whose page holds none of the PDF's text", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/report.pdf" }
+      const { browser, page } = yield* openPage({ document })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* browser.emit("Network.responseReceived", {
+        requestId: "L1",
+        loaderId: "L1",
+        timestamp: 1,
+        type: "Document",
+        response: { url: document.url, status: 200, mimeType: "application/pdf" },
+        hasExtraInfo: false,
+        frameId: "F1"
+      }, "S1")
+      const { navigation, html } = yield* Page.readDocument(page, snapshot)
+      assert.deepStrictEqual([navigation.response?.mimeType, html], ["application/pdf", ""])
+      yield* page.send("Browser.getVersion")
+      assert.notInclude(yield* sentUntil(browser, "Browser.getVersion"), "DOM.getOuterHTML")
     }))
 
   it.live("fails with DocumentKeptChanging when the page goes on to another document on each of three reads", () =>

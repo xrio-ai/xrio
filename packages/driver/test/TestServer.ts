@@ -316,6 +316,18 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       response.write("<p id=\"marker\">Slow")
       setTimeout(() => response.end(" body</p>"), 31_000)
       return
+    case "/plain-text":
+      response.writeHead(200, { "content-type": "text/plain; charset=utf-8" })
+      return response.end("Plain words, as sent")
+    case "/slow-bytes":
+      // A file's first kilobyte at once, and the rest past a command's usual 30-second limit.
+      response.writeHead(200, { "content-type": "application/octet-stream" })
+      response.write(Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), Buffer.alloc(1020)]))
+      setTimeout(() => response.end(Buffer.alloc(1024)), 31_000)
+      return
+    case "/plain-attachment":
+      response.writeHead(200, { "content-type": "text/plain", "content-disposition": "attachment; filename=a.txt" })
+      return response.end("Words to save")
     case "/held-hop-1":
       response.writeHead(302, { location: "/held-hop-2", "set-cookie": "first=1; Path=/" })
       return response.end()

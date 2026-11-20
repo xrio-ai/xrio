@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { type Block, layOut, pdfOf } from "@xrio/content/test/Pdfs"
 import { FetchRequest, FetchUrlsRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Result, Schema, Scope } from "effect"
@@ -63,6 +64,34 @@ const selfReplace = "<script>setTimeout(() => location.replace('/diagnostic-fina
 const afterLoad =
   "<script>addEventListener('load', () => setTimeout(() => { const p = document.createElement('p'); p.textContent = 'Text added after load'; document.body.append(p) }, 250))</script>"
 
+// A report as a word processor saves one as a PDF.
+const reportBlocks: ReadonlyArray<Block> = [
+  { heading: 1, text: "Rivers of Europe" },
+  {
+    paragraph:
+      "The Danube rises in the Black Forest and flows east through ten countries, past Vienna and Budapest, before it reaches the Black Sea."
+  },
+  { heading: 2, text: "Where they end" },
+  { bullet: "The Danube reaches the Black Sea." },
+  { bullet: "The Rhine reaches the North Sea." },
+  { numbered: "Find the river." },
+  { numbered: "Read its length." }
+]
+const report = pdfOf({ title: "A report on rivers", pages: layOut(reportBlocks) })
+const reportMarkdown = [
+  "# Rivers of Europe",
+  "The Danube rises in the Black Forest and flows east through ten countries, past Vienna and Budapest, before it reaches the Black Sea.",
+  "## Where they end",
+  // One list, each item keeping its label: the numbers too, which Markdown escapes.
+  "- The Danube reaches the Black Sea.\n- The Rhine reaches the North Sea.\n- 1\\. Find the river.\n- 2\\. Read its length."
+].join("\n\n")
+const reportText = [
+  "Rivers of Europe",
+  "The Danube rises in the Black Forest and flows east through ten countries, past Vienna and Budapest, before it reaches the Black Sea.",
+  "Where they end",
+  "The Danube reaches the Black Sea.\nThe Rhine reaches the North Sea.\n1. Find the river.\n2. Read its length."
+].join("\n\n")
+
 const html = (status: number, body: string, headers: Readonly<Record<string, string>> = {}) => ({
   status,
   type: "text/html",
@@ -83,7 +112,9 @@ const onePixel = Buffer.from(
 )
 
 // Redirects that set a cookie each, to an article, one chain for each Mode.
-const redirectChains = Object.fromEntries((["http", "headless"] as const).flatMap((mode) => [
+// A chain of redirects for each Mode, and one for a reference navigation
+// that DevTools does not intercept: a diagnostic attempt's.
+const redirectChains = Object.fromEntries((["http", "headless", "reference"] as const).flatMap((mode) => [
   [`/${mode}-hop-1`, { status: 302, body: "", headers: { location: `/${mode}-hop-2`, "set-cookie": "first=1" } }],
   [`/${mode}-hop-2`, { status: 307, body: "", headers: { location: `/${mode}-hop-3`, "set-cookie": "second=2" } }],
   [`/${mode}-hop-3`, html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))]
@@ -205,7 +236,37 @@ const site = makeTextSite({
   "/held-json": { status: 200, type: "application/json", body: "{\"river\":\"<Danube>\"}" },
   "/held-text": { status: 200, type: "text/plain; charset=utf-8", body: "The Danube & the Rhine\n" },
   "/held-image": { status: 200, type: "image/png", body: onePixel },
-  "/held-pdf": { status: 200, type: "application/pdf", body: "%PDF-1.4\n%%EOF\n" },
+  "/report.pdf": { status: 200, type: "application/pdf", body: report },
+  // Sent without a type, which Chrome sniffs from its first bytes.
+  "/report-untyped": { status: 200, type: null, body: report },
+  // Sent to be saved as a file, a blank line before its header, as a server's
+  // script may write one: a reader finds the header past it.
+  "/report-attached-late": {
+    status: 200,
+    type: "application/pdf",
+    body: Buffer.concat([Buffer.from("\n"), report]),
+    headers: { "content-disposition": "attachment; filename=report.pdf" }
+  },
+  // Sent as bytes of no stated kind, which Chrome would download.
+  "/report-binary": { status: 200, type: "application/octet-stream", body: report },
+  // Sent to be saved as a file, which Chrome would download.
+  "/report-attached": {
+    status: 200,
+    type: "application/pdf",
+    body: report,
+    headers: { "content-disposition": "attachment; filename=report.pdf" }
+  },
+  "/locked.pdf": {
+    status: 200,
+    type: "application/pdf",
+    body: pdfOf({ pages: layOut(reportBlocks), encryption: { userPassword: "user", ownerPassword: "owner" } })
+  },
+  "/damaged.pdf": { status: 200, type: "application/pdf", body: "%PDF-1.7\nnot a PDF at all\n" },
+  "/scan.pdf": {
+    status: 200,
+    type: "application/pdf",
+    body: pdfOf({ title: "Scanned letter", pages: [{ image: true }] })
+  },
   "/held-attachment": {
     status: 200,
     type: "text/html",
@@ -573,20 +634,30 @@ const makeWaitingSite = Effect.gen(function*() {
 })
 
 /**
- * Asserts that each hop of the `http` chain sent what the same hop of the
- * `headless` chain sent, its cookies too: in Xrio Browser header for header.
- * After a redirect, Chrome's navigation sends its client hints again, last,
- * where any other Chrome's DevTools interception, which holds the `http`
- * navigation, keeps them where the first request had them.
+ * Asserts that each hop of the `http` chain and of the `headless` chain sent
+ * what the same hop of the reference chain sent, its cookies too: in Xrio
+ * Browser header for header. The reference is a navigation DevTools does not
+ * intercept, a diagnostic attempt's, so it is Chrome's own. After a redirect,
+ * Chrome's navigation sends its client hints again, last, where DevTools'
+ * interception, which holds the `http` navigation and reads a `headless`
+ * page's documents, keeps them where the first request had them in any
+ * Chrome but Xrio Browser, whose patch keeps Chrome's order: so in Xrio
+ * Browser this fails without the patch, and in any other Chrome it asserts
+ * the difference.
  */
 const assertSameHops = (received: ReadonlyArray<Received>, xrioBrowser: boolean) => {
   for (const hop of [1, 2, 3]) {
-    const sent = headersOf(received, `/http-hop-${hop}`)
-    const loadedSent = headersOf(received, `/headless-hop-${hop}`)
-    if (hop === 1 || xrioBrowser) assert.deepStrictEqual(sent, loadedSent, `hop ${hop}`)
-    assert.deepStrictEqual([hints(sent), rest(sent)], [hints(loadedSent), rest(loadedSent)], `hop ${hop}`)
-    const cookie = sent.find((header) => header.startsWith("cookie:"))
-    assert.strictEqual(cookie, [undefined, "cookie: first=1", "cookie: first=1; second=2"][hop - 1])
+    const reference = headersOf(received, `/reference-hop-${hop}`)
+    for (const mode of ["http", "headless"]) {
+      const sent = headersOf(received, `/${mode}-hop-${hop}`)
+      const label = `${mode}, hop ${hop}`
+      if (hop === 1 || xrioBrowser) assert.deepStrictEqual(sent, reference, label)
+      // Elsewhere the order differs, which shows that the reference is not intercepted.
+      else assert.notDeepEqual(sent, reference, label)
+      assert.deepStrictEqual([hints(sent), rest(sent)], [hints(reference), rest(reference)], label)
+      const cookie = sent.find((header) => header.startsWith("cookie:"))
+      assert.strictEqual(cookie, [undefined, "cookie: first=1", "cookie: first=1; second=2"][hop - 1], label)
+    }
   }
 }
 
@@ -1632,6 +1703,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([held.data.url, held.meta.status], [`${origin}/http-hop-3`, 200])
           assert.include(held.data.text, "old stone bridges")
           assert.deepStrictEqual(loaded.data.url, `${origin}/headless-hop-3`)
+          const reference = yield* fetcherDiagnose(`${origin}/reference-hop-1`)
+          assert.strictEqual(reference.url, `${origin}/reference-hop-3`)
           assertSameHops(received, yield* isXrioBrowserAt(executablePath ?? ""))
         }))
 
@@ -1690,7 +1763,6 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           for (
             const [path, named] of [
               ["/held-image", "is image/png, not a page"],
-              ["/held-pdf", "is application/pdf, not a page"],
               ["/held-attachment", "is a file to download"]
             ] as const
           ) {
@@ -1698,8 +1770,151 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.strictEqual(error._tag, "InvalidRequest", path)
             assert.include(error.message, named)
           }
-          for (const path of ["/held-json", "/held-text", "/held-image", "/held-pdf", "/held-attachment"]) {
+          for (const path of ["/held-json", "/held-text", "/held-image", "/held-attachment"]) {
             assert.lengthOf(received.filter(({ line }) => line.startsWith(`GET ${path} `)), 1, path)
+          }
+        }))
+
+      it.effect("returns a PDF's text in both Modes, from the Session's own navigation to it, typed or not, attached, or sent as bytes", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          for (const mode of ["http", "headless"] as const) {
+            for (
+              const path of [
+                "/report.pdf",
+                "/report-untyped",
+                "/report-attached",
+                "/report-attached-late",
+                "/report-binary"
+              ]
+            ) {
+              const before = received.length
+              const fetched = yield* fetchPath(path, { mode, formats: ["markdown", "text", "metadata", "rawHtml"] })
+              const label = `${mode} ${path}`
+              assert.deepStrictEqual(
+                [fetched.data.markdown, fetched.data.text, fetched.data.metadata],
+                [reportMarkdown, reportText, { title: "A report on rivers" }],
+                label
+              )
+              assert.include(fetched.data.rawHtml, "<h1>Rivers of Europe</h1>", label)
+              assert.deepInclude(fetched.meta, { status: 200, verdict: "ok", mode, attempts: 1 }, label)
+              // One request for the PDF, and it is a navigation's. Nothing else asks for it: Chrome's
+              // PDF viewer asks only for the site's favicon, as Chrome does for any page it shows, and
+              // the Session checks its exit at this site's `/trace`.
+              const requests = received.slice(before).filter(({ line }) => line.startsWith(`GET ${path} `))
+              assert.lengthOf(requests, 1, label)
+              const headers = requests[0]?.headers.map((header) => header.toLowerCase()) ?? []
+              for (
+                const header of ["sec-fetch-mode: navigate", "sec-fetch-dest: document", "upgrade-insecure-requests: 1"]
+              ) {
+                assert.include(headers, header, label)
+              }
+              const others = received.slice(before).map(({ line }) => line.split(" ")[1])
+                .filter((target) => target !== path && target !== "/favicon.ico" && target !== "/trace")
+              assert.deepStrictEqual(others, [], label)
+            }
+          }
+        }))
+
+      it.effect("counts a PDF's headers in headless Mode as the site's answer, however slow its body", () =>
+        Effect.gen(function*() {
+          const timeoutMs = 10_000 * timeScale
+          // The headers and half the body at once, the rest past half the page's time.
+          const server = createServer((incoming, response) => {
+            if (incoming.url !== "/slow.pdf") {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "application/pdf", "content-length": report.length })
+            response.write(report.subarray(0, report.length / 2))
+            setTimeout(() => response.end(report.subarray(report.length / 2)), timeoutMs * 0.55)
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          // A rule that can act on a `timeout`, so that the page must answer within half its time.
+          const fetched = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/slow.pdf`,
+              mode: "headless",
+              formats: ["markdown"],
+              timeoutMs,
+              retryRules: { timeout: ["new-session"] }
+            })
+          )
+          assert.deepStrictEqual([fetched.data.markdown, fetched.meta.attempts], [reportMarkdown, 1])
+        }))
+
+      it.effect("fails a file sent as bytes that is no PDF at once in headless Mode, as a file to download, however slow", () =>
+        Effect.gen(function*() {
+          // A zip's first kilobyte at once, and the rest after the page's time.
+          const server = createServer((incoming, response) => {
+            if (incoming.url !== "/archive") {
+              response.writeHead(404).end()
+              return
+            }
+            response.writeHead(200, { "content-type": "application/octet-stream" })
+            response.write(Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), Buffer.alloc(1020)]))
+            setTimeout(() => response.end(Buffer.alloc(1024)), 60_000)
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const started = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${origin}/archive`, mode: "headless", timeoutMs: 30_000 }))
+          )
+          assert.strictEqual(error._tag, "InvalidRequest")
+          assert.include(error.message, "is a file to download, application/octet-stream")
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, 10_000)
+        }))
+
+      it.effect("reads a PDF without waiting for a condition, its text never being in the page", () =>
+        Effect.gen(function*() {
+          const fetched = yield* fetchPath("/report.pdf", {
+            mode: "headless",
+            formats: ["markdown"],
+            waitFor: { type: "selector", selector: "#never-there" }
+          })
+          assert.strictEqual(fetched.data.markdown, reportMarkdown)
+        }))
+
+      it.effect("gives a PDF among several URLs its own text, or its own error", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* LocalSite
+          const urls = ["/report.pdf", "/locked.pdf", "/article"].map((path) => `${origin}${path}`)
+          const { pages } = yield* fetcher.fetchUrls(
+            yield* Schema.decodeUnknownEffect(FetchUrlsRequest)({ urls, formats: ["markdown"] })
+          )
+          assert.deepStrictEqual(pages.map((one) => one.status), ["succeeded", "failed", "succeeded"])
+          const [pdf, locked] = pages
+          assert.strictEqual(pdf?.status === "succeeded" ? pdf.data.markdown : "", reportMarkdown)
+          assert.strictEqual(locked?.status === "failed" ? locked.error.type : "", "invalid_request")
+          assert.include(
+            locked?.status === "failed" ? locked.error.message : "",
+            "is a PDF that needs a password to open"
+          )
+        }))
+
+      it.effect("ends a PDF that needs a password, a damaged one and one without text as the contract says", () =>
+        Effect.gen(function*() {
+          for (const mode of ["http", "headless"] as const) {
+            for (
+              const [path, named] of [
+                ["/locked.pdf", "is a PDF that needs a password to open"],
+                ["/damaged.pdf", "is a PDF too damaged to read"]
+              ] as const
+            ) {
+              const error = yield* Effect.flip(fetchPath(path, { mode }))
+              assert.strictEqual(error._tag, "InvalidRequest", `${mode} ${path}`)
+              assert.include(error.message, named, `${mode} ${path}`)
+            }
+            const scan = yield* fetchPath("/scan.pdf", { mode, formats: ["markdown", "text", "metadata"] })
+            assert.deepStrictEqual(
+              [scan.data.markdown, scan.data.text, scan.data.metadata],
+              ["", "", { title: "Scanned letter" }],
+              mode
+            )
+            assert.deepInclude(scan.meta, { status: 200, verdict: "empty", mode, attempts: 1 }, mode)
           }
         }))
 
@@ -2150,11 +2365,49 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(
     fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
       ...unlimited,
+      backoffMs: 2_000 * timeScale,
+      maxBackoffMs: 600_000
+    }),
+    { excludeTestServices: true }
+  )("and a backoff that doubles", (it) => {
+    it.effect("counts a response whose body headless Mode reads once, as one error of its Site", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        // Sent without a type, so that its body is read in case it is a PDF.
+        const flaky = yield* makeTextSite({
+          "/down": { status: 503, type: null, body: "Down for a moment" },
+          "/article": html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))
+        })
+        const down = yield* fetcher.fetch(
+          yield* request({ url: `${flaky.origin}/down`, mode: "headless", retryRules: { maxAttempts: 1 } })
+        )
+        assert.strictEqual(down.meta.status, 503)
+        // One error holds the Site for one backoff, which this page's time outlasts; counted twice, it would hold
+        // the Site for two, past the page's time, and the page would get no turn.
+        const next = yield* fetcher.fetch(
+          yield* request({ url: `${flaky.origin}/article`, timeoutMs: 3_500 * timeScale })
+        )
+        assert.strictEqual(next.meta.status, 200)
+      }))
+  })
+
+  layer(
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+      ...unlimited,
       backoffMs: 600_000,
       maxBackoffMs: 600_000
     }),
     { excludeTestServices: true }
   )("and a backoff", (it) => {
+    it.effect("counts a PDF held as an attachment in headless Mode as the site's answer, holding the Site for nothing", () =>
+      Effect.gen(function*() {
+        const fetched = yield* fetchPath("/report-attached", { mode: "headless", formats: ["markdown"] })
+        assert.strictEqual(fetched.data.markdown, reportMarkdown)
+        // Under this backoff, an answer counted as the Site's error would hold its next request for ten minutes.
+        const next = yield* fetchPath("/article", { formats: ["markdown"] })
+        assert.strictEqual(next.meta.status, 200)
+      }))
+
     it.effect("does not count a page that got nothing in time as the Site's error", () =>
       Effect.gen(function*() {
         const fetcher = yield* Fetcher.Fetcher
@@ -2460,6 +2713,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const fetched = yield* fetcher.fetch(yield* request({ url: `${httpsSite.origin}/${mode}-hop-1`, mode }))
             assert.strictEqual(fetched.data.url, `${httpsSite.origin}/${mode}-hop-3`)
           }
+          const reference = yield* fetcherDiagnose(`${httpsSite.origin}/reference-hop-1`).pipe(
+            Effect.provideService(Fetcher.Fetcher, fetcher)
+          )
+          assert.strictEqual(reference.url, `${httpsSite.origin}/reference-hop-3`)
           assertSameHops(httpsSite.received, yield* isXrioBrowserAt(executablePath ?? ""))
         })
     )
