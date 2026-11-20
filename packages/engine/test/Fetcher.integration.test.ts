@@ -109,6 +109,13 @@ const site = makeTextSite({
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
+  // A page that opens each kind of dialog as it loads, and says how each was answered.
+  "/dialogs": html(
+    200,
+    page(
+      `<h1>Dialogs</h1><p>${paragraph}</p><p id="answers"></p><script>alert("Hello"); const confirmed = confirm("Go on?"); const named = prompt("Your name?", "Ada"); document.getElementById("answers").textContent = "Answered: confirm " + confirmed + ", prompt " + named</script>`
+    )
+  ),
   // A page that takes memory until the renderer's V8 heap runs out, which
   // crashes the renderer while the page loads.
   "/out-of-memory": html(
@@ -1468,6 +1475,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/replacement`, 203, "ok"])
           assert.include(data.rawHtml, "Replacement document")
           assert.notInclude(data.rawHtml, "First document")
+        }))
+
+      it.effect("answers a page's dialogs at once: accepts an alert, and dismisses a confirm and a prompt", () =>
+        Effect.gen(function*() {
+          const timeoutMs = 20_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          const { data, meta } = yield* fetchPath("/dialogs", { formats: ["text"], fullPage: true, timeoutMs })
+          assert.deepStrictEqual([meta.status, meta.verdict], [200, "ok"])
+          assert.include(data.text, "Answered: confirm false, prompt null")
+          // Each dialog holds the page only until it is answered, at once.
+          assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs / 2)
         }))
 
       it.effect("fails with Timeout when the site does not answer in time", () =>

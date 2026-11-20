@@ -114,13 +114,47 @@ export interface NavigateOptions {
 }
 
 /**
+ * How the driver answers each kind of dialog a page opens, `true` to accept.
+ * An alert is accepted with OK, and the question before leaving a page with
+ * Leave, so that the page goes on. A confirm and a prompt are answered with
+ * Cancel, so that the page reads `false` and `null`: nothing the page asks
+ * is agreed to.
+ */
+const acceptsDialog: { readonly [Type in PageDomain.DialogType]: boolean } = {
+  alert: true,
+  beforeunload: true,
+  confirm: false,
+  prompt: false
+}
+
+/**
+ * Answers each dialog the page opens, at once, as `acceptsDialog` says,
+ * until the calling scope closes. With the Page domain enabled, the browser
+ * leaves a page's dialogs to its DevTools client and holds the page until
+ * the client answers, so a page that opened one would wait for good. A
+ * dialog that has gone by the time its answer arrives is left as it is.
+ */
+const answerDialogs = Effect.fn("Page.answerDialogs")(function*(page: Channel) {
+  const dialogs = yield* page.listen("Page.javascriptDialogOpening")
+  yield* dialogs.pipe(
+    Stream.runForEach((dialog) =>
+      Effect.ignore(page.send("Page.handleJavaScriptDialog", { accept: acceptsDialog[dialog.type] }))
+    ),
+    Effect.forkScoped
+  )
+})
+
+/**
  * Opens a page in a BrowserContext and attaches to it. Closing the scope
  * closes the page; if opening fails, the page is closed before the error
- * returns.
+ * returns. Each dialog the page or its frames open is answered at once: an
+ * alert and the question before leaving a page are accepted, and a confirm
+ * and a prompt are dismissed.
  *
  * Only the Page, Network and Inspector domains are enabled, to follow
- * navigations and notice crashes. None of them changes anything a page can
- * observe, unlike the Runtime domain, which is never enabled.
+ * navigations, notice crashes and answer the page's dialogs. None of them
+ * changes anything a page can observe but how its dialogs are answered, as
+ * above. The Runtime domain, which would, is never enabled.
  */
 export const open = Effect.fn("Page.open")(function*(browserContext: BrowserContext) {
   return yield* releaseOnFailure(Effect.gen(function*() {
@@ -131,6 +165,8 @@ export const open = Effect.fn("Page.open")(function*(browserContext: BrowserCont
     )
     const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
     const page: Page = { type: "page", targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
+    // Before the Page domain is enabled, so that no dialog goes unanswered.
+    yield* answerDialogs(page)
     yield* page.send("Page.enable")
     yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
     // Response bodies are never read through the Network domain, so the browser keeps none in memory.

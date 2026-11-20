@@ -92,6 +92,12 @@ export type WaitCondition = typeof WaitCondition.Type
 /**
  * Retrieve one URL and return its content in the requested Formats: a Fetch
  * of one URL. A Fetch of several, up to 10, is a `FetchUrlsRequest`.
+ *
+ * In a browser Mode, each dialog the page or one of its frames opens is
+ * answered at once: an `alert` with OK, and the question before leaving a
+ * page with Leave, so that the page goes on; a `confirm` and a `prompt` with
+ * Cancel, so that nothing the page asks is agreed to, and the page reads
+ * `false` and `null`. No request answers them otherwise.
  */
 export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   url: HttpUrl,

@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Fiber, Option, Stream } from "effect"
+import { Duration, Effect, Fiber, Option, Schedule, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -299,6 +299,52 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const loopback = `http://127.0.0.1:${unusedPort}/`
         yield* Page.navigate(page, loopback, { maxWait })
         assert.include(proxy.proxied, loopback)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "answers each dialog at once, a frame's of another site too, dismissing a confirm",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const opened = yield* page.listen("Page.javascriptDialogOpening")
+        const dialogs = yield* opened.pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped)
+        const navigation = yield* Page.navigate(page, `${server.origin}/dialogs`, { maxWait })
+        assert.isTrue(navigation.loaded)
+        const seen = yield* Fiber.join(dialogs).pipe(Effect.timeout(maxWait))
+        assert.deepStrictEqual(seen.map((dialog) => dialog.type), ["confirm", "confirm"])
+        // The frame's answer comes by a message, which may come after the page has loaded.
+        const answered = yield* Page.content(page).pipe(
+          Effect.repeat({
+            schedule: Schedule.spaced("20 millis"),
+            until: (html) => /<p id="answers">[^<]*frame/.test(html)
+          }),
+          Effect.timeout(maxWait)
+        )
+        assert.include(answered, "<p id=\"answers\">page false frame false</p>")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "leaves a page that asks before it is left, as Leave answers",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const opened = yield* page.listen("Page.javascriptDialogOpening")
+        const asked = yield* opened.pipe(Stream.runHead, Effect.forkScoped)
+        yield* Page.navigate(page, `${server.origin}/leaving`, { maxWait })
+        // The browser asks only once the page has had a person's input.
+        for (const type of ["mousePressed", "mouseReleased"] as const) {
+          yield* page.send("Input.dispatchMouseEvent", { type, x: 5, y: 5, button: "left", clickCount: 1 })
+        }
+        const navigation = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        assert.deepStrictEqual([navigation.url, navigation.loaded], [`${server.origin}/`, true])
+        assert.strictEqual(
+          Option.getOrUndefined(yield* Fiber.join(asked).pipe(Effect.timeout(maxWait)))?.type,
+          "beforeunload"
+        )
       })
   )
 

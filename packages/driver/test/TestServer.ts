@@ -401,6 +401,29 @@ setInterval(() => {
       )
     case "/world-watch-frame":
       return send(response, 200, `<pre id="watched"></pre><script>${watchLookups}</script>`)
+    case "/dialogs":
+      // Asks a confirm of its own, and has a frame of the other site ask one, each answer written here.
+      return send(
+        response,
+        200,
+        `<p id="answers"></p><script>${otherSite}
+const answers = document.getElementById("answers")
+addEventListener("message", (event) => { answers.textContent += " frame " + event.data })
+answers.textContent = "page " + confirm("Go on?")
+const frame = document.createElement("iframe")
+frame.src = otherSite + "/dialogs-frame"
+document.body.append(frame)
+</script>`
+      )
+    case "/dialogs-frame":
+      return send(response, 200, `<script>parent.postMessage(String(confirm("Go on?")), "*")</script>`)
+    case "/leaving":
+      // Asks before the page is left, which a browser asks only once the page has had a person's input.
+      return send(
+        response,
+        200,
+        `<p id="marker">Leaving</p><script>addEventListener("beforeunload", (event) => { event.preventDefault(); event.returnValue = "" })</script>`
+      )
     case "/world-frame":
       return send(response, 200, "<p id=\"marker\">Frame</p>")
     case "/other-site-frame":
