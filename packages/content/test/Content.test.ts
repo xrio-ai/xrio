@@ -659,40 +659,6 @@ describe("Content.render, shadow roots", () => {
 })
 
 describe("Content.render, large and deep pages", () => {
-  // Pages of short paragraphs, built once, so that only rendering is measured.
-  const paragraphs = {
-    small: `<!DOCTYPE html><html><body>${"<p>A short paragraph.</p>".repeat(10_000)}</body></html>`,
-    large: `<!DOCTYPE html><html><body>${"<p>A short paragraph.</p>".repeat(40_000)}</body></html>`
-  }
-
-  it.effect(
-    "renders a page of 40,000 paragraphs in time that grows with its size, not with its square",
-    () =>
-      Effect.gen(function*() {
-        const fastest = { small: Number.POSITIVE_INFINITY, large: Number.POSITIVE_INFINITY }
-        // The processor time this process spends rendering, which time spent
-        // waiting for a processor, as on a busy machine, does not add to.
-        // Each size's fastest of three, taken in turn, leaves out a render
-        // slowed by a garbage collection or a cold start.
-        for (let round = 0; round < 3; round++) {
-          for (const size of ["small", "large"] as const) {
-            const before = process.cpuUsage()
-            const { text = "" } = yield* render(paragraphs[size], ["markdown", "text", "links", "html"])
-            const spent = process.cpuUsage(before)
-            fastest[size] = Math.min(fastest[size], spent.user + spent.system)
-            assert.include(text, "A short paragraph.")
-          }
-        }
-        // Four times the paragraphs takes at most about four times as long for
-        // time that grows with the size: 3.0 to 4.7 here, beside a build. Part
-        // of a render grows with the square when the text is trimmed whole at
-        // each block's end, as it was: 8.8 to 16.0 here. The bound sits between
-        // the two, about as far from each in proportion.
-        assert.isBelow(fastest.large / fastest.small, 6.5, JSON.stringify(fastest))
-      }),
-    { timeout: 120_000 }
-  )
-
   it.effect(
     "finds the main content in a table whose <tbody> holds 150,000 children, which Readability turned into a block",
     () =>

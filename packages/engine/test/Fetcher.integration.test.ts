@@ -1251,7 +1251,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isAbove(result.timingsMs.session, 0)
           assert.isAtLeast(result.timingsMs.page, 500)
           assert.isAtLeast(result.timingsMs.total, result.timingsMs.session + result.timingsMs.page)
-          const error = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs: 3_000 * timeScale }))
+          // A block is waited for until the page's time is up, which leaves the
+          // tenth of the Fetch's time that reading and rendering keep. A busy
+          // Mac used up 0.3 s of 3 s, and once 0.6 s of 6 s, and ended the
+          // Fetch as a Timeout; it used up to 0.31 s of 1 s of 10 s.
+          const error = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs: 10_000 * timeScale }))
           assert.strictEqual(error._tag, "Blocked")
         }))
 
@@ -3336,8 +3340,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           yield* ended(fetchPath("/article")),
           yield* ended(fetchPath("/blank")),
           yield* ended(fetchPath("/diagnostic-challenge")),
-          // blocked, timeout and error.
-          yield* ended(fetchPath("/diagnostic-refusal", { timeoutMs: 3_000 * timeScale })),
+          // blocked, timeout and error. The block with 10 s, as the refusal
+          // case above has, for the time reading the page keeps after it.
+          yield* ended(fetchPath("/diagnostic-refusal", { timeoutMs: 10_000 * timeScale })),
           yield* ended(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 }))),
           yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${unusedPort}/` }))),
           // Neither a file to download nor a TLS handshake that failed before any

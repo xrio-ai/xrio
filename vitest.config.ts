@@ -63,7 +63,25 @@ export default defineConfig({
             "tests/{reference,persona,leaks}/**/*.unit.test.ts",
             "lint/**/*.test.ts"
           ],
-          exclude: ["**/*.integration.test.ts", "**/node_modules/**"]
+          exclude: ["**/*.integration.test.ts", "**/*.ratio.test.ts", "**/node_modules/**"]
+        }
+      },
+      {
+        test: {
+          // Tests that bound a ratio of two processor times, each guarding a
+          // fix whose code was several times slower. They run after the unit
+          // tests, in a group of their own after the parity and Persona
+          // projects' groups, one file at a time, so that nothing of the suite
+          // runs beside them; Vitest still takes the reference and leak
+          // projects, whose files run one at a time, after it. In the suite,
+          // the cache's look once took about five times its usual processor
+          // time, where alone, quiet or beside a busy machine, it never did.
+          // The group is its own, since Vitest refuses projects with different
+          // worker counts in one group.
+          name: "ratios",
+          include: ["{apps,packages}/*/test/**/*.ratio.test.ts"],
+          sequence: { groupOrder: 3 },
+          fileParallelism: false
         }
       },
       {
@@ -87,9 +105,9 @@ export default defineConfig({
           // More workers without a CPU limit are unmeasured.
           // Vitest runs projects with different worker counts in separate
           // groups, so a run of several projects takes this one after the
-          // others, except Persona, which has a group of its own after it, and
-          // the reference and leak projects, whose files run one at a time
-          // after both.
+          // unit and integration projects, then Persona's group and the ratios
+          // project's, each of its own, and last the reference and leak
+          // projects, whose files run one at a time.
           maxWorkers: 12,
           sequence: { groupOrder: 1 },
           testTimeout: 120_000,

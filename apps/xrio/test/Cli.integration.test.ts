@@ -188,8 +188,11 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
   it.effect("exits with the code of a block when the site refuses the page, and says so", () =>
     Effect.gen(function*() {
       const { origin } = yield* site
-      // A block is waited for until its time is up, so the Fetch has less than the default.
-      const ran = yield* xrio(["fetch", `${origin}/refused`, "--timeout", "3", ...settings(origin)])
+      // A block is waited for until its time is up, so the Fetch has less than
+      // the default, but enough for a loaded machine: the tenth of it that
+      // reading and rendering keep after the wait was 0.3 s at 3 s, which a
+      // busy machine used up in the Engine's own refusal case.
+      const ran = yield* xrio(["fetch", `${origin}/refused`, "--timeout", "6", ...settings(origin)])
       assert.strictEqual(ran.code, exitCodes.blocked)
       assert.strictEqual(ran.stdout, "")
       assert.match(ran.stderr, /^xrio: blocked: The site refused .* \(trying again may work\)\n$/m)

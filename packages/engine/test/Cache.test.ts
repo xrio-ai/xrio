@@ -3,9 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Blocked, FetchRequest, type FetchResponse, type Verdict } from "@xrio/contract"
+import { Blocked, type FetchResponse, type Verdict } from "@xrio/contract"
 import {
-  Array as Arr,
   Clock,
   Context,
   Deferred,
@@ -16,10 +15,7 @@ import {
   Logger,
   type Path,
   PlatformError,
-  Queue,
   Ref,
-  References,
-  Schema,
   type Scope
 } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -28,10 +24,9 @@ import { createHash } from "node:crypto"
 import * as Cache from "../src/Cache.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
+import { named, request } from "./CacheKeys.ts"
+import { removals } from "./CacheLog.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
-
-const request = (fields: Readonly<Record<string, unknown>> = {}) =>
-  Schema.decodeUnknownSync(FetchRequest)({ url: "https://example.com/article", ...fields })
 
 /** A live result with `verdict`, as a Fetch that loaded its page returns it. */
 const loaded = (verdict: Verdict, requestId: string): FetchResponse => ({
@@ -135,35 +130,6 @@ const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     return { value, messages }
   })
 
-/**
- * Each removal the cache ends, as it logs it, with how many results and
- * stray files it removed: `logging` gives the cache, as it opens, the
- * logger that sees them, `next` waits for the next removal to end, and
- * `warning` for the next warning a removal logs.
- */
-const removals = Effect.gen(function*() {
-  const ended = yield* Queue.unbounded<{ readonly results: unknown; readonly strayFiles: unknown }>()
-  const warnings = yield* Queue.unbounded<string>()
-  const logger = Logger.make((options) => {
-    const message = String(options.message)
-    if (message === "The cache removed what it no longer keeps") {
-      const { results, strayFiles } = options.fiber.getRef(References.CurrentLogAnnotations)
-      Queue.offerUnsafe(ended, { results, strayFiles })
-    } else if (message.startsWith("The cache could not remove")) {
-      Queue.offerUnsafe(warnings, message)
-    }
-  })
-  return {
-    warning: Queue.take(warnings),
-    logging: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(
-        Effect.provide(Logger.layer([logger])),
-        Effect.provideService(References.MinimumLogLevel, "Debug")
-      ),
-    next: Queue.take(ended)
-  }
-})
-
 /** What the cache keeps in `directory`: the files in its folder and the keys in its index, each sorted. */
 const keptIn = (directory: string) =>
   Effect.gen(function*() {
@@ -175,21 +141,6 @@ const keptIn = (directory: string) =>
     const rows = yield* sql<{ readonly key: string }>`SELECT key FROM cache_entries ORDER BY key`
     return { files, keys: rows.map((row) => row.key) }
   }).pipe(Effect.scoped)
-
-/** The key and file of a request with these `fields`, which the cache keeps as `<key>.json`. */
-const named = (fields: Readonly<Record<string, unknown>> = {}) => {
-  const key = Cache.keyOf(request(fields))
-  return { key, file: `${key}.json` }
-}
-
-/** The processor time, in microseconds, the whole process spends while `effect` runs, in any fiber. */
-const processorTime = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function*() {
-    const before = process.cpuUsage()
-    yield* effect
-    const spent = process.cpuUsage(before)
-    return spent.user + spent.system
-  })
 
 /** This machine's file system, with `changes` made to some of its operations. */
 const changedFileSystem = (
@@ -791,60 +742,6 @@ describe("Cache", () => {
       assert.deepStrictEqual(yield* removed.next, { results: 501, strayFiles: 0 })
       assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
     })))
-
-  it.effect(
-    "looks for results to lower in a few times a plain read's processor time, however their keys are ordered",
-    () =>
-      run(Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-        const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
-        // 50,000 results kept an hour, under keys made as the cache makes them,
-        // whose order has nothing to do with the order they are stored in.
-        const count = 50_000
-        yield* storage.sql.withTransaction(Effect.gen(function*() {
-          for (let start = 0; start < count; start += 500) {
-            const rows = Arr.makeBy(Math.min(500, count - start), (offset) => ({
-              key: named({ url: `https://example.com/${start + offset}` }).key,
-              stored_at: 0,
-              expires_at: hour
-            }))
-            yield* storage.sql`INSERT INTO cache_entries ${storage.sql.insert(rows)}`
-          }
-        }))
-        const removed = yield* removals
-        // The first pass of a cache given a longer time to keep results than
-        // any result has: nothing to lower, nothing expired and no folder, so
-        // it is the look for results to lower. And a plain read of the same
-        // rows, in the order they are stored in, testing the same two columns.
-        const pass = Effect.scoped(Effect.gen(function*() {
-          yield* removed.logging(
-            Cache.layer(directory, { keepCachedForMs: 10 * hour }).pipe(
-              Layer.provide(Layer.succeed(Storage.Storage, storage)),
-              Layer.build
-            )
-          )
-          assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
-        }))
-        const plainRead = storage.sql`SELECT COUNT(*) AS longer FROM cache_entries
-          WHERE expires_at > stored_at + ${10 * hour}`
-        // The processor time this process spends, which waiting for a
-        // processor on a busy machine does not add to, and each one's fastest
-        // of three, taken in turn, which leaves out one slowed by a garbage
-        // collection or a cold page cache.
-        const fastest = { pass: Number.POSITIVE_INFINITY, plainRead: Number.POSITIVE_INFINITY }
-        for (let round = 0; round < 3; round++) {
-          fastest.pass = Math.min(fastest.pass, yield* processorTime(pass))
-          fastest.plainRead = Math.min(fastest.plainRead, yield* processorTime(plainRead))
-        }
-        // Walking the rows in the order they are stored in, the look takes
-        // about as long as the plain read: 1.2 to 1.4 times on an Apple M4 Pro.
-        // Walking them in the order of their keys, which are digests, jumps
-        // across the table, as the look first did: 14.5 to 17.7 times there. The bound
-        // sits between the two, about as far from each in proportion.
-        assert.isBelow(fastest.pass / fastest.plainRead, 4.5, JSON.stringify(fastest))
-      })),
-    { timeout: 120_000 }
-  )
 
   it.effect("removes the rest of what expired, in batches, past a file it cannot remove, and that file later", () =>
     run(Effect.gen(function*() {

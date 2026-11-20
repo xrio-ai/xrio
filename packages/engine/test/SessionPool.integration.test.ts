@@ -485,12 +485,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         // Started once the browser has, so that only the Session's own time is between.
         yield* Effect.scoped(pool.fresh())
         const scope = yield* Scope.make()
-        const askedAt = yield* Clock.currentTimeMillis
+        // Timed on the clock the Session's browser time is read on, which a
+        // step of the system's clock leaves as it was. It starts before the
+        // Session's and is read after it, so it is never the shorter.
+        const asking = yield* Stopwatch.start
         const session = yield* pool.fresh().pipe(Scope.provide(scope))
         const ready = yield* session.browserMs
         // Its Exit IP's check took a page of its own, within the time it was asked for.
         assert.isAbove(ready, 0)
-        assert.isAtMost(ready, (yield* Clock.currentTimeMillis) - askedAt)
+        assert.isAtMost(ready, yield* asking)
         // Timed on the clock the Session's browser time is read on: a timer
         // can end a little early by that clock, since it is due at its start
         // in whole milliseconds plus its length. The Session's two readings
