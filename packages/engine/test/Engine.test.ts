@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio/driver"
-import { Effect, FileSystem, Option } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import * as Engine from "../src/Engine.ts"
 import * as CacheKeyProcess from "./CacheKeyProcess.ts"
 
@@ -50,13 +50,25 @@ describe("Engine.layer", () => {
           { keepEndedForMs: Infinity },
           { keepEndedForMs: Number.NaN },
           { keepEndedForMs: 100 * 365 * 24 * 60 * 60 * 1_000 + 1 },
-          { keepEndedForMs: Number.MAX_SAFE_INTEGER }
+          { keepEndedForMs: Number.MAX_SAFE_INTEGER },
+          { maxSiteWaitMs: -1 },
+          { maxSiteWaitMs: 1.5 },
+          { maxSiteWaitMs: 86_400_001 }
         ]
       ) {
         const error = yield* startWith(jobs)
         assert.strictEqual(error._tag, "InvalidJobSettings", JSON.stringify(jobs))
       }
     }))
+
+  it("gives each job setting left out its default", () => {
+    assert.deepStrictEqual(Schema.decodeUnknownSync(Engine.JobSettings)({}), {
+      concurrency: 4,
+      leaseMs: 30_000,
+      keepEndedForMs: 7 * 24 * 60 * 60 * 1_000,
+      maxSiteWaitMs: 10 * 60 * 1_000
+    })
+  })
 
   it.effect("takes job settings at each end of their ranges", () =>
     Effect.gen(function*() {
@@ -67,7 +79,9 @@ describe("Engine.layer", () => {
           { leaseMs: 1_000 },
           { leaseMs: 86_400_000 },
           { keepEndedForMs: 0 },
-          { keepEndedForMs: 100 * 365 * 24 * 60 * 60 * 1_000 }
+          { keepEndedForMs: 100 * 365 * 24 * 60 * 60 * 1_000 },
+          { maxSiteWaitMs: 0 },
+          { maxSiteWaitMs: 86_400_000 }
         ]
       ) {
         // Past the settings, the state directory, a file, stops it.

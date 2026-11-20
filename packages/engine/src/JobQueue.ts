@@ -1,8 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { defaultJobRetentionMs, JobId, JobStatus } from "@xrio/contract"
-import { Cause, Clock, Context, DateTime, Duration, Effect, Exit, Layer, Option, PubSub, Schema, Stream } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  PubSub,
+  Schema,
+  Semaphore,
+  Stream
+} from "effect"
 import { SqlError } from "effect/sql/SqlError"
 import { randomUUID } from "node:crypto"
+import { Site } from "./Site.ts"
 import { reasonOf, Storage } from "./Storage.ts"
 
 export { JobId, JobStatus }
@@ -36,7 +51,9 @@ export type ItemOutcome<Result, Failure> =
  * of its items, of what an item gives when it succeeds, and of its errors.
  * Items and outcomes are kept as JSON, so each schema needs a JSON form,
  * which Effect derives for most schemas. A job's items, outcomes and events
- * are read only as its own kind.
+ * are read only as its own kind. A kind whose items each load a Site, as a
+ * Batch's pages do, names each item's Site, so that the queue can start
+ * them as their Sites' politeness limits allow ({@link SiteGate}).
  */
 export interface JobKind<Item, Result, Failure> {
   readonly name: string
@@ -44,18 +61,25 @@ export interface JobKind<Item, Result, Failure> {
   readonly itemJson: Schema.Codec<Item, string>
   /** @internal Outcomes as they are kept. */
   readonly outcomeJson: Schema.Codec<ItemOutcome<Result, Failure>, string>
+  /** @internal The Site an item loads, kept beside it. */
+  readonly siteOf: ((item: Item) => Site) | undefined
 }
 
-/** Defines a kind of job: its name and the schemas of its items, results and errors. */
+/**
+ * Defines a kind of job: its name, the schemas of its items, results and
+ * errors, and, for items that each load a Site, how to find an item's Site.
+ */
 export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, FailureEncoded>(
   name: string,
   schemas: {
     readonly item: Schema.Codec<Item, ItemEncoded>
     readonly result: Schema.Codec<Result, ResultEncoded>
     readonly error: Schema.Codec<Failure, FailureEncoded>
-  }
+  },
+  options: { readonly siteOf?: (item: Item) => Site } = {}
 ): JobKind<Item, Result, Failure> => ({
   name,
+  siteOf: options.siteOf,
   itemJson: Schema.fromJsonString(Schema.toCodecJson(schemas.item)),
   outcomeJson: Schema.fromJsonString(Schema.toCodecJson(Schema.Union([
     Schema.TaggedStruct("Succeeded", { result: schemas.result }),
@@ -169,14 +193,26 @@ export class JobQueue extends Context.Service<JobQueue, {
   readonly cancel: (job: JobId) => Effect.Effect<void, JobNotFound | JobQueueFailed>
 }>()("xrio/engine/JobQueue") {}
 
+/**
+ * What a handler fails with to hand its item back to the queue, which starts
+ * it again later without counting this start: for an item that cannot run
+ * yet, such as a page whose Site its errors or `Retry-After` hold. The
+ * item's Site, which its kind names, keeps it in the queue until the Site
+ * can take a request ({@link SiteGate}), so only a kind that names its Sites,
+ * in a queue given the gate, hands an item back.
+ */
+export class HandBack extends Schema.TaggedError<HandBack>()("HandBack", {}) {}
+
+const isHandBack = (error: unknown): error is HandBack => error instanceof HandBack
+
 /** Which item of which job a handler is running. */
 export interface ItemContext {
   readonly job: JobId
   readonly position: number
   /**
    * Which of the item's starts this is, counting as `maxAttempts` does: a
-   * start that its Engine handed back on closing is not counted, so the next
-   * start has the same number.
+   * start that was handed back, by its Engine on closing or by its handler,
+   * is not counted, so the next start has the same number.
    */
   readonly attempt: number
 }
@@ -184,8 +220,13 @@ export interface ItemContext {
 /** What an Engine runs for each item of one kind of job. */
 export interface JobHandler<R> {
   readonly kind: string
-  /** @internal Runs a kept item and gives its outcome as it is kept. */
-  readonly run: (input: string, context: ItemContext) => Effect.Effect<EndedItem, never, R>
+  /** @internal Runs a kept item and gives its outcome as it is kept, or none when its handler hands it back. */
+  readonly run: (input: string, context: ItemContext) => Effect.Effect<Option.Option<EndedItem>, never, R>
+  /**
+   * @internal The Site of a kept item, if its kind names one and its input
+   * still reads: for an item kept before its kind named Sites.
+   */
+  readonly siteOf: (input: string) => Effect.Effect<Site | undefined>
 }
 
 interface EndedItem {
@@ -204,30 +245,39 @@ const abandoned = (reason: string): EndedItem => ({
 })
 
 /**
- * Runs each item of `kind` with `run`. Its error ends the item as failed, and
- * a defect abandons it, without starting it again. It is interrupted when its
- * job is cancelled, when its Engine closes the queue, and when its lease was
- * lost, which happens only if its Engine could not renew it in time; an
- * interrupted run records nothing. After its Engine stops, it may run again.
+ * Runs each item of `kind` with `run`. Its error ends the item as failed, but
+ * for `HandBack`, which returns it to the queue, and a defect abandons it,
+ * without starting it again. It is interrupted when its job is cancelled,
+ * when its Engine closes the queue, and when its lease was lost, which
+ * happens only if its Engine could not renew it in time; an interrupted run
+ * records nothing. After its Engine stops, it may run again.
  */
 export const handle = <Item, Result, Failure, R>(
   kind: JobKind<Item, Result, Failure>,
-  run: (item: Item, context: ItemContext) => Effect.Effect<Result, Failure, R>
+  run: (item: Item, context: ItemContext) => Effect.Effect<Result, Failure | HandBack, R>
 ): JobHandler<R> => {
   const decodeInput = Schema.decodeEffect(kind.itemJson)
   const encodeOutcome = Schema.encodeEffect(kind.outcomeJson)
   const ended = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) =>
     encodeOutcome(outcome).pipe(
       Effect.map((encoded): EndedItem => ({ status, outcome: encoded })),
-      Effect.catch((error) => Effect.succeed(abandoned(`its outcome cannot be kept: ${error.message}`)))
+      Effect.catch((error) => Effect.succeed(abandoned(`its outcome cannot be kept: ${error.message}`))),
+      Effect.map(Option.some)
     )
+  const { siteOf } = kind
   return {
     kind: kind.name,
+    siteOf: (input) =>
+      siteOf === undefined
+        ? Effect.succeed(undefined)
+        : decodeInput(input).pipe(Effect.map(siteOf), Effect.catch(() => Effect.succeed(undefined))),
     run: (input, context) =>
       decodeInput(input).pipe(
         Effect.matchEffect({
           onFailure: (error) =>
-            Effect.succeed(abandoned(`its input no longer reads as an item of kind ${kind.name}: ${error.message}`)),
+            Effect.succeed(
+              Option.some(abandoned(`its input no longer reads as an item of kind ${kind.name}: ${error.message}`))
+            ),
           onSuccess: (item) =>
             run(item, context).pipe(
               Effect.exit,
@@ -235,13 +285,16 @@ export const handle = <Item, Result, Failure, R>(
                 onSuccess: (result) => ended("succeeded", { _tag: "Succeeded", result }),
                 onFailure: (cause) =>
                   Option.match(Cause.findErrorOption(cause), {
-                    onSome: (error) => ended("failed", { _tag: "Failed", error }),
+                    onSome: (error: Failure | HandBack) =>
+                      isHandBack(error)
+                        ? Effect.succeed(Option.none())
+                        : ended("failed", { _tag: "Failed", error }),
                     onNone: () =>
                       // The reason is kept and shown to whoever reads the
                       // item, so it gives the defect's message alone; the
                       // cause, with its stack, goes to the log.
                       Effect.logWarning("A job's item died", cause).pipe(
-                        Effect.as(abandoned(`it died: ${defectMessage(Cause.squash(cause))}`))
+                        Effect.as(Option.some(abandoned(`it died: ${defectMessage(Cause.squash(cause))}`)))
                       )
                   })
               }))
@@ -249,6 +302,22 @@ export const handle = <Item, Result, Failure, R>(
         })
       )
   }
+}
+
+/**
+ * What the queue reads of the politeness limits, so that an item whose Site
+ * can take no request now waits in the queue, where it holds none of the
+ * places of the items running, and other Sites' items start meanwhile. The
+ * limits still decide when each request starts: this only keeps the queue
+ * from handing out items that would wait for them.
+ */
+export interface SiteGate {
+  /** How many of a Site's items run at once in this Engine at most: as many as its requests in flight. */
+  readonly maxInFlight: number
+  /** The least time between two of a Site's items starting in this Engine: as between its requests' starts. */
+  readonly intervalMs: number
+  /** The Sites whose items wait in the queue for now, each with when they may start again, in milliseconds since the epoch. */
+  readonly holds: Effect.Effect<ReadonlyMap<Site, number>>
 }
 
 /** How the Engine runs jobs. */
@@ -277,6 +346,11 @@ export interface JobQueueOptions<R> {
    * given as it ended, whatever another Engine's setting.
    */
   readonly keepEndedFor?: Duration.Input
+  /**
+   * The politeness limits, for the items of kinds that name their Sites:
+   * without them, items start in their order however busy their Sites are.
+   */
+  readonly sites?: SiteGate
 }
 
 const Count = Schema.Natural
@@ -323,7 +397,8 @@ const ClaimRows = Schema.Array(Schema.Struct({
   input: Schema.String,
   attempts: Count,
   lease: Schema.NullOr(Schema.String),
-  kind: Schema.String
+  kind: Schema.String,
+  site: Schema.NullOr(Site)
 }))
 
 const NextExpiryRows = Schema.Tuple([Schema.Struct({ next: Schema.NullOr(Schema.Int) })])
@@ -338,7 +413,17 @@ interface Claim {
   readonly kind: string
   readonly attempt: number
   readonly lease: string
+  readonly site: Site | undefined
 }
+
+/**
+ * What a claim gave: an item, or, when it took none, when it looked and the
+ * Sites it kept back, each with when it may start one, so that the idle
+ * loop wakes for what this claim refused, however long it took.
+ */
+type ClaimResult =
+  | { readonly _tag: "Claimed"; readonly claim: Claim }
+  | { readonly _tag: "NoneReady"; readonly at: number; readonly kept: ReadonlyMap<Site, number> }
 
 // A running item's lease was taken from it: its job was cancelled, or its
 // Engine could not renew the lease in time and another Engine took it up.
@@ -376,9 +461,11 @@ const decode = <A, I>(schema: Schema.Codec<A, I>) => (stored: unknown) =>
 
 /**
  * The job queue in Storage, with `options.concurrency` items of the kinds
- * `options.handlers` names running at once while the Layer is open. Closing it
- * stops the items running and hands them back to the queue, which starts them
- * again at once in the next Engine.
+ * `options.handlers` names running at once while the Layer is open. Each
+ * item starts in its order, oldest job first, unless `options.sites` keeps
+ * it back: then the first item that its Site can take starts instead.
+ * Closing the Layer stops the items running and hands them back to the
+ * queue, which starts them again at once in the next Engine.
  */
 export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQueue, never, Storage | R> =>
   Layer.effect(
@@ -391,6 +478,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const keepEndedForMillis = Duration.toMillis(options.keepEndedFor ?? Duration.millis(defaultJobRetentionMs))
       const handlers = new Map(options.handlers.map((handler) => [handler.kind, handler]))
       const kinds = [...handlers.keys()]
+      const sites = options.sites
+      // How many of each Site's items run in this Engine, and when it last
+      // claimed one, counted as they are claimed, one claim at a time, so
+      // that two item loops never both take a Site's last place or start.
+      const runningOfSite = new Map<Site, number>()
+      const lastClaimOfSite = new Map<Site, number>()
+      const claiming = yield* Semaphore.make(1)
       // Told that the database changed, by this Engine after each commit, or
       // by another, as `watchOtherEngines` finds: followers and idle item
       // loops read again. One that missed some notices still gets the last.
@@ -476,6 +570,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         const encode = Schema.encodeEffect(kind.itemJson)
         const inputs = yield* Effect.forEach(items, (item, position) =>
           encode(item).pipe(
+            Effect.map((input) => ({ input, site: kind.siteOf?.(item) ?? null })),
             Effect.mapError((error) =>
               new JobQueueFailed({ reason: `item ${position} is not an item of kind ${kind.name}: ${error.message}` })
             )
@@ -487,9 +582,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             VALUES (${job}, ${kind.name}, 'running', ${now})`
           yield* Effect.forEach(
             inputs,
-            (input, position) =>
-              sql`INSERT INTO job_items (job_id, position, input, status)
-                VALUES (${job}, ${position}, ${input}, 'queued')`,
+            ({ input, site }, position) =>
+              sql`INSERT INTO job_items (job_id, position, input, site, status)
+                VALUES (${job}, ${position}, ${input}, ${site}, 'queued')`,
             { discard: true }
           )
           // A job without items has nothing to wait for.
@@ -644,21 +739,64 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
       })
 
-      // Takes the next item a handler here can run, oldest job first: a
-      // queued one, or one whose lease ran out. An item already started
-      // `maxAttempts` times is abandoned instead.
+      // The Sites whose items wait in the queue for now, each with when it
+      // may start one, if that is known: those the limits hold, those with
+      // an item claimed here less than the interval ago, and those with as
+      // many items running here as they allow, until one ends.
+      const keptBack = Effect.fn("JobQueue.keptBack")(function*(now: number) {
+        const kept = new Map<Site, number>()
+        if (sites === undefined) return kept
+        for (const [site, until] of yield* sites.holds) kept.set(site, until)
+        for (const [site, claimedAt] of lastClaimOfSite) {
+          const next = claimedAt + sites.intervalMs
+          if (next <= now) lastClaimOfSite.delete(site)
+          else kept.set(site, Math.max(next, kept.get(site) ?? 0))
+        }
+        for (const [site, running] of runningOfSite) {
+          if (running >= sites.maxInFlight) kept.set(site, Infinity)
+        }
+        return kept
+      })
+
+      // Counts out an item of a Site that stopped running here, and tells
+      // the idle item loops when that frees one of the Site's places.
+      const leave = (claim: Claim) =>
+        Effect.suspend(() => {
+          if (claim.site === undefined) return Effect.void
+          const running = runningOfSite.get(claim.site) ?? 0
+          if (running <= 1) runningOfSite.delete(claim.site)
+          else runningOfSite.set(claim.site, running - 1)
+          return sites !== undefined && running === sites.maxInFlight ? notify : Effect.void
+        })
+
+      // Takes the next item a handler here can run, oldest job first, whose
+      // Site is not kept back: a queued one, or one whose lease ran out. An
+      // item already started `maxAttempts` times is abandoned instead, and
+      // an item kept before its kind named Sites is given its Site first.
       const claimNext = Effect.fn("JobQueue.claim")(function*() {
         let abandonedAny = false
+        // One time for all it reads, so that what it refuses is what the
+        // idle loop then waits for.
+        const now = yield* Clock.currentTimeMillis
+        const keptSites = yield* keptBack(now)
+        const kept = [...keptSites.keys()]
         const claimed = yield* transaction(Effect.gen(function*() {
-          const now = yield* Clock.currentTimeMillis
           while (true) {
-            const [next] = yield* sql`SELECT i.job_id, i.position, i.input, i.attempts, i.lease, j.kind
+            const [next] = yield* sql`SELECT i.job_id, i.position, i.input, i.attempts, i.lease, j.kind, i.site
               FROM jobs j JOIN job_items i ON i.job_id = j.id
               WHERE j.status = 'running' AND ${sql.in("j.kind", kinds)}
                 AND i.status IN ('queued', 'running')
                 AND (i.status = 'queued' OR i.lease_expires_at <= ${now})
+                AND (i.site IS NULL OR i.site NOT IN ${sql.in(kept)})
               ORDER BY j.sequence, i.position LIMIT 1`.pipe(Effect.flatMap(decode(ClaimRows)))
             if (next === undefined) return Option.none<Claim>()
+            if (next.site === null) {
+              const site = yield* (handlers.get(next.kind)?.siteOf(next.input) ?? Effect.succeed(undefined))
+              if (site !== undefined) {
+                yield* sql`UPDATE job_items SET site = ${site} WHERE job_id = ${next.job_id} AND position = ${next.position}`
+                continue
+              }
+            }
             if (next.attempts >= maxAttempts) {
               const reason = `it started ${next.attempts} times, and each time its lease ran out before it ended`
               yield* endItem(next.job_id, next.position, next.lease, abandoned(reason), now)
@@ -675,13 +813,20 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               input: next.input,
               kind: next.kind,
               attempt: next.attempts + 1,
-              lease
+              lease,
+              site: next.site ?? undefined
             })
           }
         }))
         if (abandonedAny) yield* notify
-        return claimed
-      })
+        if (Option.isNone(claimed)) return { _tag: "NoneReady", at: now, kept: keptSites } satisfies ClaimResult
+        const { site } = claimed.value
+        if (site !== undefined) {
+          runningOfSite.set(site, (runningOfSite.get(site) ?? 0) + 1)
+          lastClaimOfSite.set(site, now)
+        }
+        return { _tag: "Claimed", claim: claimed.value } satisfies ClaimResult
+      }, (claim) => claiming.withPermit(claim))
 
       // Extends the lease of `claim`, and tells whether it still holds it.
       const renew = (claim: Claim) =>
@@ -713,8 +858,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
       )
 
-      // Hands an item back to the queue when this Engine stops it, without
-      // counting the start, so that the next Engine runs it at once.
+      // Hands an item back to the queue when this Engine stops it, or its
+      // handler hands it back, without counting the start: the next Engine
+      // runs it at once, or the next claim once its Site can take it.
       const release = Effect.fn("JobQueue.release")(function*(claim: Claim) {
         yield* sql`UPDATE job_items SET status = 'queued', lease = NULL, lease_expires_at = NULL, attempts = attempts - 1
           WHERE job_id = ${claim.job} AND position = ${claim.position} AND lease = ${claim.lease}
@@ -722,8 +868,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         yield* notify
       }, Effect.catch((error) => Effect.logWarning("A job's item could not be handed back", error)))
 
-      // Runs a claimed item and records its outcome. Called uninterruptibly:
-      // only its handler can be interrupted, and then it hands the item back.
+      // Runs a claimed item and records its outcome, or hands it back if its
+      // handler did. Called uninterruptibly: only its handler can be
+      // interrupted, and then it hands the item back.
       const runClaimed = Effect.fn("JobQueue.run")(function*(claim: Claim, restore: Restore) {
         yield* Effect.annotateCurrentSpan({ job: claim.job, position: claim.position, attempt: claim.attempt })
         const handler = handlers.get(claim.kind)
@@ -734,26 +881,40 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const cancelled = yield* PubSub.subscribe(cancellations)
           const context: ItemContext = { job: claim.job, position: claim.position, attempt: claim.attempt }
           return yield* restore(handler.run(claim.input, context).pipe(Effect.raceFirst(keepLease(claim, cancelled))))
-        })).pipe(Effect.onInterrupt(() => release(claim)), Effect.option)
+        })).pipe(Effect.ensuring(leave(claim)), Effect.onInterrupt(() => release(claim)), Effect.option)
         if (Option.isNone(outcome)) return
+        if (Option.isNone(outcome.value)) {
+          yield* release(claim)
+          return
+        }
         const now = yield* Clock.currentTimeMillis
-        const recorded = yield* transaction(endItem(claim.job, claim.position, claim.lease, outcome.value, now))
+        const recorded = yield* transaction(endItem(claim.job, claim.position, claim.lease, outcome.value.value, now))
         if (recorded) yield* notify
       })
 
-      // Waits until the database changed, or until the first lease of an item
-      // this Engine could run runs out.
-      const idle = Effect.fn("JobQueue.idle")(function*(changed: PubSub.Subscription<void>) {
+      // Waits until the database changed, until the first lease of an item
+      // this Engine could run runs out after the claim that took nothing
+      // looked, or until the first Site that claim kept back may start one.
+      // A lease that had run out by then belongs to an item the claim kept
+      // back, whose Site wakes the loop instead: as its time comes, or as
+      // one of its items here ends. A time that passed since the claim
+      // wakes the loop at once, for a claim that no longer refuses it.
+      const idle = Effect.fn("JobQueue.idle")(function*(
+        changed: PubSub.Subscription<void>,
+        refused: Extract<ClaimResult, { readonly _tag: "NoneReady" }>
+      ) {
         const [{ next }] = yield* sql`SELECT MIN(i.lease_expires_at) AS next
           FROM jobs j JOIN job_items i ON i.job_id = j.id
-          WHERE j.status = 'running' AND ${sql.in("j.kind", kinds)} AND i.status = 'running'`.pipe(
+          WHERE j.status = 'running' AND ${sql.in("j.kind", kinds)} AND i.status = 'running'
+            AND i.lease_expires_at > ${refused.at}`.pipe(
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(NextExpiryRows))
         )
-        const expiry = next === null
+        const wakeAt = Math.min(next ?? Infinity, ...refused.kept.values())
+        const wake = wakeAt === Infinity
           ? Effect.never
-          : Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Duration.millis(Math.max(0, next - now))))
-        yield* Effect.raceFirst(PubSub.takeAll(changed), expiry)
+          : Effect.flatMap(Clock.currentTimeMillis, (at) => Effect.sleep(Duration.millis(Math.max(0, wakeAt - at))))
+        yield* Effect.raceFirst(PubSub.takeAll(changed), wake)
       })
 
       // Claims, runs and records items, one at a time, until the Layer closes.
@@ -763,10 +924,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         const changed = yield* PubSub.subscribe(changes)
         return yield* Effect.uninterruptibleMask((restore) =>
           claimNext().pipe(
-            Effect.flatMap(Option.match({
-              onNone: () => restore(idle(changed)),
-              onSome: (claim) => runClaimed(claim, restore)
-            }))
+            Effect.flatMap((result) =>
+              result._tag === "Claimed" ? runClaimed(result.claim, restore) : restore(idle(changed, result))
+            )
           )
         ).pipe(
           // A failure, even a defect, ends this round, not the loop; only

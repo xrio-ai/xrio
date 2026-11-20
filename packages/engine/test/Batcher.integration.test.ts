@@ -3,13 +3,14 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { type BatchEvent, BatchRequest, HttpUrl, JobId } from "@xrio/contract"
+import { type BatchEvent, BatchRequest, FetchRequest, HttpUrl, JobId } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Context, Effect, FileSystem, Layer, Schema, Stream } from "effect"
+import { Context, Effect, Fiber, FileSystem, Layer, Schema, Stream } from "effect"
 import { createServer, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
 import { Batcher } from "../src/Batcher.ts"
 import * as Engine from "../src/Engine.ts"
+import { Fetcher } from "../src/Fetcher.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import { start } from "./BatchProcess.ts"
 import { page as html } from "./BlockSite.ts"
@@ -45,9 +46,11 @@ const answer = (res: ServerResponse, status: number, body: string) => {
  * A local site, which stands in for the web at two Sites, `127.0.0.1` and
  * `localhost`, until the scope closes. `/trace` is the IP echo endpoint;
  * `/article/<name>` an article, answered after `?ms=` milliseconds;
- * `/gone` a 404 page; `/stalled` a page that never answers; and `/held` a
- * page that never answers the first time it is asked for. Every request but
- * the echo endpoint's and the favicon's is recorded in `visits`.
+ * `/gone` a 404 page; `/stalled` a page that never answers; `/held` a
+ * page that never answers the first time it is asked for; and `/limited` a
+ * 429 whose `Retry-After` asks for `?s=` seconds, answered after `?ms=`
+ * milliseconds. Every request but the echo
+ * endpoint's and the favicon's is recorded in `visits`.
  */
 const makeSite = Effect.gen(function*() {
   const visits: Array<Visit> = []
@@ -78,6 +81,15 @@ const makeSite = Effect.gen(function*() {
     }
     if (url.pathname === "/stalled" || (url.pathname === "/held" && held++ === 0)) return
     if (url.pathname === "/gone") return end(404, html("<h1>Not found</h1><p>This page is not here any more.</p>"))
+    if (url.pathname === "/limited") {
+      const refuse = () => {
+        visit.answeredAt = Date.now()
+        res.writeHead(429, { "content-type": "text/html", "retry-after": url.searchParams.get("s") ?? "1" })
+        res.end(html("<h1>Too many requests</h1>"))
+      }
+      setTimeout(refuse, Number(url.searchParams.get("ms") ?? "0"))
+      return
+    }
     const name = url.pathname.replace(/^\/article\//, "")
     const respond = () => end(200, html(`<article><h1>About ${name}</h1><p>${paragraph}</p></article>`))
     const ms = Number(url.searchParams.get("ms") ?? "0")
@@ -132,9 +144,9 @@ const engineLayer = (options: { readonly siteLimits?: SiteLimitsSettings; readon
     )
   })).pipe(Layer.provideMerge(NodeServices.layer))
 
-/** A Batch of `urls`, at least one, each page with 30 seconds. */
-const batchOf = (urls: ReadonlyArray<HttpUrl>) =>
-  new BatchRequest({ urls: Schema.decodeUnknownSync(BatchRequest.fields.urls)(urls), timeoutMs: 30_000 * timeScale })
+/** A Batch of `urls`, at least one, each page with `timeoutMs`, 30 seconds unless given. */
+const batchOf = (urls: ReadonlyArray<HttpUrl>, timeoutMs = 30_000 * timeScale) =>
+  new BatchRequest({ urls: Schema.decodeUnknownSync(BatchRequest.fields.urls)(urls), timeoutMs })
 
 /** Every event of a Batch, until it ends. */
 const eventsOf = (batch: JobId, after?: number) =>
@@ -303,9 +315,9 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       Effect.gen(function*() {
         const batcher = yield* Batcher
         const site = yield* Site
-        // The job queue starts pages in their order, so the other Site's
-        // come early enough to get places among the four.
-        const urls = ["near-0", "far-0", "near-1", "far-1", "near-2", "near-3"].map((name) =>
+        // The other Site's pages come last, and start while the first
+        // Site's wait for their turns.
+        const urls = ["near-0", "near-1", "near-2", "near-3", "far-0", "far-1"].map((name) =>
           site.url(name.startsWith("near") ? "127.0.0.1" : "localhost", `/article/${name}?ms=300`)
         )
         const batch = yield* batcher.submit(batchOf(urls))
@@ -327,7 +339,110 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
         // The other Site's pages did not wait for this one's.
         const near = site.visits.filter((visit) => visit.host === "127.0.0.1")
         const far = site.visits.filter((visit) => visit.host === "localhost")
+        assert.isBelow(far[0]?.arrivedAt ?? Infinity, near[1]?.arrivedAt ?? 0)
         assert.isBelow(far[1]?.arrivedAt ?? Infinity, near[2]?.arrivedAt ?? 0)
+      }))
+  })
+
+  // One page of a Site in flight at a time, with Retry-After honored in
+  // full; each case in an Engine of its own, since each holds 127.0.0.1.
+  const honoringRetryAfter = { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
+  layer(engineLayer({ concurrency: 4, siteLimits: honoringRetryAfter }), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })("and a Site held past its pages' time", (it) => {
+    it.effect("fetches each page of the held Site once its hold ends, and the other Site's meanwhile", () =>
+      Effect.gen(function*() {
+        const batcher = yield* Batcher
+        const site = yield* Site
+        const retryAfterMs = 6_000 * timeScale
+        // Less time for each page than the hold lasts.
+        const timeoutMs = 2_000 * timeScale
+        const urls = [
+          site.url("127.0.0.1", `/limited?s=${retryAfterMs / 1_000}`),
+          ...["near-0", "near-1"].map((name) => site.url("127.0.0.1", `/article/${name}`)),
+          site.url("localhost", "/article/far")
+        ]
+        const batch = yield* batcher.submit(batchOf(urls, timeoutMs))
+        yield* eventsOf(batch)
+
+        const pages = yield* batcher.pages(batch)
+        assert.deepStrictEqual(pages.map((page) => page.status), ["failed", "succeeded", "succeeded", "succeeded"])
+        assert.strictEqual(pages[0]?.status === "failed" ? pages[0].error.type : "", "blocked")
+        const limited = site.visits.find((visit) => visit.path === "/limited")
+        const near = site.visits.filter((visit) => visit.path.startsWith("/article/near"))
+        const far = site.visits.find((visit) => visit.path === "/article/far")
+        // The held Site's pages waited for the hold, and the other's did not.
+        for (const visit of near) {
+          assert.isAtLeast(visit.arrivedAt - (limited?.answeredAt ?? Infinity), retryAfterMs - 50)
+        }
+        assert.isBelow(far?.arrivedAt ?? Infinity, near[0]?.arrivedAt ?? 0)
+      }))
+  })
+
+  layer(engineLayer({ concurrency: 4, siteLimits: honoringRetryAfter }), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })("and a Site held after a page of it was claimed", (it) => {
+    it.effect("hands the page back to the queue, and fetches it once the hold ends", () =>
+      Effect.gen(function*() {
+        const batcher = yield* Batcher
+        const fetcher = yield* Fetcher
+        const site = yield* Site
+        const retryAfterMs = 10_000 * timeScale
+        // A Fetch beside the Batch holds the Site's one place, and draws a
+        // 429 a second after it asks.
+        const limited = site.url("127.0.0.1", `/limited?s=${retryAfterMs / 1_000}&ms=${1_000 * timeScale}`)
+        const limiting = yield* Effect.forkChild(
+          Effect.exit(
+            fetcher.fetch(Schema.decodeUnknownSync(FetchRequest)({ url: limited, timeoutMs: 4_000 * timeScale }))
+          )
+        )
+        yield* eventually(() => site.visits.some((visit) => visit.path === "/limited"), "20 seconds")
+        // The Batch's page of that Site is claimed before the 429 comes, as
+        // no page of the Batch holds the Site, and then finds it held past
+        // its time once the Fetch's place is free.
+        const urls = [site.url("127.0.0.1", "/article/near"), site.url("localhost", "/article/far")]
+        const batch = yield* batcher.submit(batchOf(urls, 5_000 * timeScale))
+        yield* eventsOf(batch)
+        yield* Fiber.join(limiting)
+
+        assert.deepStrictEqual((yield* batcher.pages(batch)).map((page) => page.status), ["succeeded", "succeeded"])
+        const refused = site.visits.find((visit) => visit.path === "/limited")
+        const near = site.visits.filter((visit) => visit.path === "/article/near")
+        const far = site.visits.find((visit) => visit.path === "/article/far")
+        // Asked for once, after the hold.
+        assert.strictEqual(near.length, 1)
+        assert.isAtLeast((near[0]?.arrivedAt ?? 0) - (refused?.answeredAt ?? Infinity), retryAfterMs - 50)
+        assert.isBelow(far?.arrivedAt ?? Infinity, near[0]?.arrivedAt ?? 0)
+      }))
+  })
+
+  layer(engineLayer({ concurrency: 4, siteLimits: honoringRetryAfter }), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })("and a Site held while a Batch is cancelled", (it) => {
+    it.effect("cancels the pages that wait for their Site's hold, which then never start", () =>
+      Effect.gen(function*() {
+        const batcher = yield* Batcher
+        const site = yield* Site
+        const left = Array.from({ length: 3 }, (_, index) => site.url("127.0.0.1", `/article/left-${index}`))
+        const batch = yield* batcher.submit(
+          batchOf([site.url("127.0.0.1", "/limited?s=300"), ...left], 2_000 * timeScale)
+        )
+        // Once the 429's page has ended, the others wait for the hold.
+        yield* Stream.runHead(batcher.events(batch))
+        assert.deepStrictEqual((yield* batcher.get(batch)).pages.queued, 3)
+        yield* batcher.cancel(batch)
+
+        assert.deepStrictEqual((yield* batcher.pages(batch)).map((page) => page.status), [
+          "failed",
+          "cancelled",
+          "cancelled",
+          "cancelled"
+        ])
+        yield* Effect.sleep("2 seconds")
+        assert.deepStrictEqual(site.visits.map((visit) => visit.path), ["/limited"])
       }))
   })
 

@@ -18,12 +18,17 @@ import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { Fetcher } from "./Fetcher.ts"
 import * as JobQueue from "./JobQueue.ts"
+import * as Site from "./Site.ts"
 
 /** A page's failed Fetch: its error, and the id of its request, which its logs and spans carry. */
 const PageFailure = Schema.Struct({ requestId: Schema.String, error: XrioError })
 
-/** Batch as a kind of job: each item is one page's Fetch. */
-export const kind = JobQueue.makeKind("batch", { item: FetchRequest, result: FetchResponse, error: PageFailure })
+/** Batch as a kind of job: each item is one page's Fetch, of its URL's Site. */
+export const kind = JobQueue.makeKind(
+  "batch",
+  { item: FetchRequest, result: FetchResponse, error: PageFailure },
+  { siteOf: (request) => Site.of(request.url) }
+)
 
 type PageOutcome = JobQueue.ItemOutcome<FetchResponse, typeof PageFailure.Type>
 
@@ -57,16 +62,35 @@ export class Batcher extends Context.Service<Batcher, {
   readonly cancel: (batch: JobId) => Effect.Effect<void, NotFound | Internal>
 }>()("xrio/engine/Batcher") {}
 
+/** How Batches fetch their pages. */
+export interface HandlerOptions {
+  /**
+   * How long a hold of a page's Site, by its errors or its `Retry-After`,
+   * that outlasts the page's own time may last, from when the page finds
+   * it, for the page to wait for it: no caller waits for a page of a Batch,
+   * so a page that only had to wait is not lost to it. A longer hold fails
+   * the page with a timeout, as it does a Fetch. A page already running waits
+   * out, in its place, a hold that ends within its own time, as a Fetch does.
+   */
+  readonly maxSiteWaitMs: number
+}
+
 /**
  * Fetches each page of a Batch, for the job queue to run. A page's Fetch
- * gets an id of its own, which a failure keeps.
+ * gets an id of its own, which a failure keeps. A page whose Site is held
+ * past its time, but within `maxSiteWaitMs`, goes back to the queue, which
+ * starts it once the hold ends and meanwhile starts other Sites' pages in
+ * its place.
  */
-export const handler = JobQueue.handle(kind, (request) =>
-  Effect.gen(function*() {
-    const fetcher = yield* Fetcher
-    const requestId = randomUUID()
-    return yield* fetcher.fetch(request, { requestId }).pipe(Effect.mapError((error) => ({ requestId, error })))
-  }))
+export const handler = (options: HandlerOptions) =>
+  JobQueue.handle(kind, (request) =>
+    Effect.gen(function*() {
+      const fetcher = yield* Fetcher
+      const requestId = randomUUID()
+      return yield* fetcher.fetchUnlessHeld(request, { requestId, maxSiteWaitMs: options.maxSiteWaitMs }).pipe(
+        Effect.mapError((error) => error._tag === "SiteHeld" ? new JobQueue.HandBack() : { requestId, error })
+      )
+    }))
 
 /** A page that ended, as the contract gives it: its result, its error, or the queue's reason for giving up on it. */
 const endedPage = (url: HttpUrl, outcome: PageOutcome): EndedBatchPage => {
@@ -166,5 +190,5 @@ export const make = Effect.fn("Batcher.make")(function*() {
   return Batcher.of({ submit, get, pages, events, cancel })
 })
 
-/** The Batcher as a Layer, on the job queue, whose Engine runs `handler`. */
+/** The Batcher as a Layer, on the job queue, whose Engine runs a `handler`. */
 export const layer = Layer.effect(Batcher, make())

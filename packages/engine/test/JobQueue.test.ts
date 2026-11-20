@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import {
+  Clock,
   Context,
   Deferred,
   type Duration,
@@ -22,6 +23,8 @@ import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import * as JobQueue from "../src/JobQueue.ts"
+import * as Politeness from "../src/Politeness.ts"
+import { Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 
 // Items are words: `fail <word>` fails with the word and `die` dies; any
@@ -522,6 +525,335 @@ describe("JobQueue", () => {
       const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 minute" })
       const summary = yield* queue.get(JobQueue.JobId.make("old"))
       assert.strictEqual(summary.expiresAt?.epochMilliseconds, 2000 + 7 * 24 * 60 * 60 * 1_000)
+    }).pipe(Effect.scoped))
+})
+
+// Items are visits to a Site, named `<site>/<page>`, as a Batch's pages
+// are fetched: each has 20 seconds from when its handler starts, prepares
+// for 11 seconds if its page is `late`, then takes a turn among its Site's
+// requests and stays in flight for 10 seconds, after which the site answers
+// a page named `limited` with a 429 that asks for 2 minutes, one named
+// `failing` with a 500, and any other with a 200. A visit that its Site's
+// hold keeps from its turn goes back to the queue if the hold ends within
+// the queue's wait, and fails otherwise.
+const VisitItem = Schema.Struct({ site: Site, page: Schema.String })
+const Visit = JobQueue.makeKind("visit", { item: VisitItem, result: Schema.String, error: Schema.String }, {
+  siteOf: (visit) => visit.site
+})
+const visitTo = (name: string) => {
+  const [site = "", page = ""] = name.split("/")
+  return { site: Site.make(site), page }
+}
+
+/**
+ * A job queue on a new database in memory that visits Sites under `limits`,
+ * `concurrency` at once, and keeps back the visits of Sites that `limits`
+ * hold until no later than `maxWaitMs` from now; when each visit started,
+ * by name; and how many times the queue read the holds.
+ */
+const visitQueue = (options: {
+  readonly limits?: Politeness.SiteLimitsSettings
+  readonly concurrency: number
+  readonly maxWaitMs?: number
+  readonly storage?: Storage.Storage["Service"]
+}) =>
+  Effect.gen(function*() {
+    const maxWaitMs = options.maxWaitMs ?? 600_000
+    const politeness = yield* Politeness.make(options.limits ?? {})
+    const starts = new Map<string, number>()
+    let holdReads = 0
+    const handler = JobQueue.handle(Visit, ({ site, page }) =>
+      Effect.scoped(Effect.gen(function*() {
+        const deadline = (yield* Clock.currentTimeMillis) + 20_000
+        if (page === "late") yield* Effect.sleep("11 seconds")
+        const turn = yield* politeness.turn(site, deadline)
+        yield* turn.start
+        starts.set(`${site}/${page}`, yield* Clock.currentTimeMillis)
+        yield* Effect.sleep("10 seconds")
+        const status = page === "limited" ? 429 : page === "failing" ? 500 : 200
+        yield* turn.answered({ _tag: "Responded", status, retryAfter: status === 429 ? "120" : undefined })
+        return page
+      })).pipe(Effect.catchTag("NoTurnInTime", (error) =>
+        Effect.gen(function*() {
+          const now = yield* Clock.currentTimeMillis
+          const heldUntil = error.heldUntil ?? Infinity
+          return yield* heldUntil - now <= maxWaitMs ? new JobQueue.HandBack() : Effect.fail(error.reason)
+        }))))
+    const storage = options.storage ?? (yield* memoryStorage)
+    const queue = yield* openQueue(storage, {
+      handlers: [handler],
+      concurrency: options.concurrency,
+      sites: {
+        maxInFlight: politeness.limits.maxInFlight,
+        intervalMs: politeness.limits.intervalMs,
+        holds: politeness.holds(maxWaitMs).pipe(Effect.tap(() =>
+          Effect.sync(() => {
+            holdReads++
+          })
+        ))
+      }
+    })
+    const submit = (names: ReadonlyArray<string>) => queue.submit(Visit, names.map(visitTo))
+    return { queue, storage, submit, starts, holdReads: () => holdReads }
+  })
+
+/** The status of each item of `job`, in order. */
+const statusesOf = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId) =>
+  Effect.map(queue.items(Visit, job), (items) => items.map((item) => item.status))
+
+describe("JobQueue with its Sites' politeness limits", () => {
+  it.effect("starts other Sites' items while a Site's wait for their places", () =>
+    Effect.gen(function*() {
+      // By default, two of a Site's requests in flight, a second apart.
+      const { submit, starts } = yield* visitQueue({ concurrency: 4 })
+      yield* submit(["shop/1", "shop/2", "shop/3", "shop/4", "news/1", "blog/1"])
+      yield* later("1 minute")
+      assert.deepStrictEqual(Object.fromEntries(starts), {
+        "shop/1": 0,
+        "news/1": 0,
+        "blog/1": 0,
+        "shop/2": 1_000,
+        // Each as one of the first two ends.
+        "shop/3": 10_000,
+        "shop/4": 11_000
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("starts other Sites' items while a Site's wait for its interval", () =>
+    Effect.gen(function*() {
+      const { submit, starts } = yield* visitQueue({ limits: { maxInFlight: 4, intervalMs: 30_000 }, concurrency: 4 })
+      yield* submit([...Array.from({ length: 8 }, (_, index) => `shop/${index}`), "news/1"])
+      yield* later("1 minute")
+      assert.deepStrictEqual(Object.fromEntries(starts), {
+        "shop/0": 0,
+        "news/1": 0,
+        "shop/1": 30_000,
+        "shop/2": 60_000
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a held Site's items in the queue until its hold ends, starting others' meanwhile", () =>
+    Effect.gen(function*() {
+      // One item at a time, so that an item waiting for its Site in that
+      // place would hold back every other.
+      const { queue, submit, starts } = yield* visitQueue({ limits: { maxInFlight: 1 }, concurrency: 1 })
+      const job = yield* submit(["shop/limited", "shop/after", "news/1", "news/2"])
+      yield* later("15 seconds")
+      // The 429 holds the Site shop until 2 minutes after it came, at 10 seconds.
+      assert.deepStrictEqual(yield* statusesOf(queue, job), ["succeeded", "queued", "running", "queued"])
+      yield* later("2 minutes")
+      assert.deepStrictEqual(Object.fromEntries(starts), {
+        "shop/limited": 0,
+        "news/1": 10_000,
+        "news/2": 20_000,
+        "shop/after": 130_000
+      })
+    }).pipe(Effect.scoped))
+
+  for (
+    const [page, hold, startsAt] of [
+      ["limited", "a 429's Retry-After", 141_000],
+      ["failing", "the backoff after a 500", 81_000]
+    ] as const
+  ) {
+    it.effect(`hands back an item held past its time by ${hold} after it was claimed, and runs it once the hold ends`, () =>
+      Effect.gen(function*() {
+        const { queue, submit, starts } = yield* visitQueue({
+          limits: { intervalMs: 0, backoffMs: 60_000 },
+          concurrency: 2
+        })
+        // The late page is claimed with the first, and asks for its turn at
+        // 11 seconds, once the first's answer holds the Site past its time.
+        const job = yield* submit([`shop/${page}`, "shop/late", "news/1", "news/2"])
+        yield* later("12 seconds")
+        assert.deepStrictEqual(yield* statusesOf(queue, job), ["succeeded", "queued", "running", "running"])
+        yield* later("5 minutes")
+        // The other Site's items took the places, and the late page started
+        // again once the hold ended, its start not counted twice.
+        assert.deepStrictEqual(Object.fromEntries(starts), {
+          [`shop/${page}`]: 0,
+          "news/1": 10_000,
+          "news/2": 11_000,
+          "shop/late": startsAt
+        })
+        const items = yield* queue.items(Visit, job)
+        assert.deepStrictEqual(items.map((item) => [item.status, item.attempts]), [
+          ["succeeded", 1],
+          ["succeeded", 1],
+          ["succeeded", 1],
+          ["succeeded", 1]
+        ])
+      }).pipe(Effect.scoped))
+  }
+
+  it.effect("starts no item before the limits allow, its Site's hold and interval included", () =>
+    Effect.gen(function*() {
+      const { submit, starts } = yield* visitQueue({ limits: { intervalMs: 5_000 }, concurrency: 4 })
+      yield* submit(["shop/limited", "shop/2", "shop/3", "shop/4"])
+      yield* later("5 minutes")
+      assert.deepStrictEqual(Object.fromEntries(starts), {
+        "shop/limited": 0,
+        // Claimed at its interval, before the 429 came.
+        "shop/2": 5_000,
+        // Once the hold that the 429 at 10 seconds asked for ended.
+        "shop/3": 130_000,
+        "shop/4": 135_000
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("starts a Site's items when it is held longer than they wait, and they fail", () =>
+    Effect.gen(function*() {
+      const { queue, submit } = yield* visitQueue({ limits: { maxInFlight: 1 }, concurrency: 1, maxWaitMs: 60_000 })
+      const job = yield* submit(["shop/limited", "shop/after"])
+      yield* later("11 seconds")
+      assert.deepStrictEqual(yield* statusesOf(queue, job), ["succeeded", "failed"])
+    }).pipe(Effect.scoped))
+
+  it.effect("never starts the items of a cancelled job that wait for their Site", () =>
+    Effect.gen(function*() {
+      const { queue, submit, starts } = yield* visitQueue({ limits: { maxInFlight: 1 }, concurrency: 1 })
+      const job = yield* submit(["shop/limited", "shop/2", "shop/3"])
+      yield* later("15 seconds")
+      yield* queue.cancel(job)
+      yield* later("5 minutes")
+      assert.deepStrictEqual([...starts.keys()], ["shop/limited"])
+      assert.deepStrictEqual(yield* statusesOf(queue, job), ["succeeded", "cancelled", "cancelled"])
+    }).pipe(Effect.scoped))
+
+  it.effect("frees a Site's place when its item ends however it ends, and starts its next", () =>
+    Effect.gen(function*() {
+      const { queue, submit, starts } = yield* visitQueue({ limits: { maxInFlight: 1 }, concurrency: 2 })
+      const first = yield* submit(["shop/1"])
+      const second = yield* submit(["shop/2"])
+      yield* later("1 second")
+      // The first is stopped by a cancel, and the second takes its place.
+      yield* queue.cancel(first)
+      yield* later("1 second")
+      assert.deepStrictEqual(Object.fromEntries(starts), { "shop/1": 0, "shop/2": 1_000 })
+      yield* later("1 minute")
+      assert.strictEqual((yield* queue.get(second)).status, "completed")
+    }).pipe(Effect.scoped))
+
+  it.effect("starts an item whose Site's time came while the claim that refused it ran", () =>
+    Effect.gen(function*() {
+      let startedAt: number | undefined
+      const OneSite = JobQueue.makeKind("echo", { item: Schema.String, result: Schema.String, error: Schema.String }, {
+        siteOf: () => Site.make("shop")
+      })
+      // The Site shop is held until 10 seconds, and the clock reaches that
+      // as the first claim reads the holds, after it read the time.
+      const heldUntil = 10_000
+      const queue = yield* openQueue(yield* memoryStorage, {
+        handlers: [
+          JobQueue.handle(OneSite, (word) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((at) => {
+                startedAt = at
+                return word
+              })
+            ))
+        ],
+        concurrency: 1,
+        sites: {
+          maxInFlight: 1,
+          intervalMs: 0,
+          holds: Effect.gen(function*() {
+            if ((yield* Clock.currentTimeMillis) >= heldUntil) {
+              return new Map()
+            }
+            yield* TestClock.setTime(heldUntil)
+            return new Map([[Site.make("shop"), heldUntil]])
+          })
+        }
+      })
+      // Queued before the item loop's first claim, which the scheduler runs later.
+      yield* queue.submit(OneSite, ["one"])
+      // The loop wakes for the time the claim refused, though it has passed,
+      // rather than waiting for a change that may never come.
+      for (let step = 0; step < 20; step++) {
+        if (startedAt !== undefined) break
+        yield* later("1 millis")
+      }
+      assert.isDefined(startedAt)
+      assert.isAtLeast(startedAt ?? 0, heldUntil)
+    }).pipe(Effect.scoped))
+
+  it.effect("gives an item queued before its kind's items named Sites its Site, and keeps it back", () =>
+    Effect.gen(function*() {
+      // A database at the version before the step that keeps items' Sites,
+      // with a job of two visits queued then.
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 6))
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('old', 'visit', 'running', 0)`
+      for (const [position, page] of ["limited", "after"].entries()) {
+        const input = JSON.stringify({ site: "shop", page })
+        yield* storage.sql`INSERT INTO job_items (job_id, position, input, status)
+          VALUES ('old', ${position}, ${input}, 'queued')`
+      }
+      yield* Storage.migrate(Storage.migrations).pipe(Effect.provideService(SqlClient.SqlClient, storage.sql))
+      const { queue, starts, holdReads } = yield* visitQueue({ storage, limits: { maxInFlight: 1 }, concurrency: 1 })
+      yield* later("15 seconds")
+      const readsBefore = holdReads()
+      yield* later("1 minute")
+      // Kept back for the 429's hold, not given out and handed back again and again.
+      assert.isAtMost(holdReads() - readsBefore, 2)
+      yield* later("1 minute")
+      assert.deepStrictEqual(Object.fromEntries(starts), { "shop/limited": 0, "shop/after": 130_000 })
+      yield* later("15 seconds")
+      const job = JobQueue.JobId.make("old")
+      assert.deepStrictEqual((yield* queue.items(Visit, job)).map((item) => [item.status, item.attempts]), [
+        ["succeeded", 1],
+        ["succeeded", 1]
+      ])
+    }).pipe(Effect.scoped))
+
+  // Live: on the test clock, a wait that ends at once still waits for the
+  // clock to move, which would hide a loop that never waits.
+  it.live("waits, without looking again and again, for a Site's place for an item whose lease ran out", () =>
+    Effect.gen(function*() {
+      // Echo items, all of the Site shop, which takes one at a time.
+      const OneSite = JobQueue.makeKind("echo", { item: Schema.String, result: Schema.String, error: Schema.String }, {
+        siteOf: () => Site.make("shop")
+      })
+      const release = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      let holdReads = 0
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, {
+        handlers: [
+          JobQueue.handle(
+            OneSite,
+            (word) =>
+              Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as(word))
+          )
+        ],
+        concurrency: 2,
+        sites: {
+          maxInFlight: 1,
+          intervalMs: 0,
+          holds: Effect.sync(() => {
+            holdReads++
+            return new Map()
+          })
+        }
+      })
+      const job = yield* queue.submit(OneSite, ["one", "two"])
+      yield* Deferred.await(started)
+      // The second was taken by an Engine that stopped, and its lease ran
+      // out; another job wakes the idle item loop, which finds it.
+      yield* storage.sql`UPDATE job_items SET status = 'running', lease = 'gone', lease_expires_at = 0, attempts = 1
+        WHERE job_id = ${job} AND position = 1`
+      yield* queue.submit(OneSite, [])
+      yield* Effect.sleep("200 millis")
+      const readsBefore = holdReads
+      yield* Effect.sleep("300 millis")
+      assert.isAtMost(holdReads - readsBefore, 2)
+      // Taken up as soon as the Site's place is free.
+      yield* Deferred.succeed(release, undefined)
+      yield* Stream.runDrain(queue.events(OneSite, job))
+      assert.deepStrictEqual((yield* queue.items(OneSite, job)).map((item) => [item.status, item.attempts]), [
+        ["succeeded", 1],
+        ["succeeded", 2]
+      ])
     }).pipe(Effect.scoped))
 })
 

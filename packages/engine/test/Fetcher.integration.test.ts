@@ -1442,6 +1442,48 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+    excludeTestServices: true
+  })("and a Site that answers 429 with a short Retry-After", (it) => {
+    it.effect("fails with SiteHeld, which says when the hold ends, for a caller that may wait so long", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const { origin } = yield* LocalSite
+        const retryAfterMs = 8_000 * timeScale
+        const limiting = yield* makeTextSite({
+          "/limited": {
+            ...html(429, page("<h1>Too many requests</h1>")),
+            headers: { "retry-after": String(retryAfterMs / 1_000) }
+          }
+        })
+        // The hold ends no sooner than the Retry-After after this.
+        const askedAt = Date.now()
+        const limited = yield* Effect.flip(
+          fetcher.fetch(yield* request({ url: `${limiting.origin}/limited`, timeoutMs: 2_000 * timeScale }))
+        )
+        assert.strictEqual(limited._tag, "Blocked")
+        // Less time for the page than the hold has left.
+        const article = yield* request({ url: `${origin}/article`, timeoutMs: 3_000 * timeScale })
+
+        // A hold that ends after the caller would wait is a timeout, as for a Fetch.
+        const tooLong = yield* Effect.flip(fetcher.fetchUnlessHeld(article, { maxSiteWaitMs: 1_000 }))
+        assert.strictEqual(tooLong._tag, "Timeout")
+        assert.include(tooLong.message, "its errors or its Retry-After hold it")
+
+        const held = yield* Effect.flip(fetcher.fetchUnlessHeld(article, { maxSiteWaitMs: 60_000 }))
+        assert.strictEqual(held._tag, "SiteHeld")
+        const heldUntil = held._tag === "SiteHeld" ? held.heldUntil : 0
+        assert.isAtLeast(heldUntil, askedAt + retryAfterMs)
+        assert.isAtMost(heldUntil, Date.now() + retryAfterMs)
+
+        // Once the hold has ended, the page loads.
+        yield* Effect.sleep(Duration.millis(Math.max(0, heldUntil - Date.now())))
+        const loaded = yield* fetcher.fetchUnlessHeld(article, { maxSiteWaitMs: 60_000 })
+        assert.strictEqual(loaded.meta.status, 200)
+        assert.include(loaded.data.markdown ?? "", "Rivers of Europe")
+      }))
+  })
+
   layer(
     fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
       ...unlimited,

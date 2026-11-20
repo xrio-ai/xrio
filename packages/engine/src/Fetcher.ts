@@ -41,6 +41,17 @@ export interface FetchOptions {
   readonly requestId?: string
 }
 
+/**
+ * The page's Site is held, by its errors or its `Retry-After`, past the time
+ * the page has, until `heldUntil`, in milliseconds since the epoch, so the
+ * page was not loaded: the error of `Fetcher.fetchUnlessHeld`, whose caller
+ * can ask for the page again then.
+ */
+export class SiteHeld extends Schema.TaggedError<SiteHeld>()("SiteHeld", {
+  site: Schema.String,
+  heldUntil: Schema.Number
+}) {}
+
 /** Carries out Fetches: one URL in, its content in the requested Formats out. */
 export class Fetcher extends Context.Service<Fetcher, {
   /**
@@ -84,6 +95,17 @@ export class Fetcher extends Context.Service<Fetcher, {
    * Fetch (`Telemetry`).
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
+  /**
+   * Fetches as `fetch` does, for a caller that would rather have a page late
+   * than not at all and can ask for it again, as the job queue can: a page
+   * whose Site's errors or `Retry-After` hold it past the page's time, until
+   * no later than `maxSiteWaitMs` from when the page finds the hold, fails
+   * with `SiteHeld` instead of `Timeout`, which says when the hold ends.
+   */
+  readonly fetchUnlessHeld: (
+    request: FetchRequest,
+    options: FetchOptions & { readonly maxSiteWaitMs: number }
+  ) => Effect.Effect<FetchResponse, FetchError | SiteHeld>
   /**
    * Runs one diagnostic attempt through the same Session Pool and Verdict
    * inspection as Fetch. Retains refused and partial pages for measurement,
@@ -206,8 +228,19 @@ const noTurn = (request: FetchRequest) => (error: NoTurnInTime) =>
     timeoutMs: request.timeoutMs
   })
 
-/** Waits for the request to start in its turn, right before its page is sent for; none in time is a `Timeout`. */
-const startInTurn = (request: FetchRequest, turn: Turn) => turn.start.pipe(Effect.mapError(noTurn(request)))
+/**
+ * The error of a request whose page the Site's limits give no turn or start
+ * in time: `SiteHeld` when they hold the Site until no later than
+ * `maxSiteWaitMs` from now, and otherwise as `noTurn` gives it.
+ */
+const heldOrNoTurn = (request: FetchRequest, maxSiteWaitMs: number) => (error: NoTurnInTime) =>
+  Effect.gen(function*() {
+    const now = yield* Clock.currentTimeMillis
+    if (error.heldUntil !== undefined && error.heldUntil - now <= maxSiteWaitMs) {
+      return yield* new SiteHeld({ site: error.site, heldUntil: error.heldUntil })
+    }
+    return yield* noTurn(request)(error)
+  })
 
 /**
  * Navigates in a turn among the Site's requests, once it has started, and
@@ -474,7 +507,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
               checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare)
             })
           })
-        ).pipe(Effect.catchTag("NoTurnInTime", (error) => Effect.fail(noTurn(request)(error))))
+        )
         return { own, session, loaded: yield* load(session, turn) }
       }).pipe(Scope.provide(own))
     })
@@ -528,7 +561,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
-      yield* startInTurn(request, turn)
+      yield* turn.start
       // The time left read now, once the page is open and the request has
       // started, so that the navigation ends by `deadline`.
       const navigation = yield* navigateInTurn(turn, page, request.url, {
@@ -643,7 +676,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     function*(request: FetchRequest, session: Session, turn: Turn, deadline: number) {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
-      yield* startInTurn(request, turn)
+      yield* turn.start
       // The time left read now, once the page is open and the request has
       // started, so that the navigation ends by `deadline`.
       const held = yield* Page.navigateHeld(page, request.url, {
@@ -738,7 +771,13 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     }
   )
 
-  const run = Effect.fn("Fetcher.fetch")(function*(request: FetchRequest, requestId: string) {
+  // The Fetch, whose page's lack of a turn in time fails as `whenNoTurn`
+  // says: `fetch` and `fetchUnlessHeld` each give their own error.
+  const run = Effect.fn("Fetcher.fetch")(function*<E>(
+    request: FetchRequest,
+    requestId: string,
+    whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>
+  ) {
     const startedAt = yield* Clock.currentTimeMillis
     const { formats, fullPage, timeoutMs, url } = request
     yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
@@ -813,15 +852,29 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         "UnreadableContent",
         (error) => Effect.fail(new Internal({ message: `The page could not be read: ${error.reason}` }))
       ),
-      Effect.catchTags(failures())
+      Effect.catchTags(failures()),
+      Effect.catchTag("NoTurnInTime", whenNoTurn)
     )
   })
 
-  const fetch = (request: FetchRequest, options: FetchOptions = {}) =>
+  const runWithId = <E extends { readonly _tag: string }>(
+    request: FetchRequest,
+    options: FetchOptions,
+    whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>
+  ) =>
     Effect.suspend(() => {
       const requestId = options.requestId ?? randomUUID()
-      return run(request, requestId).pipe(Telemetry.timeFetch(request.url), Effect.annotateLogs({ requestId }))
+      return run(request, requestId, whenNoTurn).pipe(
+        Telemetry.timeFetch(request.url),
+        Effect.annotateLogs({ requestId })
+      )
     })
+
+  const fetch = (request: FetchRequest, options: FetchOptions = {}) =>
+    runWithId(request, options, (error) => Effect.fail(noTurn(request)(error)))
+
+  const fetchUnlessHeld = (request: FetchRequest, options: FetchOptions & { readonly maxSiteWaitMs: number }) =>
+    runWithId(request, options, heldOrNoTurn(request, options.maxSiteWaitMs))
 
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
     const startedAt = yield* Clock.currentTimeMillis
@@ -847,7 +900,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
             const page = yield* candidate.openPage
             const snapshot = yield* Page.observeDocument(page)
             const waitForNetwork = yield* Page.observeNetwork(page)
-            yield* startInTurn(request, turn)
+            yield* turn.start
             const pageStartedAt = yield* Clock.currentTimeMillis
             const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
             const navigated = yield* navigateInTurn(turn, page, request.url, {
@@ -1030,11 +1083,12 @@ export const make = Effect.fn("Fetcher.make")(function*() {
             new Timeout({ message: "Diagnostic capture exceeded its time budget", timeoutMs: request.timeoutMs })
           )
       }),
+      Effect.catchTag("NoTurnInTime", (error) => Effect.fail(noTurn(request)(error))),
       Effect.catchTags(failures())
     )
   })
 
-  return Fetcher.of({ fetch, diagnose })
+  return Fetcher.of({ fetch, fetchUnlessHeld, diagnose })
 })
 
 /** The Fetcher as a Layer, for the Engine to provide. */

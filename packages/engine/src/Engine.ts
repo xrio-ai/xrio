@@ -22,11 +22,14 @@ import * as Storage from "./Storage.ts"
 
 // Each default applies to a job setting the settings leave out: a few
 // Sessions beside any Fetches, in the one browser, while the politeness
-// limits keep each Site to its own share; the job queue's own lease; and
-// the time a finished job is kept by default.
+// limits keep each Site to its own share; the job queue's own lease; the
+// time a finished job is kept by default; and a wait for a held Site of ten
+// times the longest backoff for errors by default, beyond which a hold fails
+// the pages it keeps from their turns at once.
 const defaultJobConcurrency = Effect.succeed(4)
 const defaultLeaseMs = Effect.succeed(30_000)
 const defaultKeepEndedForMs = Effect.succeed(defaultJobRetentionMs)
+const defaultMaxSiteWaitMs = Effect.succeed(600_000)
 
 // The longest a job is kept: a century, which keeps the time it is removed,
 // its end plus this, well inside what a date can hold.
@@ -53,6 +56,22 @@ export const JobSettings = Schema.Struct({
   /** How long a job this Engine ends is kept, with its results: 7 days by default, at most a century. */
   keepEndedForMs: Schema.Natural.check(Schema.isLessThanOrEqualTo(maxKeepEndedForMs)).pipe(
     Schema.withDecodingDefault(defaultKeepEndedForMs)
+  ),
+  /**
+   * How long a hold of a Site, by its errors or its `Retry-After`, that
+   * outlasts a page of a job's own time may last, from when the page finds
+   * it, for the page to wait for it: 600,000 ms, 10 minutes, by default, at
+   * most a day's 86,400,000. Such a page waits in the queue, where it takes
+   * none of the pages fetched at once, so other Sites' pages are fetched
+   * meanwhile, and starts again with all of its time once the hold ends.
+   * Each hold is measured on its own, so a page whose Site is held again as
+   * it starts waits again. A page whose Site is held longer fails with a
+   * timeout, as a Fetch does, and with 0 every page whose Site is held past
+   * its time does. A page already running waits out, in its place, a hold
+   * that ends within its own time, as a Fetch does.
+   */
+  maxSiteWaitMs: Schema.Natural.check(Schema.isLessThanOrEqualTo(86_400_000)).pipe(
+    Schema.withDecodingDefault(defaultMaxSiteWaitMs)
   )
 })
 
@@ -197,6 +216,28 @@ export type EngineUnavailable =
   | PersonaLibrary.PersonaLibraryError
 
 /**
+ * The job queue, which runs Batches with the Fetcher under the politeness
+ * limits that the Fetcher keeps to, with the job settings. A page of a Site
+ * held for longer than it may wait is not kept back, so that it fails at
+ * once, as a Fetch would, instead of waiting in the queue for the hold.
+ */
+const jobQueue = (settings: typeof JobSettings.Type) =>
+  Layer.unwrap(Effect.gen(function*() {
+    const politeness = yield* Politeness.Politeness
+    return JobQueue.layer({
+      handlers: [Batcher.handler({ maxSiteWaitMs: settings.maxSiteWaitMs })],
+      concurrency: settings.concurrency,
+      lease: Duration.millis(settings.leaseMs),
+      keepEndedFor: Duration.millis(settings.keepEndedForMs),
+      sites: {
+        maxInFlight: politeness.limits.maxInFlight,
+        intervalMs: politeness.limits.intervalMs,
+        holds: politeness.holds(settings.maxSiteWaitMs)
+      }
+    })
+  }))
+
+/**
  * The Engine: its Guard, its Relay, the location database, the Session
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
@@ -235,9 +276,11 @@ export const layer = (
   const storage = Storage.layer(options.stateDirectory)
   const playbooks = Playbook.layer(options.playbooks)
   const cache = Cache.layer(options.stateDirectory, cacheSettings(options))
+  // One set of politeness limits, so that the job queue reads the limits
+  // the Fetcher keeps to.
   const fetcher = Fetcher.layer.pipe(
-    Layer.provide(Layer.mergeAll(pool, Content.layer, guard, Politeness.layer(options.siteLimits), cache)),
-    Layer.provideMerge(playbooks),
+    Layer.provide(Layer.mergeAll(pool, Content.layer, guard, cache)),
+    Layer.provideMerge(Layer.merge(playbooks, Politeness.layer(options.siteLimits))),
     Layer.provide(CoreSizeLimit.layer)
   )
   // The job settings are read before anything starts. The job queue is
@@ -250,12 +293,7 @@ export const layer = (
       Effect.mapError((error) => new InvalidJobSettings({ reason: error.message })),
       Effect.map((settings) =>
         Batcher.layer.pipe(
-          Layer.provide(JobQueue.layer({
-            handlers: [Batcher.handler],
-            concurrency: settings.concurrency,
-            lease: Duration.millis(settings.leaseMs),
-            keepEndedFor: Duration.millis(settings.keepEndedForMs)
-          })),
+          Layer.provide(jobQueue(settings)),
           Layer.provideMerge(fetcher),
           Layer.provide(storage)
         )

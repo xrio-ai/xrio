@@ -146,6 +146,14 @@ export const migrations: ReadonlyArray<Migration> = [
     yield* sql`CREATE INDEX playbook_sites_last_attempt ON playbook_sites (last_attempt_at)`
     yield* sql`INSERT INTO playbook_sites (site, last_attempt_at)
       SELECT DISTINCT site, ${now} FROM playbook_attempts`
+  }),
+  // 7. The Site each item of the job queue loads, for the kinds whose items
+  // name one, so that the queue can start first the items whose Sites can
+  // take a request. An item queued before this step is given its Site when
+  // the queue first comes to it.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE job_items ADD COLUMN site TEXT`
   })
 ]
 

@@ -47,10 +47,16 @@ export class InvalidSiteLimits extends Schema.TaggedError<InvalidSiteLimits>()("
   reason: Schema.String
 }) {}
 
-/** A request had no turn among its Site's requests by its deadline, and so never started. */
+/**
+ * A request had no turn among its Site's requests by its deadline, and so
+ * never started. When the Site's errors or its `Retry-After` held it,
+ * `heldUntil` says until when, in milliseconds since the epoch, so that a
+ * request that can wait knows how long.
+ */
 export class NoTurnInTime extends Schema.TaggedError<NoTurnInTime>()("NoTurnInTime", {
   site: Schema.String,
-  reason: Schema.String
+  reason: Schema.String,
+  heldUntil: Schema.optionalKey(Schema.Number)
 }) {}
 
 /**
@@ -100,7 +106,8 @@ export class Politeness extends Context.Service<Politeness, {
    * in flight, held until the scope closes, taken before `deadline`, in
    * milliseconds since the epoch, after which the turn's `start` waits for
    * the request's start. Fails at once when the Site is held until
-   * `deadline` or later.
+   * `deadline` or later, and as the Site's hold when no place came in time
+   * and a hold that came meanwhile lasts that long.
    */
   readonly turn: (site: Site, deadline: number) => Effect.Effect<Turn, NoTurnInTime, Scope.Scope>
   /**
@@ -108,6 +115,15 @@ export class Politeness extends Context.Service<Politeness, {
    * later, so that a request that can have no turn need not prepare one.
    */
   readonly checkHold: (site: Site, deadline: number) => Effect.Effect<void, NoTurnInTime>
+  /**
+   * The Sites their errors or their `Retry-After` hold now, until no later
+   * than `maxWaitMs` from now, each with when its hold ends, in milliseconds
+   * since the epoch: the holds that a request that may wait so long waits
+   * out, for a queue of such requests to start other Sites' first.
+   */
+  readonly holds: (maxWaitMs: number) => Effect.Effect<ReadonlyMap<Site, number>>
+  /** The limits, as the settings gave them and the defaults completed them. */
+  readonly limits: SiteLimits
 }>()("xrio/engine/Politeness") {}
 
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -181,7 +197,11 @@ const isError = (answer: Answer) =>
 
 /** The failure of a request whose Site is held past its deadline, until `until`. */
 const held = (site: Site, until: number) =>
-  new NoTurnInTime({ site, reason: `its errors or its Retry-After hold it until ${new Date(until).toISOString()}` })
+  new NoTurnInTime({
+    site,
+    reason: `its errors or its Retry-After hold it until ${new Date(until).toISOString()}`,
+    heldUntil: until
+  })
 
 /** The failure of a request asked for once its deadline has come. */
 const noTimeLeft = (site: Site) => new NoTurnInTime({ site, reason: "no time was left for the request" })
@@ -304,6 +324,15 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     return state !== undefined && state.heldUntil >= deadline ? yield* held(site, state.heldUntil) : undefined
   })
 
+  const holds = Effect.fn("Politeness.holds")(function*(maxWaitMs: number) {
+    const now = yield* Clock.currentTimeMillis
+    const holding = new Map<Site, number>()
+    for (const [site, { heldUntil }] of sites) {
+      if (heldUntil > now && heldUntil - now <= maxWaitMs) holding.set(site, heldUntil)
+    }
+    return holding
+  })
+
   const turn = Effect.fn("Politeness.turn")(function*(site: Site, deadline: number) {
     const scope = yield* Scope.Scope
     const state = yield* Effect.acquireRelease(
@@ -322,6 +351,9 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       )
     )
     if (Option.isNone(placed)) {
+      // A hold that came while the request waited would keep it from its
+      // start anyway, and says how long the Site stays closed.
+      if (state.heldUntil >= deadline) return yield* held(site, state.heldUntil)
       return yield* new NoTurnInTime({
         site,
         reason: limits.maxInFlight === 1
@@ -337,7 +369,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     } satisfies Turn
   })
 
-  return Politeness.of({ turn, checkHold })
+  return Politeness.of({ turn, checkHold, holds, limits })
 })
 
 /**
