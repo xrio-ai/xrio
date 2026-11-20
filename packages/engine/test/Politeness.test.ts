@@ -412,6 +412,202 @@ describe("Politeness", () => {
       assert.deepStrictEqual([error._tag, error.heldUntil, prepared], ["NoTurnInTime", 60_000, false])
     }))
 
+  it.effect("fails a turn at its deadline, whose Site is held past it, with the hold", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits()
+      // Held from 0 for 60 seconds, as by another request's answer while this
+      // one prepared what it needs.
+      yield* request(politeness, shop, { answer: responded(503, "60") })
+      yield* TestClock.adjust("10 seconds")
+      const error = yield* Effect.flip(Effect.scoped(politeness.turn(shop, 10_000)))
+      // The hold's error, which names when it ends, so that a Batch hands
+      // its page back rather than failing it.
+      assert.deepStrictEqual([error._tag, error.heldUntil], ["NoTurnInTime", 60_000])
+    }))
+
+  it.effect("takes no Site for held that was never held, when the clock steps back", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits()
+      // The Site is first entered at 20 seconds, and answers without an error.
+      yield* TestClock.setTime(20_000)
+      yield* request(politeness, shop)
+      // A clock corrected back, to before that moment but past the deadline.
+      yield* TestClock.setTime(19_999)
+      const error = yield* Effect.flip(politeness.checkHold(shop, 10_000))
+      assert.deepStrictEqual([error.reason, error.heldUntil], ["no time was left for the request", undefined])
+    }))
+
+  it.effect("fails a turn whose place came at its deadline with a hold that came meanwhile", () =>
+    Effect.gen(function*() {
+      // One place, and starts two minutes apart, so that the interval, not
+      // the hold, is the next start.
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 120_000 })
+      // A request that keeps the place for 10 seconds, then gets a 503 that
+      // holds the Site for a minute, and leaves.
+      const first = yield* Effect.forkChild(request(politeness, shop, { loadMs: 10_000, answer: responded(503, "60") }))
+      yield* TestClock.adjust("1 milli")
+      const second = yield* Effect.forkChild(Effect.flip(request(politeness, shop, { deadline: 10_000 })))
+      yield* TestClock.adjust("10 seconds")
+      yield* Fiber.join(first)
+      const error = yield* Fiber.join(second)
+      assert.deepStrictEqual([error.reason, error.heldUntil], [
+        "its errors or its Retry-After hold it until 1970-01-01T00:01:10.000Z",
+        70_000
+      ])
+    }))
+
+  it.effect("fails a request for no time left once its Site's hold has ended, before preparing anything", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits()
+      // Held from 0 until 60 seconds, the moment the request asks.
+      yield* request(politeness, shop, { answer: responded(503, "60") })
+      yield* TestClock.adjust("60 seconds")
+      const { error, prepared } = yield* turnAfterFails(politeness, 10_000)
+      assert.deepStrictEqual([error.reason, error.heldUntil, prepared], [
+        "no time was left for the request",
+        undefined,
+        false
+      ])
+    }))
+
+  it.effect("takes no Site for held that was never held, before the epoch", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits()
+      yield* TestClock.setTime(-20_000)
+      assert.strictEqual(yield* request(politeness, shop, { deadline: -10_000 }), -20_000)
+    }))
+
+  it.effect("fails a turn whose place did not come by the moment its Site's hold ended for the place, not the hold", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 0 })
+      // A request that keeps the one place for a minute, and gets a 503 at
+      // 10 seconds that holds the Site until 60 seconds.
+      const scope = yield* Scope.make()
+      const first = yield* politeness.turn(shop, never).pipe(Scope.provide(scope))
+      yield* first.start
+      // A second request, already waiting for the place when the 503 comes,
+      // whose place has not come by its deadline, the moment the hold ends.
+      const second = yield* Effect.forkChild(Effect.flip(Effect.scoped(politeness.turn(shop, 60_000))))
+      yield* TestClock.adjust("10 seconds")
+      yield* first.answered(responded(503, "50"))
+      yield* TestClock.adjust("50 seconds")
+      const error = yield* Fiber.join(second)
+      assert.deepStrictEqual([error.reason, error.heldUntil], ["its request in flight did not end in time", undefined])
+      yield* Scope.close(scope, Exit.void)
+    }))
+
+  it.effect("reports a hold recorded as a turn reaches its deadline", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 120_000 })
+      const first = yield* politeness.turn(shop, never)
+      yield* first.start
+      yield* TestClock.setTime(9_999)
+      // The waiting turn's clock stops before its third reading, while the
+      // deadline comes and a 503 holds the Site, as another fiber could do
+      // between two readings, and then goes on.
+      const clock = yield* TestClock.testClockWith(Effect.succeed)
+      const atThirdRead = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      let reads = 0
+      const read = () => {
+        reads++
+        return clock.currentTimeMillisUnsafe()
+      }
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(Effect.scoped(politeness.turn(shop, 10_000))).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            currentTimeMillisUnsafe: read,
+            currentTimeMillis: Effect.suspend(() =>
+              reads === 2
+                ? Deferred.succeed(atThirdRead, undefined).pipe(
+                  Effect.andThen(Deferred.await(resume)),
+                  Effect.map(read)
+                )
+                : Effect.sync(read)
+            )
+          })
+        )
+      )
+      yield* Deferred.await(atThirdRead)
+      yield* TestClock.setTime(10_000)
+      yield* first.answered(responded(503, "60"))
+      yield* Deferred.succeed(resume, undefined)
+      assert.strictEqual((yield* Fiber.join(waiting)).heldUntil, 70_000)
+    }))
+
+  it.effect("reports a hold extended as a turn's wait for its place ends", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 0 })
+      // A first request keeps the one place. A second waits for it until 60
+      // seconds, and a 503 at 1 second holds the Site until 61 seconds.
+      const first = yield* politeness.turn(shop, never)
+      yield* first.start
+      // The waiting turn's clock stops at its first reading as a step of its
+      // own at or past 60 seconds, as another fiber could run there: the hold
+      // is extended and the clock moves on before it reads.
+      const clock = yield* TestClock.testClockWith(Effect.succeed)
+      const paused = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      let stopped = false
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(Effect.scoped(politeness.turn(shop, 60_000))).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            currentTimeMillis: Effect.suspend(() => {
+              if (stopped || clock.currentTimeMillisUnsafe() < 60_000) {
+                return Effect.sync(() => clock.currentTimeMillisUnsafe())
+              }
+              stopped = true
+              return Deferred.succeed(paused, undefined).pipe(
+                Effect.andThen(Deferred.await(resume)),
+                Effect.map(() => clock.currentTimeMillisUnsafe())
+              )
+            })
+          })
+        )
+      )
+      yield* TestClock.adjust("1 second")
+      yield* first.answered(responded(503, "60"))
+      yield* TestClock.adjust("59 seconds")
+      const outcome = yield* Effect.raceFirst(
+        Deferred.await(paused).pipe(Effect.as("paused" as const)),
+        Fiber.await(waiting).pipe(Effect.as("done" as const))
+      )
+      if (outcome === "paused") {
+        yield* TestClock.setTime(61_000)
+        yield* first.answered(responded(503, "59"))
+        yield* Deferred.succeed(resume, undefined)
+      }
+      // The hold, 61 seconds if the turn ended before it was extended, and 120
+      // seconds if the test stopped it and extended the hold meanwhile.
+      assert.strictEqual((yield* Fiber.join(waiting)).heldUntil, outcome === "paused" ? 120_000 : 61_000)
+    }))
+
+  it.effect("gives back at once the place of a turn its Site's hold fails", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ maxInFlight: 1, intervalMs: 0 })
+      // A first request keeps the one place, and a second, due at 2 seconds,
+      // waits for it, in a scope this test keeps open.
+      const firstScope = yield* Scope.make()
+      const first = yield* politeness.turn(shop, never).pipe(Scope.provide(firstScope))
+      yield* first.start
+      const secondScope = yield* Scope.make()
+      const second = yield* Effect.forkChild(Effect.flip(politeness.turn(shop, 2_000).pipe(Scope.provide(secondScope))))
+      // At 1 second a 503 holds the Site until 3 seconds, and the first leaves.
+      yield* TestClock.adjust("1 second")
+      yield* first.answered(responded(503, "2"))
+      yield* Scope.close(firstScope, Exit.void)
+      // The second takes the place, and its Site's hold fails it.
+      assert.strictEqual((yield* Fiber.join(second)).heldUntil, 3_000)
+      // A third, at 3 seconds, has the place, though the second's scope is open.
+      yield* TestClock.adjust("2 seconds")
+      const third = yield* Effect.forkChild(Effect.exit(Effect.scoped(politeness.turn(shop, 4_000))))
+      yield* TestClock.adjust("1 second")
+      assert.isTrue(Exit.isSuccess(yield* Fiber.join(third)))
+      yield* Scope.close(secondScope, Exit.void)
+    }))
+
   it.effect("refuses settings it cannot use", () =>
     Effect.gen(function*() {
       for (const settings of [{ maxInFlight: 0 }, { intervalMs: -1 }, { backoffMs: 0.5 }]) {

@@ -111,8 +111,11 @@ export class Politeness extends Context.Service<Politeness, {
    */
   readonly turn: (site: Site, deadline: number) => Effect.Effect<Turn, NoTurnInTime, Scope.Scope>
   /**
-   * Fails as `turn` would at once when `site` is held until `deadline` or
-   * later, so that a request that can have no turn need not prepare one.
+   * Fails as `turn` would at once, so that a request that can have no turn
+   * need not prepare one: as the Site's hold when an active hold lasts until
+   * `deadline` or later, and otherwise for no time left when `deadline` has
+   * come. Both are read at one moment, in one step, so that a hold recorded
+   * meanwhile cannot be passed over for the deadline.
    */
   readonly checkHold: (site: Site, deadline: number) => Effect.Effect<void, NoTurnInTime>
   /**
@@ -214,7 +217,10 @@ interface SiteState {
   requests: number
   /** When its next request may start, `intervalMs` after the last one started. */
   nextStart: number
-  /** Until when its errors or its `Retry-After` hold it. */
+  /**
+   * Until when its errors or its `Retry-After` hold it: `-Infinity` while
+   * they never have, which no moment of the clock can equal.
+   */
   heldUntil: number
   /** Its errors in a row. */
   errors: number
@@ -255,7 +261,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       places: Semaphore.makeUnsafe(limits.maxInFlight),
       requests: 0,
       nextStart: now,
-      heldUntil: now,
+      heldUntil: Number.NEGATIVE_INFINITY,
       errors: 0
     }
     if (known === undefined) sites.set(site, state)
@@ -320,8 +326,19 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
   })
 
   const checkHold = Effect.fn("Politeness.checkHold")(function*(site: Site, deadline: number) {
-    const state = sites.get(site)
-    return state !== undefined && state.heldUntil >= deadline ? yield* held(site, state.heldUntil) : undefined
+    return yield* Clock.clockWith((clock) =>
+      Effect.suspend(() => {
+        const now = clock.currentTimeMillisUnsafe()
+        const state = sites.get(site)
+        // The hold first, so that a request its Site holds learns of the hold,
+        // by which a Batch hands its page back, even at its deadline. Only an
+        // active hold counts: one that has ended holds nothing.
+        if (state !== undefined && state.heldUntil >= deadline && state.heldUntil > now) {
+          return Effect.fail(held(site, state.heldUntil))
+        }
+        return now >= deadline ? Effect.fail(noTimeLeft(site)) : Effect.void
+      })
+    )
   })
 
   const holds = Effect.fn("Politeness.holds")(function*(maxWaitMs: number) {
@@ -339,21 +356,39 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => enter(site, now))),
       (entered) => Effect.sync(() => leave(entered))
     )
-    if ((yield* Clock.currentTimeMillis) >= deadline) return yield* noTimeLeft(site)
     yield* checkHold(site, deadline)
 
     // A place in flight, in the order asked for, kept until the scope closes.
     const waitMs = deadline - (yield* Clock.currentTimeMillis)
+    // A place that came at the deadline, after a hold that came meanwhile,
+    // fails the turn as at its start, with the hold or for no time left, and
+    // goes back at once, so that another request can take it while this
+    // one's scope is still open.
     const placed = yield* Effect.uninterruptibleMask((restore) =>
       restore(state.places.take(1)).pipe(
         Effect.timeoutOption(Duration.millis(Math.max(0, waitMs))),
-        Effect.tap((taken) => Option.isSome(taken) ? Scope.addFinalizer(scope, state.places.release(1)) : Effect.void)
+        Effect.tap((taken) =>
+          Option.isSome(taken)
+            ? checkHold(site, deadline).pipe(
+              Effect.tapError(() => state.places.release(1)),
+              Effect.andThen(Scope.addFinalizer(scope, state.places.release(1)))
+            )
+            : Effect.void
+        )
       )
     )
     if (Option.isNone(placed)) {
-      // A hold that came while the request waited would keep it from its
-      // start anyway, and says how long the Site stays closed.
-      if (state.heldUntil >= deadline) return yield* held(site, state.heldUntil)
+      // A hold that came while the request waited, and has not ended, would
+      // keep it from its start anyway, and says how long the Site stays closed.
+      // The hold and the clock read in one step, so that a hold extended
+      // meanwhile is the one reported.
+      const holding = yield* Clock.clockWith((clock) =>
+        Effect.sync(() => {
+          const until = state.heldUntil
+          return until >= deadline && until > clock.currentTimeMillisUnsafe() ? until : undefined
+        })
+      )
+      if (holding !== undefined) return yield* held(site, holding)
       return yield* new NoTurnInTime({
         site,
         reason: limits.maxInFlight === 1
@@ -389,10 +424,7 @@ export const turnAfter = Effect.fn("Politeness.turnAfter")(function*<A, E, R>(
   prepare: Effect.Effect<A, E, R>
 ) {
   const place = yield* Scope.fork(yield* Scope.Scope)
-  // The hold first, so that a request its Site holds learns of the hold, by
-  // which a Batch hands its page back, even at its deadline.
   yield* politeness.checkHold(site, deadline)
-  if ((yield* Clock.currentTimeMillis) >= deadline) return yield* noTimeLeft(site)
   const prepared = yield* prepare
   const turn = yield* politeness.turn(site, deadline).pipe(Scope.provide(place))
   return { prepared, turn }
