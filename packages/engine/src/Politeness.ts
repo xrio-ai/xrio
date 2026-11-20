@@ -377,8 +377,10 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
  * takes its turn, in a scope forked from the calling one before preparing:
  * what `prepare` acquires in the calling scope is released before the turn,
  * which keeps its place in flight until then. A caller whose `prepare`
- * acquires in a scope of its own orders that release itself. A Site held
- * until `deadline` or later fails the request before anything is prepared.
+ * acquires in a scope of its own orders that release itself. A request whose
+ * Site is held until `deadline` or later, or one at or past its `deadline`,
+ * fails before anything is prepared, the first with the hold, so that no
+ * Session is made for a request that can have no turn.
  */
 export const turnAfter = Effect.fn("Politeness.turnAfter")(function*<A, E, R>(
   politeness: Politeness["Service"],
@@ -387,7 +389,10 @@ export const turnAfter = Effect.fn("Politeness.turnAfter")(function*<A, E, R>(
   prepare: Effect.Effect<A, E, R>
 ) {
   const place = yield* Scope.fork(yield* Scope.Scope)
+  // The hold first, so that a request its Site holds learns of the hold, by
+  // which a Batch hands its page back, even at its deadline.
   yield* politeness.checkHold(site, deadline)
+  if ((yield* Clock.currentTimeMillis) >= deadline) return yield* noTimeLeft(site)
   const prepared = yield* prepare
   const turn = yield* politeness.turn(site, deadline).pipe(Scope.provide(place))
   return { prepared, turn }

@@ -42,6 +42,20 @@ CONTENT_EXPORT bool KeepsStorageInMemory(content::BrowserContext& context);
 CONTENT_EXPORT base::FilePath StorageDirectory(
     const content::BrowserContext& context);
 
+// Sets whether the navigations of a BrowserContext's pages act on Early
+// Hints: the preloads and preconnects Chrome starts on a navigation's 103
+// response, before its final response, outside DevTools, which can neither
+// see nor stop them. The Engine sets it for a navigation it holds at its
+// response, so that the site gets the document's request and no other.
+// Read and set on the UI thread.
+CONTENT_EXPORT void SetIgnoresEarlyHints(content::BrowserContext& context,
+                                         bool ignored);
+
+// Whether the navigations of a BrowserContext's pages ignore Early Hints. A
+// BrowserContext acts on them, as Chrome's do, unless SetIgnoresEarlyHints
+// says otherwise.
+CONTENT_EXPORT bool IgnoresEarlyHints(const content::BrowserContext& context);
+
 }  // namespace xrio
 
 #endif  // XRIO_BROWSER_SESSION_CONTEXT_H_

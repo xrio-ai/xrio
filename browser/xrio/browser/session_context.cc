@@ -20,6 +20,12 @@ namespace {
 // Its address is the key of the mark among the BrowserContext's user data.
 constexpr char kSessionContextKey[] = "xrio::SessionContext";
 
+// The key of the mark that a BrowserContext's navigations ignore Early Hints.
+constexpr char kIgnoresEarlyHintsKey[] = "xrio::IgnoresEarlyHints";
+
+// Its presence is the setting; it holds nothing.
+class IgnoresEarlyHintsMark final : public base::SupportsUserData::Data {};
+
 // Beside the profiles in the user data directory: one directory in it per
 // Session, named by its BrowserContext's id.
 constexpr base::FilePath::CharType kSessionsDirectory[] =
@@ -108,6 +114,19 @@ bool KeepsStorageInMemory(content::BrowserContext& context) {
 base::FilePath StorageDirectory(const content::BrowserContext& context) {
   const SessionMark* mark = GetMark(context);
   return mark ? mark->storage_directory() : context.GetPath();
+}
+
+void SetIgnoresEarlyHints(content::BrowserContext& context, bool ignored) {
+  if (ignored) {
+    context.SetUserData(kIgnoresEarlyHintsKey,
+                        std::make_unique<IgnoresEarlyHintsMark>());
+  } else {
+    context.RemoveUserData(kIgnoresEarlyHintsKey);
+  }
+}
+
+bool IgnoresEarlyHints(const content::BrowserContext& context) {
+  return context.GetUserData(kIgnoresEarlyHintsKey) != nullptr;
 }
 
 }  // namespace xrio

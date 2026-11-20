@@ -608,7 +608,11 @@ const isRedirectTarget = (headers: ReadonlyArray<Fetch.HeaderEntry>) =>
 /**
  * Navigates the page to `url` and holds its document at the response, so
  * that the browser sends the request a navigation sends, its referrer
- * included, and nothing renders: no script runs and no subresource loads.
+ * included, and nothing renders: no script runs and no subresource loads,
+ * but for what a 103 (Early Hints) names, which Chrome preloads and
+ * preconnects to outside DevTools, where the hold cannot stop it, unless the
+ * page's BrowserContext ignores Early Hints
+ * (`BrowserContext.setEarlyHintsIgnored`, Xrio Browser's alone).
  * In Xrio Browser this holds after a redirect too. In any other Chrome
  * build, DevTools' interception, which holds the response, leaves the next
  * request's client hints where the first request had them, where a

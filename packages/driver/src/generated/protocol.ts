@@ -25440,8 +25440,7 @@ export declare namespace Xrio {
      * Early Hints, its navigations act on none, as Chrome's do in a frame other
      * than an outermost main frame. A navigation reads the setting when its 103
      * arrives. A context acts on Early Hints unless this says otherwise. An id
-     * that names no context is refused. The browser accepts the command and
-     * does not act on it yet.
+     * that names no context is refused.
      */
     export interface SetEarlyHintsIgnoredParams {
       /**

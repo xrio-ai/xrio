@@ -45,6 +45,7 @@
 #include "ui/gfx/switches.h"
 #include "ui/gl/gl_switches.h"
 #include "xrio/browser/linux_fonts.h"
+#include "xrio/browser/session_context.h"
 #include "xrio/browser/session_fonts.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/browser/window_geometry.h"
@@ -800,8 +801,14 @@ Response SessionContextHandler::SetEarlyHintsIgnored(
     const std::string& browser_context_id,
     bool ignored) {
   content::BrowserContext* context = nullptr;
-  return content::protocol::BrowserHandler::FindBrowserContext(
-      browser_context_id, &context);
+  const Response response =
+      content::protocol::BrowserHandler::FindBrowserContext(browser_context_id,
+                                                            &context);
+  if (!response.IsSuccess()) {
+    return response;
+  }
+  SetIgnoresEarlyHints(*context, ignored);
+  return Response::Success();
 }
 
 }  // namespace xrio

@@ -6,6 +6,7 @@ import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
 
 const shop = Site.make("shop.test")
+
 const news = Site.make("news.test")
 
 // Far past any test's end, for requests that may wait as long as they need.
@@ -54,6 +55,19 @@ const inTurn = (
     ))
     yield* TestClock.adjust("2 days")
     return yield* Fiber.join(fiber)
+  })
+
+/**
+ * `turnAfter` for `shop` with `deadline`, whose preparation records that it
+ * ran: how it failed, and whether anything was prepared.
+ */
+const turnAfterFails = (politeness: Politeness.Politeness["Service"], deadline: number) =>
+  Effect.gen(function*() {
+    let prepared = false
+    const error = yield* Effect.flip(
+      Effect.scoped(Politeness.turnAfter(politeness, shop, deadline, Effect.sync(() => prepared = true)))
+    )
+    return { error, prepared }
   })
 
 describe("Politeness", () => {
@@ -369,11 +383,33 @@ describe("Politeness", () => {
     Effect.gen(function*() {
       const politeness = yield* limits()
       yield* request(politeness, shop, { answer: responded(503, "60") })
-      let prepared = false
-      const error = yield* Effect.flip(
-        Effect.scoped(Politeness.turnAfter(politeness, shop, 60_000, Effect.sync(() => prepared = true)))
-      )
+      const { error, prepared } = yield* turnAfterFails(politeness, 60_000)
       assert.deepStrictEqual([error._tag, prepared], ["NoTurnInTime", false])
+    }))
+
+  it.effect("fails a request at its deadline before preparing anything for it", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits()
+      // As when closing an attempt used up the time left before the next.
+      yield* TestClock.adjust("10 seconds")
+      const { error, prepared } = yield* turnAfterFails(politeness, 10_000)
+      assert.deepStrictEqual([error._tag, error.reason, prepared], [
+        "NoTurnInTime",
+        "no time was left for the request",
+        false
+      ])
+    }))
+
+  it.effect("fails a request at its deadline, whose Site is held past it, with the hold, before preparing anything", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits()
+      // Held from 0 for 60 seconds.
+      yield* request(politeness, shop, { answer: responded(503, "60") })
+      yield* TestClock.adjust("10 seconds")
+      const { error, prepared } = yield* turnAfterFails(politeness, 10_000)
+      // The hold's error, which names when it ends, so that a Batch hands
+      // its page back rather than failing it.
+      assert.deepStrictEqual([error._tag, error.heldUntil, prepared], ["NoTurnInTime", 60_000, false])
     }))
 
   it.effect("refuses settings it cannot use", () =>

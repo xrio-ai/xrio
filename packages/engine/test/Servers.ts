@@ -5,6 +5,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, createPublicKey } from "node:crypto"
 import { createSocket as createUdpSocket } from "node:dgram"
 import { createServer as createHttpServer, type IncomingMessage, request, type RequestListener } from "node:http"
+import { createSecureServer } from "node:http2"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, createServer, isIP, type Server, type Socket } from "node:net"
 import { createServer as createTlsServer, TLSSocket } from "node:tls"
@@ -99,6 +100,8 @@ const plainHttpRefusal = "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nCont
  * exit's own, in the order it first saw them. `carried` gives the bytes it
  * has received and sent on each connection, closed ones included, or on
  * those of the exit with these credentials alone; `exchanged` adds them up.
+ * `tunnelPorts` gives the local port of each connection it opened to a
+ * tunnel's target, so that a site can tell what came through it.
  */
 export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
   Effect.gen(function*() {
@@ -109,6 +112,7 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
     const exits: Array<string> = []
     // The target each exit first tunneled to, by its credentials.
     const firstTargets = new Map<string, string>()
+    const tunnelPorts: Array<number> = []
     let accepted = 0
     const server = createServer((socket) => {
       accepted += 1
@@ -153,6 +157,7 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
             return
           }
           const target = connect(port, "127.0.0.1", () => {
+            if (target.localPort !== undefined) tunnelPorts.push(target.localPort)
             socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
             target.write(rest)
             socket.pipe(target).pipe(socket)
@@ -184,6 +189,7 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
       accepted: () => accepted,
       open: () => connections.size,
       exits: () => [...exits],
+      tunnelPorts: () => [...tunnelPorts],
       carried,
       exchanged: (exit?: string) =>
         carried(exit).reduce((total, connection) => total + connection.received + connection.sent, 0)
@@ -665,6 +671,160 @@ export const makeTlsTextSite = (answers: Readonly<Record<string, TextAnswer>>) =
     const connections = new Set<Socket>()
     const port = yield* listen(createHttpsServer({ key, cert }, textAnswers(answers, received)), connections)
     return { origin: `https://127.0.0.1:${port}`, port, pin, received }
+  })
+
+/**
+ * A site over HTTPS, at 127.0.0.1, with a certificate made for this run, which
+ * a browser trusts by its `pin`, that asks for a critical client hint on a
+ * later redirect. `/start` redirects to `/middle`, which redirects to `/final`
+ * with `Accept-CH` and `Critical-CH` for `Sec-CH-UA-Full-Version-List`;
+ * `/final` answers with a page. `received` holds each request's path, and
+ * whether it sent the hint.
+ */
+export const makeCriticalHintSite = Effect.gen(function*() {
+  const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
+  const received: Array<{ readonly path: string; readonly hinted: boolean }> = []
+  const connections = new Set<Socket>()
+  const server = createHttpsServer({ key, cert }, (req, res) => {
+    received.push({ path: req.url ?? "", hinted: req.headers["sec-ch-ua-full-version-list"] !== undefined })
+    if (req.url === "/start") {
+      res.writeHead(302, { location: "/middle" })
+      res.end()
+    } else if (req.url === "/middle") {
+      res.writeHead(302, {
+        location: "/final",
+        "accept-ch": "Sec-CH-UA-Full-Version-List",
+        "critical-ch": "Sec-CH-UA-Full-Version-List"
+      })
+      res.end()
+    } else if (req.url === "/final") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      res.end("<!DOCTYPE html><html><head><title>Final</title></head><body><p>Rivers</p></body></html>")
+    } else {
+      res.writeHead(404, { "content-type": "text/plain" })
+      res.end("not found")
+    }
+  })
+  const port = yield* listen(server, connections)
+  return { origin: `https://127.0.0.1:${port}`, port, pin, received }
+})
+
+/**
+ * A site over HTTPS, at 127.0.0.1, with a certificate made for this run, which
+ * a browser trusts by its `pin`, that asks for Network Error Logging on a
+ * redirect. `/start` redirects to `/slow` with `Report-To` naming
+ * `/report` and `NEL` asking for every report, success ones included;
+ * `/slow` answers with a page `delayMs` later, so that a report on the
+ * redirect is due before the final response; `/report` takes a report.
+ * `received` holds each request's method, path and the remote port of its
+ * connection, and `events`, in order, `<method> <path>` for each request and
+ * `200 /slow` as the final response's headers are sent.
+ */
+export const makeNelSite = (delayMs: number) =>
+  Effect.gen(function*() {
+    const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
+    const received: Array<{ readonly method: string; readonly path: string; readonly remotePort: number }> = []
+    const events: Array<string> = []
+    const connections = new Set<Socket>()
+    let origin = ""
+    const server = createHttpsServer({ key, cert }, (req, res) => {
+      received.push({ method: req.method ?? "", path: req.url ?? "", remotePort: req.socket.remotePort ?? 0 })
+      events.push(`${req.method ?? ""} ${req.url ?? ""}`)
+      if (req.url === "/start") {
+        res.writeHead(302, {
+          location: "/slow",
+          "report-to": JSON.stringify({ group: "nel", max_age: 86_400, endpoints: [{ url: `${origin}/report` }] }),
+          nel: JSON.stringify({ report_to: "nel", max_age: 86_400, success_fraction: 1, failure_fraction: 1 })
+        })
+        res.end()
+      } else if (req.url === "/slow") {
+        setTimeout(() => {
+          events.push("200 /slow")
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          res.end("<!DOCTYPE html><html><head><title>Slow</title></head><body><p>Rivers</p></body></html>")
+        }, delayMs)
+      } else if (req.url === "/report") {
+        req.resume()
+        req.on("end", () => {
+          res.writeHead(204)
+          res.end()
+        })
+      } else {
+        res.writeHead(404, { "content-type": "text/plain" })
+        res.end("not found")
+      }
+    })
+    const port = yield* listen(server, connections)
+    origin = `https://127.0.0.1:${port}`
+    return { origin, port, pin, received, events }
+  })
+
+/**
+ * A site over HTTPS, at 127.0.0.1, with a certificate made for this run, which
+ * a browser trusts by its `pin`, over HTTP/2 alone, where Chrome acts on Early
+ * Hints. It answers `/hinted-<name>` with a 103 (Early Hints) whose Link
+ * headers name `/<name>-<n>.css` to preload, `/<name>-<n>.js` to preload as a
+ * module, `<n>` counting that path's requests from 1, and an origin of its own
+ * to preconnect to: the k-th hinted request, counted from 0 across names,
+ * names `preconnects[k]`, one of `hinted` TCP listeners at 127.0.0.1, each
+ * counting the connections it accepts and closing them. Then, `delayMs`
+ * later, it answers with a page that names none of them, whose script writes
+ * its text when `<name>` starts with "written", so that http Mode reads it as
+ * empty. It answers any other path with a 404. `events` holds, in order,
+ * `GET <path>` for each request and `200 <path>` as a hinted page's final
+ * headers are sent.
+ */
+export const makeEarlyHintsSite = (hinted: number, delayMs = 1_000) =>
+  Effect.gen(function*() {
+    const { key, cert, pin } = yield* makeCertificate("127.0.0.1")
+    const events: Array<string> = []
+    const counts = new Map<string, number>()
+    const preconnects: Array<{ readonly origin: string; connections: number }> = []
+    for (let k = 0; k < hinted; k++) {
+      const preconnect = { origin: "", connections: 0 }
+      const listener = createServer((socket) => {
+        preconnect.connections++
+        socket.destroy()
+      })
+      preconnect.origin = `https://127.0.0.1:${yield* listen(listener, new Set())}`
+      preconnects.push(preconnect)
+    }
+    const connections = new Set<Socket>()
+    let hintedSoFar = 0
+    const server = createSecureServer({ key, cert }, (req, res) => {
+      const path = req.url ?? ""
+      events.push(`GET ${path}`)
+      const hint = /^\/hinted-([a-z-]+)$/.exec(path)
+      if (hint !== null) {
+        const name = hint[1] ?? ""
+        const n = (counts.get(name) ?? 0) + 1
+        counts.set(name, n)
+        const preconnect = preconnects[hintedSoFar++]
+        res.writeEarlyHints({
+          link: [
+            `</${name}-${n}.css>; rel=preload; as=style`,
+            `</${name}-${n}.js>; rel=modulepreload`,
+            ...(preconnect === undefined ? [] : [`<${preconnect.origin}>; rel=preconnect`])
+          ]
+        })
+        setTimeout(() => {
+          events.push(`200 ${path}`)
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          const body = name.startsWith("written")
+            ? `<script>document.body.innerHTML = "<article><h1>Rivers of Europe</h1>${
+              "<p>The rivers of Europe carry water and trade from the mountains to the sea, past old towns and bridges.</p>"
+                .repeat(8)
+            }</article>"</script>`
+            : "<p>Rivers</p>"
+          res.end(`<!DOCTYPE html><html><head><title>Hinted</title></head><body>${body}</body></html>`)
+        }, delayMs)
+        return
+      }
+      res.writeHead(404, { "content-type": "text/plain" })
+      res.end("not found")
+    })
+    const port = yield* listen(server, connections)
+    return { origin: `https://127.0.0.1:${port}`, pin, events, preconnects }
   })
 
 /**

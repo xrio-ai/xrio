@@ -39,8 +39,8 @@ class SessionContextHandler final
       std::optional<bool> proxy_carries_udp,
       std::unique_ptr<CreateSessionContextCallback> callback) override;
 
-  // Accepts whether a context's navigations ignore Early Hints, for a context
-  // that exists. The browser does not act on it yet.
+  // Sets whether a context's navigations ignore Early Hints, for a context
+  // that exists (xrio::SetIgnoresEarlyHints).
   content::protocol::Response SetEarlyHintsIgnored(
       const std::string& browser_context_id,
       bool ignored) override;

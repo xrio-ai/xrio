@@ -21,7 +21,7 @@ import {
   toErrorReport,
   type Verdict as VerdictName
 } from "@xrio/contract"
-import { type CdpError, Page, type Protocol, type Targets } from "@xrio/driver"
+import { BrowserContext, type CdpError, Page, type Protocol, type Targets } from "@xrio/driver"
 import {
   Cause,
   Clock,
@@ -120,7 +120,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * attempt's Session and try again in a new one. `escalate` tries again in
    * the next Mode: from `http` to `headless` in the same Session, whose
    * cookies the page keeps, unless the page was a block, when a new Session
-   * meets the site instead of the one it refused; and from `headless` to
+   * meets the site instead of the one it refused, or, in Xrio Browser, the
+   * browser did not confirm in time that the Session acts on Early Hints
+   * again, when the attempt takes a new Session; and from `headless` to
    * `headed` always in a new Session, of the headed browser. A Fetch whose
    * last attempt was a block fails with `Blocked`.
    * `meta.attempts` counts the attempts, and `meta.cost` counts the bytes
@@ -177,8 +179,13 @@ export class Fetcher extends Context.Service<Fetcher, {
    * loads a page as `headless` does, in a browser with windows.
    *
    * In `http` Mode the Session's page navigates with its document held at
-   * the response, so the site gets a navigation's request and nothing after
-   * it, and the Formats are made of what the server sent; see
+   * the response. In Xrio Browser, the Session sends the navigation's
+   * requests, again from its first URL when a redirect asks for a critical
+   * client hint, and nothing else, but for a missing intermediate
+   * certificate, which the browser fetches from the URL the certificate
+   * names when a server sends an incomplete chain. Any other Chrome also
+   * sends what a 103 (Early Hints) names, outside DevTools, where the hold
+   * cannot stop it. The Formats are made of what the server sent; see
    * `Page.navigateHeld` for how a redirect's requests differ. A refusal is
    * judged as sent, since nothing of it runs. A response that is neither
    * HTML, text nor a PDF, such as an image, is judged as a page that shows
@@ -495,6 +502,10 @@ class NotReady extends Schema.TaggedError<NotReady>()("NotReady", {
 class NotBegun extends Schema.TaggedError<NotBegun>()("NotBegun", {
   message: Schema.String
 }) {}
+
+/** The error for a request whose page had no time left once its Session was prepared. */
+const noTimeLeft = (request: FetchRequest) =>
+  new NotBegun({ message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session` })
 
 /** Whether an attempt failed with `error` before anything was sent for its page. */
 const notBegun = (error: unknown): error is NotBegun | NoTurnInTime =>
@@ -1245,10 +1256,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * and `escalate` in the next Mode of `modes`, in the same Session unless the
    * page was a block, when a new Session meets the site instead of the one it
    * refused, or the next Mode is `headed`, whose Sessions are the headed
-   * browser's. One that cannot begin, with no turn or no time for its page,
-   * leaves the attempt before it as the last; an attempt whose request's
-   * input has begun (`plan`'s `inputBegins`) is the last, whatever it ends
-   * with. `plan` tells `load` how the rules shape the attempt: when its
+   * browser's, or, in Xrio Browser, the browser did not confirm in time that
+   * a held attempt's Session acts on Early Hints again. One that cannot
+   * begin, with no turn or no time for its page, leaves the attempt before it
+   * as the last; an attempt whose request's input has begun (`plan`'s
+   * `inputBegins`) is the last, whatever it ends with. `plan` tells `load` how the rules shape the attempt: when its
    * `wait` ends, and how long its page may take to answer. Each Fresh
    * Session's Exit IP check gets at most `checkShare` of the request's time
    * left, and `usage` counts every Session's, the closed ones' and that of an
@@ -1375,6 +1387,16 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         const { session, outcome } = begun.value
         const verdict = retryVerdict(outcome)
         const retryAction = verdict === undefined || inputBegun ? undefined : nextAfter(verdict)
+        // A headed Session runs in a browser of its own, the headed one, so
+        // only an escalation to `headless` can keep the Session. In Xrio
+        // Browser, a held attempt left its Session's BrowserContext ignoring
+        // Early Hints, so such an escalation keeps it only once the browser
+        // has cleared that in time; otherwise it takes a new Session. A clear
+        // that used up the time left ends the request here, with the held
+        // attempt's outcome.
+        const escalatesInSession = verdict !== undefined && retryAction === "escalate" && !isBlock(verdict) &&
+          modes[rung + 1] !== "headed"
+        const cleared = escalatesInSession && mode === "http" ? yield* clearEarlyHints(session, deadline) : true
         if (verdict === undefined || retryAction === undefined || (yield* Clock.currentTimeMillis) >= deadline) {
           const ended: Ended<A, E> = {
             outcome,
@@ -1390,9 +1412,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           Effect.annotateLogs({ session: session.id, attempt: attempts, mode, verdict, action: retryAction })
         )
         retried.push({ verdict, action: retryAction, tookMs: yield* attemptTook, begun: true })
-        // A headed Session runs in a browser of its own, the headed one, so
-        // only an escalation to `headless` can keep the Session.
-        const keepsSession = retryAction === "escalate" && !isBlock(verdict) && modes[rung + 1] !== "headed"
+        const keepsSession = escalatesInSession && cleared
         yield* close(keepsSession)
         // A closed Session is read once it has closed, so that its browser time covers its closing.
         if (!keepsSession) carried = yield* usedBy(session, carried)
@@ -1416,8 +1436,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     return yield* Clock.currentTimeMillis.pipe(
       Effect.filterOrFail(
         (now) => now < deadline,
-        () =>
-          new NotBegun({ message: `No time was left to load ${withoutQuery(request.url)} after preparing its Session` })
+        () => noTimeLeft(request)
       ),
       Effect.asVoid
     )
@@ -1633,6 +1652,42 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   })
 
   /**
+   * Tells Xrio Browser whether the navigations of the Session's pages ignore
+   * Early Hints, within the time left until `deadline`, and returns whether
+   * it answered in that time. Any other Chrome does not know the setting and
+   * is not told, which counts as in time.
+   */
+  const setEarlyHintsIgnored = Effect.fn("Fetcher.setEarlyHintsIgnored")(
+    function*(session: Session, ignored: boolean, deadline: number) {
+      if (!pool.xrioBrowser) return true
+      const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis))
+      const answered = yield* BrowserContext.setEarlyHintsIgnored(session.browserContext, ignored).pipe(
+        Effect.timeoutOption(Duration.millis(left))
+      )
+      return Option.isSome(answered)
+    }
+  )
+
+  /**
+   * Tells Xrio Browser that the navigations of the Session's pages act on
+   * Early Hints again, within the time left until `deadline`, and returns
+   * whether it did so in that time. A failure of the command, whether a
+   * refusal, a closed connection or the connection's own time limit, is
+   * logged as a warning with its reason. Both such a failure and an answer
+   * that has not come by `deadline` count as not in time.
+   */
+  const clearEarlyHints = Effect.fn("Fetcher.clearEarlyHints")(function*(session: Session, deadline: number) {
+    return yield* setEarlyHintsIgnored(session, false, deadline).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Xrio Browser did not clear the Session's Early Hints setting").pipe(
+          Effect.annotateLogs({ session: session.id, reason: internalMessage(error) }),
+          Effect.as(false)
+        )
+      )
+    )
+  })
+
+  /**
    * Opens the Session's page and navigates it to the request's URL held at
    * its response, in its turn among its Site's requests, by `deadline`:
    * `None` when no response came in time, and `NoAnswer` when none came by
@@ -1647,6 +1702,14 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     function*(request: FetchRequest, session: Session, turn: Turn, deadline: number, plan: AttemptPlan) {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
+      // Chrome acts on a 103 (Early Hints) before the final response: it
+      // preloads and preconnects what the 103 names, outside DevTools, so the
+      // hold cannot stop those requests. Xrio Browser is told to ignore Early
+      // Hints in the Session's BrowserContext for this navigation alone, so
+      // that a `headless` attempt an escalation makes in the same Session acts
+      // on them as Chrome does. Any other Chrome is not told, and acts on them.
+      const toldInTime = yield* setEarlyHintsIgnored(session, true, deadline)
+      if (!toldInTime) return yield* noTimeLeft(request)
       yield* turn.start
       let answered = false
       // The time left read now, once the page is open and the request has
@@ -1660,12 +1723,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           return turn.answered(respondedPaused(response))
         }
       }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
-      const held = yield* answeredBy(
-        page,
-        { navigation, answered: () => answered },
-        request.url,
-        yield* answerByOf(plan, deadline)
-      )
+      const answerBy = yield* answerByOf(plan, deadline)
+      // The setting stays on after the hold: an escalation that keeps the
+      // Session clears it first (`underRetryRules`), and any other end of the
+      // attempt closes the Session with it.
+      const held = yield* answeredBy(page, { navigation, answered: () => answered }, request.url, answerBy)
       if (held instanceof Page.NavigationError && !failedOnItsExit(held)) yield* turn.answered({ _tag: "NoResponse" })
       return held
     }

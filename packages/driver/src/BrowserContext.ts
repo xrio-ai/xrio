@@ -91,8 +91,7 @@ export const make = Effect.fn("BrowserContext.make")(function*(
  * Hints: the preloads and preconnects Chrome starts on a navigation's 103
  * response, before its final response, outside DevTools. Only Xrio Browser
  * knows the command; any other Chrome refuses it. See
- * `Xrio.SetEarlyHintsIgnoredParams`. Xrio Browser accepts the setting and
- * does not act on it yet.
+ * `Xrio.SetEarlyHintsIgnoredParams`.
  */
 export const setEarlyHintsIgnored = Effect.fn("BrowserContext.setEarlyHintsIgnored")(
   function*(browserContext: BrowserContext, ignored: boolean) {

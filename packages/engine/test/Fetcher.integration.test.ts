@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { type Block, layOut, pdfOf } from "@xrio/content/test/Pdfs"
 import { FetchRequest, type FetchResponse, FetchUrlsRequest, maxScreenshotSize, Screenshot } from "@xrio/contract"
-import { Browser, Png } from "@xrio/driver"
+import { Browser, BrowserContext, Page, Png } from "@xrio/driver"
 import {
   Clock,
   Context,
@@ -44,7 +44,10 @@ import {
   eventually,
   type FailingExit,
   listen,
+  makeCriticalHintSite,
+  makeEarlyHintsSite,
   makeFakeProxy,
+  makeNelSite,
   makeStalledSite,
   makeTextSite,
   makeTlsRefusingSite,
@@ -4240,6 +4243,198 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.strictEqual(referer, xrioBrowser ? "referer: https://www.google.com/" : undefined, path)
             assert.include(headers, xrioBrowser ? "sec-fetch-site: cross-site" : "sec-fetch-site: none", path)
           }
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "acts on a site's Early Hints in headless Mode, as Chrome does, and in http Mode, in Xrio Browser, on none",
+      () =>
+        Effect.gen(function*() {
+          // Four hinted requests: the held page, the headless page, and the
+          // auto Fetch's two attempts, each naming a preconnect of its own.
+          const hinting = yield* makeEarlyHintsSite(4)
+          // Each Session checks its Exit IP on a site of its own, whose page
+          // loads a favicon, so that every request the hinting site gets is a
+          // Fetch's, and the checks count the Sessions.
+          const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${hinting.pin}`]),
+            echoEndpoint: `${echo.origin}/trace`,
+            // auto tries http first, so that its http attempt reads the
+            // script's page as empty and escalates to headless in its Session.
+            playbooks: { probeShare: 1 }
+          }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "")
+          const checks = () => echo.received.filter(({ line }) => line.startsWith("GET /trace ")).length
+          // What the site got while a Fetch ran and for a second after it,
+          // long enough for any request or connection a 103 started to
+          // arrive, sorted, and how many Sessions checked their Exit IP.
+          const fetchIn = (mode: "http" | "headless" | "auto", name: string) =>
+            Effect.gen(function*() {
+              const from = hinting.events.length
+              const checksBefore = checks()
+              const { meta } = yield* Effect.flatMap(
+                request({ url: `${hinting.origin}/hinted-${name}`, mode, formats: ["text"] }),
+                fetcher.fetch
+              )
+              yield* Effect.sleep("1 second")
+              const got = hinting.events.slice(from).flatMap((event) =>
+                event.startsWith("GET ") ? [event.slice(4)] : []
+              )
+              return { meta, got: got.toSorted(), sessions: checks() - checksBefore }
+            })
+          const preconnected = (k: number) => hinting.preconnects[k]?.connections ?? 0
+          // Whether each of `resources` came before the site sent `path`'s headers.
+          const beforeHeaders = (path: string, resources: ReadonlyArray<string>) =>
+            resources.every((resource) => {
+              const got = hinting.events.indexOf(`GET ${resource}`)
+              return got >= 0 && got < hinting.events.indexOf(`200 ${path}`)
+            })
+          // Every request a held navigation sent, in full: no page names the
+          // 103's resources in its HTML, and a held page loads nothing else.
+          // Xrio Browser ignores its 103, its preconnect too. Any other Chrome
+          // acts on it, outside DevTools, before the site's headers, where the
+          // hold cannot stop it.
+          const held = yield* fetchIn("http", "held")
+          assert.strictEqual(held.meta.mode, "http")
+          if (xrioBrowser) {
+            assert.deepStrictEqual(held.got, ["/hinted-held"], hinting.events.join(", "))
+            assert.strictEqual(preconnected(0), 0)
+          } else {
+            assert.deepStrictEqual(held.got, ["/held-1.css", "/held-1.js", "/hinted-held"])
+            assert.isTrue(beforeHeaders("/hinted-held", ["/held-1.css", "/held-1.js"]))
+            assert.isAbove(preconnected(0), 0)
+          }
+          // A page that is not held acts on its 103 as Chrome does, before the
+          // site sends the page's own headers. It comes after the held page,
+          // so that a setting left on in the browser would show.
+          const headless = yield* fetchIn("headless", "headless")
+          assert.strictEqual(headless.meta.mode, "headless")
+          assert.includeMembers(headless.got, ["/headless-1.css", "/headless-1.js", "/hinted-headless"])
+          assert.isTrue(beforeHeaders("/hinted-headless", ["/headless-1.css", "/headless-1.js"]))
+          assert.isAbove(preconnected(1), 0)
+          // In one Session, which checked its Exit IP once, the held attempt's
+          // 103 names `-1` resources and the headless attempt's `-2`: Xrio
+          // Browser ignores the first and acts on the second, so the setting
+          // was cleared after the hold.
+          const escalated = yield* fetchIn("auto", "written")
+          assert.deepStrictEqual([escalated.meta.mode, escalated.meta.attempts, escalated.sessions], ["headless", 2, 1])
+          assert.deepStrictEqual(
+            escalated.got.filter((path) => path.startsWith("/written-") || path.startsWith("/hinted-")),
+            xrioBrowser
+              ? ["/hinted-written", "/hinted-written", "/written-2.css", "/written-2.js"]
+              : [
+                "/hinted-written",
+                "/hinted-written",
+                "/written-1.css",
+                "/written-1.js",
+                "/written-2.css",
+                "/written-2.js"
+              ]
+          )
+          if (xrioBrowser) assert.strictEqual(preconnected(2), 0, "the held attempt's preconnect")
+          else assert.isAbove(preconnected(2), 0, "the held attempt's preconnect")
+          assert.isAbove(preconnected(3), 0)
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "sends the navigation's requests again from its first URL, with the client hints a redirect asks for, during a hold, and nothing else",
+      () =>
+        Effect.gen(function*() {
+          // Chrome's Critical-CH throttle acts on a redirect's response as on a
+          // final one: the navigation restarts once for the origin, from its
+          // first URL, and sends its requests again with the hint. They are
+          // the document's own requests, which the hold's DevTools
+          // interception sees.
+          const hintSite = yield* makeCriticalHintSite
+          const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+          const proxy = yield* makeFakeProxy({
+            tunnels: { [`127.0.0.1:${echo.port}`]: echo.port, [`127.0.0.1:${hintSite.port}`]: hintSite.port }
+          })
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(executablePath ?? "", [
+              `--ignore-certificate-errors-spki-list=${echo.pin},${hintSite.pin}`
+            ]),
+            echoEndpoint: `${echo.origin}/trace`,
+            proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+          }))
+          const { meta } = yield* Effect.flatMap(
+            request({ url: `${hintSite.origin}/start`, mode: "http", formats: ["text"] }),
+            Context.get(engine, Fetcher.Fetcher).fetch
+          )
+          yield* Effect.sleep("1 second")
+          assert.strictEqual(meta.mode, "http")
+          assert.deepStrictEqual(hintSite.received, [
+            { path: "/start", hinted: false },
+            { path: "/middle", hinted: false },
+            { path: "/start", hinted: true },
+            { path: "/middle", hinted: true },
+            { path: "/final", hinted: true }
+          ])
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "sends no Network Error Logging report from a Session, where a context without a proxy sends one before the final response",
+      () =>
+        Effect.gen(function*() {
+          // The redirect's report is due 100 ms after it, under
+          // --short-reporting-delay, and the final response comes 3 seconds
+          // after the redirect, so a report would come while the page is held.
+          const nelSite = yield* makeNelSite(3_000)
+          const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+          const proxy = yield* makeFakeProxy({
+            tunnels: { [`127.0.0.1:${echo.port}`]: echo.port, [`127.0.0.1:${nelSite.port}`]: nelSite.port }
+          })
+          const browser = yield* browserWith(executablePath ?? "", [
+            `--ignore-certificate-errors-spki-list=${echo.pin},${nelSite.pin}`,
+            "--short-reporting-delay"
+          ])
+          const reports = () => nelSite.received.filter(({ path }) => path === "/report")
+          // A Session, through the stand-in proxy: Chrome sets no NEL policy
+          // from a response that came through a proxy, so it makes no report.
+          // Every request the site gets comes through the proxy.
+          const engine = yield* Layer.build(engineLayer({
+            browser,
+            echoEndpoint: `${echo.origin}/trace`,
+            proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` }
+          }))
+          const { meta } = yield* Effect.flatMap(
+            request({ url: `${nelSite.origin}/start`, mode: "http", formats: ["text"] }),
+            Context.get(engine, Fetcher.Fetcher).fetch
+          )
+          yield* Effect.sleep("1 second")
+          assert.strictEqual(meta.mode, "http")
+          assert.deepStrictEqual(nelSite.received.map(({ path }) => path), ["/start", "/slow"])
+          assert.deepStrictEqual(reports(), [])
+          const tunneled = proxy.tunnelPorts()
+          for (const { path, remotePort } of nelSite.received) assert.include(tunneled, remotePort, path)
+          // A context without a proxy, in a second browser of the same build
+          // and switches: the site's NEL policy is set from the redirect, and
+          // its report comes before the final response, straight from the
+          // machine.
+          const controlFrom = nelSite.events.length
+          const { connection } = yield* Browser.launch({
+            executablePath: browser,
+            headless: true,
+            screen: { width: 1920, height: 1080 },
+            webRtcPolicy: "default",
+            environment: Browser.environmentFrom(process.env)
+          })
+          const controlPage = yield* Page.open(yield* BrowserContext.make(connection, {}))
+          const navigation = yield* Effect.forkScoped(
+            Page.navigate(controlPage, `${nelSite.origin}/start`, { maxWait: Duration.seconds(10) })
+          )
+          // Before the site sends the final response's headers, 3 seconds
+          // after the redirect.
+          yield* eventually(() => reports().length > 0, "10 seconds")
+          const control = nelSite.events.slice(controlFrom)
+          const answered = control.indexOf("200 /slow")
+          assert.isTrue(answered === -1 || control.indexOf("POST /report") < answered, control.join(", "))
+          assert.notInclude(tunneled, reports()[0]?.remotePort)
+          yield* Fiber.join(navigation).pipe(Effect.ignore)
         })
     )
 
