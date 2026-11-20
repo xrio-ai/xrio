@@ -255,7 +255,7 @@ const engineLayer = (options: {
       ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
       allow: ["127.0.0.1", "localhost"],
       siteLimits: options.siteLimits ?? unlimited,
-      ...(options.pinnedModes === undefined ? {} : { pinnedModes: options.pinnedModes })
+      ...(options.pinnedModes === undefined ? {} : { playbooks: { pinnedModes: options.pinnedModes } })
     })
   }))
 

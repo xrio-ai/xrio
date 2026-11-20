@@ -4,7 +4,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { ResolvedMode, Verdict } from "@xrio/contract"
-import { Context, Effect, FileSystem, Layer, Schema } from "effect"
+import { Context, type Duration, Effect, FileSystem, Layer, Logger, Schema } from "effect"
+import * as SqlClient from "effect/sql/SqlClient"
+import { TestClock } from "effect/testing"
 import * as Playbook from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
@@ -12,13 +14,20 @@ import * as Storage from "../src/Storage.ts"
 const acme = Site.Site.make("acme.example")
 const news = Site.Site.make("example-news.co.uk")
 
-/** The Playbooks, with `pinnedModes`, on a new database in memory, until the scope closes. */
-const playbooks = (pinnedModes: Playbook.PinnedModesSettings = {}) =>
-  Playbook.layer(pinnedModes).pipe(
-    Layer.provide(Storage.layerMemory),
+/** Storage in a new database in memory, until the scope closes. */
+const memoryStorage = Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+
+/** The Playbooks, with `settings`, on `storage`, until the scope closes. */
+const openPlaybooks = (storage: Storage.Storage["Service"], settings: Playbook.PlaybookSettingsInput = {}) =>
+  Playbook.layer(settings).pipe(
+    Layer.provide(Layer.succeed(Storage.Storage, storage)),
     Layer.build,
     Effect.map(Context.get(Playbook.Playbooks))
   )
+
+/** The Playbooks, with `settings`, on a new database in memory, until the scope closes. */
+const playbooks = (settings: Playbook.PlaybookSettingsInput = {}) =>
+  Effect.flatMap(memoryStorage, (storage) => openPlaybooks(storage, settings))
 
 /** Records an attempt at `site` in `mode` with `verdict` for each of `verdicts`, in order. */
 const recordAll = (
@@ -27,6 +36,32 @@ const recordAll = (
   mode: ResolvedMode,
   verdicts: ReadonlyArray<Verdict>
 ) => Effect.forEach(verdicts, (verdict) => service.record({ site, mode, verdict }), { discard: true })
+
+/** What Storage holds of `site`: its attempts, and whether it has a latest attempt's time, as a count. */
+const keptOf = (storage: Storage.Storage["Service"], site: Site.Site) =>
+  Effect.map(
+    storage.sql<{ readonly attempts: number; readonly sites: number }>`SELECT
+      (SELECT COUNT(*) FROM playbook_attempts WHERE site = ${site}) AS attempts,
+      (SELECT COUNT(*) FROM playbook_sites WHERE site = ${site}) AS sites`,
+    ([counts]) => counts
+  )
+
+/** Moves the test clock on by `duration`, then lets the fibers it woke run. */
+const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
+
+/**
+ * A logger that counts the warnings logged with `message`, and a way to read
+ * the count.
+ */
+const warningsOf = (message: string) => {
+  let count = 0
+  const logger = Logger.make(({ logLevel, message: logged }) => {
+    if (logLevel === "Warn" && (Array.isArray(logged) ? logged[0] : logged) === message) count++
+  })
+  return { logger: Logger.layer([logger]), count: Effect.sync(() => count) }
+}
+
+const hour = 60 * 60 * 1_000
 
 describe("Playbooks", () => {
   it.effect("has no Modes or checks for a Site with no attempts", () =>
@@ -113,7 +148,8 @@ describe("Playbooks", () => {
 
   it.effect("forgets a Site's attempts on reset, and only that Site's", () =>
     Effect.gen(function*() {
-      const service = yield* playbooks()
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage)
       yield* recordAll(service, acme, "http", ["ok", "blocked"])
       yield* service.record({ site: acme, mode: "headless", verdict: "ok", clearedAfterMs: 1_000 })
       yield* recordAll(service, news, "headless", ["ok"])
@@ -124,13 +160,14 @@ describe("Playbooks", () => {
         modes: {},
         checks: undefined
       })
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
       assert.strictEqual((yield* service.show(news)).modes.headless?.attempts, 1)
       assert.strictEqual(yield* service.reset(acme), 0)
     }).pipe(Effect.scoped))
 
   it.effect("gives the Mode the settings pin a Site's attempts to start in, which a reset keeps", () =>
     Effect.gen(function*() {
-      const service = yield* playbooks({ "acme.example": "headless", "127.0.0.1": "http" })
+      const service = yield* playbooks({ pinnedModes: { "acme.example": "headless", "127.0.0.1": "http" } })
       yield* recordAll(service, acme, "http", ["blocked"])
       assert.strictEqual((yield* service.show(acme)).pinnedMode, "headless")
       assert.strictEqual((yield* service.show(Site.Site.make("127.0.0.1"))).pinnedMode, "http")
@@ -151,10 +188,200 @@ describe("Playbooks", () => {
         ["@acme.example", "@acme.example is not a host name"]
       ] as const
       for (const [key, reason] of cases) {
-        const error = yield* Effect.flip(playbooks({ [key]: "http" }))
-        assert.instanceOf(error, Playbook.InvalidPinnedModes, key)
+        const error = yield* Effect.flip(playbooks({ pinnedModes: { [key]: "http" } }))
+        assert.instanceOf(error, Playbook.InvalidPlaybookSettings, key)
         assert.strictEqual(error.reason, reason, key)
       }
+    }).pipe(Effect.scoped))
+
+  it.effect("forgets a Site with no attempt for forgetAfterMs, removing it from Storage, and only it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      yield* recordAll(service, acme, "http", ["ok", "blocked"])
+      yield* service.record({ site: acme, mode: "headless", verdict: "ok", clearedAfterMs: 1_000 })
+      yield* later("20 minutes")
+      yield* recordAll(service, news, "headless", ["ok"])
+      // The Playbooks look once a minute, from their start.
+      yield* later("39 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 3, sites: 1 })
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+      assert.deepStrictEqual(yield* service.show(acme), {
+        site: acme,
+        pinnedMode: undefined,
+        modes: {},
+        checks: undefined
+      })
+      assert.deepStrictEqual(yield* keptOf(storage, news), { attempts: 1, sites: 1 })
+      yield* later("20 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, news), { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a Site for forgetAfterMs from its latest attempt, in any Mode", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      yield* recordAll(service, acme, "http", ["ok"])
+      yield* later("50 minutes")
+      yield* recordAll(service, acme, "headless", ["blocked"])
+      yield* later("50 minutes")
+      // Both Modes' attempts stay while the latest is recent.
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 2, sites: 1 })
+      yield* later("10 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("learns a forgotten Site again from its next attempts, as it learns a new one, keeping its pin", () =>
+    Effect.gen(function*() {
+      const service = yield* playbooks({ pinnedModes: { "acme.example": "headless" }, forgetAfterMs: hour })
+      yield* recordAll(service, acme, "http", ["blocked", "blocked"])
+      yield* service.record({ site: acme, mode: "headless", verdict: "ok", clearedAfterMs: 1_000 })
+      yield* later("61 minutes")
+      yield* recordAll(service, acme, "http", ["ok"])
+      assert.deepStrictEqual(yield* service.show(acme), {
+        site: acme,
+        pinnedMode: "headless",
+        modes: { http: { attempts: 1, succeeded: 1, successRate: 1 } },
+        checks: undefined
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("forgets a Site in its own look, never in an attempt's recording", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      yield* later("30 seconds")
+      yield* recordAll(service, acme, "http", ["ok"])
+      // Past acme.example's time, but before the next look: recording another
+      // Site's attempt, as a Fetch does, leaves it to that look.
+      yield* later("60 minutes")
+      yield* recordAll(service, news, "http", ["ok"])
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 1, sites: 1 })
+      yield* later("30 seconds")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+      assert.deepStrictEqual(yield* keptOf(storage, news), { attempts: 1, sites: 1 })
+    }).pipe(Effect.scoped))
+
+  it.effect("forgets more Sites at once than one transaction takes", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      const sites = Array.from({ length: 250 }, (_, index) => Site.Site.make(`site${index}.example`))
+      for (const site of sites) yield* recordAll(service, site, "http", ["ok"])
+      yield* later("61 minutes")
+      const [left] = yield* storage.sql`SELECT
+        (SELECT COUNT(*) FROM playbook_attempts) AS attempts,
+        (SELECT COUNT(*) FROM playbook_sites) AS sites`
+      assert.deepStrictEqual(left, { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("logs a look that fails, goes on learning, and forgets at the next look that can", () =>
+    Effect.gen(function*() {
+      const warnings = warningsOf("The Playbooks could not forget the Sites with no recent attempt")
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(warnings.logger))
+      yield* recordAll(service, acme, "http", ["ok"])
+      // Something else on the database refuses every removal of a Site.
+      yield* storage.sql`CREATE TEMP TRIGGER refuse BEFORE DELETE ON playbook_sites
+        BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      yield* later("61 minutes")
+      assert.isAtLeast(yield* warnings.count, 1)
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 1, sites: 1 })
+      yield* recordAll(service, news, "http", ["ok"])
+      assert.strictEqual((yield* service.show(news)).modes.http?.attempts, 1)
+      yield* storage.sql`DROP TRIGGER refuse`
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("never waits for another Engine's write lock in a look that finds nothing to forget", () =>
+    Effect.gen(function*() {
+      const warnings = warningsOf("The Playbooks could not forget the Sites with no recent attempt")
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const onDisk = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const storage = yield* onDisk
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(warnings.logger))
+      yield* recordAll(service, acme, "http", ["ok"])
+      // Another Engine on the same state directory holds the write lock, as
+      // its job queue or Playbooks do in each of their transactions.
+      const other = yield* onDisk
+      yield* other.sql`BEGIN IMMEDIATE`
+      // Each of the 59 looks until acme.example's time finds nothing to
+      // forget, so takes no write lock: had one waited, SQLite would have
+      // given up after its busy timeout of seconds, and the look would have
+      // warned.
+      yield* later("59 minutes")
+      assert.strictEqual(yield* warnings.count, 0)
+      yield* other.sql`ROLLBACK`
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("logs a look another Engine's lock keeps from forgetting, fails no recording, and forgets at the next look", () =>
+    Effect.gen(function*() {
+      const warnings = warningsOf("The Playbooks could not forget the Sites with no recent attempt")
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const onDisk = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const storage = yield* onDisk
+      // The SQLite client waits 5 seconds for a lock by default; how long
+      // does not matter here, only that the other Engine holds it for longer.
+      yield* storage.sql`PRAGMA busy_timeout = 100`
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(warnings.logger))
+      yield* recordAll(service, acme, "http", ["ok"])
+      yield* later("59 minutes")
+      // Another Engine holds the write lock for longer than SQLite waits, as
+      // acme.example's time comes.
+      const other = yield* onDisk
+      yield* other.sql`BEGIN IMMEDIATE`
+      yield* later("1 minute")
+      assert.strictEqual(yield* warnings.count, 1)
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 1, sites: 1 })
+      yield* other.sql`ROLLBACK`
+      // The Playbooks go on: a recording, as a Fetch makes, and the next
+      // look, which forgets acme.example.
+      yield* recordAll(service, news, "http", ["ok"])
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+      assert.strictEqual((yield* service.show(news)).modes.http?.attempts, 1)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("forgets by the shortest setting of the Engines that share a database", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const keeping = yield* openPlaybooks(storage, { forgetAfterMs: 10 * hour })
+      // Another Engine on the same database, which forgets after an hour.
+      yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      yield* recordAll(keeping, acme, "http", ["ok"])
+      yield* later("59 minutes")
+      assert.strictEqual((yield* keeping.show(acme)).modes.http?.attempts, 1)
+      yield* later("2 minutes")
+      assert.deepStrictEqual((yield* keeping.show(acme)).modes, {})
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a Site whose attempts came before its database knew their times as one attempted then", () =>
+    Effect.gen(function*() {
+      // A database at the version before the step that keeps each Site's
+      // latest attempt, with a Site attempted then.
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 5))
+      yield* storage.sql`INSERT INTO playbook_attempts (site, mode, verdict) VALUES ('acme.example', 'http', 'ok')`
+      yield* later("5 hours")
+      yield* Storage.migrate(Storage.migrations).pipe(Effect.provideService(SqlClient.SqlClient, storage.sql))
+      yield* openPlaybooks(storage, { forgetAfterMs: hour })
+      yield* later("59 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 1, sites: 1 })
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("forgets after 30 days by default, and takes any whole number of milliseconds from 0", () =>
+    Effect.gen(function*() {
+      assert.strictEqual((yield* Schema.decodeEffect(Playbook.PlaybookSettings)({})).forgetAfterMs, 30 * 24 * hour)
+      for (const forgetAfterMs of [-1, 2.5, Infinity, Number.NaN]) {
+        const error = yield* Effect.flip(playbooks({ forgetAfterMs }))
+        assert.instanceOf(error, Playbook.InvalidPlaybookSettings, String(forgetAfterMs))
+      }
+      for (const forgetAfterMs of [0, Number.MAX_SAFE_INTEGER]) yield* playbooks({ forgetAfterMs })
     }).pipe(Effect.scoped))
 
   // A model of what the Playbook keeps: each Mode's latest 20 attempts.

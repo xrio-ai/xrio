@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { Clock, Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import * as SqlClient from "effect/sql/SqlClient"
 import { SqlError } from "effect/sql/SqlError"
@@ -130,6 +130,22 @@ export const migrations: ReadonlyArray<Migration> = [
     yield* sql`UPDATE cache_entries SET expires_at = stored_at + ${7 * 24 * 60 * 60 * 1_000}`
     // Removing what has expired reads only the results that have.
     yield* sql`CREATE INDEX cache_entries_expiring ON cache_entries (expires_at)`
+  }),
+  // 6. When each Site's latest attempt was, for the Playbooks to forget a
+  // Site with no attempt for as long as their setting says. A Site with
+  // attempts from before this step counts this step as its latest attempt,
+  // so it is kept as long as one attempted now.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    const now = yield* Clock.currentTimeMillis
+    yield* sql`CREATE TABLE playbook_sites (
+      site TEXT PRIMARY KEY,
+      last_attempt_at INTEGER NOT NULL
+    ) STRICT`
+    // Finding the Sites to forget reads only them, however many are kept.
+    yield* sql`CREATE INDEX playbook_sites_last_attempt ON playbook_sites (last_attempt_at)`
+    yield* sql`INSERT INTO playbook_sites (site, last_attempt_at)
+      SELECT DISTINCT site, ${now} FROM playbook_attempts`
   })
 ]
 

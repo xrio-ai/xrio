@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ResolvedMode, Verdict } from "@xrio/contract"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Schema } from "effect"
 import * as Site from "./Site.ts"
 import { reasonOf, Storage } from "./Storage.ts"
 
@@ -79,8 +79,32 @@ export type PinnedModes = typeof PinnedModes.Type
 /** The pinned Modes as settings give them, checked as the Playbooks start. */
 export type PinnedModesSettings = typeof PinnedModes.Encoded
 
-/** The pinned Modes in the settings cannot be used. */
-export class InvalidPinnedModes extends Schema.TaggedError<InvalidPinnedModes>()("InvalidPinnedModes", {
+// How long a Site's Playbook is kept after its latest attempt by default:
+// 30 days, long enough for a Site fetched every few weeks to keep what it
+// taught, short enough that the Playbooks do not keep every site the user
+// ever fetched.
+const defaultForgetAfterMs = 30 * 24 * 60 * 60 * 1_000
+
+/** How the Playbooks learn and forget. */
+export const PlaybookSettings = Schema.Struct({
+  /** The Mode each pinned Site's attempts are to start in, by Site; none by default. */
+  pinnedModes: PinnedModes.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /**
+   * How long a Site's Playbook is kept after its latest attempt: 30 days by
+   * default. A Site with no attempt for this long is forgotten, every
+   * attempt at it deleted from Storage, by the next look of an Engine, which
+   * looks as it starts and once a minute while it runs, and is learned again
+   * from its next attempts as a new one is. With 0, a Site is forgotten by
+   * the first look after its attempt.
+   */
+  forgetAfterMs: Schema.Natural.pipe(Schema.withDecodingDefault(Effect.succeed(defaultForgetAfterMs)))
+})
+
+/** The Playbooks' settings as settings give them, each one left out taking its default. */
+export type PlaybookSettingsInput = typeof PlaybookSettings.Encoded
+
+/** The Playbooks' settings cannot be used. */
+export class InvalidPlaybookSettings extends Schema.TaggedError<InvalidPlaybookSettings>()("InvalidPlaybookSettings", {
   reason: Schema.String
 }) {}
 
@@ -90,17 +114,22 @@ export class InvalidPinnedModes extends Schema.TaggedError<InvalidPinnedModes>()
  * for `auto` to choose where an attempt starts. They are kept in the Engine's
  * Storage, on the machine that learned them, and not sent anywhere: people
  * who collect web data are rightly sensitive about anything that could
- * reveal which sites they visit.
+ * reveal which sites they visit. For the same reason, a Site with no attempt
+ * for the settings' `forgetAfterMs` is forgotten.
  */
 export class Playbooks extends Context.Service<Playbooks, {
-  /** Learns from one attempt, forgetting its Site's attempts in its Mode beyond the latest `attemptsKept`. */
+  /**
+   * Learns from one attempt, forgetting its Site's attempts in its Mode
+   * beyond the latest `attemptsKept`, and keeps the Site for another
+   * `forgetAfterMs` from now.
+   */
   readonly record: (attempt: Attempt) => Effect.Effect<void, PlaybookFailed>
   /** A Site's Playbook; one that has no attempts yet has no Modes. */
   readonly show: (site: Site.Site) => Effect.Effect<Playbook, PlaybookFailed>
   /**
-   * Forgets every attempt at a Site, so that its Playbook is learned again
-   * from scratch. A pinned Mode stays, since the settings give it. Gives how
-   * many attempts were forgotten.
+   * Forgets every attempt at a Site, and when its latest one was, so that
+   * its Playbook is learned again from scratch. A pinned Mode stays, since
+   * the settings give it. Gives how many attempts were forgotten.
    */
   readonly reset: (site: Site.Site) => Effect.Effect<number, PlaybookFailed>
 }>()("xrio/engine/Playbooks") {}
@@ -111,7 +140,22 @@ const Rows = Schema.Array(Schema.Struct({
   cleared_after_ms: Schema.NullOr(Milliseconds)
 }))
 
+const Sites = Schema.Array(Schema.Struct({ site: Schema.String }))
+
 const failed = (error: { readonly message: string }) => new PlaybookFailed({ reason: reasonOf(error) })
+
+// How often the Playbooks look for Sites to forget, from their start.
+const forgetEvery = Duration.minutes(1)
+
+// How many Sites one transaction forgets, each with at most `attemptsKept`
+// attempts in each Mode. SQLite runs a statement without yielding, so a
+// look that finds many Sites, as one does 30 days after an upgrade gave
+// every Site the same time, forgets them in short transactions, between
+// which a Fetch's own reads and writes take their turn. Measured on an
+// Apple M4 Pro: forgetting 100,000 Sites with 60 attempts each held the
+// thread for 3.9 seconds in one transaction, and for at most 22 ms in
+// transactions of 100.
+const forgetPerTransaction = 100
 
 const median = (sorted: ReadonlyArray<number>): number => {
   const middle = Math.floor(sorted.length / 2)
@@ -140,34 +184,45 @@ const playbookOf = (site: Site.Site, pinnedMode: ResolvedMode | undefined, rows:
 }
 
 /**
- * Checks that each pinned key is a Site, as `Site.ofHost` reads it: a host
- * such as `shop.example.com` is refused with its Site, which the pin must name
- * instead, so that no pin covers more than it says. A check on the record's
- * key schema would not do: a record drops a key its key schema refuses,
- * which would ignore such a pin without a word.
+ * Reads the settings, checking that each pinned key is a Site, as
+ * `Site.ofHost` reads it: a host such as `shop.example.com` is refused with
+ * its Site, which the pin must name instead, so that no pin covers more than
+ * it says. A check on the record's key schema would not do: a record drops a
+ * key its key schema refuses, which would ignore such a pin without a word.
  */
-const checkPinnedModes = Effect.fn("Playbooks.checkPinnedModes")(function*(settings: PinnedModesSettings) {
-  const pinned = yield* Schema.decodeEffect(PinnedModes)(settings).pipe(
-    Effect.mapError((error) => new InvalidPinnedModes({ reason: error.message }))
+const checkSettings = Effect.fn("Playbooks.checkSettings")(function*(input: PlaybookSettingsInput) {
+  const settings = yield* Schema.decodeEffect(PlaybookSettings)(input).pipe(
+    Effect.mapError((error) => new InvalidPlaybookSettings({ reason: error.message }))
   )
-  for (const key of Object.keys(pinned)) {
+  for (const key of Object.keys(settings.pinnedModes)) {
     const site = Site.ofHost(key)
-    if (site === undefined) return yield* new InvalidPinnedModes({ reason: `${key} is not a host name` })
-    if (site !== key) return yield* new InvalidPinnedModes({ reason: `${key} is not a Site; its Site is ${site}` })
+    if (site === undefined) return yield* new InvalidPlaybookSettings({ reason: `${key} is not a host name` })
+    if (site !== key) return yield* new InvalidPlaybookSettings({ reason: `${key} is not a Site; its Site is ${site}` })
   }
-  return pinned
+  return settings
 })
 
-/** Builds the Playbooks on the Engine's Storage, with the Modes pinned by Site. */
-export const make = Effect.fn("Playbooks.make")(function*(pinnedModes: PinnedModesSettings = {}) {
-  const pinned = yield* checkPinnedModes(pinnedModes)
+/**
+ * Builds the Playbooks on the Engine's Storage, with its settings. Until the
+ * scope closes, they look for Sites to forget once a minute, from their
+ * start, and remove each one whose latest attempt is `forgetAfterMs` old or
+ * older. Several Engines may share one database, each forgetting by its own
+ * setting, so the shortest of theirs is the one that holds.
+ */
+export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSettingsInput = {}) {
+  const { forgetAfterMs, pinnedModes: pinned } = yield* checkSettings(input)
   const { sql } = yield* Storage
 
   const record = Effect.fn("Playbooks.record")(function*(attempt: Attempt) {
     const { clearedAfterMs, mode, site, verdict } = yield* Schema.decodeEffect(Attempt)(attempt)
+    const now = yield* Clock.currentTimeMillis
     yield* sql.withTransaction(Effect.gen(function*() {
       yield* sql`INSERT INTO playbook_attempts (site, mode, verdict, cleared_after_ms)
         VALUES (${site}, ${mode}, ${verdict}, ${clearedAfterMs ?? null})`
+      // Another Engine's clock may be a little ahead: a Site's latest
+      // attempt never moves back.
+      yield* sql`INSERT INTO playbook_sites (site, last_attempt_at) VALUES (${site}, ${now})
+        ON CONFLICT (site) DO UPDATE SET last_attempt_at = max(last_attempt_at, excluded.last_attempt_at)`
       yield* sql`DELETE FROM playbook_attempts WHERE site = ${site} AND mode = ${mode} AND sequence NOT IN (
         SELECT sequence FROM playbook_attempts WHERE site = ${site} AND mode = ${mode}
         ORDER BY sequence DESC LIMIT ${attemptsKept}
@@ -185,14 +240,62 @@ export const make = Effect.fn("Playbooks.make")(function*(pinnedModes: PinnedMod
   })
 
   const reset = Effect.fn("Playbooks.reset")(function*(site: Site.Site) {
-    const forgotten = yield* sql`DELETE FROM playbook_attempts WHERE site = ${site} RETURNING sequence`.pipe(
-      Effect.mapError(failed)
-    )
+    const forgotten = yield* sql.withTransaction(Effect.gen(function*() {
+      yield* sql`DELETE FROM playbook_sites WHERE site = ${site}`
+      return yield* sql`DELETE FROM playbook_attempts WHERE site = ${site} RETURNING sequence`
+    })).pipe(Effect.mapError(failed))
     return forgotten.length
   })
+
+  // Forgets up to `forgetPerTransaction` of the Sites whose latest attempt
+  // is at `cutoff` or before. It looks for them before taking the
+  // database's write lock, and takes it only when there are some: SQLite
+  // waits for another Engine's lock without yielding, which holds this
+  // Engine's every fiber, so a look that finds nothing never waits. The
+  // transaction checks each Site's time again, so one attempted in between
+  // is kept. Gives how many Sites it found, and how many it forgot.
+  const forgetSome = Effect.fn("Playbooks.forgetSome")(function*(cutoff: number) {
+    const found = yield* sql`SELECT site FROM playbook_sites WHERE last_attempt_at <= ${cutoff}
+      LIMIT ${forgetPerTransaction}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Sites)))
+    if (found.length === 0) return { found: 0, forgotten: 0 }
+    const due = sql`SELECT site FROM playbook_sites
+      WHERE ${sql.in("site", found.map(({ site }) => site))} AND last_attempt_at <= ${cutoff}`
+    const forgotten = yield* sql.withTransaction(Effect.gen(function*() {
+      yield* sql`DELETE FROM playbook_attempts WHERE site IN (${due})`
+      return yield* sql`DELETE FROM playbook_sites WHERE site IN (${due}) RETURNING site`
+    }))
+    return { found: found.length, forgotten: forgotten.length }
+  })
+
+  // Forgets every Site past its time, as of now. A look that fails is
+  // logged, and the next one tries again: it runs beside the Fetches, so
+  // forgetting never fails one. Only how many Sites were forgotten is
+  // logged, never which.
+  const forget = Effect.gen(function*() {
+    const cutoff = (yield* Clock.currentTimeMillis) - forgetAfterMs
+    let forgotten = 0
+    while (true) {
+      const some = yield* forgetSome(cutoff)
+      forgotten += some.forgotten
+      if (some.found < forgetPerTransaction) break
+      yield* Effect.yieldNow
+    }
+    if (forgotten > 0) {
+      yield* Effect.logInfo("The Playbooks forgot the Sites with no recent attempt").pipe(
+        Effect.annotateLogs({ sites: forgotten })
+      )
+    }
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("The Playbooks could not forget the Sites with no recent attempt", error)
+    ),
+    Effect.withSpan("Playbooks.forget")
+  )
+
+  yield* Effect.forkScoped(forget.pipe(Effect.andThen(Effect.sleep(forgetEvery)), Effect.forever))
 
   return Playbooks.of({ record, show, reset })
 })
 
-/** The Playbooks as a Layer, with the Modes the settings pin by Site, for the Engine to provide. */
-export const layer = (pinnedModes: PinnedModesSettings = {}) => Layer.effect(Playbooks, make(pinnedModes))
+/** The Playbooks as a Layer, with their settings, for the Engine to provide. */
+export const layer = (settings: PlaybookSettingsInput = {}) => Layer.effect(Playbooks, make(settings))

@@ -93,11 +93,12 @@ export interface EngineOptions {
    */
   readonly siteLimits?: Politeness.SiteLimitsSettings
   /**
-   * The Mode each pinned Site's attempts are to start in, by Site, such as
-   * `{ "example.com": "headless" }`. A Site's Playbook shows it; for now every
-   * attempt starts in `headless`, and nothing acts on a pin.
+   * How the Playbooks learn and forget: the Mode each pinned Site's attempts
+   * are to start in, and how long a Site is kept after its latest attempt.
+   * Each setting left out takes its default, as `Playbook.PlaybookSettings`
+   * gives it.
    */
-  readonly pinnedModes?: Playbook.PinnedModesSettings
+  readonly playbooks?: Playbook.PlaybookSettingsInput
   /**
    * When the Session Pool replaces its browser: one that stops answering,
    * at once, and one that has started a number of Sessions or grown past a
@@ -186,7 +187,7 @@ export type EngineUnavailable =
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
   | Cache.InvalidCacheSettings
-  | Playbook.InvalidPinnedModes
+  | Playbook.InvalidPlaybookSettings
   | Storage.StorageUnavailable
   | Storage.MigrationFailed
   | Relay.InvalidProxySource
@@ -232,7 +233,7 @@ export const layer = (
   // One Storage, so that the Playbooks, the cache and the job queue share one
   // database.
   const storage = Storage.layer(options.stateDirectory)
-  const playbooks = Playbook.layer(options.pinnedModes)
+  const playbooks = Playbook.layer(options.playbooks)
   const cache = Cache.layer(options.stateDirectory, cacheSettings(options))
   const fetcher = Fetcher.layer.pipe(
     Layer.provide(Layer.mergeAll(pool, Content.layer, guard, Politeness.layer(options.siteLimits), cache)),
