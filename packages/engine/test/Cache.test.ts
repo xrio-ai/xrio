@@ -457,41 +457,48 @@ describe("Cache", () => {
       }
     })))
 
-  it.effect("takes no file older than its row, such as one a write that failed after indexing its result left", () =>
-    run(Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-      let failing = false
-      const changed = yield* changedFileSystem((real) => ({
-        rename: (from, to) =>
-          failing
-            ? Effect.fail(
-              PlatformError.systemError({
-                _tag: "Unknown",
-                module: "FileSystem",
-                method: "rename",
-                pathOrDescriptor: to
-              })
-            )
-            : real.rename(from, to)
-      }))
-      const cache = yield* open(directory).pipe(Effect.provideService(FileSystem.FileSystem, changed))
-      const { fetch, loads } = yield* fetchingThrough(cache)
-      const day = 24 * hour
-      yield* fetch({ maxAgeMs: 30 * day })
+  it.effect(
+    "takes no file older than its row, such as one a write that failed after indexing its result left",
+    () =>
+      run(Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        let failing = false
+        const changed = yield* changedFileSystem((real) => ({
+          rename: (from, to) =>
+            failing
+              ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: to
+                })
+              )
+              : real.rename(from, to)
+        }))
+        const cache = yield* open(directory).pipe(Effect.provideService(FileSystem.FileSystem, changed))
+        const { fetch, loads } = yield* fetchingThrough(cache)
+        const day = 24 * hour
+        yield* fetch({ maxAgeMs: 30 * day })
 
-      // Too old for this request: loaded live, indexed anew, and its file never written.
-      yield* TestClock.adjust(6 * day)
-      failing = true
-      const failed = yield* logging(fetch({ maxAgeMs: hour }))
-      assert.deepStrictEqual(failed.messages, ["The result could not be cached"])
-      failing = false
+        // Too old for this request: loaded live, indexed anew, and its file never written.
+        yield* TestClock.adjust(6 * day)
+        failing = true
+        const failed = yield* logging(fetch({ maxAgeMs: hour }))
+        assert.deepStrictEqual(failed.messages, ["The result could not be cached"])
+        failing = false
 
-      // The file kept 8 days ago outlives the 7 days results are kept, under the row of 2 days ago.
-      yield* TestClock.adjust(2 * day)
-      assert.isFalse((yield* fetch({ maxAgeMs: 30 * day })).meta.cached)
-      assert.strictEqual(yield* loads, 3)
-      assert.strictEqual((yield* fetch({ maxAgeMs: 30 * day })).meta.ageMs, 0)
-    })))
+        // The file kept 8 days ago outlives the 7 days results are kept, under the row of 2 days ago.
+        yield* TestClock.adjust(2 * day)
+        assert.isFalse((yield* fetch({ maxAgeMs: 30 * day })).meta.cached)
+        assert.strictEqual(yield* loads, 3)
+        assert.strictEqual((yield* fetch({ maxAgeMs: 30 * day })).meta.ageMs, 0)
+      })),
+    // Its 8 days on the test clock wake Storage's checkpoint of the
+    // write-ahead log 11,520 times: about half a second alone, and more
+    // beside the other test files.
+    30_000
+  )
 
   it.effect("leaves a row that expired as it was indexed until its write has had time to end", () =>
     run(Effect.gen(function*() {

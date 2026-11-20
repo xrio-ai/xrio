@@ -4,9 +4,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { ResolvedMode, Verdict } from "@xrio/contract"
-import { Context, type Duration, Effect, FileSystem, Layer, Logger, Schema } from "effect"
+import { Context, type Duration, Effect, FileSystem, Layer, Logger, Path, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
+import { DatabaseSync } from "node:sqlite"
 import * as Playbook from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
@@ -298,22 +299,28 @@ describe("Playbooks", () => {
   it.effect("never waits for another Engine's write lock in a look that finds nothing to forget", () =>
     Effect.gen(function*() {
       const warnings = warningsOf("The Playbooks could not forget the Sites with no recent attempt")
+      const path = yield* Path.Path
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const onDisk = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const storage = yield* onDisk
       const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(warnings.logger))
       yield* recordAll(service, acme, "http", ["ok"])
-      // Another Engine on the same state directory holds the write lock, as
-      // its job queue or Playbooks do in each of their transactions.
-      const other = yield* onDisk
-      yield* other.sql`BEGIN IMMEDIATE`
-      // Each of the 59 looks until acme.example's time finds nothing to
+      // Storage empties its write-ahead log within a minute, so that its
+      // checkpoints after that, with nothing written, never wait either.
+      yield* later("1 minute")
+      // Another connection, which runs no checkpoint of its own and writes
+      // nothing as it opens, holds the write lock, as another Engine's job
+      // queue or Playbooks do in each of their transactions.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      // Each of the 58 looks until acme.example's time finds nothing to
       // forget, so takes no write lock: had one waited, SQLite would have
       // given up after its busy timeout of seconds, and the look would have
       // warned.
-      yield* later("59 minutes")
+      yield* later("58 minutes")
       assert.strictEqual(yield* warnings.count, 0)
-      yield* other.sql`ROLLBACK`
+      other.exec("ROLLBACK")
       yield* later("2 minutes")
       assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

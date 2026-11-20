@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { Clock, Context, Duration, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import * as SqlClient from "effect/sql/SqlClient"
 import { SqlError } from "effect/sql/SqlError"
@@ -199,9 +199,34 @@ export const migrate = Effect.fn("Storage.migrate")(function*(steps: ReadonlyArr
 const unavailable = (path: string) => (error: { readonly message: string }) =>
   new StorageUnavailable({ path, reason: reasonOf(error) })
 
-// Opens the SQLite database at `filename`, or a new one in memory for
-// `:memory:`, and migrates it with `steps`. Closing the scope closes it. A
-// file is expected to have been made private first (`prepare`).
+// How often the write-ahead log is checkpointed, from the database's
+// opening: how long a removed row may stay readable in the log while the
+// Engine runs, against a checkpoint's few milliseconds.
+const checkpointEvery = Duration.minutes(1)
+
+// What a checkpoint reports: whether another connection kept it from
+// finishing, and how many pages the log holds: -1 for a database without
+// one, or while another connection's checkpoint runs, which is emptying the
+// log, so a passive checkpoint's own `busy` needs no warning.
+const CheckpointRows = Schema.Tuple([Schema.Struct({ busy: Schema.Int, log: Schema.Int })])
+
+/**
+ * Opens the SQLite database at `filename`, or a new one in memory for
+ * `:memory:`, and migrates it with `steps`. Closing the scope closes it. A
+ * file is expected to have been made private first (`prepare`).
+ *
+ * The state holds what the user fetched, so a row removed from it, such as
+ * a Site the Playbooks forgot or a job past its time, must not stay readable
+ * in the files. SQLite leaves a removed row's bytes in place until it reuses
+ * them, so `secure_delete` has it overwrite them with zeros as it removes
+ * the row. The write-ahead log still holds the pages as they were before,
+ * until a checkpoint copies it into the database and empties it, so a log
+ * that holds pages is emptied once a minute, from the opening, and SQLite
+ * empties it as the last connection to the database closes. Overwriting
+ * happens in the files; what the file system or the disk keeps of earlier
+ * copies of them, such as snapshots or a solid-state disk's old blocks, is
+ * beyond it.
+ */
 const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: ReadonlyArray<Migration>) {
   // Loaded only here, so that a Node built without SQLite fails as
   // `StorageUnavailable`, with its reason, rather than as the Engine loads.
@@ -214,7 +239,29 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
     Effect.mapError(unavailable(filename)),
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)
   )
+  yield* sql`PRAGMA secure_delete = ON`.pipe(Effect.mapError(unavailable(filename)))
   yield* migrate(steps).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+  // A passive checkpoint never waits for another connection, and says how
+  // many pages the log holds. Only a log that holds some is truncated: a
+  // truncating checkpoint waits for other connections, and even of an empty
+  // log it changes the data version every other Engine on the database
+  // reads as a commit of another's. Another Engine's open transaction can
+  // keep a checkpoint from finishing; the next one tries again.
+  const checkpoint = (mode: "PASSIVE" | "TRUNCATE") =>
+    sql.unsafe(`PRAGMA wal_checkpoint(${mode})`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(CheckpointRows)))
+  const truncate = checkpoint("TRUNCATE").pipe(
+    Effect.flatMap(([{ busy }]) =>
+      busy === 0
+        ? Effect.void
+        : Effect.logWarning("Storage could not checkpoint its write-ahead log while another connection used it")
+    )
+  )
+  const checkpointWriteAheadLog = checkpoint("PASSIVE").pipe(
+    Effect.flatMap(([{ log }]) => log > 0 ? truncate : Effect.void),
+    Effect.catch((error) => Effect.logWarning("Storage could not checkpoint its write-ahead log", error)),
+    Effect.withSpan("Storage.checkpointWriteAheadLog")
+  )
+  yield* Effect.forkScoped(checkpointWriteAheadLog.pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever))
   return Storage.of({ sql })
 })
 
@@ -263,7 +310,13 @@ const prepare = Effect.fn("Storage.prepare")(function*(directory: string) {
 /**
  * Storage in `directory`, the state directory, which it creates if needed,
  * with the database in `engine.db`. Both are made readable and writable by
- * this user only. Closing the Layer closes the database.
+ * this user only. A row removed from it is overwritten with zeros in
+ * `engine.db`, and leaves its write-ahead log within about a minute while
+ * the database is open, later while another connection keeps a checkpoint
+ * from finishing, or as the last connection to it closes; after an Engine
+ * stops without closing it, when it next opens. What the file system or
+ * the disk keeps of earlier copies of the files is beyond it. Closing the
+ * Layer closes the database.
  */
 export const layer = (
   directory: string

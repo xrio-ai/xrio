@@ -3,9 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Logger, Path, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
+import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
+import { DatabaseSync } from "node:sqlite"
 import * as Storage from "../src/Storage.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
@@ -205,4 +207,109 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.instanceOf(error, Storage.StorageUnavailable)
       assert.strictEqual(error.path, directory)
     }).pipe(Effect.scoped))
+})
+
+/** Which of the database's files, `engine.db`, its write-ahead log and its shared memory, hold `text`. */
+const filesHolding = (directory: string, text: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const holding: Array<string> = []
+    for (const name of [Storage.databaseFile, `${Storage.databaseFile}-wal`, `${Storage.databaseFile}-shm`]) {
+      const file = path.join(directory, name)
+      if (!(yield* fileSystem.exists(file))) continue
+      if (Buffer.from(yield* fileSystem.readFile(file)).includes(text)) holding.push(name)
+    }
+    return holding
+  })
+
+/**
+ * A logger that counts the warnings logged with `message`, and a way to read
+ * the count.
+ */
+const warningsOf = (message: string) => {
+  let count = 0
+  const logger = Logger.make(({ logLevel, message: logged }) => {
+    if (logLevel === "Warn" && (Array.isArray(logged) ? logged[0] : logged) === message) count++
+  })
+  return { logger, count: Effect.sync(() => count) }
+}
+
+const DataVersionRows = Schema.Tuple([Schema.Struct({ data_version: Schema.Int })])
+
+describe("Storage, removing", () => {
+  it.effect("leaves a removed row's text in none of the database's files, its write-ahead log included", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      const text = "a-site-the-user-fetched.example"
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      yield* storage.sql`CREATE INDEX notes_value ON notes (value)`
+      yield* storage.sql`INSERT INTO notes (value) VALUES ('kept')`
+      yield* storage.sql`INSERT INTO notes (value) VALUES (${text})`
+      // The log is emptied into the database once a minute, from the opening.
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* filesHolding(directory, text), [Storage.databaseFile])
+
+      yield* storage.sql`DELETE FROM notes WHERE value = ${text}`
+      // The removal is in the log; the database keeps the page as it was
+      // until the log is next emptied.
+      assert.deepStrictEqual(yield* filesHolding(directory, text), [Storage.databaseFile])
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* filesHolding(directory, text), [])
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [{ value: "kept" }])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("changes nothing another Engine reads while no one writes", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      yield* open(directory)
+      const other = yield* open(directory)
+      // Another Engine's job queue reads this as a commit of someone else's.
+      const dataVersion = other.sql`PRAGMA data_version`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(DataVersionRows)),
+        Effect.map(([row]) => row.data_version)
+      )
+      yield* TestClock.adjust("1 minute")
+      const before = yield* dataVersion
+      yield* TestClock.adjust("3 minutes")
+      assert.strictEqual(yield* dataVersion, before)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("logs a checkpoint another connection's lock keeps from finishing, fails nothing, and empties the log at the next", () =>
+    Effect.gen(function*() {
+      const warnings = warningsOf("Storage could not checkpoint its write-ahead log while another connection used it")
+      const failures = warningsOf("Storage could not checkpoint its write-ahead log")
+      const path = yield* Path.Path
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory).pipe(Effect.provide(Logger.layer([warnings.logger, failures.logger])))
+      // The SQLite client waits 5 seconds for a lock by default; a short
+      // wait keeps the test fast, since the other connection holds the lock
+      // for longer than any.
+      yield* storage.sql`PRAGMA busy_timeout = 100`
+      const text = "a-site-the-user-fetched.example"
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      // The checkpoint from the opening has run.
+      yield* TestClock.adjust("1 minute")
+      // Written and removed within one minute, so the log holds the page
+      // with the row and the page without it.
+      yield* storage.sql`INSERT INTO notes (value) VALUES (${text})`
+      yield* storage.sql`DELETE FROM notes`
+      // Another connection, which runs no checkpoint of its own, holds the
+      // write lock for longer than SQLite waits.
+      const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+      other.exec("BEGIN IMMEDIATE")
+      yield* TestClock.adjust("1 minute")
+      // The passive checkpoint, which needs no write lock, copied the page
+      // without the row into the database; truncating the log waited for
+      // the other connection, gave up, and was logged.
+      assert.strictEqual(yield* warnings.count, 1)
+      assert.strictEqual(yield* failures.count, 0)
+      assert.deepStrictEqual(yield* filesHolding(directory, text), [`${Storage.databaseFile}-wal`])
+      other.exec("ROLLBACK")
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* filesHolding(directory, text), [])
+      assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
