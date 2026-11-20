@@ -36,7 +36,10 @@ const cells = new Set(["td", "th"])
 
 /** Builds text from pieces, keeping at most one blank line between blocks and no space at a line's ends. */
 class TextBuilder {
-  private text = ""
+  // The text so far, as pieces that are never empty, joined once at the end:
+  // trimming the whole text at each block's end, as one string, would copy it
+  // each time, in time that grows with the square of its length.
+  private readonly pieces: Array<string> = []
   // The line breaks owed before the next text: 1 for a new line, 2 for a blank line.
   private owed = 0
 
@@ -44,16 +47,30 @@ class TextBuilder {
   addInline(raw: string): void {
     const collapsed = raw.replace(/\s+/g, " ")
     // A space is not needed where a line starts or a space already is.
-    const atBoundary = this.owed > 0 || this.text === "" || this.text.endsWith(" ")
+    const atBoundary = this.owed > 0 || this.pieces.length === 0 || this.pieces.at(-1)?.endsWith(" ") === true
     this.addVerbatim(atBoundary ? collapsed.trimStart() : collapsed)
   }
 
   /** Adds text exactly as written, as in `<pre>`. */
   addVerbatim(text: string): void {
     if (text === "") return
-    if (this.owed > 0 && this.text !== "") this.text = this.text.trimEnd() + "\n".repeat(this.owed)
+    if (this.owed > 0 && this.pieces.length > 0) {
+      this.trimEnd()
+      this.pieces.push("\n".repeat(this.owed))
+    }
     this.owed = 0
-    this.text += text
+    this.pieces.push(text)
+  }
+
+  /** Removes the white space at the end of the text so far, from its last pieces alone. */
+  private trimEnd(): void {
+    for (let last = this.pieces.pop(); last !== undefined; last = this.pieces.pop()) {
+      const trimmed = last.trimEnd()
+      if (trimmed !== "") {
+        this.pieces.push(trimmed)
+        return
+      }
+    }
   }
 
   /** Ends the current block: with a blank line after a paragraph, or else with a new line. */
@@ -67,7 +84,7 @@ class TextBuilder {
   }
 
   toString(): string {
-    return this.text.replace(/[ \t]+\n/g, "\n").trim()
+    return this.pieces.join("").replace(/[ \t]+\n/g, "\n").trim()
   }
 }
 
