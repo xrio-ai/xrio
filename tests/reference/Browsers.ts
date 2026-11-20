@@ -71,25 +71,26 @@ export const checkRoute = (run: string, reading: Reading, xrio: boolean, route: 
 /**
  * The probe page's report for `run`, once it has reported, `open` has opened
  * the critical-hints page and the browser has retried it, then the HTTPS
- * page, then, `withDetectors`, each fingerprinting library's page until it
- * posts, and the requests have settled. With what each library concluded.
+ * page, then, on a run that loads them, `openLibrary` each fingerprinting
+ * library's page until it posts, and the requests have settled. With what
+ * each library concluded.
  */
-const browse = Effect.fn("Browsers.browse")(function*<E, R>(
+const browse = Effect.fn("Browsers.browse")(function*<E, R, LibraryE, LibraryR>(
   fixture: Fixture,
   run: string,
   open: (url: string) => Effect.Effect<unknown, E, R>,
-  withDetectors: boolean
+  openLibrary: ((url: string) => Effect.Effect<unknown, LibraryE, LibraryR>) | undefined
 ) {
   const report = yield* fixture.report(run)
   yield* open(fixture.criticalUrl(run))
   yield* fixture.awaitRequests(run, "fresh-site/critical", 2)
   yield* open(fixture.tlsUrl(run))
   yield* fixture.awaitRequests(run, "tls-site/tls", 1)
-  // Each fingerprinting library in turn, its page opened as the others are.
+  // Each fingerprinting library in turn.
   const detectors: Record<string, unknown> = {}
-  if (withDetectors) {
+  if (openLibrary !== undefined) {
     for (const name of detectorNames) {
-      yield* open(fixture.detectorUrl(run, name))
+      yield* openLibrary(fixture.detectorUrl(run, name))
       detectors[name] = summarize(name, yield* fixture.detector(run, name))
     }
   }
@@ -228,7 +229,9 @@ const trustFixture = (fixture: Fixture) => `--ignore-certificate-errors-spki-lis
  * the switch that trusts the HTTPS fixture, in a Session presenting the
  * machine, or made with `persona` through `Xrio.createSessionContext`, whose
  * requests go through the Relay on `route`, whose targets the driver follows
- * as the Engine does, and whose page the driver opens and navigates.
+ * as the Engine does, and whose page the driver opens and navigates. On the
+ * run that loads the fingerprinting libraries, each library's page opens in
+ * a window of its own instead, as the reference opens it.
  */
 export const readXrio = Effect.fn("Browsers.readXrio")(function*(
   fixture: Fixture,
@@ -284,8 +287,23 @@ const browseXrio = Effect.fn("Browsers.browseXrio")(function*(
   fixture.begin(run)
   const navigate = (url: string) => Page.navigate(page, url, { maxWait: Duration.seconds(30) })
   yield* navigate(fixture.url(run))
-  // The libraries run in a Session that presents the machine and goes Direct, as the reference does.
-  const read = yield* browse(fixture, run, navigate, route === "Direct" && persona === undefined)
+  // The libraries run in a Session that presents the machine and goes Direct,
+  // each page in a window of its own, as the reference opens them. A page's
+  // navigation after its first, to the same origin too, gets a new widget,
+  // which the browser sends its window's place and size only when it shows
+  // it, at the commit, so the page's first scripts can read an outer window
+  // of 0 by 0, in Chrome with a window too, and BotD calls a focused page
+  // that does headless. A window opened with its page's address keeps the
+  // widget it was shown with, so the page has its window from its first
+  // script, and no library's verdict depends on which side won that race.
+  const openWindow = (url: string) =>
+    connection.send("Target.createTarget", { url, browserContextId: browserContext.id, newWindow: true })
+  const read = yield* browse(
+    fixture,
+    run,
+    navigate,
+    route === "Direct" && persona === undefined ? openWindow : undefined
+  )
   return { ...read, version }
 })
 
@@ -392,7 +410,7 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
   // Only the references the libraries' flags are compared with: headful, and headless without the bar for the
   // host's and a person's flags. The others would only label differences.
   const compared = mode.context === "regular" && (!mode.headless || mode.withoutInfobar === true)
-  const read = yield* browse(fixture, run, open, mode.route === "Direct" && compared)
+  const read = yield* browse(fixture, run, open, mode.route === "Direct" && compared ? open : undefined)
   return { ...read, version }
 })
 
