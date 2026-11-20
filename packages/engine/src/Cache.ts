@@ -25,8 +25,13 @@ export interface CacheSettings {
    * How long, in milliseconds, a result is kept once it is cached: 7 days
    * unless given (`defaultCacheRetentionMs`), at most a century, and never
    * less than `maxAgeMs`. Each result keeps the time it was given as it was
-   * cached, so another Engine on the same state directory never removes it
-   * sooner.
+   * cached, but an Engine given this setting removes a result sooner, once
+   * it is older than this Engine's own time, whoever cached it: only the
+   * Engine reads what the cache keeps, and a user who shortens this setting
+   * expects older pages gone, not kept for the time they were given. Left
+   * out, the default lowers nothing, and neither does a shorter `maxAgeMs`,
+   * which says how old a result a request takes, not how long results are
+   * kept, so that one command does not remove what another kept on request.
    */
   readonly keepCachedForMs?: number
   /**
@@ -111,8 +116,12 @@ const KeepCachedForMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum:
  */
 const removeEvery = Duration.hours(1)
 
-/** How many expired results one step of a removal takes from the index. */
-const removalBatch = 500
+/**
+ * How many results one step of a pass takes from the index, to lower their
+ * times or to remove them: SQLite runs a statement without yielding, so a
+ * pass over many results holds the Engine's thread for one step at a time.
+ */
+const passBatch = 500
 
 /**
  * How long a write may take before what it is making may be removed: far
@@ -156,17 +165,24 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
   ).pipe(
     Effect.mapError((error) => new InvalidCacheSettings({ reason: `keepCachedForMs: ${error.message}` }))
   )
-  // A result the Engine's own maximum age allows is never removed before it
-  // is that old. The sum stays an integer a number holds exactly.
+  // This Engine never removes a result its own maximum age allows before it
+  // is that old; another with a shorter setting may (`keepCachedForMs`). The
+  // sum stays an integer a number holds exactly.
   const retentionMs = Math.max(keepCachedForMs, defaultMaxAgeMs)
+  // This Engine's time to keep results, when it was given one: then it
+  // takes no result older, whoever cached it, and lowers any longer time
+  // to it. Left at the default, it does neither.
+  const givenRetentionMs = settings.keepCachedForMs === undefined ? undefined : retentionMs
   const expiresAtFor = (storedAt: number) => Math.min(storedAt + retentionMs, Number.MAX_SAFE_INTEGER)
   const folder = path.join(directory, cacheFolder)
   const fileOf = (key: string) => path.join(folder, `${key}${resultSuffix}`)
 
   /**
    * The result kept for `key`, with its age, if it is no older than
-   * `maxAgeMs` once its file has been read and has not expired. The age
-   * comes from the file, which another Fetch may have replaced since the
+   * `maxAgeMs` once its file has been read and has not expired, by its own
+   * time or, when this Engine was given a time to keep results, by that
+   * time, which applies at once, before a pass lowers the row's time. The
+   * age comes from the file, which another Fetch may have replaced since the
    * index was read. A file that is missing, as after a crash or once it has
    * been removed, is no result, and so is one older than its row, which a
    * write that failed after indexing its result left, or one that renamed
@@ -175,8 +191,11 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    */
   const lookup = Effect.fn("Cache.lookup")(function*(key: string, maxAgeMs: number) {
     const now = yield* Clock.currentTimeMillis
+    const withinOwnTime = givenRetentionMs === undefined
+      ? sql.literal("")
+      : sql`AND stored_at > ${now - givenRetentionMs}`
     const rows = yield* sql`SELECT stored_at FROM cache_entries
-      WHERE key = ${key} AND stored_at >= ${now - maxAgeMs} AND expires_at > ${now}`.pipe(
+      WHERE key = ${key} AND stored_at >= ${now - maxAgeMs} AND expires_at > ${now} ${withinOwnTime}`.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(StoredAt)),
       Effect.mapError(unavailable)
     )
@@ -261,7 +280,7 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
       const rows = yield* sql`SELECT key, expires_at FROM cache_entries
         WHERE expires_at <= ${now} AND stored_at <= ${indexedBefore}
           AND (expires_at, key) > (${after.expiresAt}, ${after.key})
-        ORDER BY expires_at, key LIMIT ${removalBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Expired)))
+        ORDER BY expires_at, key LIMIT ${passBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Expired)))
       const last = rows.at(-1)
       if (last === undefined) return { removed, failures }
       after = { expiresAt: last.expires_at, key: last.key }
@@ -279,7 +298,37 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
         )
         removed += deleted.length
       }
-      if (rows.length < removalBatch) return { removed, failures }
+      if (rows.length < passBatch) return { removed, failures }
+    }
+  })
+
+  /**
+   * Brings each result's time to be removed down to `keptForMs` after it was
+   * stored, where it was given a longer one: by an Engine whose time was
+   * longer, this one before its setting was lowered, or another on the same
+   * state directory. The pass runs it only when this Engine was given a time
+   * to keep results (`keepCachedForMs`). It reads which results are longer
+   * before it writes, a batch at a time in the order of their keys, so that
+   * a pass that finds none takes no write lock, and one that lowers many
+   * holds the thread for one batch at a time: on an Apple M4 Pro, lowering
+   * 100,000 results took 55 to 69 ms in one statement and at most 8.4 ms a
+   * batch. A result kept again meanwhile, which takes its time from the
+   * Engine that keeps it, is left as it is unless that time is longer too.
+   */
+  const shorten = Effect.fn("Cache.shorten")(function*(keptForMs: number) {
+    // Where the last batch ended, in the order of the keys.
+    let after = ""
+    while (true) {
+      const rows = yield* sql`SELECT key FROM cache_entries
+        WHERE key > ${after} AND expires_at > stored_at + ${keptForMs}
+        ORDER BY key LIMIT ${passBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Keys)))
+      const last = rows.at(-1)
+      if (last === undefined) return
+      yield* sql`UPDATE cache_entries SET expires_at = stored_at + ${keptForMs}
+        WHERE ${sql.in("key", rows.map(({ key }) => key))} AND expires_at > stored_at + ${keptForMs}`
+      if (rows.length < passBatch) return
+      after = last.key
+      yield* Effect.yieldNow
     }
   })
 
@@ -300,8 +349,8 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     )
     const strayNames = names.filter((name) => name.endsWith(unfinishedSuffix))
     const resultNames = names.filter((name) => name.endsWith(resultSuffix))
-    for (let start = 0; start < resultNames.length; start += removalBatch) {
-      const batch = resultNames.slice(start, start + removalBatch).map((name) => name.slice(0, -resultSuffix.length))
+    for (let start = 0; start < resultNames.length; start += passBatch) {
+      const batch = resultNames.slice(start, start + passBatch).map((name) => name.slice(0, -resultSuffix.length))
       const rows = yield* sql`SELECT key FROM cache_entries WHERE ${sql.in("key", batch)}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Keys))
       )
@@ -330,12 +379,14 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
 
   /**
    * Removes what the cache no longer keeps: the results that have expired,
-   * and the files no row names. It runs beside the Fetches, which never
+   * by their own time, or sooner by this Engine's time, when it was given
+   * one, and the files no row names. It runs beside the Fetches, which never
    * wait for it, and what it cannot do, it says and tries again next time.
    */
   const removeStale = Effect.gen(function*() {
     const now = yield* Clock.currentTimeMillis
     const withFiles = yield* hasFolder
+    if (givenRetentionMs !== undefined) yield* shorten(givenRetentionMs)
     const expired = yield* removeExpired(now, withFiles)
     const strays = withFiles ? yield* removeStrays(now) : { removed: 0, failures: [] }
     const failures = [...expired.failures, ...strays.failures]

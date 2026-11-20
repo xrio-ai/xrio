@@ -134,6 +134,9 @@ export interface EngineOptions {
    * How long, in milliseconds, a cached result is kept before it is
    * removed: 7 days unless given, at most a century, and never less than
    * `maxAgeMs`. A request that allows an older result takes none older.
+   * Given, it also removes sooner the results already kept with a longer
+   * time, by this Engine or another on the same state directory; left out,
+   * it lowers nothing, and neither does a shorter `maxAgeMs`.
    */
   readonly keepCachedForMs?: number
   /** How the Engine runs jobs; each setting left out takes its default, as `JobSettings` gives it. */

@@ -22,7 +22,10 @@ export type MaxAgeMs = typeof MaxAgeMs.Type
  * Then the result is no longer returned, and a request that would allow it
  * older fetches the page live. Its file is removed within about an hour
  * after, while an Engine runs on the same state directory, or as the next
- * one starts.
+ * one starts. An Engine given a shorter time to keep results also removes
+ * sooner those already kept, by it or another Engine on the same state
+ * directory; an Engine that leaves its setting out lowers nothing,
+ * whatever its maximum age.
  */
 export const defaultCacheRetentionMs = 7 * 24 * 60 * 60 * 1_000
 

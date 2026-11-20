@@ -120,10 +120,11 @@ export const migrations: ReadonlyArray<Migration> = [
     yield* sql`CREATE INDEX jobs_expiring ON jobs (expires_at) WHERE expires_at IS NOT NULL`
   }),
   // 5. When the cache removes each result: set as it is kept, from its
-  // Engine's setting then, so that another Engine's setting never shortens
-  // it. A result kept before this step is removed 7 days after it was
-  // stored, the default. The column's default only lets it be added to a
-  // table that has rows: the cache sets it on each row it writes.
+  // Engine's setting then, and brought down by any Engine given a shorter time
+  // to keep results (`Cache`). A result kept before this step is removed 7
+  // days after it was stored, the default. The column's default only lets it
+  // be added to a table that has rows: the cache sets it on each row it
+  // writes.
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     yield* sql`ALTER TABLE cache_entries ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0`

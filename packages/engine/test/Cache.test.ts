@@ -64,6 +64,24 @@ const open = (directory: string, settings: Cache.CacheSettings = {}) =>
     Effect.map(Context.get(Cache.Cache))
   )
 
+/**
+ * The cache in `directory` with `settings`, open while `effect` runs, once its
+ * first pass has ended, whose summary `effect` gets with the Fetch through it.
+ */
+const whileOpen = <E>(
+  directory: string,
+  removed: Effect.Success<typeof removals>,
+  settings: Cache.CacheSettings,
+  effect: (
+    through: Through,
+    firstPass: Effect.Success<Effect.Success<typeof removals>["next"]>
+  ) => Effect.Effect<unknown, E, FileSystem.FileSystem | Path.Path>
+) =>
+  Effect.scoped(Effect.gen(function*() {
+    const through = yield* fetchingThrough(yield* removed.logging(open(directory, settings)))
+    yield* effect(through, yield* removed.next)
+  }))
+
 /** Fetches through `cache`, counting the live loads, which give a page of the Verdict asked for. */
 const fetchingThrough = (cache: Cache.Cache["Service"]) =>
   Effect.gen(function*() {
@@ -85,6 +103,9 @@ const fetchingThrough = (cache: Cache.Cache["Service"]) =>
       })
     return { fetch, loads: Ref.get(loads) }
   })
+
+/** A Fetch through a cache, with the count of its live loads, as `fetchingThrough` gives them. */
+type Through = Effect.Success<ReturnType<typeof fetchingThrough>>
 
 const minute = 60_000
 
@@ -331,27 +352,72 @@ describe("Cache", () => {
       assert.strictEqual(yield* loads, 1)
     })))
 
-  it.effect("keeps each result for the time its Engine gave it, whatever another Engine's setting", () =>
+  it.effect("keeps each result for the shortest of its own time and each time given to an Engine on the state directory", () =>
     run(Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const removed = yield* removals
       const keeping = yield* fetchingThrough(yield* removed.logging(open(directory, { keepCachedForMs: 10 * hour })))
-      // Another Engine on the same state directory, which keeps its own results for an hour.
-      const brief = yield* fetchingThrough(yield* removed.logging(open(directory, { keepCachedForMs: hour })))
-      // Each Engine removes what has expired, and either may be first.
+      // Another Engine on the same state directory, which keeps results for 30 minutes.
+      const brief = yield* fetchingThrough(yield* removed.logging(open(directory, { keepCachedForMs: 30 * minute })))
+      // Each Engine removes what it no longer keeps, and either may be first.
       const bothPasses = Effect.map(
         Effect.all([removed.next, removed.next]),
         (passes) => passes.reduce((sum, pass) => sum + Number(pass.results), 0)
       )
       assert.strictEqual(yield* bothPasses, 0)
-      const kept = named({ url: "https://example.com/kept" })
-      yield* keeping.fetch({ url: "https://example.com/kept", maxAgeMs: 24 * hour })
-      yield* brief.fetch({ url: "https://example.com/brief", maxAgeMs: 24 * hour })
+      const kept = { url: "https://example.com/kept", maxAgeMs: 24 * hour }
+      yield* TestClock.adjust(minute)
+      yield* keeping.fetch(kept)
 
+      // Kept for 10 hours by the Engine that cached it, but older than the
+      // other's setting, which takes it no more, before any pass. The live
+      // loads that follow a miss give empty pages, which are never cached, so
+      // the result kept stays the first Engine's.
+      yield* TestClock.adjust(30 * minute - 1)
+      assert.isTrue((yield* brief.fetch(kept)).meta.cached)
+      yield* TestClock.adjust(1)
+      assert.isFalse((yield* brief.fetch(kept, empty)).meta.cached)
+      assert.strictEqual((yield* keeping.fetch(kept)).meta.ageMs, 30 * minute)
+
+      // The other Engine's pass at an hour brings the result's time down to
+      // its own setting, so the Engine that cached it takes it no more, and
+      // a pass at two hours removes it, once no write can still be making it.
+      yield* TestClock.adjust(hour - 31 * minute)
+      assert.strictEqual(yield* bothPasses, 0)
+      assert.isFalse((yield* keeping.fetch(kept, empty)).meta.cached)
       yield* TestClock.adjust(hour)
       assert.strictEqual(yield* bothPasses, 1)
-      assert.deepStrictEqual(yield* keptIn(directory), { files: [kept.file], keys: [kept.key] })
-      assert.isTrue((yield* brief.fetch({ url: "https://example.com/kept", maxAgeMs: 24 * hour })).meta.cached)
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+    })))
+
+  it.effect("removes the results already kept once its setting is lowered, and keeps none longer once it is raised", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const removed = yield* removals
+      // An Engine on the state directory given `keepCachedForMs`, open while `effect` runs.
+      const withSetting = <E>(
+        keepCachedForMs: number,
+        effect: (through: Through) => Effect.Effect<unknown, E, FileSystem.FileSystem | Path.Path>
+      ) => whileOpen(directory, removed, { keepCachedForMs }, effect)
+      const keptAnHour = { url: "https://example.com/kept-an-hour", maxAgeMs: 24 * hour }
+      const keptTenHours = { url: "https://example.com/kept-ten-hours", maxAgeMs: 24 * hour }
+      // An Engine keeps a result for an hour, and then another one for 10 hours.
+      yield* withSetting(hour, ({ fetch }) => fetch(keptAnHour))
+      yield* withSetting(10 * hour, ({ fetch }) => fetch(keptTenHours))
+
+      // The next Engine on the state directory keeps results for 2 hours:
+      // the result kept an hour goes after its hour, not 2, and the one kept
+      // 10 hours after 2, not 10.
+      yield* withSetting(2 * hour, ({ fetch }) =>
+        Effect.gen(function*() {
+          yield* TestClock.adjust(hour)
+          assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+          assert.deepStrictEqual((yield* keptIn(directory)).keys, [named(keptTenHours).key])
+          assert.isTrue((yield* fetch(keptTenHours)).meta.cached)
+          yield* TestClock.adjust(hour)
+          assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+          assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+        }))
     })))
 
   it.effect("removes the unfinished files of writes killed partway once no write can still be making them", () =>
@@ -610,7 +676,7 @@ describe("Cache", () => {
       assert.deepStrictEqual((yield* keptIn(directory)).files, [])
     })))
 
-  it.effect("takes no write lock when there is nothing to remove, so another Engine's never holds it up", () =>
+  it.effect("takes no write lock when there is nothing to lower or remove, so another Engine's never holds it up", () =>
     run(Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const storageIn = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
@@ -620,8 +686,9 @@ describe("Cache", () => {
       const other = yield* storageIn
       yield* other.sql`BEGIN IMMEDIATE`
       const removed = yield* removals
+      // Given a time to keep results, so that its pass also looks for results to lower.
       yield* removed.logging(
-        Cache.layer(directory).pipe(
+        Cache.layer(directory, { keepCachedForMs: hour }).pipe(
           Layer.provide(Layer.succeed(Storage.Storage, storage)),
           Layer.build
         )
@@ -637,6 +704,60 @@ describe("Cache", () => {
       yield* fetch({ maxAgeMs: hour })
       assert.isFalse((yield* fetch({ maxAgeMs: hour })).meta.cached)
       assert.strictEqual(yield* loads, 2)
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+    })))
+
+  it.effect("lowers nothing in an Engine given no time to keep results, whatever its maximum age", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const removed = yield* removals
+      const day = 24 * hour
+      // An Engine with `settings`, open while `effect` runs, after a first pass that removed nothing.
+      const withSettings = <E>(
+        settings: Cache.CacheSettings,
+        effect: (through: Through) => Effect.Effect<unknown, E, FileSystem.FileSystem | Path.Path>
+      ) =>
+        whileOpen(directory, removed, settings, (through, firstPass) =>
+          Effect.gen(function*() {
+            assert.deepStrictEqual(firstPass, { results: 0, strayFiles: 0 })
+            yield* effect(through)
+          }))
+      // A command whose maximum age is 30 days keeps its result 30 days.
+      yield* withSettings({ maxAgeMs: 30 * day }, ({ fetch }) => fetch())
+
+      // Ten days on, an Engine with the defaults, which uses no cache, passes
+      // over the result and leaves it, and so does one whose maximum age is
+      // an hour. The second, given no time to keep results of its own, still
+      // takes it for a request that names a longer maximum age.
+      yield* TestClock.setTime(10 * day)
+      yield* withSettings({}, () => Effect.void)
+      yield* withSettings({ maxAgeMs: hour }, ({ fetch }) =>
+        Effect.gen(function*() {
+          assert.strictEqual((yield* fetch({ maxAgeMs: 30 * day }, empty)).meta.ageMs, 10 * day)
+        }))
+      yield* withSettings({ maxAgeMs: 30 * day }, ({ fetch }) =>
+        Effect.gen(function*() {
+          assert.strictEqual((yield* fetch()).meta.ageMs, 10 * day)
+        }))
+    })))
+
+  it.effect("lowers more results than one step of a pass takes, and removes them in the same pass", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // 501 results, one more than a step takes, stored at 0 and kept 10 hours.
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        for (let index = 0; index < 501; index++) {
+          yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at)
+            VALUES (${`kept-${String(index).padStart(3, "0")}`}, 0, ${10 * hour})`
+        }
+      }))
+      yield* TestClock.setTime(2 * hour)
+      const removed = yield* removals
+      // An Engine that keeps results for an hour, whose pass as it opens
+      // brings every result's time down to an hour and removes them all.
+      yield* removed.logging(open(directory, { keepCachedForMs: hour }))
+      assert.deepStrictEqual(yield* removed.next, { results: 501, strayFiles: 0 })
       assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
     })))
 
