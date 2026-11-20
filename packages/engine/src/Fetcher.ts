@@ -748,31 +748,46 @@ export const diagnosticError = (error: DiagnosisFailure): NonNullable<Diagnostic
     ? { type: "InvalidRequest", message: selectorRefused(error) }
     : { type: "Internal", message: internalMessage(error) }
 
-/** How an attempt ended: its page, with its Verdict, or its error. */
-type AttemptExit = Exit.Exit<{ readonly verdict: VerdictName }, { readonly _tag: string }>
+/** How a page an attempt judged ended it, or how the attempt failed. */
+type AttemptExit<A> = Exit.Exit<A & { readonly verdict: VerdictName }, { readonly _tag: string }>
 
 /**
- * The Verdict an attempt ended with, for the Retry Rules to act on: its page's,
- * a block's included; `error` when the page could not be loaded, or its
- * renderer crashed; `timeout` when it did not answer in time; and `empty` for a
- * response in `http` Mode that is no page, such as an image, and no refusal,
- * which shows nothing there that a Format could hold, so that a request in
- * `auto` escalates it to `headless`, where Chrome shows it as it would. One the
- * site refused is a block, as `attemptHeld` judges it. An attempt that ends the
- * Fetch whatever the rules say has none: a file to download; a PDF that cannot
- * be read; a page closed because one of its targets was not set up; a wait
- * condition the browser cannot read, or that did not hold in the page's time; a
- * failure of the Engine's own; and an attempt cut short.
+ * The Verdict an attempt that failed ended with: a block's own; `error` when
+ * the page could not be loaded, or its renderer crashed; `timeout` when it did
+ * not answer in time; and `empty` for a response in `http` Mode that is no
+ * page, such as an image, and no refusal, which shows nothing there that a
+ * Format could hold, so that a request in `auto` escalates it to `headless`,
+ * where Chrome shows it as it would. One the site refused is a block, as
+ * `attemptHeld` judges it. A file to download, a PDF that cannot be read, a
+ * page closed because one of its targets was not set up, a wait condition the
+ * browser cannot read or that did not hold in the page's time, a failure of the
+ * Engine's own, and an attempt cut short have none.
  */
-export const retryVerdictOf = (exit: AttemptExit): VerdictName | undefined => {
-  if (Exit.isSuccess(exit)) return exit.value.verdict
-  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): VerdictName | undefined => {
+  const error = Option.getOrUndefined(Cause.findErrorOption(cause))
   if (error instanceof Blocked) return error.verdict
   if (error instanceof Page.NavigationError) return error.download ? undefined : "error"
   if (error instanceof NavigationFailed || error instanceof Page.PageCrashed) return "error"
   if (error instanceof NoAnswer) return "timeout"
   if (error instanceof NotAPage) return "empty"
   return undefined
+}
+
+/**
+ * The Verdict an attempt ended with, for the Retry Rules to act on: its page's,
+ * or, for one that failed, as {@link failedVerdictOf} gives it. An attempt with
+ * none ends the Fetch whatever the rules say. So does a PDF with no text: every
+ * Mode reads a PDF the same way, from its bytes, so another attempt in a new
+ * Mode cannot change the result, and the Engine takes it that a site serves a
+ * file alike to every Session, so another in a new Session would only be one
+ * more request to its Site.
+ */
+export const retryVerdictOf = (
+  exit: AttemptExit<{ readonly pdf: boolean }>
+): VerdictName | undefined => {
+  if (Exit.isFailure(exit)) return failedVerdictOf(exit.cause)
+  const { pdf, verdict } = exit.value
+  return verdict === "empty" && pdf ? undefined : verdict
 }
 
 /**
@@ -791,22 +806,24 @@ export const diagnosticRetryVerdictOf = (
 }
 
 /**
- * The Verdict an attempt ended with, for its Site's Playbook to learn from: the
- * one the Retry Rules act on ({@link retryVerdictOf}), unless the attempt tells
- * nothing of its Site: a response that is no page, such as an image, tells only
- * what that URL serves, and a page that failed with one of the errors of a
- * Session's exit before any request was sent tells nothing of the Site at all
- * ({@link failedOnItsExit}). Through a Proxy Source, such a page failed on its
- * Session's exit, which no site saw. Direct, it may be the site's, but every
- * Mode makes the same handshake in the same browser, so it tells nothing of
- * which Mode works there. Any other failure to load, such as a certificate the
- * browser refuses, is `error`.
+ * The Verdict an attempt ended with, for its Site's Playbook to learn from: its
+ * page's own, including `empty` for a PDF with no text, which the Retry Rules
+ * leave as it is; and, for one that failed, as {@link failedVerdictOf} gives
+ * it, unless the attempt tells nothing of its Site. A response that is no
+ * page, such as an image, tells only what that URL serves, and a page that
+ * failed with one of the errors of a Session's exit before any request was sent
+ * tells nothing of the Site at all ({@link failedOnItsExit}). Through a Proxy
+ * Source, such a page failed on its Session's exit, which no site saw. Direct,
+ * it may be the site's, but every Mode makes the same handshake in the same
+ * browser, so it tells nothing of which Mode works there. Any other failure to
+ * load, such as a certificate the browser refuses, is `error`.
  */
-export const verdictOf = (exit: AttemptExit): VerdictName | undefined => {
-  const error = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined
+export const verdictOf = (exit: AttemptExit<object>): VerdictName | undefined => {
+  if (Exit.isSuccess(exit)) return exit.value.verdict
+  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
   return (error instanceof Page.NavigationError && toldNothingOfItsSite(error)) || error instanceof NotAPage
     ? undefined
-    : retryVerdictOf(exit)
+    : failedVerdictOf(exit.cause)
 }
 
 /** How to build the Fetcher. */

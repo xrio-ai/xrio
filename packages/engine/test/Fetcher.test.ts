@@ -68,6 +68,8 @@ describe("verdictOf", () => {
   it("is the Verdict of the page an attempt judged, a block's included", () => {
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok" })), "ok")
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "empty" })), "empty")
+    // A PDF with no text, which the Retry Rules leave as it is, still tells of its Site.
+    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "empty", pdf: true })), "empty")
     const blocked = new Blocked({ message: "refused", verdict: "challenge", attempts: 1 })
     assert.strictEqual(verdictOf(Exit.fail(blocked)), "challenge")
   })
@@ -99,13 +101,19 @@ describe("verdictOf", () => {
 })
 
 describe("retryVerdictOf", () => {
+  it("is none for a PDF with no text, which every Mode reads alike, and a PDF's own Verdict otherwise", () => {
+    assert.isUndefined(retryVerdictOf(Exit.succeed({ verdict: "empty", pdf: true })))
+    assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "ok", pdf: true })), "ok")
+    assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "empty", pdf: false })), "empty")
+  })
+
   it("is error for a page that failed on its Session's exit, which another exit can cure", () => {
     assert.strictEqual(retryVerdictOf(Exit.fail(failure("net::ERR_TUNNEL_CONNECTION_FAILED"))), "error")
     assert.strictEqual(retryVerdictOf(Exit.fail(failure("net::ERR_CONNECTION_RESET", true))), "error")
   })
 
   it("is the Verdict of a page, a block's included, and timeout for a page that did not answer", () => {
-    assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "empty" })), "empty")
+    assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "empty", pdf: false })), "empty")
     const blocked = new Blocked({ message: "refused", verdict: "captcha", attempts: 1 })
     assert.strictEqual(retryVerdictOf(Exit.fail(blocked)), "captcha")
     assert.strictEqual(retryVerdictOf(Exit.fail(new NoAnswer({ url: "https://a.test/" }))), "timeout")

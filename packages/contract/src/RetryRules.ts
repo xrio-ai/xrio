@@ -116,6 +116,11 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * `http` Mode that is no page, such as an image, counts as `empty`, or as
    * a block when the site refused it; a Fetch that ends in `http` with one
    * that was not refused fails with `InvalidRequest`, which names its type.
+   * A PDF with no text, such as a scan, takes no action of this rule, a
+   * request's own included: every Mode reads a PDF the same way, from its
+   * bytes, and the Engine takes it that a site serves a file alike to every
+   * Session, so loading it again would be one more request to its Site that
+   * cannot change the result.
    */
   empty: rule(ActionWithoutWait, ["escalate"]),
   /** A page that could not be loaded, or whose renderer crashed: by default `new-exit`. */

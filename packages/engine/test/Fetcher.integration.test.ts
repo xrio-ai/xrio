@@ -78,6 +78,13 @@ const reportBlocks: ReadonlyArray<Block> = [
   { numbered: "Read its length." }
 ]
 const report = pdfOf({ title: "A report on rivers", pages: layOut(reportBlocks) })
+
+// A PDF with no text, as a scan is.
+const scannedPdf = {
+  status: 200,
+  type: "application/pdf",
+  body: pdfOf({ title: "Scanned letter", pages: [{ image: true }] })
+}
 const reportMarkdown = [
   "# Rivers of Europe",
   "The Danube rises in the Black Forest and flows east through ten countries, past Vienna and Budapest, before it reaches the Black Sea.",
@@ -294,11 +301,9 @@ const site = makeTextSite({
     body: pdfOf({ pages: layOut(reportBlocks), encryption: { userPassword: "user", ownerPassword: "owner" } })
   },
   "/damaged.pdf": { status: 200, type: "application/pdf", body: "%PDF-1.7\nnot a PDF at all\n" },
-  "/scan.pdf": {
-    status: 200,
-    type: "application/pdf",
-    body: pdfOf({ title: "Scanned letter", pages: [{ image: true }] })
-  },
+  "/scan.pdf": scannedPdf,
+  // The same, apart from the tests of other layers that load `/scan.pdf`, for the test that counts its requests.
+  "/scan-probed.pdf": scannedPdf,
   "/held-attachment": {
     status: 200,
     type: "text/html",
@@ -2306,6 +2311,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           fetcher.fetch(yield* request({ url: `${named.origin}/`, mode: "http", retryRules: { blocked: [] } }))
         )
         assert.deepStrictEqual([error._tag, error._tag === "Blocked" ? error.verdict : ""], ["Blocked", "blocked"])
+      }))
+
+    it.effect("takes no action of the rules after a PDF with no text, which every Mode reads alike", () =>
+      Effect.gen(function*() {
+        const { received } = yield* LocalSite
+        const sent = () => received.filter(({ line }) => line.startsWith("GET /scan-probed.pdf ")).length
+        // In auto, probed in http, where the default rule would escalate an empty page.
+        const probed = yield* fetchPath("/scan-probed.pdf")
+        assert.deepInclude(probed.meta, { verdict: "empty", mode: "http", attempts: 1 })
+        // And where a request's own rule would load it again in a new Session.
+        const own = yield* fetchPath("/scan-probed.pdf", { mode: "headless", retryRules: { empty: ["new-session"] } })
+        assert.deepInclude(own.meta, { verdict: "empty", mode: "headless", attempts: 1 })
+        assert.strictEqual(sent(), 2)
       }))
 
     it.effect("loads a diagnostic attempt in headless, neither probing http nor escalating", () =>
