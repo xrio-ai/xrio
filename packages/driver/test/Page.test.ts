@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Fiber, Scope, Stream } from "effect"
+import { Clock, Effect, Exit, Fiber, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
@@ -142,6 +142,83 @@ const sentOnTheWire = (requestId: string) => ({
   method: "Network.requestWillBeSentExtraInfo",
   params: { requestId, associatedCookies: [], headers: {}, connectTiming: { requestTime: 1 } }
 })
+
+const hour = 60 * 60 * 1_000
+
+/**
+ * The test clock, but for its wall time, which `step` moves by any number of
+ * milliseconds, either way, as a time sync can. Its monotonic time and its
+ * timers stay the test clock's, which a step leaves as they were.
+ */
+const steppableWallClock = Effect.map(Clock.Clock, (base) => {
+  let offset = 0
+  const wall = () => base.currentTimeMillisUnsafe() + offset
+  const wallNanos = () => base.currentTimeNanosUnsafe() + BigInt(Math.round(offset * 1_000_000))
+  const clock: Clock.Clock = {
+    currentTimeMillisUnsafe: wall,
+    currentTimeMillis: Effect.sync(wall),
+    currentTimeNanosUnsafe: wallNanos,
+    currentTimeNanos: Effect.sync(wallNanos),
+    monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: base.monotonicTimeNanos,
+    sleep: (duration) => base.sleep(duration)
+  }
+  return {
+    clock,
+    step: (ms: number) => {
+      offset += ms
+    }
+  }
+})
+
+/**
+ * Whether a navigation with 10 seconds to wait comes back loaded, when the
+ * browser answers 2 seconds in, the wall clock then steps by `stepMs`, and
+ * the page loads `loadAfterMs` after the answer.
+ */
+const loadedAfterStep = (stepMs: number, loadAfterMs: number) =>
+  Effect.gen(function*() {
+    const { browser, committed, lifecycle, page, responded } = yield* openPage({})
+    const { clock, step } = yield* steppableWallClock
+    const fiber = yield* Effect.forkChild(
+      Page.navigate(page, "https://a.test/", { maxWait: "10 seconds", until: "load" }).pipe(
+        Effect.provideService(Clock.Clock, clock)
+      )
+    )
+    const command = yield* browser.waitFor("Page.navigate")
+    yield* TestClock.adjust("2 seconds")
+    step(stepMs)
+    yield* browser.reply({ id: command.id, result: { frameId: "F1", loaderId: "L1" }, sessionId: "S1" })
+    yield* responded("https://a.test/", 200)
+    yield* committed("https://a.test/")
+    yield* lifecycle("init")
+    yield* TestClock.adjust(`${loadAfterMs} millis`)
+    yield* lifecycle("load")
+    return (yield* Fiber.join(fiber)).loaded
+  })
+
+/**
+ * Whether the page's network counts as quiet within a wait of `waitMs`, when
+ * its one request has just ended, the wall clock then steps by `stepMs`, and
+ * the wait starts.
+ */
+const quietAfterStep = (stepMs: number, waitMs: number) =>
+  Effect.gen(function*() {
+    const { browser, page } = yield* openPage({ document: { loaderId: "L1", url: "https://a.test/" } })
+    const { clock, step } = yield* steppableWallClock
+    const waitForNetwork = yield* Page.observeNetwork(page).pipe(Effect.provideService(Clock.Clock, clock))
+    const { method, params } = documentRequest("L1", "https://a.test/")
+    yield* browser.emit(method, params, "S1")
+    yield* TestClock.adjust("1 second")
+    yield* browser.emit("Network.loadingFinished", { requestId: "L1", timestamp: 1, encodedDataLength: 0 }, "S1")
+    yield* TestClock.adjust("1 millis")
+    step(stepMs)
+    const fiber = yield* Effect.forkChild(
+      waitForNetwork(`${waitMs} millis`).pipe(Effect.provideService(Clock.Clock, clock))
+    )
+    yield* TestClock.adjust(`${waitMs} millis`)
+    return yield* Fiber.join(fiber)
+  })
 
 /** Chrome's answer to a navigation that failed on its TLS handshake, or after it. */
 const tlsFailure = { frameId: "F1", loaderId: "L1", errorText: "net::ERR_SSL_PROTOCOL_ERROR" }
@@ -409,6 +486,15 @@ describe("Page.navigate", () => {
       yield* browser.waitFor("Page.stopLoading")
     }))
 
+  it.effect("waits for the page to settle for what is left of its time, whichever way the wall clock steps", () =>
+    Effect.gen(function*() {
+      // The browser answers 2 seconds into 10, so 8 are left for the page to load in.
+      for (const stepMs of [0, -hour, hour]) {
+        assert.isTrue(yield* loadedAfterStep(stepMs, 7_900), `a step of ${stepMs} ms, loaded at 7.9 s`)
+        assert.isFalse(yield* loadedAfterStep(stepMs, 8_100), `a step of ${stepMs} ms, loaded at 8.1 s`)
+      }
+    }))
+
   it.effect("fails when the page crashes", () =>
     Effect.gen(function*() {
       const { browser, committed, crashed, lifecycle, page } = yield* openPage()
@@ -531,6 +617,16 @@ describe("Page.navigate", () => {
         loaded: true,
         networkQuiet: true
       })
+    }))
+})
+
+describe("Page.observeNetwork", () => {
+  it.effect("counts the page quiet 500 ms after its last request, whichever way the wall clock steps", () =>
+    Effect.gen(function*() {
+      for (const stepMs of [0, -hour, hour]) {
+        assert.isFalse(yield* quietAfterStep(stepMs, 400), `a step of ${stepMs} ms, a wait of 400 ms`)
+        assert.isTrue(yield* quietAfterStep(stepMs, 600), `a step of ${stepMs} ms, a wait of 600 ms`)
+      }
     }))
 })
 

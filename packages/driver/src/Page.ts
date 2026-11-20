@@ -412,7 +412,10 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const events = yield* page.listenAll(navigationEvents)
     const sentRequests = yield* watchSentRequests(page)
     const until = options.until ?? "networkQuiet"
-    const startedAt = yield* Clock.currentTimeMillis
+    // On the monotonic clock, so that a step of the system's clock, such as
+    // a time sync makes, changes neither how long the page waits to settle
+    // nor whether it waits at all.
+    const startedAt = yield* Clock.monotonicTimeNanos
 
     // Bounded by `maxWait`, not by a timeout of its own.
     const answer = yield* startNavigation(page, url, options).pipe(Effect.timeoutOption(options.maxWait))
@@ -436,7 +439,8 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     }
 
     // What is left of `maxWait` once the browser has answered.
-    const left = Duration.toMillis(options.maxWait) - ((yield* Clock.currentTimeMillis) - startedAt)
+    const waited = Duration.nanos((yield* Clock.monotonicTimeNanos) - startedAt)
+    const left = Duration.millis(Math.max(0, Duration.toMillis(options.maxWait) - Duration.toMillis(waited)))
     const progress = yield* Ref.make<Progress>({
       frameId: started.frameId,
       loaderId: started.loaderId,
@@ -460,7 +464,7 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       }
       yield* untilActive(page)
       return toNavigation(reached)
-    }).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, left))))
+    }).pipe(Effect.timeoutOption(left))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
   }))
 })
@@ -774,6 +778,11 @@ export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses
   )
 })
 
+// How long a page's main frame must have had no request in flight to count
+// as quiet, so that the gap between one request's end and the next one's
+// start, as when one script loads another, is not taken for the end.
+const quietFor = Duration.millis(500)
+
 /**
  * Tracks main-frame requests on the attached target until the scope closes. The
  * returned wait requires zero requests for 500 ms, within its budget. Start
@@ -789,11 +798,14 @@ export const observeNetwork = Effect.fn("Page.observeNetwork")(function*(page: P
     "Network.loadingFailed"
   ])
   const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
-  const state = yield* Ref.make({ requests: new Set<string>(), quietSince: yield* Clock.currentTimeMillis })
+  // Times on the monotonic clock, so that a step of the system's clock
+  // neither keeps a quiet page from counting as quiet nor counts one as quiet
+  // before its 500 ms.
+  const state = yield* Ref.make({ requests: new Set<string>(), quietSince: yield* Clock.monotonicTimeNanos })
   yield* events.pipe(
     Stream.runForEach((item) =>
       Effect.gen(function*() {
-        const now = yield* Clock.currentTimeMillis
+        const now = yield* Clock.monotonicTimeNanos
         yield* Ref.update(state, (current) => {
           const requests = new Set(current.requests)
           if (item.method === "Network.requestWillBeSent") {
@@ -812,8 +824,13 @@ export const observeNetwork = Effect.fn("Page.observeNetwork")(function*(page: P
     return yield* Effect.gen(function*() {
       while (true) {
         const current = yield* Ref.get(state)
-        const now = yield* Clock.currentTimeMillis
-        if (current.requests.size === 0 && now - current.quietSince >= 500) return true
+        const now = yield* Clock.monotonicTimeNanos
+        if (
+          current.requests.size === 0 &&
+          Duration.isGreaterThanOrEqualTo(Duration.nanos(now - current.quietSince), quietFor)
+        ) {
+          return true
+        }
         yield* Effect.sleep("50 millis")
       }
     }).pipe(Effect.timeoutOption(maxWait), Effect.map(Option.isSome))
