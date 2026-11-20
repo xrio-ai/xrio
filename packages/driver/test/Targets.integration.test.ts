@@ -3,12 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Option, Schema, Stream } from "effect"
+import { Deferred, Duration, Effect, Exit, Option, Schema, Scope, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import type { Channel } from "../src/Connection.ts"
 import * as Page from "../src/Page.ts"
 import * as Targets from "../src/Targets.ts"
+import * as Timezones from "../src/Timezones.ts"
 import { makeTestServer } from "./TestServer.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -132,6 +133,75 @@ layer(NodeServices.layer, { excludeTestServices: true })("Targets", (it) => {
           returnByValue: true
         }, { timeout: Duration.seconds(15) })
         assert.strictEqual(evaluation.result.value, shown)
+      })
+  )
+
+  for (const closing of ["the module's scope", "the last follow of its BrowserContext"] as const) {
+    it.effect.skipIf(executablePath === undefined)(
+      `closes a page before its attachment ends when ${closing} closes: it and its frame report only their Session's timezone, unloading included`,
+      () =>
+        Effect.gen(function*() {
+          const server = yield* makeTestServer
+          const { connection } = yield* launch
+          const browserContext = yield* BrowserContext.make(connection)
+          const scope = yield* Scope.make()
+          const targets = closing === "the module's scope"
+            ? yield* Scope.provide(Targets.make(connection), scope)
+            : yield* Targets.make(connection)
+          yield* Timezones.give(targets, browserContext, timezone, () => Effect.void).pipe(
+            Scope.provide(closing === "the module's scope" ? yield* Scope.Scope : scope)
+          )
+          // Opened outside that scope, as a Fetch's page is, so that it is still open when the scope closes.
+          const page = yield* Page.open(browserContext)
+          yield* Page.navigate(page, `${server.origin}/reporting`, { until: "load", maxWait })
+          yield* Effect.sleep("300 millis")
+          yield* Scope.close(scope, Exit.void)
+          // A page left open, its BrowserContext no longer followed, could start
+          // a frame that ran without its set-up: this page is closed, and cannot.
+          yield* Effect.ignore(page.send("Runtime.evaluate", {
+            expression: `addReportingFrame(location.origin.replace(location.hostname, "third.localhost"))`
+          }))
+          yield* Effect.sleep("500 millis")
+          const reports = server.received
+            .filter((request) => request.startsWith("/report?"))
+            .map((request) => new URLSearchParams(request.slice("/report?".length)))
+          assert.deepStrictEqual([...new Set(reports.map((report) => report.get("zone")))], [shown])
+          // Both were still reporting as they unloaded.
+          assert.sameMembers(
+            [
+              ...new Set(
+                reports.filter((report) => report.get("when") === "pagehide").map((report) => report.get("from"))
+              )
+            ],
+            ["page", "frame"]
+          )
+        })
+    )
+  }
+
+  it.effect.skipIf(executablePath === undefined)(
+    "never lets a frame held when the module's scope closes run its script",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { connection } = yield* launch
+        const browserContext = yield* BrowserContext.make(connection)
+        const scope = yield* Scope.make()
+        const targets = yield* Scope.provide(Targets.make(connection), scope)
+        // A set-up that never ends, for the frame alone; followed beyond the
+        // module's scope, so that the module's own close is what closes it.
+        const held = yield* Deferred.make<void>()
+        yield* targets.follow(browserContext, {
+          setUp: (target) =>
+            target.type === "iframe" ? Effect.andThen(Deferred.succeed(held, undefined), Effect.never) : Effect.void
+        })
+        const page = yield* Page.open(browserContext)
+        // Its load waits for the frame, which never comes.
+        yield* Effect.forkChild(page.send("Page.navigate", { url: `${server.origin}/held-frame-page` }))
+        yield* Deferred.await(held)
+        yield* Scope.close(scope, Exit.void)
+        yield* Effect.sleep("500 millis")
+        assert.notInclude(server.received, "/frame-ran")
       })
   )
 

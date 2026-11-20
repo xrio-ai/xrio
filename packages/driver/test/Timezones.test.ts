@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Fiber, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import type { BrowserContext } from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
 import * as Targets from "../src/Targets.ts"
@@ -121,6 +122,71 @@ describe("Timezones", () => {
         "F2 Emulation.setTimezoneOverride",
         "S1 Emulation.setTimezoneOverride"
       ])
+    }))
+
+  it.effect("closes the page of a target it could not give the timezone, and nothing for one that has gone", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command: SentCommand): Answer =>
+        command.method === "Emulation.setTimezoneOverride"
+          ? command.sessionId === "S1"
+            ? { error: { code: -32000, message: "Internal error" } }
+            : { error: { code: -32001, message: "Session with given id not found." } }
+          : { result: {} }
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const targets = yield* Targets.make(connection)
+      yield* Timezones.give(targets, { id: "C1", connection }, timezone, () => Effect.void)
+      yield* Effect.replicateEffect(browser.nextSent, 2)
+      // Refused for another reason than the name: never run without it.
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      assert.deepStrictEqual(yield* nextAtOnce(browser, 3), [
+        "S1 Emulation.setTimezoneOverride",
+        "S1 Target.setAutoAttach",
+        "browser Target.closeTarget"
+      ])
+      // Gone: nothing to close or run.
+      yield* attach(browser, undefined, "S2", targetInfo("P2", "page"))
+      assert.deepStrictEqual(yield* nextAtOnce(browser, 2), [
+        "S2 Emulation.setTimezoneOverride",
+        "S2 Target.setAutoAttach"
+      ])
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextAtOnce(browser, 1), ["browser Browser.getVersion"])
+    }))
+
+  it.effect("given before the BrowserContext's other follow, gives the timezone again while its pages close", () =>
+    Effect.gen(function*() {
+      // A browser that closes the first page but never answers for the second.
+      const browser = yield* makeFakeBrowser((command: SentCommand): Answer | undefined =>
+        command.method === "Target.closeTarget" && JSON.stringify(command.params).includes("P2")
+          ? undefined
+          : { result: {} }
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const targets = yield* Targets.make(connection)
+      const scope = yield* Scope.make()
+      const browserContext: BrowserContext = { id: "C1", connection }
+      // As the Session Pool does: the timezone, then its own following.
+      yield* Scope.provide(Timezones.give(targets, browserContext, timezone, () => Effect.void), scope)
+      yield* Scope.provide(targets.follow(browserContext), scope)
+      yield* Effect.replicateEffect(browser.nextSent, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* attach(browser, "S1", "F1", targetInfo("F1", "iframe"))
+      yield* attach(browser, undefined, "S2", targetInfo("P2", "page"))
+      yield* attach(browser, "S2", "F2", targetInfo("F2", "iframe"))
+      yield* nextAtOnce(browser, 12)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      // Once the first page goes, the processes it held get the timezone again
+      // from the page and frame still open, once for each that went.
+      const givenAgain = new Set<string>()
+      while (!givenAgain.has("S2") || !givenAgain.has("F2")) {
+        const command = yield* browser.nextSent
+        if (command.method === "Emulation.setTimezoneOverride") givenAgain.add(command.sessionId ?? "browser")
+      }
+      yield* TestClock.adjust(Targets.setUpBound)
+      yield* Fiber.join(closing)
+      // Every page gone, so that the module's own close at the end waits for none.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S2" })
     }))
 
   it.effect("stops giving a BrowserContext its timezone when the scope closes", () =>

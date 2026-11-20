@@ -51,6 +51,23 @@ setInterval(() => {
 }, 20)
 `
 
+/**
+ * Reports, as `/report?from=<from>&zone=<timezone>&when=<event>`, the timezone
+ * of the document it runs in: every millisecond while it changes, every 10
+ * milliseconds anyway, and when the document is hidden and unloaded.
+ */
+const reportTimezone = (from: string) => `
+const report = (when) =>
+  navigator.sendBeacon("/report?" + new URLSearchParams({ from: ${JSON.stringify(from)}, zone: readTimezone(), when }))
+let reported = ""
+setInterval(() => {
+  if (readTimezone() !== reported) { reported = readTimezone(); report("change") }
+}, 1)
+setInterval(() => report("beat"), 10)
+addEventListener("visibilitychange", () => report("visibilitychange"))
+addEventListener("pagehide", () => report("pagehide"))
+`
+
 /** A worker's script, which reads its timezone. */
 const sendWorker = (response: ServerResponse, script: string) => {
   response.writeHead(200, { "content-type": "text/javascript" })
@@ -276,6 +293,37 @@ addEventListener("message", answer)
       return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
     case "/scopes-service.js":
       return sendWorker(response, "onmessage = (event) => event.ports[0].postMessage(readTimezone())")
+    case "/reporting":
+      // Reports its timezone, and a frame of the other site reports its own,
+      // as `/report` requests. `addReportingFrame(site)` adds another such
+      // frame, of `site`, such as a third site, in a process of its own.
+      return send(
+        response,
+        200,
+        `<script>${readTimezone}${reportTimezone("page")}${otherSite}
+window.addReportingFrame = (site) => {
+  const frame = document.createElement("iframe")
+  frame.src = site + "/reporting-frame"
+  document.body.append(frame)
+}
+addReportingFrame(otherSite)
+</script>`
+      )
+    case "/reporting-frame":
+      return send(response, 200, `<script>${readTimezone}${reportTimezone("frame")}</script>`)
+    case "/held-frame-page":
+      // A frame of the other site, whose script tells the server it ran.
+      return send(
+        response,
+        200,
+        `<script>${otherSite}
+const frame = document.createElement("iframe")
+frame.src = otherSite + "/held-frame"
+document.body.append(frame)
+</script>`
+      )
+    case "/held-frame":
+      return send(response, 200, "<script>navigator.sendBeacon(\"/frame-ran\")</script>")
     case "/nested-worker":
       // `readNested()` starts a dedicated worker that starts one of its own, and reads the second's timezone.
       return send(

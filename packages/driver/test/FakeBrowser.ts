@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Cause, Effect, Queue, Schema, Stream } from "effect"
+import { type Cause, Effect, Option, Queue, Schema, Stream } from "effect"
 import type * as Connection from "../src/Connection.ts"
 import { CdpConnectionClosed } from "../src/Errors.ts"
 
@@ -17,16 +17,31 @@ export type Answer =
   | { readonly result: object }
   | { readonly error: { readonly code: number; readonly message: string } }
 
+/** The target a `Target.closeTarget` names, if it names one. */
+const ClosedTarget = Schema.Struct({ targetId: Schema.String })
+const decodeClosedTarget = Schema.decodeUnknownOption(ClosedTarget)
+
+/** A page's session and target, as `Target.attachedToTarget` reports them. */
+const AttachedTarget = Schema.Struct({
+  sessionId: Schema.String,
+  targetInfo: Schema.Struct({ targetId: Schema.String })
+})
+const decodeAttached = Schema.decodeUnknownOption(AttachedTarget)
+
 /**
  * An in-memory browser for tests. It records every command sent to it,
  * answers at once those that `answer` returns an answer for, and sends the
- * messages a test asks it to.
+ * messages a test asks it to. As a browser does, once it has answered
+ * `Target.closeTarget` for a page it reported attached at its own level,
+ * it reports that page's session detached.
  */
 export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undefined = () => undefined) =>
   Effect.gen(function*() {
     const toClient = yield* Queue.unbounded<string, CdpConnectionClosed | Cause.Done>()
     const sent = yield* Queue.unbounded<SentCommand>()
     const reply = (message: object) => Queue.offer(toClient, JSON.stringify(message))
+    // The session of each page reported attached at the browser's level, by its target's id.
+    const pageSessions = new Map<string, string>()
     const transport: Connection.Transport = {
       incoming: Stream.fromQueue(toClient),
       send: (message) =>
@@ -41,6 +56,12 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
               ...(command.sessionId === undefined ? {} : { sessionId: command.sessionId })
             })
           }
+          const closed = command.method === "Target.closeTarget" && answered !== undefined && "result" in answered
+            ? Option.flatMapNullishOr(decodeClosedTarget(command.params), ({ targetId }) => pageSessions.get(targetId))
+            : Option.none()
+          if (Option.isSome(closed)) {
+            yield* reply({ method: "Target.detachedFromTarget", params: { sessionId: closed.value } })
+          }
         })
     }
     const nextSent = Queue.take(sent)
@@ -52,7 +73,13 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
       reply,
       replyRaw: (message: string) => Queue.offer(toClient, message),
       emit: (method: string, params: object, sessionId?: string) =>
-        reply({ method, params, ...(sessionId === undefined ? {} : { sessionId }) }),
+        Effect.suspend(() => {
+          if (method === "Target.attachedToTarget" && sessionId === undefined) {
+            const attached = decodeAttached(params)
+            if (Option.isSome(attached)) pageSessions.set(attached.value.targetInfo.targetId, attached.value.sessionId)
+          }
+          return reply({ method, params, ...(sessionId === undefined ? {} : { sessionId }) })
+        }),
       close: Queue.end(toClient),
       fail: (reason: string) => Queue.fail(toClient, new CdpConnectionClosed({ reason }))
     }

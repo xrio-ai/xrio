@@ -35,10 +35,19 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   attempts: Schema.Int
 }) {}
 
-/** The page could not be loaded: DNS, TLS, connection or proxy failure, or its renderer crashed. */
+/**
+ * The page could not be loaded: DNS, TLS, connection or proxy failure, its
+ * renderer crashed, or the browser stopped answering while it set the page up.
+ */
 export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("NavigationFailed", {
   message: Schema.String,
-  /** The browser's network error name, such as `ERR_NAME_NOT_RESOLVED`, or `PAGE_CRASHED` when the page's renderer crashed. */
+  /**
+   * The browser's network error name, such as `ERR_NAME_NOT_RESOLVED`;
+   * `PAGE_CRASHED` when the page's renderer crashed; or `TARGET_NOT_SET_UP`
+   * when the browser failed to set up the page, one of its frames or one of
+   * its workers, or took too long, as when it stops answering, and the page
+   * is closed rather than run without its set-up.
+   */
   reason: Schema.String
 }) {}
 

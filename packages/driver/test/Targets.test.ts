@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Exit, Queue, Scope } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, Option, Queue, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
 import * as Targets from "../src/Targets.ts"
 import {
@@ -20,6 +21,23 @@ const nextCommands = (browser: FakeBrowser, count: number) =>
     Effect.replicateEffect(browser.nextSent, count),
     (commands) => commands.map((command) => [command.sessionId, command.method, command.params])
   )
+
+/**
+ * A fake browser that never answers a close, whose pages go only when the
+ * test reports them gone, and a connection to it.
+ */
+const closesNothing = Effect.gen(function*() {
+  const browser = yield* makeFakeBrowser((command) =>
+    command.method === "Target.closeTarget" ? undefined : { result: {} }
+  )
+  const connection = yield* Connection.make(browser.transport)
+  return { browser, connection }
+})
+
+/** Lets every fiber that can run take its turns, as the module's do once an event arrives. */
+const settle = Effect.gen(function*() {
+  for (let turn = 0; turn < 50; turn++) yield* Effect.yieldNow
+})
 
 /** Whether the parameters of `Target.setAutoAttach` turn it on. */
 const autoAttaches = (params: unknown) =>
@@ -85,20 +103,6 @@ const childFollowing = {
   flatten: true,
   filter: [{ type: "service_worker", exclude: true }, {}]
 }
-
-/**
- * Targets in a scope of its own, on a fake browser that answers as `answer`
- * does, and a BrowserContext followed there, or the error of following it.
- */
-const inOwnScope = (answer: (command: SentCommand) => Answer) =>
-  Effect.gen(function*() {
-    const browser = yield* makeFakeBrowser(answer)
-    const connection = yield* Connection.make(browser.transport)
-    const scope = yield* Scope.make()
-    const targets = yield* Scope.provide(Targets.make(connection), scope)
-    const followed = yield* Effect.exit(Scope.provide(targets.follow({ id: "C1", connection }), scope))
-    return { browser, scope, followed }
-  })
 
 describe("Targets", () => {
   it.effect("sends nothing until a BrowserContext is followed, then turns the browser's following on once", () =>
@@ -336,18 +340,6 @@ describe("Targets", () => {
       assert.deepStrictEqual(later.heard, [])
     }))
 
-  it.effect("lets a target run when a follower's set-up dies", () =>
-    Effect.gen(function*() {
-      const { browser, follow } = yield* setUp()
-      yield* follow("C1", { setUp: () => Effect.die("A defect") })
-      yield* nextCommands(browser, 2)
-      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
-      assert.deepStrictEqual(yield* nextCommands(browser, 2), [
-        ["S1", "Target.setAutoAttach", childFollowing],
-        ["S1", "Runtime.runIfWaitingForDebugger", {}]
-      ])
-    }))
-
   it.effect("follows a BrowserContext followed twice until both scopes close, setting each target up for each", () =>
     Effect.gen(function*() {
       const { browser, follow } = yield* setUp()
@@ -369,47 +361,452 @@ describe("Targets", () => {
       assert.deepStrictEqual(second.heard, ["set up P1", "set up P2"])
     }))
 
-  it.effect("stops following a BrowserContext when the scope closes, and lets its new targets run unfollowed", () =>
+  it.effect("closes the page of a target whose set-up fails while it is there, and fails the following, never letting it run", () =>
     Effect.gen(function*() {
-      const { browser, follow } = yield* setUp()
-      const scope = yield* Scope.make()
-      yield* Scope.provide(follow("C1"), scope)
+      const { browser, connection, follow } = yield* setUp()
+      const followed = yield* follow("C1", {
+        setUp: (target) => target.type === "iframe" ? Effect.die("A defect") : Effect.void
+      })
       yield* nextCommands(browser, 2)
       yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
       yield* nextCommands(browser, 2)
-      yield* Scope.close(scope, Exit.void)
-      // A frame of a page attached while followed, and a new page.
       yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
       assert.deepStrictEqual(yield* nextCommands(browser, 2), [
-        ["S2", "Runtime.runIfWaitingForDebugger", {}],
-        ["S1", "Target.detachFromTarget", { sessionId: "S2" }]
+        ["S2", "Target.setAutoAttach", childFollowing],
+        [undefined, "Target.closeTarget", { targetId: "P1" }]
       ])
+      const error = yield* Effect.flip(followed.failed)
+      assert.deepStrictEqual(
+        [error._tag, error.targetId, error.targetType, error.pageId, error.reason],
+        ["TargetNotSetUp", "F1", "iframe", "P1", "failed"]
+      )
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+    }))
+
+  it.effect("closes nothing for a set-up told only that its target has gone, which never runs", () =>
+    Effect.gen(function*() {
+      const { browser, connection, follow } = yield* setUp((command) =>
+        command.method === "Page.enable"
+          ? { error: { code: -32001, message: "Session with given id not found." } }
+          : { result: {} }
+      )
+      const followed = yield* follow("C1", { setUp: (page) => Effect.asVoid(page.send("Page.enable")) })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      assert.deepStrictEqual(yield* nextAtOnce(browser, 2), ["S1 Page.enable", "S1 Target.setAutoAttach"])
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+      assert.deepStrictEqual(yield* followed.targets, [])
+    }))
+
+  it.effect("closes the page of a target whose set-up runs past the bound, never letting it run", () =>
+    Effect.gen(function*() {
+      const { browser, connection, follow } = yield* setUp()
+      const followed = yield* follow("C1", { setUp: () => Effect.never })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 1)
+      yield* TestClock.adjust(Duration.subtract(Targets.setUpBound, Duration.millis(1)))
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+      yield* TestClock.adjust(Duration.millis(1))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      const error = yield* Effect.flip(followed.failed)
+      assert.deepStrictEqual([error.pageId, error.reason], ["P1", "timedOut"])
+      assert.deepStrictEqual(yield* followed.targets, [])
+    }))
+
+  it.effect("closes every page it keeps when its scope closes, and leaves auto-attach on while a BrowserContext is followed", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      // Followed beyond the module's scope, so that its own close is what closes the pages.
+      yield* targets.follow({ id: "C1", connection })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* nextCommands(browser, 4)
+      yield* Scope.close(scope, Exit.void)
+      // Still followed: were auto-attach turned off, a page it opened meanwhile would run unset.
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+    }))
+
+  it.effect("leaves every attachment when a page does not go by the bound as its scope closes, closing what attaches meanwhile", () =>
+    Effect.gen(function*() {
+      const { browser, connection } = yield* closesNothing
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      yield* targets.follow({ id: "C1", connection })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      // Not set up while the scope closes, nor let run: its page is closing already.
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+      yield* TestClock.adjust(Targets.setUpBound)
+      yield* Fiber.join(closing)
+      // Nothing turned off: the page keeps its attachment, and the frame stays held.
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+    }))
+
+  it.effect("closes a page that opens while its scope closes before it turns auto-attach off", () =>
+    Effect.gen(function*() {
+      const { browser, connection } = yield* closesNothing
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const followScope = yield* Scope.make()
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), followScope)
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* nextCommands(browser, 1)
+      yield* Scope.close(followScope, Exit.void)
+      // A pop-up opens meanwhile: its page is closed, and the close waits for it too.
+      yield* attach(browser, undefined, "S2", targetInfo("P2", "page", "C1", "", "P1"))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P2" }]])
+      // So does a frame, which goes with its page and holds up nothing.
+      yield* attach(browser, "S1", "S3", targetInfo("F1", "iframe"))
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1" })
+      // Time for the module to take the first page's going in, and turn auto-attach off were it done.
+      yield* settle
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S2" })
+      assert.deepStrictEqual(yield* nextCommands(browser, 2), turnedOff)
+      yield* Fiber.join(closing)
+    }))
+
+  it.effect("keeps closing the pages of a BrowserContext whose follow ends while its scope closes", () =>
+    Effect.gen(function*() {
+      const { browser, connection } = yield* closesNothing
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      // Followed beyond the module's scope, as a Session outliving its pool's is.
+      const followScope = yield* Scope.make()
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), followScope)
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* nextCommands(browser, 1)
+      // The Session ends while the module still closes its pages.
+      yield* Scope.close(followScope, Exit.void)
+      // What attaches then is neither set up nor let run: a frame of the page closing,
+      // and a pop-up, which is closed too.
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* attach(browser, undefined, "S3", targetInfo("P2", "page", "C1", "", "P1"))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P2" }]])
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1" })
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S3" })
+      assert.deepStrictEqual(yield* nextCommands(browser, 2), turnedOff)
+      yield* Fiber.join(closing)
+    }))
+
+  it.effect("takes at most the bound in all to close its scope when the browser stops answering", () =>
+    Effect.gen(function*() {
+      // The browser answers until it has closed a page, then nothing more.
+      let answering = true
+      const browser = yield* makeFakeBrowser((command) => {
+        const answered = answering ? { result: {} } : undefined
+        if (command.method === "Target.closeTarget") answering = false
+        return answered
+      })
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const followScope = yield* Scope.make()
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), followScope)
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      // The follow's end closes the page; then the module turns auto-attach off, unanswered.
+      yield* Scope.close(followScope, Exit.void)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      assert.deepStrictEqual(yield* nextCommands(browser, 2), [
+        [undefined, "Target.closeTarget", { targetId: "P1" }],
+        [undefined, "Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }]
+      ])
+      yield* TestClock.adjust(Targets.setUpBound)
+      yield* Fiber.join(closing)
+    }))
+
+  it.effect("waits for no page when its scope closes on a connection that has ended", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      yield* targets.follow({ id: "C1", connection })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      // As a Session Pool abandons a browser that stopped answering: no clock moves.
+      yield* connection.abandon("It stopped answering")
+      yield* Scope.close(scope, Exit.void)
+    }))
+
+  it.effect("closes a BrowserContext's pages when its last follow ends, and stays closing while one is open", () =>
+    Effect.gen(function*() {
+      const { browser, connection } = yield* closesNothing
+      const targets = yield* Targets.make(connection)
+      const scope = yield* Scope.make()
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), scope)
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      const ending = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      // Not set up while its pages close, nor let run: its page is closing already.
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+      // A pop-up opening meanwhile is closed too.
+      yield* attach(browser, undefined, "S5", targetInfo("P3", "page", "C1", "", "P1"))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P3" }]])
+      yield* TestClock.adjust(Targets.setUpBound)
+      yield* Fiber.join(ending)
+      // Still closing, with the page open: nothing below it runs unset.
+      yield* attach(browser, "S1", "S3", targetInfo("F2", "iframe"))
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+      // Once its last page has gone, it is no longer followed: a new page of it runs unfollowed.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1" })
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S5" })
+      yield* attach(browser, undefined, "S4", targetInfo("P2", "page"))
+      assert.deepStrictEqual(yield* nextCommands(browser, 2), [
+        ["S4", "Runtime.runIfWaitingForDebugger", {}],
+        [undefined, "Target.detachFromTarget", { sessionId: "S4" }]
+      ])
+    }))
+
+  it.effect("closes what attaches below a page closing for a follow that ended, even once followed again", () =>
+    Effect.gen(function*() {
+      const { browser, connection } = yield* closesNothing
+      const targets = yield* Targets.make(connection)
+      const first = yield* Scope.make()
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), first)
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      const ending = yield* Effect.forkChild(Scope.close(first, Exit.void))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      // Followed anew while that page still closes.
+      const { follower, heard } = yield* recorder
+      yield* targets.follow({ id: "C1", connection }, follower)
+      // A frame of the closing page is neither set up by the new follower nor let run.
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+      // A new page is the new follow's, set up as any.
       yield* attach(browser, undefined, "S3", targetInfo("P2", "page"))
       assert.deepStrictEqual(yield* nextCommands(browser, 2), [
-        ["S3", "Runtime.runIfWaitingForDebugger", {}],
-        [undefined, "Target.detachFromTarget", { sessionId: "S3" }]
+        ["S3", "Target.setAutoAttach", childFollowing],
+        ["S3", "Runtime.runIfWaitingForDebugger", {}]
       ])
+      assert.deepStrictEqual(heard, ["set up P2"])
+      yield* TestClock.adjust(Targets.setUpBound)
+      yield* Fiber.join(ending)
+      // Every page gone, so that the module's own close at the end waits for none. The new
+      // follower hears nothing of the frame, which it never set up.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1" })
+      yield* settle
+      assert.deepStrictEqual(heard, ["set up P2"])
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S3" })
+    }))
+
+  it.effect("turns nothing off when a page is still open at the deadline, though no BrowserContext is followed", () =>
+    Effect.gen(function*() {
+      const { browser, connection } = yield* closesNothing
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const followScope = yield* Scope.make()
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), followScope)
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 2)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      // The follow ends, its page still open, leaving its BrowserContext for the module's close.
+      yield* Scope.close(followScope, Exit.void)
+      yield* TestClock.adjust(Targets.setUpBound)
+      yield* Fiber.join(closing)
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+    }))
+
+  it.effect("leaves auto-attach on for a follow that was starting when its scope began to close", () =>
+    Effect.gen(function*() {
+      // A browser that answers discovery only when the test does.
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Target.setDiscoverTargets" ? undefined : { result: {} }
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const starting = yield* Effect.forkChild(targets.follow({ id: "C1", connection }))
+      const discovery = yield* browser.nextSent
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* settle
+      yield* browser.reply({ id: discovery.id, result: {} })
+      yield* Fiber.join(starting)
+      yield* Fiber.join(closing)
+      // Auto-attach turned on for the follow, and left on.
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        filter: [{ type: "page" }, { exclude: true }]
+      }]])
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Browser.getVersion", {}]])
+    }))
+
+  it.effect("closes a page past the bound, and its scope closes, though a follower's cleanup stalls", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const gate = yield* Deferred.make<void>()
+      // A set-up that never ends, whose cleanup, which its interruption runs, waits for the test.
+      const followed = yield* targets.follow({ id: "C1", connection }, {
+        setUp: () => Effect.never.pipe(Effect.ensuring(Deferred.await(gate)))
+      })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 1)
+      yield* TestClock.adjust(Targets.setUpBound)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      assert.strictEqual((yield* Effect.flip(followed.failed)).reason, "timedOut")
+      yield* Scope.close(scope, Exit.void)
+      yield* Deferred.succeed(gate, undefined)
     }))
 
   it.effect("turns the browser's auto-attach and discovery off when its own scope closes", () =>
     Effect.gen(function*() {
-      const { browser, followed, scope } = yield* inOwnScope(() => ({ result: {} }))
-      assert.isTrue(Exit.isSuccess(followed))
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), scope)
       yield* nextCommands(browser, 2)
       yield* Scope.close(scope, Exit.void)
       assert.deepStrictEqual(yield* nextCommands(browser, 2), turnedOff)
     }))
 
-  it.effect("turns them off when its scope closes even if turning them on failed partway", () =>
+  it.effect("turns them off when its scope closes after a follow that failed to turn them on, its own scope still open", () =>
     Effect.gen(function*() {
-      const { browser, followed, scope } = yield* inOwnScope((command) =>
+      const browser = yield* makeFakeBrowser((command) =>
         command.method === "Target.setAutoAttach" && command.sessionId === undefined && autoAttaches(command.params)
           ? { error: { code: -32000, message: "Refused" } }
           : { result: {} }
       )
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      // In the test's scope, which outlasts the module's.
+      const followed = yield* Effect.exit(targets.follow({ id: "C1", connection }))
       assert.isTrue(Exit.isFailure(followed))
       yield* nextCommands(browser, 2)
       yield* Scope.close(scope, Exit.void)
-      assert.deepStrictEqual(yield* nextCommands(browser, 2), turnedOff)
+      yield* marker(connection)
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.setAutoAttach", {
+        autoAttach: false,
+        waitForDebuggerOnStart: false,
+        flatten: true
+      }]])
+      assert.deepStrictEqual(yield* nextCommands(browser, 2), [
+        [undefined, "Target.setDiscoverTargets", { discover: false }],
+        [undefined, "Browser.getVersion", {}]
+      ])
+    }))
+
+  it.effect("refuses a follow that starts once its scope has begun to close, whose pages would run unset", () =>
+    Effect.gen(function*() {
+      // A browser that answers turning auto-attach off only when the test does.
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Target.setAutoAttach" && !autoAttaches(command.params) ? undefined : { result: {} }
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const followScope = yield* Scope.make()
+      yield* Scope.provide(targets.follow({ id: "C1", connection }), followScope)
+      yield* nextCommands(browser, 2)
+      yield* Scope.close(followScope, Exit.void)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      const turningOff = yield* browser.nextSent
+      assert.deepStrictEqual([turningOff.sessionId, turningOff.method, turningOff.params], [
+        undefined,
+        "Target.setAutoAttach",
+        { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }
+      ])
+      const refused = yield* Effect.forkChild(Effect.flip(targets.follow({ id: "C2", connection })))
+      yield* settle
+      yield* browser.reply({ id: turningOff.id, result: {} })
+      yield* Fiber.join(closing)
+      assert.strictEqual((yield* Fiber.join(refused))._tag, "CdpConnectionClosed")
+    }))
+
+  it.effect("closes its scope though a follower's notice never ends and its cleanup stalls", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      const targets = yield* Scope.provide(Targets.make(connection), scope)
+      const gate = yield* Deferred.make<void>()
+      const navigating = yield* Deferred.make<void>()
+      // A notice that never ends, whose cleanup, which its interruption runs, waits for the test.
+      yield* targets.follow({ id: "C1", connection }, {
+        navigated: () =>
+          Effect.andThen(
+            Deferred.succeed(navigating, undefined),
+            Effect.never.pipe(Effect.ensuring(Deferred.await(gate)))
+          )
+      })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page", "C1", "about:blank"))
+      yield* nextCommands(browser, 2)
+      yield* browser.emit("Target.targetInfoChanged", { targetInfo: targetInfo("P1", "page", "C1", "http://a.test/") })
+      yield* Deferred.await(navigating)
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      const within = yield* Effect.forkChild(Fiber.await(closing).pipe(Effect.timeoutOption(Targets.setUpBound)))
+      yield* settle
+      yield* TestClock.adjust(Targets.setUpBound)
+      assert.isTrue(Option.isSome(yield* Fiber.join(within)))
+      yield* Deferred.succeed(gate, undefined)
+    }))
+
+  it.effect("tells a follower of a detachment only once its set-up has ended, though cut short past the bound", () =>
+    Effect.gen(function*() {
+      const { browser, connection, follow } = yield* setUp()
+      const gate = yield* Deferred.make<void>()
+      const { follower, heard, until } = yield* recorder
+      // A set-up that never ends, whose cleanup, which its interruption runs, waits for the test.
+      yield* follow("C1", { ...follower, setUp: () => Effect.never.pipe(Effect.ensuring(Deferred.await(gate))) })
+      yield* nextCommands(browser, 2)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* nextCommands(browser, 1)
+      yield* TestClock.adjust(Targets.setUpBound)
+      // The browser closes the page and reports it detached.
+      assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", { targetId: "P1" }]])
+      yield* marker(connection)
+      yield* nextCommands(browser, 1)
+      yield* settle
+      assert.deepStrictEqual(heard, [])
+      yield* Deferred.succeed(gate, undefined)
+      yield* until(1)
+      assert.deepStrictEqual(heard, ["detached P1"])
     }))
 })

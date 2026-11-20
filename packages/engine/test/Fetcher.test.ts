@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Timeout } from "@xrio/contract"
-import { Page } from "@xrio/driver"
+import { Page, Targets } from "@xrio/driver"
 import { Effect, Exit, Schema } from "effect"
-import { checkRequest, failedOnItsExit, verdictOf } from "../src/Fetcher.ts"
+import { checkRequest, failedOnItsExit, notSetUp, verdictOf } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 
 const failure = (reason: string, requestSent = false) =>
@@ -43,6 +43,15 @@ describe("failedOnItsExit", () => {
   })
 })
 
+/** A page closed because its frame's set-up took longer than its bound. */
+const notSetUpFrame = new Targets.TargetNotSetUp({
+  targetId: "F1",
+  targetType: "iframe",
+  pageId: "P1",
+  reason: "timedOut",
+  message: "Setting up the page's frame took longer than 30s, so the page is closed rather than run"
+})
+
 describe("verdictOf", () => {
   it("is the Verdict of the page an attempt judged, a block's included", () => {
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok" })), "ok")
@@ -69,7 +78,19 @@ describe("verdictOf", () => {
     assert.isUndefined(verdictOf(Exit.fail(download)))
     assert.isUndefined(verdictOf(Exit.fail(failure("net::ERR_TUNNEL_CONNECTION_FAILED"))))
     assert.isUndefined(verdictOf(Exit.fail(new Internal({ message: "The browser did not answer in time" }))))
+    // The browser's failure, not the site's.
+    assert.isUndefined(verdictOf(Exit.fail(notSetUpFrame)))
     assert.isUndefined(verdictOf(Exit.interrupt()))
+  })
+})
+
+describe("notSetUp", () => {
+  it("is a navigation that failed for want of a target's set-up, with the driver's reason", () => {
+    const error = notSetUp(notSetUpFrame)
+    assert.deepStrictEqual(
+      [error._tag, error.reason, error.message],
+      ["NavigationFailed", "TARGET_NOT_SET_UP", notSetUpFrame.message]
+    )
   })
 })
 

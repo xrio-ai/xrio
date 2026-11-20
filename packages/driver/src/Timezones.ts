@@ -67,18 +67,23 @@ export const give = Effect.fn("Timezones.give")(function*(
     })
   })
 
-  /** Gives a page or frame that the browser holds the timezone. */
+  /**
+   * Gives a page or frame that the browser holds the timezone. Any failure
+   * but the browser's refusal of the name fails the set-up, so that the
+   * target never runs without it.
+   */
   const setUp = Effect.fn("Timezones.setUp")(function*(target: Target) {
     if (target.type === "worker" || refusedOnce) return
     yield* setTimezone(target).pipe(
       Effect.andThen(Effect.sync(() => given.add(target))),
-      Effect.catchTag("CdpProtocolError", (error) => {
-        if (error.code !== invalidParams || refusedOnce) return Effect.void
-        refusedOnce = true
-        return refused(error.message)
-      }),
-      // The target has gone, or the connection with it.
-      Effect.ignore
+      Effect.catchIf(
+        (error) => error._tag === "CdpProtocolError" && error.code === invalidParams,
+        (error) => {
+          if (refusedOnce) return Effect.void
+          refusedOnce = true
+          return refused(error.message)
+        }
+      )
     )
   })
 

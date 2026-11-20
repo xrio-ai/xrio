@@ -101,11 +101,19 @@ export interface Session {
   /**
    * The Session's targets now: its pages, pop-ups included, their frames in
    * processes apart from their parents', as frames from other sites are,
-   * and the dedicated workers they start, each set up
-   * before it ran and attached until it goes, in the order they were
-   * attached, so that the Engine can read and act in them (see `Targets`).
+   * and the dedicated workers any of them starts, a worker's own included,
+   * each set up before it ran and attached until it goes, in the order they
+   * were attached, so that the Engine can read and act in them (see
+   * `Targets`).
    */
   readonly targets: Effect.Effect<ReadonlyArray<Targets.Target>>
+  /**
+   * Fails once one of the Session's targets was not set up, its set-up having
+   * failed or taken longer than its bound, as when its browser has stopped
+   * answering, and its page is closed rather than run without its set-up
+   * (see `Targets`); it never succeeds.
+   */
+  readonly failed: Effect.Effect<never, Targets.TargetNotSetUp>
   /** Opens a page in the Session. Closing the scope closes the page. */
   readonly openPage: Effect.Effect<Page.Page, CdpError, Scope.Scope>
 }
@@ -758,8 +766,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           carriesUdp ? { ...settings, proxyCarriesUdp: true } : settings,
           warn
         )
-      // Before its first page, so that every target of the Session is followed.
-      const followed = yield* targets.follow(browserContext)
+      // Both before its first page, so that every target of the Session is
+      // followed. The timezone first, so that its follow ends last: while it
+      // closes the Session's pages, it still hears its pages and frames go,
+      // and gives the timezone again to a process whose holder has gone.
       if (settings === undefined && location.timezone !== undefined) {
         // Xrio Browser sets a Persona's timezone itself. The browser may not
         // know a name that this machine's newer ICU does.
@@ -770,6 +780,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           (reason) => warn("The Session keeps the browser's own timezone", reason)
         )
       }
+      const followed = yield* targets.follow(browserContext)
       if (requested !== undefined && exitCountry !== requested) {
         yield* exitCountry === undefined
           ? warn("The Session's country could not be confirmed", `asked for ${requested}`)
@@ -798,6 +809,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         exitCountry,
         transferred: Effect.map(relayPort.transferred, (bytes) => bytes + carriedByClosed),
         targets: followed.targets,
+        failed: followed.failed,
         openPage
       }
       return session

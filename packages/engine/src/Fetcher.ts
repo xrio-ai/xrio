@@ -14,7 +14,14 @@ import {
   Timeout,
   type Verdict as VerdictName
 } from "@xrio/contract"
-import { type CdpConnectionClosed, type CdpProtocolError, type CdpTimeout, Page, type Protocol } from "@xrio/driver"
+import {
+  type CdpConnectionClosed,
+  type CdpProtocolError,
+  type CdpTimeout,
+  Page,
+  type Protocol,
+  type Targets
+} from "@xrio/driver"
 import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { Cache } from "./Cache.ts"
@@ -173,6 +180,22 @@ export const countryRefused = (error: CountryUnavailable) =>
 /** The error for a Session that cannot present the operating system asked for. */
 export const osRefused = (error: OsUnavailable) =>
   new InvalidRequest({ message: `Cannot present ${error.os}: ${error.reason}` })
+
+/**
+ * The error for a page closed because one of its targets was not set up, its
+ * set-up having failed or taken too long: the browser's failure, which a new
+ * Session may not meet.
+ */
+export const notSetUp = (error: Targets.TargetNotSetUp) =>
+  new NavigationFailed({ message: error.message, reason: "TARGET_NOT_SET_UP" })
+
+/**
+ * Runs `effect` with the Session's page, failing as soon as one of the
+ * Session's targets is not set up: its page is then closed, and whatever
+ * `effect` reads of it would fail without naming the cause.
+ */
+const whileSetUp = <A, E, R>(session: Session, effect: Effect.Effect<A, E, R>) =>
+  Effect.raceFirst(effect, session.failed)
 
 /**
  * Where a Fetch arrives from when its caller names nothing: a link on
@@ -383,7 +406,8 @@ const failures = () => ({
   CdpConnectionClosed: (error: CdpConnectionClosed) =>
     Effect.fail(new Internal({ message: `The browser: ${error.reason}` })),
   CdpTimeout: (error: CdpTimeout) =>
-    Effect.fail(new Internal({ message: `The browser did not answer ${error.method} in time` }))
+    Effect.fail(new Internal({ message: `The browser did not answer ${error.method} in time` })),
+  TargetNotSetUp: (error: Targets.TargetNotSetUp) => Effect.fail(notSetUp(error))
 })
 
 /** A typed operation failure, without browser protocol payloads. */
@@ -508,7 +532,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
             })
           })
         )
-        return { own, session, loaded: yield* load(session, turn) }
+        return { own, session, loaded: yield* whileSetUp(session, load(session, turn)) }
       }).pipe(Scope.provide(own))
     })
 
@@ -742,12 +766,9 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         (candidate, turn) => navigateIn(request, candidate, turn, deadline),
         ({ navigation }) => navigation instanceof Page.NavigationError ? navigation : undefined
       )
-      const { navigation, response, source, verdict } = yield* attempt(
-        request,
-        loaded.page,
-        loaded.snapshot,
-        loaded.navigation,
-        deadline
+      const { navigation, response, source, verdict } = yield* whileSetUp(
+        session,
+        attempt(request, loaded.page, loaded.snapshot, loaded.navigation, deadline)
       ).pipe(Effect.onExit((exit) => learn(request, "headless", exit)))
       return {
         session,
@@ -766,7 +787,9 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         (candidate, turn) => holdIn(request, candidate, turn, deadline),
         (held) => held instanceof Page.NavigationError ? held : undefined
       )
-      const page = yield* attemptHeld(request, loaded).pipe(Effect.onExit((exit) => learn(request, "http", exit)))
+      const page = yield* whileSetUp(session, attemptHeld(request, loaded)).pipe(
+        Effect.onExit((exit) => learn(request, "http", exit))
+      )
       return { session, mode: "http" as const, page }
     }
   )
@@ -1043,6 +1066,12 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const url = navigation.url === "about:blank" ? request.url : navigation.url
       if (navigation.networkError !== undefined) {
         operationError = { type: "NavigationFailed", message: errorName(navigation.networkError) }
+      }
+      // A page closed because one of its targets was not set up says so,
+      // rather than what reading the closed page answered. `failed` has
+      // failed already, or does not by the time no time has passed.
+      if (Option.isSome(yield* Effect.flip(session.failed).pipe(Effect.timeoutOption(Duration.zero)))) {
+        operationError = { type: "NavigationFailed", message: "TARGET_NOT_SET_UP" }
       }
       const verdict = operationError !== undefined ? "error" : navigation.response === undefined
         ? "timeout"

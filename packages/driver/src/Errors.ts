@@ -9,7 +9,10 @@ export class CdpProtocolError extends Schema.TaggedError<CdpProtocolError>()("Cd
   data: Schema.optionalKey(Schema.String)
 }) {}
 
-/** The connection to the browser ended, so no answer can arrive. */
+/**
+ * The browser can no longer be reached through this connection: the
+ * connection ended, so no answer can arrive, or the browser is closing.
+ */
 export class CdpConnectionClosed extends Schema.TaggedError<CdpConnectionClosed>()("CdpConnectionClosed", {
   reason: Schema.String
 }) {}

@@ -1,18 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Deferred, Effect, Exit, FiberSet, type Scope, Semaphore, Stream } from "effect"
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FiberSet,
+  Option,
+  Schema,
+  type Scope,
+  Semaphore,
+  Stream
+} from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
-import type { CdpSessionId, Channel, ChannelEventMessage, Connection } from "./Connection.ts"
-import type { CdpError } from "./Errors.ts"
+import {
+  type CdpSessionId,
+  type Channel,
+  type ChannelEventMessage,
+  type Connection,
+  defaultTimeout
+} from "./Connection.ts"
+import { CdpConnectionClosed, type CdpError } from "./Errors.ts"
 import type { Browser, Target as TargetDomain } from "./generated/protocol.ts"
 
 /**
  * What the driver follows of a BrowserContext: its pages, pop-ups included,
  * the frames that run in a renderer process apart from their parent frame's,
  * as a frame from another site does, and the dedicated workers any of them
- * starts, workers included, as the DevTools Protocol names them. A frame in
- * its parent frame's process, as a frame of its parent's site is, is no
- * target of its own: it is reached through the page or frame target that
- * holds that process's frames.
+ * starts, a worker's own included. Each is named by its DevTools Protocol
+ * type. A frame in its parent frame's process, as a frame of its parent's
+ * site is, is no target of its own: it is reached through the page or frame
+ * target that holds that process's frames.
  */
 export type TargetType = "page" | "iframe" | "worker"
 
@@ -32,20 +52,51 @@ export interface Target extends Channel {
 }
 
 /**
+ * How long a target's set-up may take: a command's usual time to answer, since
+ * a set-up is a few commands. A set-up that takes longer means the browser has
+ * stopped answering, not that a frame is slow.
+ */
+export const setUpBound: Duration.Duration = defaultTimeout
+
+/**
+ * A target was not set up, so the page it belongs to is closed rather than
+ * let it run without its set-up: its set-up took longer than `setUpBound`, or
+ * failed while the target was still there.
+ */
+export class TargetNotSetUp extends Schema.TaggedError<TargetNotSetUp>()("TargetNotSetUp", {
+  targetId: Schema.String,
+  /** What it was. */
+  targetType: Schema.Literals(["page", "iframe", "worker"]),
+  /** The page closed for it: its own, or the page it belongs to. */
+  pageId: Schema.String,
+  /** Whether its set-up took longer than `setUpBound`, or failed. */
+  reason: Schema.Literals(["timedOut", "failed"]),
+  message: Schema.String
+}) {}
+
+/**
  * What a module does with each target of a BrowserContext it follows that
- * attaches while it follows: `setUp` once, then, while it still follows,
- * `navigated` each time the target navigates and `detached` once, each after
- * the one before has ended, so that `detached` is the last it hears of the
- * target. None may fail, and each runs to its end, uninterrupted. One that
- * dies is logged, and cuts no other follower short.
+ * attaches while it follows, but one whose page is closing, which no follower
+ * sets up or hears of (see `follow`): `setUp` once, then, while it still
+ * follows, `navigated` each time the target navigates and `detached` once,
+ * each after the one before has ended, so that `detached` is the last it
+ * hears of the target. `navigated` and `detached` may not fail: one that
+ * dies is logged, and cuts no other follower short. One still running when
+ * the scope of `make` closes is interrupted, and that close does not wait
+ * for it to end.
  */
 export interface Follower {
   /**
    * Prepares a target the browser holds, before any of its scripts run: the
    * target runs once every follower's `setUp` has ended. Those of different
-   * followers run at the same time.
+   * followers run at the same time. Should one fail or die while the target
+   * is still there, or the target's set-ups not all end within `setUpBound`,
+   * the target never runs: the page it belongs to is closed, and
+   * `Followed.failed` fails. A set-up past the bound is interrupted, and
+   * neither the bound nor the scope's close waits for it to end: the
+   * target's `detached` does.
    */
-  readonly setUp?: (target: Target) => Effect.Effect<void>
+  readonly setUp?: (target: Target) => Effect.Effect<void, CdpError>
   /** Runs when a page or frame goes to another URL: it may have left its process for another. */
   readonly navigated?: (target: Target) => Effect.Effect<void>
   /** Runs when a target has gone, or left its process: its channel no longer reaches it. */
@@ -56,6 +107,11 @@ export interface Follower {
 export interface Followed {
   /** Its targets that have been set up and have not gone, in the order they were attached. */
   readonly targets: Effect.Effect<ReadonlyArray<Target>>
+  /**
+   * Fails once one of its targets was not set up, and its page closed for
+   * it, while the BrowserContext is followed; it never succeeds.
+   */
+  readonly failed: Effect.Effect<never, TargetNotSetUp>
 }
 
 /**
@@ -68,7 +124,15 @@ export interface Followed {
  * what a page could observe is only the time a target waits. Its followers'
  * set-ups and the following of its own frames and workers run at the same
  * time, so it waits as long as the slowest of them, at least one round
- * trip, and then for the one message that lets it run.
+ * trip, and then for the one message that lets it run. A target never runs
+ * without its set-up: past `setUpBound`, its page is closed instead.
+ *
+ * A target's set-up lasts only as long as the attachment that made it, so no
+ * attachment ends while a page that holds it is open: when the last `follow`
+ * of a BrowserContext ends, its pages are closed first, and so are every
+ * BrowserContext's when the scope of `make` closes. Should a page not go
+ * within `setUpBound`, as when the browser has stopped answering, its
+ * attachments stay until it goes, or until the browser closes.
  */
 export interface Targets {
   /**
@@ -82,13 +146,40 @@ export interface Targets {
    * page, of any BrowserContext, until this lets it run. A page of a
    * BrowserContext no longer or never followed waits for that one message,
    * which also ends the attachment. Pages already open stay attached to this,
-   * unheld and unused, until they close or the scope of `make` does, since
-   * nothing tells those attachments from a page's own, such as `Page.open`'s.
+   * unheld and unused, until they close or the scope of `make` turns
+   * auto-attach off, since nothing tells those attachments from a page's
+   * own, such as `Page.open`'s.
+   *
+   * Fails with `CdpConnectionClosed` once the scope of `make` has begun to
+   * close, as it does with its browser, since a page of a BrowserContext
+   * followed then would outlive its attachment; and should turning the
+   * browser's following on fail, the follow fails, and follows nothing.
+   *
+   * A follower's set-up reaches only the targets that attach while it
+   * follows, so a module whose set-up the BrowserContext's pages need until
+   * they close should follow first: its scope, closing last, closes them.
+   *
+   * When the scope of the last `follow` of `browserContext` closes, the
+   * BrowserContext's pages are closed, those that open meanwhile included,
+   * and the close waits at most `setUpBound` for them to go. A target that
+   * attaches meanwhile has its page closed rather than set up. Should a page
+   * not go within the bound, the BrowserContext stays in that state, its
+   * pages attached and its new targets' pages closed, until its last page
+   * has gone: none outlives what its followers set up in it.
    */
   readonly follow: (
     browserContext: BrowserContext,
     follower?: Follower
   ) => Effect.Effect<Followed, CdpError, Scope.Scope>
+}
+
+/** A BrowserContext followed, by every `follow` given it. */
+interface FollowedContext {
+  readonly followers: Set<Follower>
+  /** Fails with the first of its targets not set up. */
+  readonly failed: Deferred.Deferred<never, TargetNotSetUp>
+  /** Whether its last `follow` is closing its pages, or ended with some still open. */
+  closing: boolean
 }
 
 /** A target this module attached and keeps, until it goes. */
@@ -98,10 +189,25 @@ interface Attached {
   /** The target whose channel reported it, absent for a page attached at the browser's level. */
   readonly parent: Attached | undefined
   readonly children: Set<Attached>
-  /** Done once its set-up has ended and it runs. */
+  /**
+   * Done once its set-up has ended, cut short or not, and so has what this
+   * module does with it: the target then runs, its page has been asked to
+   * close, or it has gone.
+   */
   readonly ready: Deferred.Deferred<void>
-  /** The followers of its BrowserContext when it attached, which set it up and alone hear of it. */
+  /** Done once it has gone. */
+  readonly gone: Deferred.Deferred<void>
+  /** Its BrowserContext as followed when it attached. */
+  readonly context: FollowedContext
+  /**
+   * The followers that set it up, and alone hear of it, while they follow:
+   * none, for a target whose page was closing when it attached.
+   */
   readonly followers: ReadonlyArray<Follower>
+  /** Whether it was set up and let run. */
+  runs: boolean
+  /** Whether the browser has been asked to close it, a page. */
+  closeAsked: boolean
   /**
    * Done once its followers have heard of everything so far: its set-up
    * first, then each event in the order it arrived, so that each hears of
@@ -118,10 +224,10 @@ const browserTargets: TargetDomain.TargetFilter = [{ type: "page" }, { exclude: 
 /**
  * What the browser holds for this module below a page, frame or dedicated
  * worker: everything but service workers. Its frames in processes apart from
- * its own and its dedicated workers are followed. Its renderer holds its dedicated workers
- * whatever a filter leaves out, so that a worker left out would never run. A
- * service worker is the browser's, and one that DevTools stays attached to is
- * never stopped for being idle, which a page can notice.
+ * its own and its dedicated workers are followed. Its renderer holds its
+ * dedicated workers whatever a filter leaves out, so that a worker left out
+ * would never run. A service worker is the browser's, and one that DevTools
+ * stays attached to is never stopped for being idle, which a page can notice.
  */
 const childTargets: TargetDomain.TargetFilter = [{ type: "service_worker", exclude: true }, {}]
 
@@ -136,9 +242,61 @@ const isFollowedType = (type: string): type is TargetType => followedTypes.has(t
 // domain, which nothing here does.
 const resume = (channel: Channel) => Effect.ignore(channel.send("Runtime.runIfWaitingForDebugger"))
 
-// A follower's part, logged should it die, so that it cuts no other follower short.
-const guarded = (effect: Effect.Effect<void> | undefined, what: string) =>
-  (effect ?? Effect.void).pipe(Effect.catchCause((cause) => Effect.logWarning(`A follower died ${what}`, cause)))
+// What a target is to the page it belongs to, in a message.
+const what: Readonly<Record<TargetType, string>> = {
+  page: "the page",
+  iframe: "the page's frame",
+  worker: "the page's worker"
+}
+
+// How a target is told apart in a log.
+const described = (target: Target) => ({ targetId: target.targetId, type: target.type })
+
+// A follower's notice, logged should it die, so that it cuts no other follower short.
+const guarded = (effect: Effect.Effect<void> | undefined, target: Target) =>
+  (effect ?? Effect.void).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("A follower died hearing of a target", cause).pipe(Effect.annotateLogs(described(target)))
+    )
+  )
+
+// Interrupts a follower's part, without waiting for it to end: a follower's
+// cleanup, which an interruption runs, could stall, and neither the bound nor
+// the scope's close waits for it.
+const cutShort = <A, E>(fiber: Fiber.Fiber<A, E>) => Effect.asVoid(Effect.forkDetach(Fiber.interrupt(fiber)))
+
+// Runs a follower's part in a fiber of its own, and waits for it to end; cut
+// short, should this be interrupted.
+const apart = (part: Effect.Effect<void>) =>
+  Effect.flatMap(
+    Effect.forkDetach(part),
+    (fiber) => Effect.asVoid(Effect.onInterrupt(Fiber.await(fiber), () => cutShort(fiber)))
+  )
+
+// Chromium's code for a session it no longer has (`SESSION_NOT_FOUND`, in
+// its protocol dispatcher): the answer to a command sent to a target that has
+// gone.
+const sessionNotFound = -32001
+
+/**
+ * Whether a failure says that the target, or the connection to the browser,
+ * has gone, so that there is nothing to close: some failure among its
+ * reasons, should several set-ups have failed at once.
+ */
+const saysGone = (cause: Cause.Cause<CdpError>) =>
+  cause.reasons.some((reason) =>
+    Cause.isFailReason(reason) && (
+      reason.error._tag === "CdpConnectionClosed"
+      || (reason.error._tag === "CdpProtocolError" && reason.error.code === sessionNotFound)
+    )
+  )
+
+/** The time left until `deadline`, in milliseconds since the epoch. */
+const left = (deadline: number) =>
+  Effect.map(Clock.currentTimeMillis, (now) => Duration.millis(Math.max(0, deadline - now)))
+
+/** The page a target belongs to: itself, for a page. */
+const pageOf = (attached: Attached): Attached => attached.parent === undefined ? attached : pageOf(attached.parent)
 
 const events = [
   "Target.attachedToTarget",
@@ -153,14 +311,26 @@ const events = [
  * per connection, and nothing else there should turn the browser's
  * auto-attach or discovery on or off: two would end each other's
  * attachments. What another channel's own auto-attach attaches, such as one
- * turned on through `Page.open`'s page, is left to that channel. When the
- * scope closes, it turns the browser's auto-attach and discovery off, which
- * lets every target the browser holds for it run and ends its attachments, so
- * the scope should last as long as the BrowserContexts followed.
+ * turned on through `Page.open`'s page, is left to that channel.
+ *
+ * When the scope closes, it first closes every page it keeps, of every
+ * BrowserContext followed, those that open meanwhile included, while their
+ * attachments still hold their set-ups: a page whose attachment ended first
+ * would run on without what its followers set up, its unload handlers
+ * included. A target that attaches meanwhile has its page closed rather than
+ * set up, and a `follow` that starts meanwhile fails. Once every page has
+ * gone, and no BrowserContext is followed any longer, it turns the browser's
+ * auto-attach and discovery off, which ends its attachments. Should a page
+ * not go, as when the browser has stopped answering, or a BrowserContext
+ * still be followed, it turns nothing off: every attachment stays, and the
+ * browser holds every new page, of any BrowserContext, until it closes. The
+ * whole close takes at most `setUpBound`, and waits for no follower's part
+ * still running, which it interrupts. The scope should last as long as the
+ * browser, as the BrowserContexts followed do.
  */
 export const make = Effect.fn("Targets.make")(function*(connection: Connection) {
   // Each BrowserContext followed, with the followers of each `follow` given it.
-  const followers = new Map<Browser.BrowserContextID, Set<Follower>>()
+  const contexts = new Map<Browser.BrowserContextID, FollowedContext>()
   // Every target this module keeps, by its channel and by its id.
   const byCdpSessionId = new Map<CdpSessionId, Attached>()
   const byTargetId = new Map<TargetDomain.TargetID, Attached>()
@@ -170,10 +340,61 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
   // command that turns it on, answered or not; and whether it is.
   let started = false
   let following = false
+  // Whether the scope is closing, from its first step: no target is set up then.
+  let closing = false
+  // Whether the connection has ended, after which no page can be seen to go.
+  let ended = false
+  yield* Effect.forkScoped(Effect.andThen(connection.closed, Effect.sync(() => (ended = true))))
+  const hasEnded = () => ended
 
   // Whether a follower of the target still follows its BrowserContext.
-  const follows = (attached: Attached, follower: Follower) =>
-    followers.get(attached.browserContextId)?.has(follower) === true
+  const follows = (attached: Attached, follower: Follower) => attached.context.followers.has(follower)
+
+  /**
+   * Asks the browser to close a page this module keeps, once, and waits until
+   * it has gone: its attachment, and what was set up through it, hold until
+   * then, through its unload handlers. Its going is what counts, not the
+   * browser's answer, which a close it refuses or never answers would hold
+   * up; a connection that has ended leaves nothing to wait for.
+   */
+  const closePage = Effect.fn("Targets.closePage")(function*(page: Attached) {
+    const gone = Effect.raceFirst(Deferred.await(page.gone), connection.closed)
+    if (page.closeAsked) {
+      yield* gone
+    } else {
+      page.closeAsked = true
+      const ask = connection.send("Target.closeTarget", { targetId: page.target.targetId }).pipe(
+        Effect.ignore,
+        Effect.andThen(Effect.never)
+      )
+      yield* Effect.raceFirst(gone, ask)
+    }
+  })
+
+  /**
+   * Closes the pages `open` gives, again and again until none is left, so
+   * that a page that opens meanwhile is closed too, by `deadline`, in
+   * milliseconds since the epoch. Whether every page went, or the
+   * connection ended.
+   */
+  const closeEvery = Effect.fn("Targets.closeEvery")(function*(
+    open: () => ReadonlyArray<Attached>,
+    deadline: number
+  ) {
+    while (!hasEnded() && open().length > 0) {
+      const closed = yield* Effect.forEach(open(), closePage, { concurrency: "unbounded", discard: true }).pipe(
+        Effect.timeoutOption(yield* left(deadline))
+      )
+      if (Option.isNone(closed)) return false
+    }
+    return true
+  })
+
+  // The pages this module keeps, those of one following of a BrowserContext or all.
+  const pagesOf = (context?: FollowedContext) => () =>
+    [...byCdpSessionId.values()].filter((attached) =>
+      attached.parent === undefined && (context === undefined || attached.context === context)
+    )
 
   // Lets a target run, and ends this module's attachment to it.
   const release = Effect.fn("Targets.release")(function*(parent: Channel, cdpSessionId: CdpSessionId) {
@@ -182,28 +403,87 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
   })
 
   /**
+   * Closes the page of a target that was not set up, rather than let it run
+   * without its set-up, and fails its BrowserContext's `failed`. Nothing,
+   * for a target that has gone already.
+   */
+  const notSetUp = Effect.fn("Targets.notSetUp")(function*(
+    attached: Attached,
+    reason: TargetNotSetUp["reason"],
+    cause: Cause.Cause<unknown>
+  ) {
+    if (byCdpSessionId.get(attached.target.cdpSessionId) !== attached) return
+    const page = pageOf(attached)
+    const { target } = attached
+    const error = new TargetNotSetUp({
+      targetId: target.targetId,
+      targetType: target.type,
+      pageId: page.target.targetId,
+      reason,
+      message: `Setting up ${what[target.type]} ${
+        reason === "timedOut" ? `took longer than ${Duration.format(setUpBound)}` : "failed"
+      }, so the page is closed rather than run`
+    })
+    yield* Effect.logWarning(error.message, cause).pipe(Effect.annotateLogs(described(target)))
+    yield* Deferred.fail(attached.context.failed, error)
+    yield* closePage(page).pipe(Effect.timeoutOption(setUpBound))
+  })
+
+  /**
+   * Waits for a target's set-up, within `setUpBound`, and then lets the target
+   * run; or, should the set-up fail while the target is still there, or not
+   * end within the bound, closes its page. A set-up cut short, past the bound
+   * or as this is interrupted, is not waited for.
+   */
+  const supervise = Effect.fn("Targets.supervise")(function*(attached: Attached, setting: Fiber.Fiber<void, CdpError>) {
+    const stop = cutShort(setting)
+    const outcome = yield* Fiber.await(setting).pipe(
+      Effect.timeoutOption(setUpBound),
+      Effect.onInterrupt(() => stop)
+    )
+    if (Option.isNone(outcome)) {
+      yield* stop
+      yield* notSetUp(attached, "timedOut", Cause.empty)
+    } else if (Exit.isSuccess(outcome.value)) {
+      attached.runs = true
+      yield* resume(attached.target)
+    } else if (!saysGone(outcome.value.cause)) {
+      // Not told that the target or the connection has gone.
+      yield* notSetUp(attached, "failed", outcome.value.cause)
+    }
+  })
+
+  /**
    * Follows the frames and workers a held target starts, and runs its
-   * followers' set-ups, all at once, then lets it run. A follower's set-up
-   * that dies cuts no other short, and does not keep the target held.
+   * followers' set-ups, all at once, within `setUpBound`, then lets it run.
+   * Should any fail while the target is still there, or they not all end
+   * within the bound, its page is closed instead.
    */
   const setUp = Effect.fn("Targets.setUp")(function*(attached: Attached) {
     const { target } = attached
-    const followChildren = Effect.ignore(target.send("Target.setAutoAttach", {
+    const followChildren = target.send("Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
       flatten: true,
       filter: childTargets
-    }))
-    const setUps = attached.followers.map((follower) => guarded(follower.setUp?.(target), "setting a target up"))
-    yield* Effect.all([followChildren, ...setUps], { concurrency: "unbounded", discard: true }).pipe(
-      Effect.andThen(resume(target)),
-      Effect.ensuring(Deferred.done(attached.ready, Exit.void))
+    })
+    const setUps = attached.followers.map((follower) => follower.setUp?.(target) ?? Effect.void)
+    // In a fiber of its own, cut short without waiting for it to end.
+    const setting = yield* Effect.forkDetach(
+      Effect.all([followChildren, ...setUps], { concurrency: "unbounded", discard: true })
     )
+    // The target's first notice waits for this to end, and for the set-up
+    // too, cut short or not, so that no follower hears of the target before
+    // its set-up has ended; neither this nor the scope's close waits for it.
+    const ready = Effect.forkDetach(Effect.andThen(Fiber.await(setting), Deferred.done(attached.ready, Exit.void)))
+    yield* Effect.ensuring(supervise(attached, setting), Effect.asVoid(ready))
   })
 
   /**
    * Each of the target's followers that still follows hears of an event, in
    * turn, once they have heard of the one before; then the next may be heard.
+   * `tell` runs it apart, so that the scope's close, cutting it short, does
+   * not wait for it, though the next is heard only once it has ended.
    */
   const hear = Effect.fn("Targets.hear")(
     function*(
@@ -214,7 +494,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
     ) {
       yield* Deferred.await(before)
       for (const follower of attached.followers) {
-        if (follows(attached, follower)) yield* guarded(event(follower), "hearing of a target")
+        if (follows(attached, follower)) yield* guarded(event(follower), attached.target)
       }
     },
     (effect, _attached, _before, after) => Effect.ensuring(effect, Deferred.done(after, Exit.void))
@@ -226,7 +506,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
     const before = attached.heard
     const after = Deferred.makeUnsafe<void>()
     attached.heard = after
-    return hear(attached, before, after, event)
+    return apart(hear(attached, before, after, event))
   }
 
   // Records a target this module follows, and returns it.
@@ -235,7 +515,9 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
     targetInfo: TargetDomain.TargetInfo,
     type: TargetType,
     browserContextId: Browser.BrowserContextID,
-    parent: Attached | undefined
+    context: FollowedContext,
+    parent: Attached | undefined,
+    setsUp: boolean
   ): Attached => {
     const target: Target = {
       targetId: targetInfo.targetId,
@@ -252,7 +534,11 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       parent,
       children: new Set(),
       ready,
-      followers: [...followers.get(browserContextId) ?? []],
+      gone: Deferred.makeUnsafe<void>(),
+      context,
+      followers: setsUp ? [...context.followers] : [],
+      runs: false,
+      closeAsked: false,
       heard: ready,
       url: targetInfo.url
     }
@@ -273,10 +559,20 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
     if (event.cdpSessionId === undefined ? !waitingForDebugger : parent === undefined) return Effect.void
     const parentChannel = parent?.target ?? connection
     const { browserContextId, type } = targetInfo
-    if (browserContextId === undefined || !followers.has(browserContextId) || !isFollowedType(type)) {
+    const context = browserContextId === undefined ? undefined : contexts.get(browserContextId)
+    if (browserContextId === undefined || context === undefined || !isFollowedType(type)) {
       return release(parentChannel, sessionId)
     }
-    return setUp(keep(sessionId, targetInfo, type, browserContextId, parent))
+    // While its pages close, or its own page does, a new target would outlive
+    // its attachment: its page is closed too, and no follower, having set
+    // up nothing in it, hears of it.
+    const pageCloses = closing || context.closing || (parent !== undefined && pageOf(parent).closeAsked)
+    const attached = keep(sessionId, targetInfo, type, browserContextId, context, parent, !pageCloses)
+    if (pageCloses) {
+      Deferred.doneUnsafe(attached.ready, Exit.void)
+      return closePage(pageOf(attached)).pipe(Effect.timeoutOption(setUpBound))
+    }
+    return setUp(attached)
   }
 
   // Forgets a target and what it started, whose attachments end with its own.
@@ -284,7 +580,19 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
     byCdpSessionId.delete(attached.target.cdpSessionId)
     if (byTargetId.get(attached.target.targetId) === attached) byTargetId.delete(attached.target.targetId)
     attached.parent?.children.delete(attached)
-    return [attached, ...[...attached.children].flatMap(forget)]
+    // Once it is no longer kept, so that a close waiting for it finds it gone.
+    Deferred.doneUnsafe(attached.gone, Exit.void)
+    const gone = [attached, ...[...attached.children].flatMap(forget)]
+    // A BrowserContext whose last follow ended with pages still open stops
+    // being followed once its last one has gone.
+    const { browserContextId, context } = attached
+    if (
+      context.closing && context.followers.size === 0 && contexts.get(browserContextId) === context
+      && pagesOf(context)().length === 0
+    ) {
+      contexts.delete(browserContextId)
+    }
+    return gone
   }
 
   const onDetached = (cdpSessionId: CdpSessionId): Effect.Effect<void> => {
@@ -309,38 +617,60 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
     // Each handler records what the event changes at once, in the order
     // events arrive, so that a target is known before its frames attach or
     // it detaches. What it returns, the commands and what followers hear,
-    // runs in a fiber of its own, so that no target waits for another's, and
-    // is never cut short, so that no target is left held.
+    // runs in a fiber of its own, so that no target waits for another's.
+    // Only the scope's close cuts one short, once it has closed its pages,
+    // or run out of time.
     Stream.runForEach((event) =>
       FiberSet.run(
         fibers,
-        Effect.uninterruptible(
-          event.method === "Target.attachedToTarget"
-            ? onAttached(event)
-            : event.method === "Target.detachedFromTarget"
-            ? onDetached(event.params.sessionId)
-            : onChanged(event.params.targetInfo)
-        )
+        event.method === "Target.attachedToTarget"
+          ? onAttached(event)
+          : event.method === "Target.detachedFromTarget"
+          ? onDetached(event.params.sessionId)
+          : onChanged(event.params.targetInfo)
       )
     ),
     Effect.forkScoped
   )
 
-  // Before the events stop: turning auto-attach off ends the attachments it
-  // made and lets every target the browser held for them run.
+  // Before the events stop, so that pages closing are seen to go: first the
+  // pages, while their attachments hold; then, once every one has gone and
+  // no BrowserContext is followed any longer, auto-attach off, which ends the
+  // attachments it made. The whole close within the bound.
   yield* Effect.addFinalizer(() =>
-    starting.withPermits(1)(Effect.suspend(() =>
-      // Each one alone, since turning off what is not on succeeds.
-      started
-        ? Effect.andThen(
-          // The browser refuses to turn its own auto-attach off without `flatten`.
-          Effect.ignore(
-            connection.send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true })
-          ),
-          Effect.ignore(connection.send("Target.setDiscoverTargets", { discover: false }))
-        )
-        : Effect.void
-    ))
+    Effect.gen(function*() {
+      closing = true
+      const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(setUpBound)
+      if (!(yield* closeEvery(pagesOf(), deadline))) {
+        yield* Effect.logWarning(
+          "Pages did not close in time, so their attachments stay until the browser closes, and nothing runs unset"
+        ).pipe(Effect.annotateLogs({ pages: pagesOf()().length }))
+        return
+      }
+      // A BrowserContext still followed, a `follow` that is starting
+      // included, may open a page while auto-attach goes off, which would let
+      // it run unset: the browser keeps holding every new page instead, of
+      // any BrowserContext, until it closes.
+      yield* starting.withPermits(1)(Effect.suspend(() => {
+        if ([...contexts.values()].some((context) => context.followers.size > 0)) {
+          return Effect.logDebug("BrowserContexts are still followed, so the browser keeps holding new pages")
+        }
+        // Each one alone, since turning off what is not on succeeds.
+        return started
+          ? Effect.andThen(
+            // The browser refuses to turn its own auto-attach off without `flatten`.
+            Effect.ignore(
+              connection.send("Target.setAutoAttach", {
+                autoAttach: false,
+                waitForDebuggerOnStart: false,
+                flatten: true
+              })
+            ),
+            Effect.ignore(connection.send("Target.setDiscoverTargets", { discover: false }))
+          )
+          : Effect.void
+      })).pipe(Effect.timeoutOption(yield* left(deadline)))
+    })
   )
 
   const turnOn = starting.withPermits(1)(Effect.suspend(() =>
@@ -358,25 +688,62 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
   ))
 
   const follow = Effect.fn("Targets.follow")(function*(browserContext: BrowserContext, follower: Follower = {}) {
-    yield* turnOn
     const id = browserContext.id
     // A follower of its own, even when given the same object twice, so that each scope removes its own.
     const own: Follower = { ...follower }
-    yield* Effect.acquireRelease(
-      Effect.sync(() => followers.set(id, (followers.get(id) ?? new Set()).add(own))),
-      () =>
-        Effect.sync(() => {
-          const remaining = followers.get(id)
-          remaining?.delete(own)
-          if (remaining?.size === 0) followers.delete(id)
-        })
+    // The last to stop following closes the pages it followed first, those
+    // that open meanwhile included, and a target attaching meanwhile has its
+    // page closed, so that none runs on without its set-up. Should a page
+    // not go in time, the BrowserContext stays closing until its last page
+    // has gone. While the scope of `make` closes, its own close closes them,
+    // and the BrowserContext stays, closing, so that what attaches meanwhile
+    // still has its page closed rather than run unset. Once, though a failed
+    // turn-on and the scope's close may both ask.
+    const unfollow = Effect.fn("Targets.unfollow")(function*(context: FollowedContext) {
+      if (!context.followers.has(own)) return
+      let forgettable = true
+      if (context.followers.size === 1) {
+        context.closing = true
+        if (pagesOf(context)().length > 0) {
+          const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(setUpBound)
+          forgettable = !closing && (yield* closeEvery(pagesOf(context), deadline))
+        }
+      }
+      context.followers.delete(own)
+      if (context.followers.size === 0 && forgettable && contexts.get(id) === context) contexts.delete(id)
+    })
+    // Followed before following is turned on, so that a close that begins
+    // meanwhile finds it followed, and leaves auto-attach on. Once the close
+    // has begun, it may turn auto-attach off at any moment, which would let
+    // this follow's pages run unset: refused.
+    const followedContext = yield* Effect.acquireRelease(
+      Effect.suspend(() => {
+        if (closing) {
+          return Effect.fail(
+            new CdpConnectionClosed({ reason: "The driver no longer follows targets here: its browser is closing" })
+          )
+        }
+        // One whose pages close for a `follow` that ended is followed anew:
+        // what attaches below those pages has its page closed all the same.
+        const current = contexts.get(id)
+        const context: FollowedContext = current !== undefined && !current.closing
+          ? current
+          : { followers: new Set(), failed: Deferred.makeUnsafe(), closing: false }
+        context.followers.add(own)
+        contexts.set(id, context)
+        return Effect.succeed(context)
+      }),
+      unfollow
     )
+    // A follow that fails to turn following on follows nothing from then on.
+    yield* Effect.onError(turnOn, () => unfollow(followedContext))
     const followed: Followed = {
       targets: Effect.sync(() =>
         [...byCdpSessionId.values()]
-          .filter((attached) => attached.browserContextId === id && Deferred.isDoneUnsafe(attached.ready))
+          .filter((attached) => attached.browserContextId === id && attached.runs)
           .map((attached) => attached.target)
-      )
+      ),
+      failed: Deferred.await(followedContext.failed)
     }
     return followed
   })
