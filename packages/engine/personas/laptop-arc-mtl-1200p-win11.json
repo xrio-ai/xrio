@@ -1,0 +1,267 @@
+{
+  "device": {
+    "schemaVersion": 1,
+    "id": "laptop-arc-mtl-1200p-win11",
+    "browserVersion": "156.0.8078.80",
+    "operatingSystem": {
+      "name": "windows",
+      "platformVersion": "19.0.0",
+      "architecture": "x86",
+      "bitness": "64",
+      "wow64": false
+    },
+    "hardware": {
+      "concurrency": 18,
+      "deviceMemory": 16,
+      "cpuPerformance": 4
+    },
+    "display": {
+      "width": 1536,
+      "height": 960,
+      "availableWidth": 1536,
+      "availableHeight": 912,
+      "colorDepth": 24,
+      "pixelDepth": 24,
+      "devicePixelRatio": 1.25,
+      "availableLeft": 0,
+      "availableTop": 0,
+      "colorGamut": "srgb",
+      "highDynamicRange": false,
+      "label": "",
+      "isInternal": true
+    },
+    "input": {
+      "maxTouchPoints": 0,
+      "pointer": "fine",
+      "hover": true
+    },
+    "window": {
+      "state": "maximized",
+      "bookmarksBar": false
+    },
+    "preferences": {
+      "reducedMotion": false,
+      "reducedTransparency": false
+    },
+    "fonts": {
+      "extraFamilies": []
+    },
+    "graphics": {
+      "gpu": {
+        "vendorId": 32902,
+        "deviceId": 32085,
+        "description": "Intel(R) Arc(TM) Graphics"
+      },
+      "webgl": {
+        "maxSamples": 8
+      },
+      "webgpu": {
+        "subgroupMinSize": 8,
+        "subgroupMaxSize": 32,
+        "optionalFeatures": [
+          "timestamp-query",
+          "shader-f16",
+          "subgroups",
+          "subgroup-size-control",
+          "bgra8unorm-storage",
+          "texture-formats-tier2",
+          "texture-compression-unaligned"
+        ]
+      }
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "maxChannelCount": 2,
+      "periodFrames": 480,
+      "outputLatencyMs": {
+        "interactive": 48,
+        "balanced": 40,
+        "playback": 48
+      }
+    },
+    "mediaDevices": {
+      "audioInput": true,
+      "videoInput": true,
+      "audioOutput": true
+    },
+    "media": {
+      "videoDecoders": [
+        {
+          "profile": "h264",
+          "maxResolution": "4096x4096",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile0",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "vp9Profile2",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "av1Main",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcMain10",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        },
+        {
+          "profile": "hevcRangeExtensions",
+          "maxResolution": "16384x16384",
+          "portrait": false
+        }
+      ],
+      "videoEncoders": []
+    }
+  },
+  "weight": 3,
+  "model": "16-inch consumer laptop with a Core Ultra 5 125H (14 cores, 18 threads) and its Intel Arc graphics, 16 GB soldered in two channels and a 1920x1200 panel at 125%, on Windows 11",
+  "commonness": "Sold in 16-inch laptops with an 18-thread Core Ultra 5 H-series processor, 16 GB in two channels, which the Arc name needs, and a 1920x1200 panel, which Windows scales to 125%. Intel's Arc integrated graphics is newer than the reference statistics; it holds 0.29% of Steam's Hardware Survey (October 2026), about two thirds of the UHD Graphics 620's 0.44%, and 1536x960, the screen Chrome reports for a 1920x1200 panel at 125%, is 1.36% of desktop web traffic by StatCounter (October 2026)",
+  "sources": [
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu",
+        "graphics.webgl",
+        "graphics.webgpu"
+      ],
+      "reference": "https://d3d12infodbapi.boolka.dev/get_submission?ID=1175"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "graphics.webgl",
+        "graphics.webgpu"
+      ],
+      "reason": "Report 1175 is of an 8-Xe-core GPU with the same device id as the Core Ultra 5 125H's 7-Xe-core GPU, and the driver answers these queries by device id; it allows 8 samples for every format WebGL needs, and ANGLE reports the smallest maximum among them"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.gpu"
+      ],
+      "reference": "https://issues.chromium.org/issues/424751070"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/8114a24a35eed1db88d1d897e8bd193a8c334712/src/dawn/native/Adapter.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "graphics.webgpu"
+      ],
+      "reference": "https://dawn.googlesource.com/dawn/+/8114a24a35eed1db88d1d897e8bd193a8c334712/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://issues.chromium.org/issues/573237640"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "media"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/media/gpu/windows/supported_profile_helpers.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "media"
+      ],
+      "reason": "Chrome lists no hardware video encoder on the Windows reference device, which has two, and why is not known, so no entry claims one; Chrome 155's report on this GPU lists encoders, a difference every entry shares until that is settled"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware",
+        "display"
+      ],
+      "reference": "https://psref.lenovo.com/syspool/Sys/PDF/IdeaPad/IdeaPad_Slim_5_16IMH9/IdeaPad_Slim_5_16IMH9_Spec.pdf"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display"
+      ],
+      "reference": "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dpi-related-apis-and-registry-settings"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "operatingSystem",
+        "display"
+      ],
+      "reason": "Windows 11 24H2 or later, platform version 19 as measured on the Windows reference device, with its 48-pixel taskbar at the bottom of the 1920x1200 panel at 125%"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "input",
+        "window",
+        "preferences",
+        "fonts"
+      ],
+      "reason": "A laptop without a touch screen used with its touchpad, a maximized window without the bookmarks bar, Windows' default preferences and no software that adds fonts"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "audio"
+      ],
+      "reason": "The output device's shared-mode format and latencies measured on the Windows reference device with Chrome 154: 48 kHz stereo with a 10 ms period are Windows' defaults for common output devices"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "mediaDevices"
+      ],
+      "reason": "A laptop's built-in microphone, camera and speakers"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/content/browser/cpu_performance/cpu_performance.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "hardware"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/third_party/blink/common/device_memory/approximated_device_memory.cc"
+    },
+    {
+      "kind": "documented",
+      "covers": [
+        "display.identity"
+      ],
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.80/ui/display/win/screen_win.cc"
+    },
+    {
+      "kind": "judged",
+      "covers": [
+        "display.identity"
+      ],
+      "reason": "Its built-in panel, connected internally, so Chrome on Windows counts it as built in and names it only by its EDID's monitor name, which most laptop panels lack: in linuxhw's public EDID repository at 9c0c1bff, 22 of a sample of 200 panels by laptop panel makers, 17.5 inches at most and made since 2017, give one; a Windows 11 laptop's built-in CSOT panel gives none, which Google Chrome 157.0.8103.79 read as an empty label, built in"
+    }
+  ]
+}
