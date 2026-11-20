@@ -774,21 +774,25 @@ const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): Verdict
 }
 
 /**
+ * The Verdict of a page an attempt judged, or none for a PDF with no text:
+ * every Mode reads a PDF the same way, from its bytes, so such a PDF reads the
+ * same whichever Mode loads it.
+ */
+const pageVerdictOf = (page: { readonly verdict: VerdictName; readonly pdf: boolean }): VerdictName | undefined =>
+  page.verdict === "empty" && page.pdf ? undefined : page.verdict
+
+/**
  * The Verdict an attempt ended with, for the Retry Rules to act on: its page's,
- * or, for one that failed, as {@link failedVerdictOf} gives it. An attempt with
- * none ends the Fetch whatever the rules say. So does a PDF with no text: every
- * Mode reads a PDF the same way, from its bytes, so another attempt in a new
+ * as {@link pageVerdictOf} gives it, or, for one that failed, as
+ * {@link failedVerdictOf} gives it. An attempt with none ends the Fetch
+ * whatever the rules say. For a PDF with no text, another attempt in a new
  * Mode cannot change the result, and the Engine takes it that a site serves a
  * file alike to every Session, so another in a new Session would only be one
  * more request to its Site.
  */
 export const retryVerdictOf = (
   exit: AttemptExit<{ readonly pdf: boolean }>
-): VerdictName | undefined => {
-  if (Exit.isFailure(exit)) return failedVerdictOf(exit.cause)
-  const { pdf, verdict } = exit.value
-  return verdict === "empty" && pdf ? undefined : verdict
-}
+): VerdictName | undefined => Exit.isSuccess(exit) ? pageVerdictOf(exit.value) : failedVerdictOf(exit.cause)
 
 /**
  * The Verdict a diagnostic attempt ended with, for the Retry Rules to act on:
@@ -807,19 +811,21 @@ export const diagnosticRetryVerdictOf = (
 
 /**
  * The Verdict an attempt ended with, for its Site's Playbook to learn from: its
- * page's own, including `empty` for a PDF with no text, which the Retry Rules
- * leave as it is; and, for one that failed, as {@link failedVerdictOf} gives
- * it, unless the attempt tells nothing of its Site. A response that is no
- * page, such as an image, tells only what that URL serves, and a page that
- * failed with one of the errors of a Session's exit before any request was sent
- * tells nothing of the Site at all ({@link failedOnItsExit}). Through a Proxy
- * Source, such a page failed on its Session's exit, which no site saw. Direct,
- * it may be the site's, but every Mode makes the same handshake in the same
- * browser, so it tells nothing of which Mode works there. Any other failure to
- * load, such as a certificate the browser refuses, is `error`.
+ * page's, as {@link pageVerdictOf} gives it; and, for one that failed, as
+ * {@link failedVerdictOf} gives it; unless the attempt tells nothing of which
+ * Mode works at its Site. A PDF with no text has none, since it would count
+ * against whichever Mode read it, where another would have read it alike. A
+ * response that is no page, such as an image, tells only what that URL serves,
+ * and a page that failed with one of the errors of a Session's exit before any
+ * request was sent tells nothing of the Site at all ({@link failedOnItsExit}).
+ * Through a Proxy Source, such a page failed on its Session's exit, which no
+ * site saw. Direct, it may be the site's, but every Mode makes the same
+ * handshake in the same browser, so it tells nothing of which Mode works there.
+ * Any other failure to load, such as a certificate the browser refuses, is
+ * `error`.
  */
-export const verdictOf = (exit: AttemptExit<object>): VerdictName | undefined => {
-  if (Exit.isSuccess(exit)) return exit.value.verdict
+export const verdictOf = (exit: AttemptExit<{ readonly pdf: boolean }>): VerdictName | undefined => {
+  if (Exit.isSuccess(exit)) return pageVerdictOf(exit.value)
   const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
   return (error instanceof Page.NavigationError && toldNothingOfItsSite(error)) || error instanceof NotAPage
     ? undefined
@@ -1225,15 +1231,15 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
   /**
    * Teaches the Site's Playbook how an attempt in `mode` ended, if it tells
-   * anything of the Site ({@link verdictOf}), and counts it in the Engine's
-   * metrics. A Playbook that cannot learn is logged, and the Fetch goes on:
-   * its page is no worse for it.
+   * anything of which Mode works at the Site ({@link verdictOf}), and counts
+   * it in the Engine's metrics. A Playbook that cannot learn is logged, and
+   * the Fetch goes on: its page is no worse for it.
    */
   const learn = Effect.fn("Fetcher.learn")(function*(
     request: FetchRequest,
     mode: ResolvedMode,
     exit: Exit.Exit<
-      { readonly verdict: VerdictName; readonly clearedAfterMs?: number | undefined },
+      { readonly verdict: VerdictName; readonly pdf: boolean; readonly clearedAfterMs?: number | undefined },
       { readonly _tag: string }
     >
   ) {

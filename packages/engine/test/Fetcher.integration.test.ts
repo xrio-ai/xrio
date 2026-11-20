@@ -2175,6 +2175,22 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["http", "empty", 1])
       }))
 
+    it.effect("teaches the Site's Playbook nothing of a PDF with no text, which every Mode reads alike, and a PDF with text as a page", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        for (const mode of ["http", "headless"] as const) {
+          assert.strictEqual((yield* fetchPath("/scan.pdf", { mode })).meta.verdict, "empty", mode)
+        }
+        assert.deepStrictEqual((yield* playbooks.show(local)).modes, {})
+        assert.strictEqual((yield* fetchPath("/report.pdf", { mode: "http" })).meta.verdict, "ok")
+        assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+          http: { attempts: 1, succeeded: 1, successRate: 1 }
+        })
+        yield* playbooks.reset(local)
+      }))
+
     it.effect("sends the same requests, naming no Site of a Playbook, whatever the Playbooks hold", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks

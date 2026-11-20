@@ -66,10 +66,9 @@ const notSetUpFrame = new Targets.TargetNotSetUp({
 
 describe("verdictOf", () => {
   it("is the Verdict of the page an attempt judged, a block's included", () => {
-    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok" })), "ok")
-    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "empty" })), "empty")
-    // A PDF with no text, which the Retry Rules leave as it is, still tells of its Site.
-    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "empty", pdf: true })), "empty")
+    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok", pdf: false })), "ok")
+    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "empty", pdf: false })), "empty")
+    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok", pdf: true })), "ok")
     const blocked = new Blocked({ message: "refused", verdict: "challenge", attempts: 1 })
     assert.strictEqual(verdictOf(Exit.fail(blocked)), "challenge")
   })
@@ -80,6 +79,10 @@ describe("verdictOf", () => {
     assert.strictEqual(verdictOf(Exit.fail(new NavigationFailed({ message: "", reason: "ERR_UNSAFE_PORT" }))), "error")
     assert.strictEqual(verdictOf(Exit.fail(new Page.PageCrashed({ url: "https://a.test/" }))), "error")
     assert.strictEqual(verdictOf(Exit.fail(new NoAnswer({ url: "https://a.test/" }))), "timeout")
+  })
+
+  it("is none for a PDF with no text, which every Mode reads alike, so that it counts against none", () => {
+    assert.isUndefined(verdictOf(Exit.succeed({ verdict: "empty", pdf: true })))
   })
 
   it("is none for an attempt that tells nothing of its Site", () => {
