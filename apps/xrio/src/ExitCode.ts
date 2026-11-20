@@ -16,7 +16,8 @@ export const exitCodes: { readonly [Type in ErrorType]: number } = {
   blocked: 8,
   navigation_failed: 9,
   timeout: 10,
-  extraction_failed: 11
+  extraction_failed: 11,
+  action_failed: 12
 }
 
 /** The command line could not be read: the same code as an invalid request. */

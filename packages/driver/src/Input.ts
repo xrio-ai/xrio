@@ -14,6 +14,15 @@ export interface ElementSelector {
   readonly frame?: string
 }
 
+/**
+ * How long each command of a click, typing or a scroll may wait for the page:
+ * as long as it takes. The browser answers an input event once the page has
+ * handled it, and a command that reads the page waits while the page runs a
+ * long task, or while a navigation is under way, any of which can take longer
+ * than a command's usual 30 seconds. So the caller bounds them.
+ */
+const untilHandled = { timeout: Duration.infinity }
+
 /** The element input is aimed at is not there, or has no part on screen to aim at. */
 export class ElementUnavailable extends Schema.TaggedError<ElementUnavailable>()("ElementUnavailable", {
   message: Schema.String
@@ -45,9 +54,9 @@ export const checkSelectors = Effect.fn("Input.checkSelectors")(
  * without `allow-same-origin`, of any site.
  */
 const frameDocument = Effect.fn("Input.frameDocument")(function*(page: Page.Page, root: DOM.NodeId, frame: string) {
-  const owner = yield* Page.querySelector(page, root, frame)
+  const owner = yield* Page.querySelector(page, root, frame, untilHandled)
   if (owner === 0) return yield* new ElementUnavailable({ message: `No frame matches ${frame}` })
-  const { node } = yield* page.send("DOM.describeNode", { nodeId: owner })
+  const { node } = yield* page.send("DOM.describeNode", { nodeId: owner }, untilHandled)
   if (node.nodeName !== "IFRAME" && node.nodeName !== "FRAME") {
     return yield* new ElementUnavailable({ message: `The element ${frame} is no frame` })
   }
@@ -59,7 +68,7 @@ const frameDocument = Effect.fn("Input.frameDocument")(function*(page: Page.Page
   }
   const { nodeIds: [nodeId] } = yield* page.send("DOM.pushNodesByBackendIdsToFrontend", {
     backendNodeIds: [node.contentDocument.backendNodeId]
-  })
+  }, untilHandled)
   // The browser names a node it cannot reach with 0.
   if (nodeId === undefined || nodeId === 0) {
     return yield* new ElementUnavailable({ message: `The frame ${frame} holds no document` })
@@ -69,9 +78,9 @@ const frameDocument = Effect.fn("Input.frameDocument")(function*(page: Page.Page
 
 /** The element `element` names, in the page's current document. */
 const locate = Effect.fn("Input.locate")(function*(page: Page.Page, element: ElementSelector) {
-  const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+  const { root } = yield* page.send("DOM.getDocument", { depth: 0 }, untilHandled)
   const within = element.frame === undefined ? root.nodeId : yield* frameDocument(page, root.nodeId, element.frame)
-  const nodeId = yield* Page.querySelector(page, within, element.selector)
+  const nodeId = yield* Page.querySelector(page, within, element.selector, untilHandled)
   if (nodeId === 0) return yield* new ElementUnavailable({ message: `No element matches ${describe(element)}` })
   return nodeId
 })
@@ -160,13 +169,17 @@ const pointOn = Effect.fn("Input.pointOn")(function*(page: Page.Page, element: E
       Effect.fail(
         new ElementUnavailable({ message: `The element ${describe(element)} has no box: it is not rendered` })
       )
-    yield* page.send("DOM.scrollIntoViewIfNeeded", { nodeId }).pipe(
+    yield* page.send("DOM.scrollIntoViewIfNeeded", { nodeId }, untilHandled).pipe(
       Effect.catchIf((error) => error._tag === "CdpProtocolError" && error.message === noLayoutObject, noBox)
     )
-    const { quads } = yield* page.send("DOM.getContentQuads", { nodeId }).pipe(
+    const { quads } = yield* page.send("DOM.getContentQuads", { nodeId }, untilHandled).pipe(
       Effect.catchIf((error) => error._tag === "CdpProtocolError" && error.message === noContentQuads, noBox)
     )
-    const { cssLayoutViewport: { clientWidth, clientHeight } } = yield* page.send("Page.getLayoutMetrics")
+    const { cssLayoutViewport: { clientWidth, clientHeight } } = yield* page.send(
+      "Page.getLayoutMetrics",
+      {},
+      untilHandled
+    )
     for (const quad of quads) {
       const point = pointWithin(quad, clientWidth, clientHeight)
       if (point !== undefined) return point
@@ -179,14 +192,18 @@ const pointOn = Effect.fn("Input.pointOn")(function*(page: Page.Page, element: E
 
 /** The center of the page's viewport. */
 const viewportCenter = Effect.fn("Input.viewportCenter")(function*(page: Page.Page) {
-  const { cssLayoutViewport: { clientWidth, clientHeight } } = yield* page.send("Page.getLayoutMetrics")
+  const { cssLayoutViewport: { clientWidth, clientHeight } } = yield* page.send(
+    "Page.getLayoutMetrics",
+    {},
+    untilHandled
+  )
   const center: Point = { x: clientWidth / 2, y: clientHeight / 2 }
   return center
 })
 
 /** Moves the pointer to `point`, at once. */
 const moveTo = Effect.fn("Input.moveTo")(function*(page: Page.Page, { x, y }: Point) {
-  yield* page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y })
+  yield* page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, untilHandled)
 })
 
 /**
@@ -197,7 +214,8 @@ const moveTo = Effect.fn("Input.moveTo")(function*(page: Page.Page, { x, y }: Po
  * that point, as a person's would, an element laid over the target included.
  * Fails with `ElementUnavailable` when no element matches, or the element has
  * no box on screen, and with `InvalidSelector` for a selector the browser
- * cannot read. No script runs in the page.
+ * cannot read. Its commands wait as long as the page takes to answer them,
+ * so the caller bounds the click. No script runs in the page.
  */
 export const click = Effect.fn("Input.click")(function*(page: Page.Page, element: ElementSelector) {
   const point = yield* pointOn(page, element)
@@ -208,14 +226,14 @@ export const click = Effect.fn("Input.click")(function*(page: Page.Page, element
     button: "left",
     buttons: 1,
     clickCount: 1
-  })
+  }, untilHandled)
   yield* page.send("Input.dispatchMouseEvent", {
     ...point,
     type: "mouseReleased",
     button: "left",
     buttons: 0,
     clickCount: 1
-  })
+  }, untilHandled)
 })
 
 /** A key of the US layout, which every Persona presents, as keyboard events name it. */
@@ -298,14 +316,17 @@ const press = Effect.fn("Input.press")(function*(page: Page.Page, key: Key) {
     windowsVirtualKeyCode: key.keyCode,
     modifiers
   }
-  if (key.shift) yield* page.send("Input.dispatchKeyEvent", { ...shiftKey, type: "rawKeyDown", modifiers })
+  if (key.shift) {
+    yield* page.send("Input.dispatchKeyEvent", { ...shiftKey, type: "rawKeyDown", modifiers }, untilHandled)
+  }
   // A key that types sends its text with its press, which the page reads as `keypress` and `input`.
   yield* page.send(
     "Input.dispatchKeyEvent",
-    key.text === undefined ? { ...keyUp, type: "rawKeyDown" } : { ...keyUp, ...key.text, type: "keyDown" }
+    key.text === undefined ? { ...keyUp, type: "rawKeyDown" } : { ...keyUp, ...key.text, type: "keyDown" },
+    untilHandled
   )
-  yield* page.send("Input.dispatchKeyEvent", keyUp)
-  if (key.shift) yield* page.send("Input.dispatchKeyEvent", { ...shiftKey, type: "keyUp", modifiers: 0 })
+  yield* page.send("Input.dispatchKeyEvent", keyUp, untilHandled)
+  if (key.shift) yield* page.send("Input.dispatchKeyEvent", { ...shiftKey, type: "keyUp", modifiers: 0 }, untilHandled)
 })
 
 /**
@@ -315,14 +336,15 @@ const press = Effect.fn("Input.press")(function*(page: Page.Page, key: Key) {
  * tab as Tab. A line break is `\n`, `\r\n` or `\r`, each one press of Enter.
  * A run of characters it has no key for, such as `é` or an emoji, is
  * committed whole, as an input method commits text: the page reads an
- * `input` event, with no key's. No script runs in the page.
+ * `input` event, with no key's. Each key waits as long as the page takes to
+ * handle it, so the caller bounds the typing. No script runs in the page.
  */
 export const typeText = Effect.fn("Input.typeText")(function*(page: Page.Page, text: string) {
   let uncommitted = ""
   const commit = Effect.suspend(() => {
     const committed = uncommitted
     uncommitted = ""
-    return committed === "" ? Effect.void : page.send("Input.insertText", { text: committed })
+    return committed === "" ? Effect.void : page.send("Input.insertText", { text: committed }, untilHandled)
   })
   for (const character of text.replaceAll(/\r\n?/g, "\n")) {
     const key = usKeys.get(character)
@@ -362,8 +384,8 @@ export interface ScrollOptions {
  * or the viewport's center, and the wheel turns in steps, 2,000 pixels a
  * second, until it has gone `x` and `y`. The browser answers once the scroll
  * has reached the page, so that what is read next is where it ended; that
- * takes as long as the distance needs, so the command has no time limit of
- * its own: its caller bounds it. A box that reaches its end stops there.
+ * takes as long as the distance needs, and its caller bounds it, as it bounds
+ * a click and typing. A box that reaches its end stops there.
  * Fails as `click` does for `over`. No script runs in the page.
  */
 export const scroll = Effect.fn("Input.scroll")(function*(page: Page.Page, options: ScrollOptions) {
@@ -376,5 +398,5 @@ export const scroll = Effect.fn("Input.scroll")(function*(page: Page.Page, optio
     yDistance: -options.y,
     speed: scrollSpeed,
     gestureSourceType: "mouse"
-  }, { timeout: Duration.infinity })
+  }, untilHandled)
 })

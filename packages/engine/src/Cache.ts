@@ -78,18 +78,19 @@ export class Cache extends Context.Service<Cache, {
  * changes what a Fetch returns, and of the Engine's own such settings,
  * `partition`. The first element numbers this choice and the format of the
  * result kept under it, so that changing either later leaves the entries of
- * the old one unread rather than misread: 3 since a request's wait condition
- * counts.
+ * the old one unread rather than misread: 4 since a request's actions
+ * count.
  */
 export const keyOf = (request: FetchRequest, partition = ""): string =>
   createHash("sha256").update(JSON.stringify([
-    3,
+    4,
     partition,
     new URL(request.url).href,
     request.formats.toSorted(),
     request.fullPage,
     request.mode,
     request.waitFor ?? null,
+    request.actions ?? null,
     request.country ?? null,
     request.persona?.os ?? null,
     // Left out, the referer is the default page; `null` is none.

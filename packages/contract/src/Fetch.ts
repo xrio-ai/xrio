@@ -90,6 +90,73 @@ export const WaitCondition = Schema.Union([
 export type WaitCondition = typeof WaitCondition.Type
 
 /**
+ * Where an action's element is: the first one `selector`, a CSS selector,
+ * matches in the page's document, or, with `frame`, in the document of the
+ * first frame `frame` matches there, which must be of the page's own site
+ * and not sandboxed without `allow-same-origin`. Elements in shadow roots are
+ * not searched.
+ */
+const elementFields = {
+  selector: Schema.NonEmptyString,
+  frame: Schema.optionalKey(Schema.NonEmptyString)
+}
+
+/** The farthest one scroll goes in each direction, in CSS pixels. */
+const scrollDistance = Schema.Int.check(Schema.isBetween({ minimum: -100_000, maximum: 100_000 }))
+const defaultDistance = Effect.succeed(0)
+
+/**
+ * One step of input on the page, sent as a person's input, which the page
+ * reads as trusted events; no script runs in the page for it:
+ *
+ * - `click`: a click with the left mouse button on the element, scrolled into
+ *   view first if it is not: at its center when its whole box is on screen,
+ *   and otherwise inside the part that is, of the first of its boxes with one,
+ *   as for a link that wraps across lines. It lands on whatever the page shows
+ *   at that point, as a person's does, an element laid over it included.
+ * - `type`: a click on the element as `click` makes, then `text`, a key on the
+ *   US keyboard layout, which every Session presents, for each character it
+ *   has one for, Shift included; a line break presses Enter, which can submit
+ *   the form a field is in, and a tab presses Tab. A run of characters with no
+ *   key on that layout, such as `é`, is committed whole, as an input method
+ *   commits text, with no key's events.
+ * - `scroll`: the mouse wheel, turned in steps, 2,000 pixels a second, `y`
+ *   pixels down and `x` right, negative for up and left, with the pointer over
+ *   the element `selector` names, or over the viewport's center without one.
+ *   It scrolls the first box under the pointer that can scroll, the page's
+ *   included; a box at its end stops there.
+ * - `wait`: until `for` holds, a `WaitCondition` as the request's `waitFor`
+ *   takes, checked from the action on; a quiet network counts the page's
+ *   requests from before it was asked for.
+ *
+ * An element that is not there when its action comes, has no box to aim at,
+ * or is in a frame the action cannot reach, of another site or sandboxed,
+ * fails the Fetch with `ActionFailed`: an action does not wait for its
+ * element, so a `wait` for it goes before it.
+ */
+export const Action = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("click"), ...elementFields }),
+  Schema.Struct({ type: Schema.Literal("type"), ...elementFields, text: Schema.NonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("scroll"),
+    x: scrollDistance.pipe(Schema.withDecodingDefault(defaultDistance), Schema.withConstructorDefault(defaultDistance)),
+    y: scrollDistance.pipe(Schema.withDecodingDefault(defaultDistance), Schema.withConstructorDefault(defaultDistance)),
+    selector: Schema.optionalKey(Schema.NonEmptyString),
+    frame: Schema.optionalKey(Schema.NonEmptyString)
+  }).check(
+    Schema.makeFilter((scroll) => scroll.x !== 0 || scroll.y !== 0 ? undefined : "Expected x or y to scroll"),
+    Schema.makeFilter((scroll) =>
+      scroll.frame === undefined || scroll.selector !== undefined ? undefined : "Expected a selector with the frame"
+    )
+  ),
+  Schema.Struct({ type: Schema.Literal("wait"), for: WaitCondition })
+])
+export type Action = typeof Action.Type
+
+/** The most actions one request takes. */
+export const maxActions = 50
+
+/**
  * Retrieve one URL and return its content in the requested Formats: a Fetch
  * of one URL. A Fetch of several, up to 10, is a `FetchUrlsRequest`.
  *
@@ -171,6 +238,46 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    */
   waitFor: Schema.optionalKey(WaitCondition),
   /**
+   * Input to send to the page before it is read, in order, up to 50 (see
+   * `Action`). They run once the default wait has ended and the page's
+   * Verdict is no block, so that a block is judged, and the Retry Rules act
+   * on it, as without them; `waitFor`, if given, is then waited for after the
+   * last one. After a click, typing or a scroll that takes the page to
+   * another document, as a link or a form's submission does, the next action
+   * waits for that document's default wait. The page read is the document
+   * the actions left, judged with its own status.
+   *
+   * Every selector is checked before the page is asked for, and one the
+   * browser cannot read fails the request with `InvalidRequest`. The actions
+   * run within the time the request gives the page, as `waitFor` does, and
+   * one that does not end by then fails the Fetch with `Timeout`.
+   *
+   * An action can change something on the site, such as a form sent, so a
+   * page whose actions have begun takes no other attempt, whatever it ends
+   * with: the Retry Rules act only on how the page ended before them. A
+   * caller whose action leads to a page that runs a check can end with a
+   * `wait` for what the page after it holds. Each page of a request of
+   * several URLs, and of a Batch, runs them all in its own Session; a Batch's
+   * page that its Engine stopped while fetching, and that another fetches
+   * again from the start, runs them again. Only a browser Mode renders the
+   * page, so `auto` then uses one, and `http` fails the request with
+   * `InvalidRequest`.
+   *
+   * A PDF's text is read from its body and is never in the page, so a
+   * request whose page is a PDF, one Chrome shows or one it would save,
+   * fails with `ActionFailed` for its first action, before any runs. An
+   * action may take the page on to a PDF Chrome shows, which is then read as
+   * the document the actions left, without `waitFor`; the actions after it
+   * act on Chrome's viewer, which holds none of the PDF's text. A PDF Chrome
+   * would save leaves the page where it was, as in Chrome.
+   */
+  actions: Schema.optionalKey(
+    Schema.Array(Action).check(
+      Schema.isMinLength(1, { message: "Expected an action; leave actions out for none" }),
+      Schema.isMaxLength(maxActions, { message: `Expected at most ${maxActions} actions` })
+    )
+  ),
+  /**
    * The oldest cached result the request takes, in milliseconds, instead of
    * fetching the page live. Without one, the Engine's own setting, which is 0
    * unless changed: every page is fetched live, and nothing is cached. A
@@ -184,14 +291,14 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * Two requests are the same for the cache when they have the same `url`,
    * as the URL Standard parses it, so that `HTTP://Example.com` and
    * `http://example.com/` are one; the same `formats`, in any order; and the
-   * same `fullPage`, `mode`, `waitFor`, `country`, `persona` and `referer`, where
-   * leaving `referer` out, which arrives from the default page, and `null`,
-   * which arrives from none, differ, and a named one counts as the URL
-   * Standard parses it. `timeoutMs`, `maxAgeMs` and `retryRules` do not
-   * count. Results are also kept apart by the Engine's own settings that
-   * change them: its browser and screen, where Sessions learn their
-   * location, how they leave, and the private destinations it lets through,
-   * so that a page it no longer lets through is never returned.
+   * same `fullPage`, `mode`, `waitFor`, `actions`, in their order, `country`,
+   * `persona` and `referer`, where leaving `referer` out, which arrives from
+   * the default page, and `null`, which arrives from none, differ, and a named
+   * one counts as the URL Standard parses it. `timeoutMs`, `maxAgeMs` and
+   * `retryRules` do not count. Results are also kept apart by the Engine's
+   * own settings that change them: its browser and screen, where Sessions
+   * learn their location, how they leave, and the private destinations it
+   * lets through, so that a page it no longer lets through is never returned.
    *
    * The Engine keeps a cached result for a time of its own, 7 days unless
    * its settings say otherwise (`defaultCacheRetentionMs`), and returns it

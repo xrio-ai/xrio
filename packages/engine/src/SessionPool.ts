@@ -786,7 +786,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           carriesUdp ? { ...settings, proxyCarriesUdp: true } : settings,
           warn
         )
-      // Both before its first page, so that every target of the Session is
+      // All before its first page, so that every target of the Session is
       // followed. The timezone first, so that its follow ends last: while it
       // closes the Session's pages, it still hears its pages and frames go,
       // and gives the timezone again to a process whose holder has gone.
@@ -800,6 +800,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           (reason) => warn("The Session keeps the browser's own timezone", reason)
         )
       }
+      // A pop-up a click opens may share its opener's process, which its dialog would hold.
+      yield* Page.answerPopUpDialogs(targets, browserContext)
       const followed = yield* targets.follow(browserContext)
       if (requested !== undefined && exitCountry !== requested) {
         yield* exitCountry === undefined

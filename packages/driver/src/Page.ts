@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Clock, Duration, Effect, Exit, Fiber, Option, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
-import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
+import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connection.ts"
 import { defaultTimeout } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import { releaseOnFailure } from "./Scopes.ts"
+import type { Targets } from "./Targets.ts"
 
 /** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
 export interface Page extends Channel {
@@ -143,6 +144,47 @@ const answerDialogs = Effect.fn("Page.answerDialogs")(function*(page: Channel) {
     Effect.forkScoped
   )
 })
+
+/**
+ * Answers each dialog of every pop-up of `browserContext` at once, as
+ * `open` answers its page's, until the calling scope closes. A pop-up that
+ * can reach its opener may share the opener's renderer process, and a dialog
+ * holds that process's pages, the opener's included, until it is answered.
+ * `targets` follows the pop-up, and the browser holds it until its Page
+ * domain is enabled, so that none of its dialogs goes unanswered. Follow
+ * before the BrowserContext's first page opens.
+ */
+export const answerPopUpDialogs = Effect.fn("Page.answerPopUpDialogs")(
+  function*(targets: Targets, browserContext: BrowserContext) {
+    const { connection } = browserContext
+    // The channels of the pop-ups set up, whose dialogs are this follower's to answer.
+    const popUps = new Set<CdpSessionId>()
+    const dialogs = yield* connection.listenEverywhere(["Page.javascriptDialogOpening"])
+    yield* dialogs.pipe(
+      Stream.runForEach(({ cdpSessionId, params }) =>
+        cdpSessionId !== undefined && popUps.has(cdpSessionId)
+          ? Effect.ignore(
+            connection.attached(cdpSessionId).send("Page.handleJavaScriptDialog", {
+              accept: acceptsDialog[params.type]
+            })
+          )
+          : Effect.void
+      ),
+      Effect.forkScoped
+    )
+    yield* targets.follow(browserContext, {
+      setUp: Effect.fn("Page.setUpPopUp")(function*(target) {
+        if (target.type !== "page" || target.openerId === undefined) return
+        popUps.add(target.cdpSessionId)
+        yield* target.send("Page.enable")
+      }),
+      detached: (target) =>
+        Effect.sync(() => {
+          popUps.delete(target.cdpSessionId)
+        })
+    })
+  }
+)
 
 /**
  * Opens a page in a BrowserContext and attaches to it. Closing the scope
@@ -1030,11 +1072,12 @@ export const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: 
  * The first element `selector` matches within the node `within`, a document
  * or an element, as `querySelector` finds it: its node's id, or 0 when none
  * matches. Fails with `InvalidSelector` for a selector the browser cannot
- * read. A node's id is good until the next `DOM.getDocument`.
+ * read. A node's id is good until the next `DOM.getDocument`. `options`
+ * are the command's, such as how long it may wait.
  */
 export const querySelector = Effect.fn("Page.querySelector")(
-  function*(page: Page, within: DOM.NodeId, selector: string) {
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: within, selector }).pipe(
+  function*(page: Page, within: DOM.NodeId, selector: string, options?: SendOptions) {
+    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: within, selector }, options).pipe(
       Effect.catchIf(
         (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
         () => Effect.fail(new InvalidSelector({ selector }))

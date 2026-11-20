@@ -126,6 +126,24 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["https://example.com/", "--wait-ms", "2000"], engineUnavailable],
         [["https://example.com/", "--wait-for-selector", "#price", "--wait-ms", "2000"], exitCodes.invalid_request],
         [["https://example.com/", "--wait-for-network-quiet", "--mode", "http"], exitCodes.invalid_request],
+        // Actions the request can carry get as far as starting the Engine; one that is no JSON, or no action, does not, nor any in http Mode.
+        [["https://example.com/", "--action", "{\"type\":\"click\",\"selector\":\"#more\"}"], engineUnavailable],
+        [
+          [
+            "https://example.com/",
+            "--action",
+            "{\"type\":\"type\",\"selector\":\"#q\",\"text\":\"rivers\\n\"}",
+            "--action",
+            "{\"type\":\"scroll\",\"y\":600}"
+          ],
+          engineUnavailable
+        ],
+        [["https://example.com/", "--action", "click #more"], exitCodes.invalid_request],
+        [["https://example.com/", "--action", "{\"type\":\"click\"}"], exitCodes.invalid_request],
+        [
+          ["https://example.com/", "--action", "{\"type\":\"click\",\"selector\":\"a\"}", "--mode", "http"],
+          exitCodes.invalid_request
+        ],
         [["https://example.com/", "--wait-for-text", ""], exitCodes.invalid_request],
         [["https://example.com/", "--wait-ms", "0"], usageError],
         [["https://example.com/", "--timeout", "0"], usageError],

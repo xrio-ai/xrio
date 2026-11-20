@@ -272,6 +272,13 @@ const site = makeTextSite({
   "/held-text": { status: 200, type: "text/plain; charset=utf-8", body: "The Danube & the Rhine\n" },
   "/held-image": { status: 200, type: "image/png", body: onePixel },
   "/report.pdf": { status: 200, type: "application/pdf", body: report },
+  // A page whose links lead to the PDF Chrome shows, and to the same PDF sent as one it saves.
+  "/to-report": html(
+    200,
+    page(
+      `<h1>Reports</h1><p>${paragraph}</p><a id="report" href="/report.pdf">Report</a> <a id="attached" href="/report-attached">Attached</a>`
+    )
+  ),
   // Sent without a type, which Chrome sniffs from its first bytes.
   "/report-untyped": { status: 200, type: null, body: report },
   // Sent to be saved as a file, a blank line before its header, as a server's
@@ -688,6 +695,107 @@ const makeWaitingSite = Effect.gen(function*() {
   })
   return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
 })
+
+/**
+ * A script that logs each click, key, input and wheel event the page sees,
+ * with its target, whether it is trusted and its key, if it has one, and
+ * each scroll of the page, with its position, to a box laid over the page's
+ * right edge, which takes no room from the rest.
+ */
+const logInput = `<pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; margin: 0"></pre><script>
+window.log = (line) => { document.getElementById("log").textContent += line + "\\n" }
+for (const type of ["click", "keydown", "input", "wheel"]) {
+  addEventListener(type, (event) => log([type, event.target.id, event.isTrusted, event.key].filter((part) => part !== undefined).join(" ")), true)
+}
+addEventListener("scroll", () => log("scrolled " + scrollY))
+</script>`
+
+/**
+ * A site whose page takes actions: a field, a button, links and a form that
+ * go on to other documents, one of them of the other site, one whose network
+ * never goes quiet once it has loaded and one that answers after
+ * `?slow=<ms>`, a button whose click its handler holds for `?busy=<ms>`, a
+ * long task of `?longtask=<ms>` that starts well after its default wait and
+ * adds an element two seconds after it ends, a button that opens a pop-up, a
+ * frame of its own site, a button its script adds well after the page's
+ * default wait, and room to scroll. It logs the input it sees (`logInput`),
+ * its frame to it too. With the URL of each request it received, its query
+ * included.
+ */
+const makeActingSite = Effect.gen(function*() {
+  const received: Array<string> = []
+  const acting = page(
+    `<h1>Acting</h1><p>${paragraph}</p><input id="q"><button id="button">Button</button>
+<a id="next" href="/next-document">Next</a> <a id="refused" href="/refused">Refused</a>
+<button id="pop-up" onclick="window.open('/pop-up')">Pop-up</button>
+<a id="other-site">Other site</a> <a id="busy-network" href="/busy-network">Busy network</a>
+<a id="slow-link" href="/slow-document">Slow</a>
+<button id="busy-click" onclick="const end = Date.now() + Number(new URLSearchParams(location.search).get('busy')); while (Date.now() < end) {} log('busy click done')">Busy</button>
+<form action="/searched"><input id="search" name="q"><button id="submit">Search</button></form>
+<iframe id="frame" src="/acting-frame"></iframe><div style="height: 5000px"></div>${logInput}<script>
+// The same page, at the address of the other site: localhost and 127.0.0.1 are two sites.
+document.getElementById("other-site").href = location.origin.replace("127.0.0.1", "localhost") + "/acting?case=moved"
+// A long task, of the length ?longtask= gives, well after the page's default wait.
+const longTask = Number(new URLSearchParams(location.search).get("longtask"))
+// Two seconds after it ends, an element the page did not have.
+if (longTask > 0) addEventListener("load", () => setTimeout(() => {
+  const end = Date.now() + longTask
+  while (Date.now() < end) {}
+  setTimeout(() => document.body.append(Object.assign(document.createElement("p"), { id: "after-task", textContent: "After" })), 2000)
+}, ${lateMs}))
+</script>${
+      runAfterLoad(
+        lateMs,
+        "document.body.append(Object.assign(document.createElement('button'), { id: 'late', textContent: 'Late' }))"
+      )
+    }`
+  )
+  const frame = page(
+    `<button id="inner">Inner</button><script>addEventListener("click", (event) => parent.log("frame click " + event.target.id + " " + event.isTrusted), true)</script>`
+  )
+  const server = createServer((incoming, response) => {
+    const url = incoming.url ?? "/"
+    received.push(url)
+    const { pathname, searchParams } = new URL(url, "http://127.0.0.1")
+    // Never answered, so that the page keeps a request open.
+    if (pathname === "/hang") return
+    const referer = new URL(incoming.headers.referer ?? "http://127.0.0.1/")
+    if (pathname === "/slow-document") {
+      const slowMs = Number(new URLSearchParams(referer.search).get("slow"))
+      setTimeout(
+        () =>
+          response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page("<h1>Slow document</h1>")),
+        slowMs
+      )
+      return
+    }
+    const [status, body] = pathname === "/acting"
+      ? [200, acting]
+      : pathname === "/acting-frame"
+      ? [200, frame]
+      : pathname === "/next-document"
+      ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
+      : pathname === "/searched"
+      ? [201, page(`<h1>Searched for ${searchParams.get("q") ?? ""}</h1><p>${paragraph}</p>`)]
+      : pathname === "/refused"
+      ? [403, page("<h1>Access denied</h1>")]
+      : pathname === "/busy-network"
+      // Three requests that never end, more than the default wait's quiet allows.
+      ? [
+        200,
+        page(`<h1>Busy network</h1><p>${paragraph}</p><script>for (const n of [1, 2, 3]) fetch("/hang?" + n)</script>`)
+      ]
+      : pathname === "/pop-up"
+      ? [200, page(`<h1>Pop-up</h1><script>alert("From the pop-up")</script>`)]
+      : [404, page("<h1>Not found</h1>")]
+    response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
+  })
+  return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
+})
+
+/** The lines a page of the acting site logged (`logInput`), as its HTML holds them. */
+const loggedIn = (rawHtml: string | undefined) =>
+  (/<pre id="log"[^>]*>([^<]*)<\/pre>/.exec(rawHtml ?? "")?.[1] ?? "").split("\n").filter((line) => line !== "")
 
 /**
  * Asserts that each hop of the `http` chain and of the `headless` chain sent
@@ -1621,6 +1729,412 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notInclude(data.rawHtml, "First document")
         }))
 
+      it.effect("runs each action as trusted input, in order, and reads the page they left", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/acting`,
+              formats: ["rawHtml"],
+              timeoutMs: 30_000 * timeScale,
+              actions: [
+                { type: "type", selector: "#q", text: "Hi" },
+                { type: "click", selector: "#button" },
+                { type: "click", selector: "#inner", frame: "#frame" },
+                { type: "scroll", y: 600 },
+                // The button comes well after the default wait, so the click waits for it.
+                { type: "wait", for: { type: "selector", selector: "#late" } },
+                { type: "click", selector: "#late" }
+              ]
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict, meta.attempts], [
+            `${origin}/acting`,
+            200,
+            "ok",
+            1
+          ])
+          const lines = loggedIn(data.rawHtml)
+          const expected = [
+            "click q true",
+            "keydown q true H",
+            "keydown q true i",
+            "click button true",
+            "frame click inner true",
+            "scrolled 600",
+            "click late true"
+          ]
+          for (const line of expected) assert.include(lines, line)
+          // In the order the actions came.
+          const places = expected.map((line) => lines.indexOf(line))
+          assert.deepStrictEqual(places, places.toSorted((first, second) => first - second))
+          const wheels = lines.filter((line) => line.startsWith("wheel "))
+          assert.isNotEmpty(wheels)
+          for (const line of wheels) assert.match(line, /^wheel \S* true/, line)
+        }))
+
+      it.effect("reads the document an action takes the page to, with that document's own status", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const cases = [
+            [[{ type: "click", selector: "#next" }], `${origin}/next-document`, 203, "Next document"],
+            // A line break presses Enter, which submits the form the field is in.
+            [
+              [{ type: "type", selector: "#search", text: "rivers\n" }],
+              `${origin}/searched?q=rivers`,
+              201,
+              "Searched for rivers"
+            ],
+            // A click on the form's button, whose submission begins in a task of its own after the click.
+            [
+              [{ type: "type", selector: "#search", text: "lakes" }, { type: "click", selector: "#submit" }],
+              `${origin}/searched?q=lakes`,
+              201,
+              "Searched for lakes"
+            ]
+          ] as const
+          for (const [actions, url, status, holds] of cases) {
+            const { data, meta } = yield* fetcher.fetch(
+              yield* request({ url: `${origin}/acting`, formats: ["rawHtml"], timeoutMs: 20_000 * timeScale, actions })
+            )
+            assert.deepStrictEqual([data.url, meta.status, meta.verdict], [url, status, "ok"])
+            assert.include(data.rawHtml, holds)
+            assert.notInclude(data.rawHtml, "<h1>Acting</h1>")
+          }
+        }))
+
+      it.effect("acts on the page of another site that an action takes the page to", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const otherSite = origin.replace("127.0.0.1", "localhost")
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/acting`,
+              formats: ["rawHtml"],
+              timeoutMs: 20_000 * timeScale,
+              actions: [{ type: "click", selector: "#other-site" }, { type: "click", selector: "#button" }]
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${otherSite}/acting?case=moved`, 200, "ok"])
+          assert.include(loggedIn(data.rawHtml), "click button true")
+        }))
+
+      it.effect("reads the page an action took it to once it has loaded, though its network never goes quiet", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/acting?case=busy-network`,
+              formats: ["rawHtml"],
+              timeoutMs: 8_000 * timeScale,
+              actions: [{ type: "click", selector: "#busy-network" }]
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/busy-network`, 200, "ok"])
+          assert.include(data.rawHtml, "Busy network")
+        }))
+
+      it.effect(
+        "waits past a command's usual 30 seconds for an action's handler, its navigation and a long task, by the page's time",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin } = yield* makeActingSite
+            // How long a handler, a navigation or a long task holds the page: past a command's 30 seconds, and scaled
+            // with the pages' times, so that it fits within the long page's and outlasts the short page's at every scale.
+            const longMs = 32_000 * timeScale
+            const longTimeoutMs = 60_000 * timeScale
+            // Long enough for the wait before a click on a loaded machine, and for the half second it takes to close a
+            // page whose renderer a handler holds, within the tenth kept; shorter than the hold.
+            const shortTimeoutMs = 15_000 * timeScale
+            yield* Effect.all([
+              // A click whose handler holds the page past 30 seconds, and one whose navigation answers after them.
+              Effect.gen(function*() {
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/acting?busy=${longMs}`,
+                    formats: ["rawHtml"],
+                    timeoutMs: longTimeoutMs,
+                    actions: [{ type: "click", selector: "#busy-click" }]
+                  })
+                )
+                assert.strictEqual(meta.verdict, "ok")
+                assert.include(loggedIn(data.rawHtml), "busy click done")
+              }),
+              Effect.gen(function*() {
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/acting?slow=${longMs}`,
+                    formats: ["rawHtml"],
+                    timeoutMs: longTimeoutMs,
+                    actions: [{ type: "click", selector: "#slow-link" }]
+                  })
+                )
+                assert.deepStrictEqual([data.url, meta.verdict], [`${origin}/slow-document`, "ok"])
+                assert.include(data.rawHtml, "Slow document")
+              }),
+              // A click that comes while the page runs a long task, which holds every read of it past 30 seconds.
+              Effect.gen(function*() {
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/acting?longtask=${longMs}`,
+                    formats: ["rawHtml"],
+                    timeoutMs: longTimeoutMs,
+                    actions: [
+                      { type: "wait", for: { type: "time", ms: lateMs + 1_000 } },
+                      { type: "click", selector: "#button" }
+                    ]
+                  })
+                )
+                assert.strictEqual(meta.verdict, "ok")
+                assert.include(loggedIn(data.rawHtml), "click button true")
+              }),
+              Effect.gen(function*() {
+                const startedAt = yield* Clock.currentTimeMillis
+                const error = yield* Effect.flip(
+                  fetcher.fetch(
+                    yield* request({
+                      url: `${origin}/acting?longtask=${longMs}&case=expires`,
+                      timeoutMs: shortTimeoutMs,
+                      actions: [
+                        { type: "wait", for: { type: "time", ms: lateMs + 1_000 } },
+                        { type: "click", selector: "#button" }
+                      ]
+                    })
+                  )
+                )
+                assert.deepStrictEqual([error._tag, error.message], [
+                  "Timeout",
+                  `${origin}/acting: actions[1], a click on #button did not end within the page's time`
+                ])
+                assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, shortTimeoutMs)
+              }),
+              // A wait for an element that comes while the page runs a long task, which holds each check of it.
+              Effect.gen(function*() {
+                const { meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/acting?longtask=${longMs}&case=wait`,
+                    timeoutMs: longTimeoutMs,
+                    actions: [
+                      { type: "wait", for: { type: "time", ms: lateMs + 1_000 } },
+                      { type: "wait", for: { type: "selector", selector: "#button" } }
+                    ]
+                  })
+                )
+                assert.strictEqual(meta.verdict, "ok")
+              }),
+              Effect.gen(function*() {
+                const error = yield* Effect.flip(
+                  fetcher.fetch(
+                    yield* request({
+                      url: `${origin}/acting?longtask=${longMs}&case=wait-expires`,
+                      timeoutMs: shortTimeoutMs,
+                      actions: [
+                        { type: "wait", for: { type: "time", ms: lateMs + 1_000 } },
+                        { type: "wait", for: { type: "selector", selector: "#button" } }
+                      ]
+                    })
+                  )
+                )
+                assert.deepStrictEqual([error._tag, error.message], [
+                  "Timeout",
+                  `${origin}/acting: actions[1], the wait for the element #button did not end within the page's time`
+                ])
+              }),
+              // A wait for an element that comes after the long task: its first check is held, answers no, and the next comes
+              // soon after, not as long after as the hold.
+              Effect.gen(function*() {
+                const { meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/acting?longtask=${longMs}&case=after-task`,
+                    timeoutMs: longTimeoutMs,
+                    actions: [
+                      { type: "wait", for: { type: "time", ms: lateMs + 1_000 } },
+                      { type: "wait", for: { type: "selector", selector: "#after-task" } }
+                    ]
+                  })
+                )
+                assert.strictEqual(meta.verdict, "ok")
+              }),
+              // A handler that holds the page past its time ends with a timeout that names its action.
+              Effect.gen(function*() {
+                const startedAt = yield* Clock.currentTimeMillis
+                const error = yield* Effect.flip(
+                  fetcher.fetch(
+                    yield* request({
+                      url: `${origin}/acting?busy=${longMs}&case=expires`,
+                      timeoutMs: shortTimeoutMs,
+                      actions: [{ type: "click", selector: "#busy-click" }]
+                    })
+                  )
+                )
+                assert.deepStrictEqual([error._tag, error.message], [
+                  "Timeout",
+                  `${origin}/acting: actions[0], a click on #busy-click did not end within the page's time`
+                ])
+                assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, shortTimeoutMs)
+              })
+            ], { concurrency: "unbounded", discard: true })
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect("fails with ActionFailed, and tries nothing else, when an action's element is not there", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeActingSite
+          // The late button is not there yet: an action does not wait for its element.
+          const cases = [
+            [
+              "/acting?case=absent",
+              { type: "click", selector: "#absent" },
+              "a click on #absent: No element matches #absent"
+            ],
+            ["/acting?case=late", { type: "click", selector: "#late" }, "a click on #late: No element matches #late"],
+            [
+              "/acting?case=frame",
+              { type: "type", selector: "#absent", frame: "#frame", text: "Hi" },
+              "typing into #absent in the frame #frame: No element matches #absent in the frame #frame"
+            ]
+          ] as const
+          for (const [path, action, message] of cases) {
+            const error = yield* Effect.flip(
+              fetcher.fetch(
+                yield* request({ url: `${origin}${path}`, actions: [{ type: "click", selector: "#button" }, action] })
+              )
+            )
+            assert.deepStrictEqual(
+              [error._tag, error.message, error._tag === "ActionFailed" ? error.index : -1],
+              ["ActionFailed", `actions[1], ${message}`, 1],
+              path
+            )
+            assert.strictEqual(received.filter((url) => url === path).length, 1, path)
+          }
+        }))
+
+      it.effect("fails with Timeout within the request's time when an action does not end in the page's time", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeActingSite
+          const timeoutMs = 5_000 * timeScale
+          const cases = [
+            [
+              "/acting?case=wait",
+              { type: "wait", for: { type: "selector", selector: "#never" } },
+              "the wait for the element #never"
+            ],
+            // Two thousand pixels a second, so the page's time runs out long before.
+            ["/acting?case=scroll", { type: "scroll", y: 100_000 }, "a scroll"]
+          ] as const
+          yield* Effect.forEach(cases, ([path, action, description]) =>
+            Effect.gen(function*() {
+              const startedAt = yield* Clock.currentTimeMillis
+              const error = yield* Effect.flip(
+                fetcher.fetch(yield* request({ url: `${origin}${path}`, timeoutMs, actions: [action] }))
+              )
+              const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+              assert.strictEqual(error._tag, "Timeout", path)
+              assert.strictEqual(
+                error.message,
+                `${origin}/acting: actions[0], ${description} did not end within the page's time`,
+                path
+              )
+              // It runs until the page's time is out, the tenth kept for reading and rendering aside.
+              assert.isAtLeast(tookMs, timeoutMs * 0.85, path)
+              assert.isBelow(tookMs, timeoutMs, path)
+              assert.strictEqual(received.filter((url) => url === path).length, 1, path)
+            }), { concurrency: "unbounded" })
+        }))
+
+      it.effect("takes no other attempt once its input has begun, whatever the page then ends with", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const playbooks = yield* Playbooks
+          const local = Site.Site.make("127.0.0.1")
+          yield* playbooks.reset(local)
+          const { origin, received } = yield* makeActingSite
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/acting?case=refused`,
+                actions: [{ type: "click", selector: "#refused" }]
+              })
+            )
+          )
+          // The default rules for a block would wait, then take a new Session.
+          assert.deepStrictEqual([error._tag, error._tag === "Blocked" ? error.attempts : 0], ["Blocked", 1])
+          // The Playbook learns how the page ended before the click: the refusal was the caller's input's doing.
+          assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+            headless: { attempts: 1, succeeded: 1, successRate: 1 }
+          })
+          assert.deepStrictEqual(received.filter((url) => url === "/acting?case=refused" || url === "/refused"), [
+            "/acting?case=refused",
+            "/refused"
+          ])
+        }))
+
+      it.effect("refuses an action's selector the browser cannot read before asking for the page", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeActingSite
+          for (
+            const action of [
+              { type: "click", selector: "p[[" },
+              { type: "scroll", y: 100, selector: "#box", frame: "iframe[[" }
+            ]
+          ) {
+            const error = yield* Effect.flip(
+              fetcher.fetch(yield* request({ url: `${origin}/acting`, actions: [action] }))
+            )
+            assert.strictEqual(error._tag, "InvalidRequest")
+            assert.match(error.message, /^The browser cannot read the selector (p\[\[|iframe\[\[)$/)
+          }
+          assert.deepStrictEqual(received, [])
+        }))
+
+      it.effect("goes on when a click opens a pop-up of the page's own site that opens a dialog", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeActingSite
+          const timeoutMs = 20_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/acting?case=pop-up`,
+              formats: ["rawHtml"],
+              timeoutMs,
+              actions: [{ type: "click", selector: "#pop-up" }, { type: "click", selector: "#button" }]
+            })
+          )
+          assert.deepStrictEqual([meta.status, meta.verdict], [200, "ok"])
+          assert.include(received, "/pop-up")
+          assert.include(loggedIn(data.rawHtml), "click button true")
+          assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs / 2)
+        }))
+
+      it.effect("runs the actions on each page of a request of several URLs", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const urls = [`${origin}/acting?page=1`, `${origin}/acting?page=2`]
+          const { pages } = yield* fetcher.fetchUrls(
+            Schema.decodeUnknownSync(FetchUrlsRequest)({
+              urls,
+              formats: ["rawHtml"],
+              actions: [{ type: "click", selector: "#button" }]
+            })
+          )
+          assert.deepStrictEqual(pages.map((fetched) => fetched.url), urls)
+          for (const fetched of pages) {
+            assert.strictEqual(fetched.status, "succeeded", fetched.url)
+            assert.include(loggedIn(fetched.status === "succeeded" ? fetched.data.rawHtml : ""), "click button true")
+          }
+        }))
+
       it.effect("answers a page's dialogs at once: accepts an alert, and dismisses a confirm and a prompt", () =>
         Effect.gen(function*() {
           const timeoutMs = 20_000 * timeScale
@@ -1813,6 +2327,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(error._tag, "InvalidRequest")
         }))
 
+      it.effect("refuses actions for a diagnostic attempt, which reads its page as it loads", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const error = yield* Effect.flip(
+            fetcherDiagnose(`${origin}/article`, {}, { actions: [{ type: "click", selector: "a" }] })
+          )
+          assert.strictEqual(error._tag, "InvalidRequest")
+        }))
+
       it.effect("judges a page in http Mode as sent: a refusal is Blocked at once", () =>
         Effect.gen(function*() {
           const error = yield* Effect.flip(fetchPath("/held-refusal", { mode: "http" }))
@@ -1964,6 +2487,72 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(fetched.data.markdown, reportMarkdown)
         }))
 
+      it.effect("fails a request with actions whose page is a PDF, Chrome's to show or to save, before any action", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const playbooks = yield* Playbooks
+          const local = Site.Site.make("127.0.0.1")
+          const { origin } = yield* LocalSite
+          const cases = [
+            [{ type: "click", selector: "#absent" }, "actions[0], a click on #absent"],
+            [
+              { type: "wait", for: { type: "selector", selector: "#never-there" } },
+              "actions[0], the wait for the element #never-there"
+            ]
+          ] as const
+          for (const path of ["/report.pdf", "/report-attached"]) {
+            for (const [action, named] of cases) {
+              yield* playbooks.reset(local)
+              const error = yield* Effect.flip(
+                fetcher.fetch(yield* request({ url: `${origin}${path}`, mode: "headless", actions: [action] }))
+              )
+              assert.deepStrictEqual(
+                [error._tag, error.message, error._tag === "ActionFailed" ? error.index : -1],
+                [
+                  "ActionFailed",
+                  `${named}: ${origin}${path} is a PDF, whose text is read from its body: actions do not reach it`,
+                  0
+                ],
+                `${path} ${action.type}`
+              )
+              // The attempt ended with no Verdict, so the Playbook learns nothing of it, whichever kind of PDF.
+              assert.deepStrictEqual((yield* playbooks.show(local)).modes, {}, `${path} ${action.type}`)
+            }
+          }
+        }))
+
+      it.effect("reads the PDF an action takes the page to, without waiting for its condition", () =>
+        Effect.gen(function*() {
+          const { data, meta } = yield* fetchPath("/to-report", {
+            mode: "headless",
+            formats: ["markdown"],
+            timeoutMs: 20_000 * timeScale,
+            actions: [{ type: "click", selector: "#report" }],
+            waitFor: { type: "selector", selector: "#never-there" }
+          })
+          assert.deepStrictEqual([meta.status, meta.verdict], [200, "ok"])
+          assert.strictEqual(data.markdown, reportMarkdown)
+        }))
+
+      it.effect("stays on the page when an action leads on to a PDF Chrome would save, as Chrome does", () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* LocalSite
+          // Other cases fetch the PDF too, so its requests are counted, not looked for.
+          const asked = () => received.filter(({ line }) => line.startsWith("GET /report-attached ")).length
+          const before = asked()
+          const { data, meta } = yield* fetchPath("/to-report", {
+            mode: "headless",
+            formats: ["text"],
+            fullPage: true,
+            timeoutMs: 20_000 * timeScale,
+            actions: [{ type: "click", selector: "#attached" }]
+          })
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/to-report`, 200, "ok"])
+          assert.include(data.text, "Reports")
+          // The click did lead on to the PDF.
+          assert.strictEqual(asked() - before, 1)
+        }))
+
       it.effect("gives a PDF among several URLs its own text, or its own error", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
@@ -2020,7 +2609,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         }))
 
       it.effect(
-        "refuses a private address, a file to download, a Mode not available yet, a wait condition in http Mode, a country the route cannot choose and an operating system no Session can present",
+        "refuses a private address, a file to download, a Mode not available yet, a wait condition or actions in http Mode, a country the route cannot choose and an operating system no Session can present",
         () =>
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
@@ -2030,6 +2619,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               [{ url: `${origin}/data.csv` }, "InvalidRequest"],
               [{ url: `${origin}/article`, mode: "headed" }, "InvalidRequest"],
               [{ url: `${origin}/article`, mode: "http", waitFor: { type: "networkQuiet" } }, "InvalidRequest"],
+              [
+                { url: `${origin}/article`, mode: "http", actions: [{ type: "click", selector: "a" }] },
+                "InvalidRequest"
+              ],
               [{ url: `${origin}/article`, country: "FR" }, "InvalidRequest"],
               // No Persona library holds macOS devices yet, and Linux is no other machine's own.
               [
@@ -2265,27 +2858,40 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         )
       }))
 
-    it.effect("loads a request with a wait condition in headless alone, even where the Site's Playbook starts in http", () =>
-      Effect.gen(function*() {
-        const playbooks = yield* Playbooks
-        const { received } = yield* LocalSite
-        const local = Site.Site.make("127.0.0.1")
-        const sent = () => received.filter(({ line }) => line.startsWith("GET /article ")).length
-        yield* playbooks.reset(local)
-        const waitFor = { type: "time", ms: 100 } as const
-        // A request without one would start in http: first as a probe, then
-        // as the Playbook expects, after 18 successes there.
-        for (const why of ["probed", "learned"] as const) {
-          assert.strictEqual(yield* playbooks.startingMode(local), "http", why)
-          const before = sent()
-          const { meta } = yield* fetchPath("/article", { waitFor })
-          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts, sent() - before], ["headless", "ok", 1, 1])
-          for (let attempt = 0; attempt < 18; attempt++) {
-            yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
+    it.effect(
+      "loads a request with a wait condition or actions in headless alone, even where the Site's Playbook starts in http",
+      () =>
+        Effect.gen(function*() {
+          const playbooks = yield* Playbooks
+          const { received } = yield* LocalSite
+          const local = Site.Site.make("127.0.0.1")
+          const sent = () => received.filter(({ line }) => line.startsWith("GET /article ")).length
+          const cases = [
+            { waitFor: { type: "time", ms: 100 } },
+            { actions: [{ type: "click", selector: "h1" }] }
+          ] as const
+          for (const fields of cases) {
+            yield* playbooks.reset(local)
+            // A request without them would start in http: first as a probe, then
+            // as the Playbook expects, after 18 successes there.
+            for (const why of ["probed", "learned"] as const) {
+              const name = `${why} ${JSON.stringify(fields)}`
+              assert.strictEqual(yield* playbooks.startingMode(local), "http", name)
+              const before = sent()
+              const { meta } = yield* fetchPath("/article", fields)
+              assert.deepStrictEqual(
+                [meta.mode, meta.verdict, meta.attempts, sent() - before],
+                ["headless", "ok", 1, 1],
+                name
+              )
+              for (let attempt = 0; attempt < 18; attempt++) {
+                yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
+              }
+            }
           }
-        }
-        yield* playbooks.reset(local)
-      }))
+          yield* playbooks.reset(local)
+        })
+    )
 
     it.effect("escalates a check http reads as a refusal to headless under the default rules, after one new Session", () =>
       Effect.gen(function*() {

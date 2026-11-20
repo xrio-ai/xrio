@@ -67,6 +67,20 @@ export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {
   timeoutMs: Schema.Int
 }) {}
 
+/**
+ * One of the request's actions could not be carried out on the page: its
+ * element was not there, had no box to aim at, or was in a frame the action
+ * cannot reach; or the page the request asks for is a PDF, whose text no
+ * action reaches, and the first action fails before any runs. A selector the
+ * browser cannot read is `InvalidRequest` instead, and an action that runs
+ * out of time is `Timeout`.
+ */
+export class ActionFailed extends Schema.TaggedError<ActionFailed>()("ActionFailed", {
+  message: Schema.String,
+  /** The action's place in the request's `actions`, from 0. */
+  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+}) {}
+
 /** The LLM could not produce output that matches the requested schema. */
 export class ExtractionFailed extends Schema.TaggedError<ExtractionFailed>()("ExtractionFailed", {
   message: Schema.String
@@ -87,6 +101,7 @@ export const XrioError = Schema.Union([
   Blocked,
   NavigationFailed,
   Timeout,
+  ActionFailed,
   ExtractionFailed,
   Internal
 ])
@@ -102,6 +117,7 @@ export const ErrorType = Schema.Literals([
   "blocked",
   "navigation_failed",
   "timeout",
+  "action_failed",
   "extraction_failed",
   "internal"
 ])
@@ -125,6 +141,7 @@ export const errorInfo: { readonly [Tag in XrioError["_tag"]]: ErrorInfo } = {
   Blocked: { type: "blocked", status: 502, retryable: true },
   NavigationFailed: { type: "navigation_failed", status: 502, retryable: true },
   Timeout: { type: "timeout", status: 504, retryable: true },
+  ActionFailed: { type: "action_failed", status: 422, retryable: false },
   ExtractionFailed: { type: "extraction_failed", status: 502, retryable: false },
   Internal: { type: "internal", status: 500, retryable: false }
 }

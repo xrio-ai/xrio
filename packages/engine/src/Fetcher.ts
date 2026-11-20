@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
 import {
+  ActionFailed,
   Blocked,
   BlockVerdict,
   type EndedPage,
@@ -22,6 +23,7 @@ import {
 import { type CdpError, Page, type Protocol, type Targets } from "@xrio/driver"
 import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Match, Option, Schema, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
+import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
@@ -39,7 +41,14 @@ import * as Verdict from "./Verdict.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
 /** The errors a Fetch can end with. */
-export type FetchError = InvalidRequest | ForbiddenTarget | Blocked | NavigationFailed | Timeout | Internal
+export type FetchError =
+  | InvalidRequest
+  | ForbiddenTarget
+  | Blocked
+  | NavigationFailed
+  | Timeout
+  | ActionFailed
+  | Internal
 
 /** How to run a Fetch. */
 export interface FetchOptions {
@@ -80,21 +89,22 @@ export class Fetcher extends Context.Service<Fetcher, {
    * in the browser and, once the check passes, replaces itself with the page
    * asked for. So after a document the Verdict reads as a block, the rules'
    * `wait` waits for the page to navigate itself, and judges each document it
-   * brings: for `waitMs` when an action after it can still run, and otherwise
-   * until the time the request gives the page runs out, `timeoutMs` less a
-   * tenth kept for reading and rendering. Chrome's own error page for a refusal
-   * without a body runs nothing of the site's, and is not waited for.
-   * `new-session` and `new-exit` close the attempt's Session and try again in a
-   * new one. `escalate` tries again in the next Mode, `http` to `headless`, in
-   * the same Session, whose cookies the page keeps, unless the page was a
-   * block, when a new Session meets the site instead of the one it refused.
-   * A Fetch whose last attempt was a block fails with `Blocked`.
+   * brings: for `waitMs` when an action of the rules after it can still run,
+   * and otherwise until the time the request gives the page runs out,
+   * `timeoutMs` less a tenth kept for reading and rendering. Chrome's own
+   * error page for a refusal without a body runs nothing of the site's, and
+   * is not waited for. `new-session` and `new-exit` close the attempt's
+   * Session and try again in a new one. `escalate` tries again in the next
+   * Mode, `http` to `headless`, in the same Session, whose cookies the page
+   * keeps, unless the page was a block, when a new Session meets the site
+   * instead of the one it refused. A Fetch whose last attempt was a block
+   * fails with `Blocked`.
    * `meta.attempts` counts the attempts, and `meta.cost` counts the bytes
    * and the browser time of every Session the Fetch used, with their price
    * under the Engine's rates, if it has any (`Cost.Rates`). An attempt that
-   * a `timeout`'s action could follow waits for its page's first answer for
-   * at most half the page's time left, so that the rest is left for that
-   * action.
+   * an action of the rules could follow after a `timeout` waits for its page's
+   * first answer for at most half the page's time left, so that the rest is
+   * left for that action.
    *
    * A request's wait condition (`waitFor`) is watched from before the page is
    * asked for, and waited for once the page's Verdict is no block, until the
@@ -104,6 +114,23 @@ export class Fetcher extends Context.Service<Fetcher, {
    * page is asked for; the Retry Rules act on neither, and the Site's Playbook
    * learns nothing from them. Only a browser Mode renders the page, so a
    * request in `auto` with a wait condition runs every attempt in `headless`.
+   *
+   * A request's actions (`actions`) are prepared on the page from before it
+   * is asked for, so that a selector the browser cannot read fails with
+   * `InvalidRequest` before anything is sent, and run in order once the
+   * page's Verdict is no block, before its wait condition; the page is then
+   * read and judged again, the document the actions left with its own
+   * status. An action whose element cannot be aimed at fails the Fetch with
+   * `ActionFailed`, and so does a request with actions whose page is a PDF,
+   * before any runs; an action that does not end in the page's time fails it
+   * with `Timeout`. Once the first action that sends input has begun, the Retry
+   * Rules take nothing more for the Fetch, whatever its attempt ends with:
+   * another attempt would send that input again, which may change something
+   * on the site twice. The Site's Playbook then learns how the page ended
+   * before that input, as the rules act on it, since what it did after is the
+   * caller's input's doing. Each action is bounded by the page's time alone,
+   * past a command's usual 30 seconds. Only a browser Mode renders the page,
+   * so a request in `auto` with actions runs every attempt in `headless`.
    *
    * A request that names its Mode runs every attempt in it, and is never
    * escalated. In `auto`, the first attempt runs in the Mode the Site's
@@ -141,8 +168,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * later attempt gets none ends with the attempt before it.
    *
    * Each attempt teaches its Site's Playbook how it ended (see
-   * {@link verdictOf}), and the Engine's metrics count it and time the Fetch
-   * (`Telemetry`).
+   * {@link verdictOf}), or, once the request's input has begun, how it had
+   * ended before that input, and the Engine's metrics count it and time the
+   * Fetch (`Telemetry`).
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
   /**
@@ -184,7 +212,7 @@ export class Fetcher extends Context.Service<Fetcher, {
    * rules' wait, so that its time is left for that action. Each attempt waits
    * for its turn among its Site's requests as a Fetch's does. It loads its
    * page, so it refuses `http` Mode, and its options say how it waits, so it
-   * refuses a wait condition.
+   * refuses a wait condition and actions.
    */
   readonly diagnose: (
     request: FetchRequest,
@@ -222,11 +250,11 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
 
 /**
  * Refuses what every page of a request shares and the Fetcher cannot carry
- * out: a Mode not available yet, or a wait condition in `http` Mode, which
- * renders nothing to wait for.
+ * out: a Mode not available yet, or a wait condition or actions in `http`
+ * Mode, which renders nothing to wait for or act on.
  */
 export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
-  function*(request: Pick<FetchRequest, "mode" | "waitFor">) {
+  function*(request: Pick<FetchRequest, "mode" | "waitFor" | "actions">) {
     if (request.mode === "headed") {
       return yield* new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" })
     }
@@ -235,15 +263,21 @@ export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
         message: "A wait condition needs a Mode that renders the page, and http renders nothing: use auto or headless"
       })
     }
+    if (request.mode === "http" && request.actions !== undefined) {
+      return yield* new InvalidRequest({
+        message: "Actions need a Mode that renders the page, and http renders nothing: use auto or headless"
+      })
+    }
     return yield* Effect.void
   }
 )
 
 /**
  * Refuses a request the Fetcher cannot carry out, before anything starts for
- * it: a Mode not available yet, a wait condition in `http` Mode, which
- * renders nothing to wait for, or a URL the Guard refuses. The Relay refuses
- * such a URL too, but only as a network error; this says why.
+ * it: a Mode not available yet, a wait condition or actions in `http` Mode,
+ * which renders nothing to wait for or act on, or a URL the Guard refuses.
+ * The Relay refuses such a URL too, but only as a network error; this says
+ * why.
  */
 export const checkRequest = Effect.fn("Fetcher.checkRequest")(
   function*(request: FetchRequest, guard: Guard["Service"]) {
@@ -576,12 +610,18 @@ interface AttemptPlan {
    */
   readonly waitUntil: (verdict: BlockVerdict) => Effect.Effect<number | undefined>
   /** Whether an action of the rules could follow, once the page has ended as `verdict`. */
-  readonly actionCanFollow: (verdict: VerdictName) => boolean
+  readonly retryActionCanFollow: (verdict: VerdictName) => boolean
   /**
    * The share of the page's time left that it may take to give its first
    * answer: below 1 when an action of the rules could follow a `timeout`.
    */
   readonly answerShare: number
+  /**
+   * Tells the rules that the attempt is about to send the request's input to
+   * its page, after which they take nothing more, whatever the attempt ends
+   * with: another attempt would send that input again.
+   */
+  readonly inputBegins: Effect.Effect<void>
 }
 
 /** An attempt the Retry Rules acted on: how it ended, how long it took, and what they did then. */
@@ -733,6 +773,22 @@ const failures = () => ({
   TargetNotSetUp: (error: Targets.TargetNotSetUp) => Effect.fail(notSetUp(error))
 })
 
+/**
+ * The error of a request with actions whose page is a PDF, shown by Chrome or
+ * one it would save: Xrio reads a PDF's text from its body, which is never in
+ * the page, and Chrome's viewer holds nothing an action could reach, so the
+ * actions cannot run. It names the first, `actions`' own description of it.
+ */
+const actionsOnPdf = (url: string, actions: Action.Prepared) =>
+  Effect.fail(
+    new ActionFailed({
+      message: `${actions.first}: ${
+        withoutQuery(url)
+      } is a PDF, whose text is read from its body: actions do not reach it`,
+      index: 0
+    })
+  )
+
 /** The message of a request whose selector the browser cannot read: the caller's mistake, `InvalidRequest`. */
 const selectorRefused = (error: Page.InvalidSelector) => `The browser cannot read the selector ${error.selector}`
 
@@ -749,6 +805,17 @@ export const diagnosticError = (error: DiagnosisFailure): NonNullable<Diagnostic
     ? { type: "InvalidRequest", message: selectorRefused(error) }
     : { type: "Internal", message: internalMessage(error) }
 
+/**
+ * What `learn` is given of an attempt's page: its Verdict; whether it is a
+ * PDF, since a PDF with no text teaches the Playbook nothing (`verdictOf`);
+ * and how long a block took to clear.
+ */
+interface Learned {
+  readonly verdict: VerdictName
+  readonly pdf: boolean
+  readonly clearedAfterMs?: number | undefined
+}
+
 /** How a page an attempt judged ended it, or how the attempt failed. */
 type AttemptExit<A> = Exit.Exit<A & { readonly verdict: VerdictName }, { readonly _tag: string }>
 
@@ -761,8 +828,10 @@ type AttemptExit<A> = Exit.Exit<A & { readonly verdict: VerdictName }, { readonl
  * where Chrome shows it as it would. One the site refused is a block, as
  * `attemptHeld` judges it. A file to download, a PDF that cannot be read, a
  * page closed because one of its targets was not set up, a wait condition the
- * browser cannot read or that did not hold in the page's time, a failure of the
- * Engine's own, and an attempt cut short have none.
+ * browser cannot read or that did not hold in the page's time, an action whose
+ * element is not there or that did not end in the page's time, a request with
+ * actions whose page is a PDF, a failure of the Engine's own, and an attempt
+ * cut short have none.
  */
 const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): VerdictName | undefined => {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause))
@@ -846,9 +915,9 @@ export interface FetcherOptions {
  * Keeps the parse of the latest read of a Fetch's page, for its render, in a
  * scope of its own within `scope`, the Fetch's, and lets each earlier read's
  * go once a later read succeeds: a page an attempt reads again, after a block
- * replaced itself or a wait condition held, and the page of an attempt
- * before a retry, which stays the Fetch's result when the retry never
- * begins. The latest read's parse goes with `scope`.
+ * replaced itself, after its actions ran or after a wait condition held, and
+ * the page of an attempt before a retry, which stays the Fetch's result when
+ * the retry never begins. The latest read's parse goes with `scope`.
  */
 const latestReadIn = (scope: Scope.Scope) => {
   let latest: Scope.Closeable | undefined
@@ -962,12 +1031,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * and `escalate` in the next Mode of `modes`, in the same Session unless the
    * page was a block, when a new Session meets the site instead of the one it
    * refused. One that cannot begin, with no turn or no time for its page,
-   * leaves the attempt before it as the last. `plan` tells `load` how the
-   * rules shape the attempt: when its `wait` ends, and how long its page may
-   * take to answer. Each Fresh Session's Exit IP check gets at most
-   * `checkShare` of the request's time left, and `usage` counts every
-   * Session's, the closed ones' and that of an attempt that did not begin
-   * included.
+   * leaves the attempt before it as the last; an attempt whose request's
+   * input has begun (`plan`'s `inputBegins`) is the last, whatever it ends
+   * with. `plan` tells `load` how the rules shape the attempt: when its
+   * `wait` ends, and how long its page may take to answer. Each Fresh
+   * Session's Exit IP check gets at most `checkShare` of the request's time
+   * left, and `usage` counts every Session's, the closed ones' and that of an
+   * attempt that did not begin included.
    *
    * Each attempt's page lives in a scope of its own inside its Session's,
    * forked once the Session is ready, and its turn in a scope beside them.
@@ -1000,6 +1070,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         const mode = modes[rung]!
         const attemptTook = yield* Stopwatch.start
         const taken = new Set<RetryAction>()
+        let inputBegun = false
         const situation = (pageCanWait: boolean): NextAction.Situation => ({
           pageCanWait,
           direct: pool.direct,
@@ -1009,17 +1080,20 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         })
         // The rules' next action for the page once it has ended as `verdict`.
         const nextAfter = (verdict: VerdictName) => NextAction.next(rules, verdict, taken, situation(false))
-        const actionCanFollow = (verdict: VerdictName) => nextAfter(verdict) !== undefined
+        const retryActionCanFollow = (verdict: VerdictName) => nextAfter(verdict) !== undefined
         const plan: AttemptPlan = {
           waitUntil: Effect.fn("Fetcher.waitUntil")(function*(verdict: BlockVerdict) {
             if (NextAction.next(rules, verdict, taken, situation(true)) !== "wait") return undefined
             taken.add("wait")
-            return actionCanFollow(verdict)
+            return retryActionCanFollow(verdict)
               ? Math.min((yield* Clock.currentTimeMillis) + rules.waitMs, deadline)
               : deadline
           }),
-          actionCanFollow,
-          answerShare: actionCanFollow("timeout") ? answerShare : 1
+          retryActionCanFollow,
+          answerShare: retryActionCanFollow("timeout") ? answerShare : 1,
+          inputBegins: Effect.sync(() => {
+            inputBegun = true
+          })
         }
         // The turns' scope is forked before the Session's, so that the
         // request's scope, closing, closes the Session before the turns.
@@ -1081,8 +1155,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         if (Exit.isFailure(begun)) return yield* Effect.failCause(begun.cause)
         const { session, outcome } = begun.value
         const verdict = retryVerdict(outcome)
-        const action = verdict === undefined ? undefined : nextAfter(verdict)
-        if (verdict === undefined || action === undefined || (yield* Clock.currentTimeMillis) >= deadline) {
+        const retryAction = verdict === undefined || inputBegun ? undefined : nextAfter(verdict)
+        if (verdict === undefined || retryAction === undefined || (yield* Clock.currentTimeMillis) >= deadline) {
           const ended: Ended<A, E> = {
             outcome,
             session,
@@ -1094,19 +1168,19 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           return ended
         }
         yield* Effect.logInfo("The attempt's page was not ok, so the Retry Rules try again").pipe(
-          Effect.annotateLogs({ session: session.id, attempt: attempts, mode, verdict, action })
+          Effect.annotateLogs({ session: session.id, attempt: attempts, mode, verdict, action: retryAction })
         )
-        retried.push({ verdict, action, tookMs: yield* attemptTook, begun: true })
-        const keepsSession = action === "escalate" && !isBlock(verdict)
+        retried.push({ verdict, action: retryAction, tookMs: yield* attemptTook, begun: true })
+        const keepsSession = retryAction === "escalate" && !isBlock(verdict)
         yield* close(keepsSession)
         // A closed Session is read once it has closed, so that its browser time covers its closing.
         if (!keepsSession) carried = yield* usedBy(session, carried)
         kept = keepsSession ? { session, scope: sessionScope, turns } : undefined
-        if (action === "escalate") {
+        if (retryAction === "escalate") {
           rung++
           takenInMode.clear()
         } else {
-          takenInMode.add(action)
+          takenInMode.add(retryAction)
         }
         before = { outcome, session, mode, attempts }
       }
@@ -1144,9 +1218,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * answer as its headers arrive. A navigation the browser could not load at
    * all is returned, for the attempt to fail with, and so are a renderer that
    * crashed while loading it and a page that gave no answer by the time
-   * `plan` gives it. The request's wait condition, if any, is watched from
-   * before the navigation, so that a selector the browser cannot read fails
-   * before the page is asked for.
+   * `plan` gives it. The request's wait condition and actions, if any, are
+   * prepared from before the navigation, so that a selector the browser
+   * cannot read fails before the page is asked for.
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
     function*(request: FetchRequest, session: Session, turn: Turn, deadline: number, plan: AttemptPlan) {
@@ -1172,6 +1246,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       const ready = request.waitFor === undefined
         ? undefined
         : yield* WaitCondition.watch(page, request.waitFor, request.url, content)
+      const actions = request.actions === undefined
+        ? undefined
+        : yield* Action.prepare(page, snapshot, request.actions, request.url, content)
       yield* turn.start
       // The time left read now, once the page is open and the request has
       // started, so that the navigation ends by `deadline`.
@@ -1186,7 +1263,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           PageCrashed: (error) => Effect.succeed(error)
         })
       )
-      return { page, snapshot, bodies, navigation, ready }
+      return { page, snapshot, bodies, navigation, ready, actions }
     }
   )
 
@@ -1198,23 +1275,28 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * to replace itself, and each document it brings is judged. A page that was
    * first a block and then replaced itself with one that is not, as a check in
    * the browser does once it passes, gives how long that took, from the block's
-   * Verdict to the new page's. A page that is then no block waits for the
-   * request's wait condition, if any (`ready`), until `deadline`, and is read
-   * and judged again once it holds; one whose condition does not hold by then
-   * fails with `NotReady`.
+   * Verdict to the new page's. A page that is then no block runs the
+   * request's actions, if any: before the first that sends input, it tells
+   * `plan` that input begins and gives `beforeInput` how the page had ended
+   * until then. It then waits for the request's wait condition, if any
+   * (`ready`). All of it ends by `deadline`, and the page is read and judged
+   * again; one whose condition does not hold by then fails with `NotReady`,
+   * and an action fails as `Action.Prepared` says.
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
     opened: OpenedPage & {
       readonly navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer
       readonly ready: WaitCondition.Watched | undefined
+      readonly actions: Action.Prepared | undefined
     },
     plan: AttemptPlan,
     deadline: number,
-    keep: KeepRead
+    keep: KeepRead,
+    beforeInput: (page: Learned) => Effect.Effect<void>
   ) {
     const { url } = request
-    const { navigation, ready, snapshot } = opened
+    const { actions, navigation, ready, snapshot } = opened
     if (
       navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
       navigation instanceof NoAnswer
@@ -1246,7 +1328,21 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     }
     // How long a block took to clear, before any wait of the caller's.
     const clearedAfterMs = blockedFor === undefined || isBlock(read.verdict) ? undefined : yield* blockedFor
-    // A PDF's text is in its body, read as it arrived, never in the page, so it waits for nothing.
+    if (actions !== undefined && !isBlock(read.verdict)) {
+      if (read.pdf) return yield* actionsOnPdf(read.navigation.url, actions)
+      const verdict = read.verdict
+      yield* actions.run(
+        deadline,
+        plan.inputBegins.pipe(
+          Effect.andThen(
+            beforeInput({ verdict, pdf: read.pdf, ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }) })
+          )
+        )
+      )
+      // The document the actions left, which may be another, a PDF or a block among them.
+      read = yield* judged(request, opened, keep)
+    }
+    // A PDF's text is in its body, read as it arrived, never in the page, so its wait condition waits for nothing.
     if (ready !== undefined && !isBlock(read.verdict) && !read.pdf) {
       if (!(yield* ready.until(deadline))) {
         return yield* new NotReady({ url: read.navigation.url, condition: ready.description })
@@ -1278,10 +1374,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   const learn = Effect.fn("Fetcher.learn")(function*(
     request: FetchRequest,
     mode: ResolvedMode,
-    exit: Exit.Exit<
-      { readonly verdict: VerdictName; readonly pdf: boolean; readonly clearedAfterMs?: number | undefined },
-      { readonly _tag: string }
-    >
+    exit: Exit.Exit<Learned, { readonly _tag: string }>
   ) {
     const verdict = verdictOf(exit)
     if (verdict === undefined) return
@@ -1397,7 +1490,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   /**
    * An attempt in `headless` Mode: the page its Session loads, judged; or a
    * PDF Chrome would save as a file, held at its response, as `http` Mode
-   * holds a response, and read as one.
+   * holds a response, and read as one. Its Site's Playbook and the Engine's
+   * metrics learn how the page ended before the request's input, when it
+   * sent any, as the Retry Rules act on it: what the page did after is the
+   * caller's input's doing, which may take it to a page of another Site, or
+   * to a refusal of its own.
    */
   const loadedPage = (request: FetchRequest, deadline: number, keep: KeepRead) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
@@ -1405,15 +1502,29 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // Holding the response fails the navigation, which then has nothing more to say.
       const held = loaded.navigation instanceof Page.NavigationError ? loaded.bodies.held() : Option.none()
       if (Option.isSome(held)) {
+        const { actions } = loaded
+        // A held response is a PDF, whose text is read and which is never shown, so actions do not reach it: the
+        // attempt fails inside the step the Playbook learns from, which then learns nothing, as for a PDF Chrome shows.
         const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep)).pipe(
+          Effect.flatMap((heldPdf) =>
+            actions === undefined ? Effect.succeed(heldPdf) : actionsOnPdf(heldPdf.url, actions)
+          ),
           Effect.onExit((exit) => learn(request, "headless", exit))
         )
         return fetched
       }
+      let beforeInput: Learned | undefined
       const { navigation, pdf, response, source, verdict, inspected } = yield* whileSetUp(
         session,
-        attempt(request, loaded, plan, deadline, keep)
-      ).pipe(Effect.onExit((exit) => learn(request, "headless", exit)))
+        attempt(request, loaded, plan, deadline, keep, (page) =>
+          Effect.sync(() => {
+            beforeInput = page
+          }))
+      ).pipe(
+        Effect.onExit((exit) =>
+          learn(request, "headless", beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+        )
+      )
       const fetched: Fetched = {
         url: navigation.url,
         status: response.status,
@@ -1443,14 +1554,15 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   /**
    * The Modes a Fetch's attempts may run in: the Mode the request names
    * alone, so that it is never escalated; `headless` alone for a request in
-   * `auto` with a wait condition, since only a browser Mode renders the page
-   * it waits on, whatever the Site's Playbook says; or, in `auto`, from the
-   * Mode its Site's Playbook starts it in (`Playbooks.startingMode`) up
-   * through `autoModes`. A Playbook that cannot be read is logged, and the
-   * Fetch starts in `headless`, as it would with no Playbook.
+   * `auto` with a wait condition or actions, since only a browser Mode
+   * renders the page it waits on or acts on, whatever the Site's Playbook
+   * says; or, in `auto`, from the Mode its Site's Playbook starts it in
+   * (`Playbooks.startingMode`) up through `autoModes`. A Playbook that cannot
+   * be read is logged, and the Fetch starts in `headless`, as it would with no
+   * Playbook.
    */
   const modesOf = Effect.fn("Fetcher.modesOf")(function*(request: FetchRequest) {
-    if (request.mode !== "auto" || request.waitFor !== undefined) {
+    if (request.mode !== "auto" || request.waitFor !== undefined || request.actions !== undefined) {
       const alone: ModeLadder = [request.mode === "http" ? "http" : "headless"]
       return alone
     }
@@ -1574,6 +1686,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           Effect.fail(new Timeout({ message: `${withoutQuery(error.url)} did not answer in time`, timeoutMs })),
         // The first attempt had no time left for its page.
         NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs })),
+        ActionOutOfTime: (error) =>
+          Effect.fail(
+            new Timeout({
+              message: `${withoutQuery(url)}: ${error.action} did not end within the page's time`,
+              timeoutMs
+            })
+          ),
         NotAPage: (error) =>
           Effect.fail(
             new InvalidRequest({
@@ -1654,6 +1773,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       return yield* new InvalidRequest({
         message: "A diagnostic attempt waits by its options' budgets and assertion, not by a wait condition"
       })
+    }
+    if (request.actions !== undefined) {
+      return yield* new InvalidRequest({ message: "A diagnostic attempt reads its page as it loads, without actions" })
     }
     yield* checkRequest(request, guard)
     yield* checkReferer(request, pool)
@@ -1797,7 +1919,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // or to nothing when they took none.
       const withinRules = Effect.fn("Fetcher.withinRules")(function*(budget: number) {
         const now = yield* Clock.currentTimeMillis
-        const actionEnds = block !== undefined && plan.actionCanFollow(block) ? waitEnds ?? now : Infinity
+        const actionEnds = block !== undefined && plan.retryActionCanFollow(block) ? waitEnds ?? now : Infinity
         return Math.max(0, Math.min(budget, yield* remaining(), actionEnds - now))
       })
       // Set by `awaitNetwork`. TypeScript does not follow that assignment, so

@@ -86,6 +86,12 @@ const fetchFlags = {
     Flag.optional,
     Flag.withDescription("Read the page this many milliseconds after its default wait, from 1 to 300000")
   ),
+  action: Flag.String("action").pipe(
+    Flag.atLeast(0),
+    Flag.withDescription(
+      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll or wait; may be repeated, and the actions run in order"
+    )
+  ),
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Write the response as JSON, with how it was obtained, or the error as JSON")
@@ -113,6 +119,9 @@ const waitConditions = (
   ...(input.waitForNetworkQuiet ? [{ type: "networkQuiet" as const }] : []),
   ...Option.toArray(Option.map(input.waitMs, (ms) => ({ type: "time" as const, ms })))
 ]
+
+/** An action as the command line gives it: JSON, which the request then decodes. */
+const ActionJson = Schema.fromJsonString(Schema.Unknown)
 
 const isXrioError = Schema.is(XrioError)
 
@@ -173,6 +182,10 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
       new InvalidRequest({ message: "Give one wait condition at most: one --wait-for-* or --wait-ms" })
     )
   }
+  const actions = yield* Effect.forEach(input.action, (action) =>
+    Schema.decodeUnknownEffect(ActionJson)(action).pipe(
+      Effect.catch(() => refuse(new InvalidRequest({ message: `--action ${action} is not JSON` })))
+    ))
   // What every page takes, whether one URL is given or several.
   const pageOptions = {
     ...(input.format.length === 0 ? {} : { formats: input.format }),
@@ -180,6 +193,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     fullPage: input.fullPage,
     timeoutMs: input.timeout * 1000,
     ...(waitFor === undefined ? {} : { waitFor }),
+    ...(actions.length === 0 ? {} : { actions }),
     ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
     ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) }),
     ...Option.match(input.referer, {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Exit, Schema } from "effect"
-import { Blocked, errorInfo, ErrorType, Internal, Timeout, toErrorBody } from "../src/index.ts"
+import { ActionFailed, Blocked, errorInfo, ErrorType, Internal, Timeout, toErrorBody } from "../src/index.ts"
 
 describe("toErrorBody", () => {
   it("moves extra fields into details", () => {
@@ -26,6 +26,18 @@ describe("toErrorBody", () => {
     const body = toErrorBody(new Timeout({ message: "Too slow", timeoutMs: 5_000 }))
     assert.strictEqual(body.error.type, "timeout")
     assert.deepStrictEqual(body.error.details, { timeoutMs: 5_000 })
+  })
+
+  it("reports which action failed, and that the same request is unlikely to succeed again", () => {
+    const body = toErrorBody(
+      new ActionFailed({ message: "actions[1], a click on #buy: No element matches #buy", index: 1 })
+    )
+    assert.deepStrictEqual(body.error, {
+      type: "action_failed",
+      message: "actions[1], a click on #buy: No element matches #buy",
+      retryable: false,
+      details: { index: 1 }
+    })
   })
 
   it("maps every error to a distinct wire type, covering every ErrorType", () => {

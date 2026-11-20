@@ -8,6 +8,7 @@ import {
   FetchUrlsResponse,
   type Format,
   HttpUrl,
+  maxActions,
   maxFetchUrls,
   type Mode
 } from "../src/index.ts"
@@ -92,6 +93,29 @@ describe("FetchRequest", () => {
     assert.deepStrictEqual(request.waitFor, { type: "selector", selector: "#price", visible: false })
   })
 
+  it.effect("takes each action, in order, a scroll's other distance 0 unless given", () =>
+    Effect.gen(function*() {
+      assert.isUndefined((yield* decode({ url: "https://example.com/" })).actions)
+      const actions = [
+        { type: "click", selector: "#more" },
+        { type: "click", selector: "#inner", frame: "#frame" },
+        { type: "type", selector: "#q", text: "rivers\n" },
+        { type: "scroll", y: 600 },
+        { type: "scroll", x: -100_000, selector: "#list", frame: "#frame" },
+        { type: "wait", for: { type: "selector", selector: "#results" } }
+      ]
+      assert.deepStrictEqual((yield* decode({ url: "https://example.com/", actions })).actions, [
+        { type: "click", selector: "#more" },
+        { type: "click", selector: "#inner", frame: "#frame" },
+        { type: "type", selector: "#q", text: "rivers\n" },
+        { type: "scroll", x: 0, y: 600 },
+        { type: "scroll", x: -100_000, y: 0, selector: "#list", frame: "#frame" },
+        { type: "wait", for: { type: "selector", selector: "#results", visible: false } }
+      ])
+      const fifty = Array.from({ length: maxActions }, () => ({ type: "click", selector: "#more" }))
+      assert.strictEqual((yield* decode({ url: "https://example.com/", actions: fifty })).actions?.length, 50)
+    }))
+
   it.effect("takes null for a request that arrives from no page", () =>
     Effect.gen(function*() {
       assert.isNull((yield* decode({ url: "https://example.com/", referer: null })).referer)
@@ -140,7 +164,32 @@ describe("FetchRequest", () => {
     ["several wait conditions", {
       url: "https://example.com/",
       waitFor: [{ type: "networkQuiet" }, { type: "time", ms: 1_000 }]
-    }]
+    }],
+    ["an action of an unknown type", { url: "https://example.com/", actions: [{ type: "hover", selector: "a" }] }],
+    ["a click without its selector", { url: "https://example.com/", actions: [{ type: "click" }] }],
+    ["an empty selector", { url: "https://example.com/", actions: [{ type: "click", selector: "" }] }],
+    ["an empty frame", { url: "https://example.com/", actions: [{ type: "click", selector: "a", frame: "" }] }],
+    ["typing without text", { url: "https://example.com/", actions: [{ type: "type", selector: "#q" }] }],
+    ["typing empty text", { url: "https://example.com/", actions: [{ type: "type", selector: "#q", text: "" }] }],
+    ["a scroll of no distance", { url: "https://example.com/", actions: [{ type: "scroll" }] }],
+    ["a scroll of 0 both ways", { url: "https://example.com/", actions: [{ type: "scroll", x: 0, y: 0 }] }],
+    ["a scroll too far", { url: "https://example.com/", actions: [{ type: "scroll", y: 100_001 }] }],
+    ["a fractional scroll", { url: "https://example.com/", actions: [{ type: "scroll", y: 1.5 }] }],
+    ["a scroll's frame without its selector", {
+      url: "https://example.com/",
+      actions: [{ type: "scroll", y: 100, frame: "#frame" }]
+    }],
+    ["a wait without its condition", { url: "https://example.com/", actions: [{ type: "wait" }] }],
+    ["a wait for an unknown condition", {
+      url: "https://example.com/",
+      actions: [{ type: "wait", for: { type: "load" } }]
+    }],
+    ["more than 50 actions", {
+      url: "https://example.com/",
+      actions: Array.from({ length: 51 }, () => ({ type: "click", selector: "#more" }))
+    }],
+    ["an empty list of actions", { url: "https://example.com/", actions: [] }],
+    ["actions that are no list", { url: "https://example.com/", actions: { type: "click", selector: "#more" } }]
   ])("rejects %s", ([, input]) =>
     Effect.gen(function*() {
       const exit = yield* Effect.exit(decode(input))

@@ -1,31 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { BrowserMemory, type CdpConnectionClosed, Connection } from "@xrio/driver"
-import { type Cause, Effect, Queue, Schema, Stream } from "effect"
+import { BrowserMemory } from "@xrio/driver"
+import { Effect } from "effect"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
-
-const Command = Schema.fromJsonString(Schema.Struct({ id: Schema.Int, method: Schema.String }))
-const decodeCommand = Schema.decodeUnknownSync(Command)
+import { makeStandIn } from "./StandIn.ts"
 
 /**
  * A connection to a stand-in browser that answers the commands named in
  * `answered` at once, with an empty result, and never answers any other.
  */
 const connectionAnswering = (answered: ReadonlyArray<string>) =>
-  Effect.gen(function*() {
-    const incoming = yield* Queue.unbounded<string, CdpConnectionClosed | Cause.Done>()
-    const transport: Connection.Transport = {
-      incoming: Stream.fromQueue(incoming),
-      send: (message) => {
-        const { id, method } = decodeCommand(message)
-        return answered.includes(method)
-          ? Effect.asVoid(Queue.offer(incoming, JSON.stringify({ id, result: { processInfo: [] } })))
-          : Effect.void
-      }
-    }
-    return yield* Connection.make(transport)
-  })
+  makeStandIn(({ method }) => Effect.succeed(answered.includes(method) ? { processInfo: [] } : undefined)).pipe(
+    Effect.map(({ connection }) => connection)
+  )
 
 const quickly = Effect.runSync(BrowserHealth.decodeLimits({ answerTimeoutMs: 50 }))
 

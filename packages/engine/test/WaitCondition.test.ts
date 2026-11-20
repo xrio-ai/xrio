@@ -1,36 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
-import { Connection, type Page } from "@xrio/driver"
-import { Clock, Effect, Queue, Schema, Stream } from "effect"
+import { Clock, Effect } from "effect"
 import * as WaitCondition from "../src/WaitCondition.ts"
-
-const Command = Schema.fromJsonString(Schema.Struct({ id: Schema.Int, method: Schema.String }))
+import { makeStandIn } from "./StandIn.ts"
 
 /**
  * A page of a stand-in browser that answers each read of its document at
  * once with `html`, and every other command with an empty result.
  */
 const pageServing = (html: string) =>
-  Effect.gen(function*() {
-    const incoming = yield* Queue.unbounded<string>()
-    const transport: Connection.Transport = {
-      incoming: Stream.fromQueue(incoming),
-      send: (message) =>
-        Effect.gen(function*() {
-          const { id, method } = Schema.decodeUnknownSync(Command)(message)
-          const result = method === "DOM.getDocument"
-            ? { root: { nodeId: 1 } }
-            : method === "DOM.getOuterHTML"
-            ? { outerHTML: html }
-            : {}
-          yield* Queue.offer(incoming, JSON.stringify({ id, result, sessionId: "S1" }))
-        })
-    }
-    const connection = yield* Connection.make(transport)
-    const page: Page.Page = { type: "page", targetId: "T1", cdpSessionId: "S1", ...connection.attached("S1") }
-    return page
-  })
+  makeStandIn(({ method }) =>
+    Effect.succeed(
+      method === "DOM.getDocument" ? { root: { nodeId: 1 } } : method === "DOM.getOuterHTML" ? { outerHTML: html } : {}
+    )
+  ).pipe(Effect.map(({ page }) => page))
 
 describe("WaitCondition", () => {
   it.live("does not count text found by a check that ended after the deadline", () =>

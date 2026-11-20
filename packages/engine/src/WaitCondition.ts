@@ -12,7 +12,7 @@ import { Clock, Duration, Effect, Option } from "effect"
 const checkInterval = 100
 
 /** How checking a condition can fail. */
-type CheckError = CdpError | Page.InvalidSelector | Content.UnreadableContent
+export type CheckError = CdpError | Page.InvalidSelector | Content.UnreadableContent
 
 /** A condition watched on a page, from before its navigation on. */
 export interface Watched {
@@ -49,21 +49,36 @@ const describe = (condition: WaitCondition): string => {
  * check within the time left, `checkInterval` apart or as long as the last
  * check took, if longer. A check still waiting for the browser at the
  * deadline is given up, and one that ends after it does not count.
+ *
+ * The browser holds a check's read of the page while the page runs a long
+ * task, or while a navigation is under way, possibly past a command's usual
+ * 30 seconds: a check it holds that long is made again at once, so that only
+ * the deadline ends the wait, and the pause after it is as long as the
+ * check that answered took, not the hold.
  */
 const polled = (description: string, check: Effect.Effect<boolean, CheckError>): Watched => ({
   description,
   until: Effect.fn("WaitCondition.until")(function*(deadline: number) {
+    // A check, with how long its answered try took.
+    const timed = Effect.gen(function*() {
+      const startedAt = yield* Clock.currentTimeMillis
+      const held = yield* check
+      return { held, tookMs: (yield* Clock.currentTimeMillis) - startedAt }
+    })
     while (true) {
       const startedAt = yield* Clock.currentTimeMillis
       if (startedAt >= deadline) return false
-      const held = yield* check.pipe(Effect.timeoutOption(Duration.millis(deadline - startedAt)))
-      if (Option.isNone(held)) return false
+      const checked = yield* timed.pipe(
+        Effect.retry({ while: (error) => error._tag === "CdpTimeout" }),
+        Effect.timeoutOption(Duration.millis(deadline - startedAt))
+      )
+      if (Option.isNone(checked)) return false
       const now = yield* Clock.currentTimeMillis
       // Read on the Engine's thread, as with no Content workers, the page's
       // text is read by work no timeout can cut short, so a check may still
       // end past the deadline: it counts only by then.
-      if (held.value) return now <= deadline
-      const pause = Math.min(Math.max(checkInterval, now - startedAt), deadline - now)
+      if (checked.value.held) return now <= deadline
+      const pause = Math.min(Math.max(checkInterval, checked.value.tookMs), deadline - now)
       if (pause <= 0) return false
       yield* Effect.sleep(Duration.millis(pause))
     }

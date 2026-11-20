@@ -22,6 +22,13 @@ const pages: Readonly<Record<string, readonly [status: number, type: string, bod
   "/trace": [200, "text/plain", "ip=93.184.216.34\nloc=de\n"],
   "/article": [200, "text/html", `<!DOCTYPE html><title>Rivers</title><h1>Rivers of Europe</h1><p>${paragraph}</p>`],
   "/refused": [403, "text/html", "<!DOCTYPE html><h1>Access denied</h1>"],
+  // A button a click on its button adds, and a paragraph a click on that one adds, written in parts so that its HTML
+  // holds it only then: the second click needs the first.
+  "/acting": [
+    200,
+    "text/html",
+    `<!DOCTYPE html><title>Acting</title><h1>Acting</h1><p>${paragraph}</p><button id="show" onclick="const more = document.createElement('button'); more.id = 'more'; more.textContent = 'More'; more.onclick = () => { const shown = document.createElement('p'); shown.textContent = 'Shown after ' + 'two clicks'; document.body.append(shown) }; document.body.append(more)">Show</button>`
+  ],
   // A paragraph its script adds well after the page's default wait, written in parts so that its HTML holds it only then.
   "/late": [
     200,
@@ -180,6 +187,39 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       ])
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.include(ran.stdout, "Late paragraph")
+    }))
+
+  it.effect("runs the actions it names, in order, before reading the page", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const ran = yield* xrio([
+        "fetch",
+        `${origin}/acting`,
+        "--action",
+        JSON.stringify({ type: "click", selector: "#show" }),
+        "--action",
+        JSON.stringify({ type: "click", selector: "#more" }),
+        "--full-page",
+        "-f",
+        "text",
+        ...settings(origin)
+      ])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, "Shown after two clicks")
+    }))
+
+  it.effect("exits with the code of a failed action when an action's element is not there, and says which", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const ran = yield* xrio([
+        "fetch",
+        `${origin}/acting`,
+        "--action",
+        JSON.stringify({ type: "click", selector: "#absent" }),
+        ...settings(origin)
+      ])
+      assert.strictEqual(ran.code, exitCodes.action_failed, ran.stderr)
+      assert.include(ran.stderr, "action_failed: actions[0], a click on #absent: No element matches #absent")
     }))
 
   it.effect("exits with the code of a timeout when the page does not answer in time, and says so", () =>

@@ -976,6 +976,10 @@ describe("Cache", () => {
         { waitFor: { type: "selector", selector: "#price" } },
         { waitFor: { type: "selector", selector: "#price", visible: true } },
         { waitFor: { type: "networkQuiet" } },
+        { actions: [{ type: "click", selector: "#more" }] },
+        { actions: [{ type: "click", selector: "#more" }, { type: "scroll", y: 600 }] },
+        // The same actions in another order.
+        { actions: [{ type: "scroll", y: 600 }, { type: "click", selector: "#more" }] },
         { country: "US" },
         { persona: { os: "linux" } },
         { referer: null },
