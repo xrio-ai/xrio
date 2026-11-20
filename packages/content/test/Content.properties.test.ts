@@ -151,7 +151,9 @@ describe("Content.render, for any markup", () => {
     [TagSoup, Schema.String, Schema.Boolean, ResolvedMode],
     ([soup, text, fullPage, mode]) =>
       Effect.gen(function*() {
-        for (const html of [soup, text]) {
+        // Two lone low surrogates in a row, which a parser can take for one
+        // code point past the last, are in every run, not left to chance.
+        for (const html of [soup, text, `${soup}\udc00\udc00${text}`]) {
           assert.isTrue(Exit.isSuccess(yield* Effect.exit(render(html, fullPage, mode))), JSON.stringify(html))
           assert.isTrue(Exit.isSuccess(yield* Effect.exit(inspect(html))), JSON.stringify(html))
         }

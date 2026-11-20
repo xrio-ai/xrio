@@ -512,6 +512,56 @@ describe("Content.render, shadow roots", () => {
       assert.strictEqual(markdown, "Cell")
     }))
 
+  it.effect("reads a page with a shadow root in quirks mode again in quirks mode, keeping its document type", () =>
+    Effect.gen(function*() {
+      // In quirks mode, as this document type asks, a `<table>` leaves an
+      // open `<p>` open.
+      const page = `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">` +
+        `<x-card><template shadowrootmode="open"><slot></slot></template>Card</x-card>` +
+        `<p>Intro<table><tr><td>Cell</td></tr></table>After</p>`
+      const { html = "" } = yield* render(page, ["html"], { fullPage: true })
+      assert.include(html, "<p>Intro<table><tbody><tr><td>Cell</td></tr></tbody></table>After</p>")
+      assert.isTrue(html.startsWith("<!DOCTYPE html><html>"), html)
+    }))
+
+  it.effect(
+    "reads only HTML's <template> as a shadow root, as a browser attaches one to no SVG or MathML one",
+    () =>
+      Effect.gen(function*() {
+        const svgTemplate = `<svg><template shadowrootmode="open"><text>Drawn</text></template></svg><p>After</p>`
+        const { text: svg } = yield* render(svgTemplate, ["text"], { fullPage: true })
+        assert.include(svg, "After")
+        assert.isAtLeast((yield* inspect(svgTemplate)).words, 1)
+        // Flattened, it would have taken the place of the host's other children.
+        const mathMlTemplate = `<p><math><mi>x</mi><template shadowrootmode="open"><mi>y</mi></template></math></p>`
+        const { text: mathMl } = yield* render(mathMlTemplate, ["text"], { fullPage: true })
+        assert.include(mathMl, "x")
+      })
+  )
+
+  it.effect("reads no base or title from a shadow root, which a browser takes only from the page's own tree", () =>
+    Effect.gen(function*() {
+      // On the body itself, flattened, they would be right inside it.
+      const page = `<body><template shadowrootmode="open"><base href="https://shadow.example/">` +
+        `<title>Shadow</title><slot></slot></template><a href="guide">Guide</a></body>`
+      const { links, metadata, text } = yield* render(page, ["links", "metadata", "text"], {
+        url: "https://example.com/a/b",
+        fullPage: true
+      })
+      assert.deepStrictEqual(links, ["https://example.com/a/guide"])
+      assert.deepStrictEqual(metadata, {})
+      assert.strictEqual(text, "Guide")
+      // A MathML `<base>`, which a shadow root keeps, sets no base URL either.
+      const mathMlBase = `<body><template shadowrootmode="open"><math><base href="https://shadow.example/"></base>` +
+        `</math><slot></slot></template><a href="guide">Guide</a></body>`
+      const { links: underMathMlBase } = yield* render(mathMlBase, ["links"], { url: "https://example.com/a/b" })
+      assert.deepStrictEqual(underMathMlBase, ["https://example.com/a/guide"])
+      // A MathML `<title>`, which a browser lays out as it does an `<mrow>`, stays.
+      const mathMl = `<x-a><template shadowrootmode="open"><p>Area <math><mi>r</mi><title>squared</title></math>` +
+        `</p></template></x-a>`
+      assert.include((yield* render(mathMl, ["text"], { fullPage: true })).text, "squared")
+    }))
+
   it.effect("keeps the page after a <plaintext> in a <noscript> on a page with a shadow root, where scripts ran", () =>
     Effect.gen(function*() {
       // With scripting, a `<plaintext>` in a `<noscript>` ends where the
@@ -599,6 +649,31 @@ describe("Content.render, large and deep pages", () => {
     { timeout: 120_000 }
   )
 
+  it.effect(
+    "renders a page of 150,000 sibling elements, in its body, a shadow root, its slot or a <noscript>",
+    () =>
+      Effect.gen(function*() {
+        // Too many to pass to one call as arguments, which overflows the stack.
+        const siblings = "<b>x</b>".repeat(150_000)
+        const pages = {
+          body: { page: siblings, mode: "headless" },
+          slot: {
+            page: `<x-a><template shadowrootmode="open"><slot></slot></template>${siblings}</x-a>`,
+            mode: "headless"
+          },
+          shadowRoot: { page: `<x-a><template shadowrootmode="open">${siblings}</template></x-a>`, mode: "headless" },
+          // In the body, with scripting off, a `<noscript>` holds them.
+          noscript: { page: `<body><noscript>${siblings}</noscript></body>`, mode: "http" }
+        } as const
+        for (const [name, { page, mode }] of Object.entries(pages)) {
+          const { text = "" } = yield* render(page, ["text", "html"], { fullPage: true, mode })
+          assert.strictEqual(text.length, 150_000, name)
+          assert.strictEqual((yield* inspect(page)).words, mode === "http" ? 0 : 150_000, name)
+        }
+      }),
+    { timeout: 120_000 }
+  )
+
   it.effect("renders a page nested 50,000 elements deep", () =>
     Effect.gen(function*() {
       // Deep enough to overflow any stack a recursive walk would use.
@@ -623,6 +698,16 @@ describe("Content.render, any input", () => {
         markdown: "a\n\nb",
         text: "a\n\nb"
       })
+    }))
+
+  it.effect("reads lone surrogates as the U+FFFD a browser writes in their place", () =>
+    Effect.gen(function*() {
+      // A page's script can put them in its DOM, from which a browser Mode reads the page.
+      const page = `<title>A\udc00\udc00</title><p>B\udc00\udc00 C\ud800</p><p title="\udc00\udc00">D</p>`
+      const { text, metadata } = yield* render(page, ["text", "metadata"], { fullPage: true })
+      assert.strictEqual(metadata?.title, "A\ufffd\ufffd")
+      assert.strictEqual(text, "B\ufffd\ufffd C\ufffd\n\nD")
+      assert.strictEqual((yield* inspect(page)).words, 3)
     }))
 
   it.effect("refuses a page whose URL is not an absolute http or https URL", () =>

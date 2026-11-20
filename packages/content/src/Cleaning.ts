@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { childrenOf, descendantsOf, isComment, titlesOf } from "./Parsing.ts"
+import { childrenOf, descendantsOf, isComment, replaceWithAll, titlesOf } from "./Parsing.ts"
 
 // Elements whose content a page never shows: code, styles and templates.
 const notContent = "script, style, template"
@@ -105,6 +105,6 @@ export const removeNoscript = (document: Document): void => {
  */
 export const unwrapNoscript = (document: Document, kept?: (noscript: Element) => boolean): void => {
   for (const element of document.querySelectorAll("noscript")) {
-    if (kept?.(element) !== true) element.replaceWith(...childrenOf(element))
+    if (kept?.(element) !== true) replaceWithAll(element, childrenOf(element))
   }
 }

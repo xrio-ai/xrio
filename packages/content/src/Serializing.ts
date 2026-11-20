@@ -6,10 +6,15 @@ import {
   isDocumentType,
   isElement,
   isHtmlIn,
+  isQuirksMode,
   isText,
   type Place,
   placeWithin
 } from "./Parsing.ts"
+
+// A document type that asks a parser for quirks mode: HTML 4.01
+// Transitional's public identifier, with no system identifier.
+const quirksDocumentType = `<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">`
 
 // Elements that hold nothing and have no end tag.
 const voidElements = new Set([
@@ -99,9 +104,12 @@ const startTagOf = (element: Element): string =>
  *
  * As the HTML standard says, a parsed tree need not read back the same once
  * written, and some pages do not, among them:
- * - A page read in quirks mode, as an old document type asks. Every document
- *   type is written as `<!DOCTYPE html>`, as `parseDocument` keeps it, so it
- *   reads back in no-quirks mode, where a `<table>` closes an open `<p>`.
+ * - A page read in quirks mode, as an old document type asks, unless
+ *   `keepQuirksMode` says to keep it there. Every document type is written
+ *   as `<!DOCTYPE html>`, as `parseDocument` keeps it, so it reads back in
+ *   no-quirks mode, where a `<table>` closes an open `<p>`. With
+ *   `keepQuirksMode`, a document read in quirks mode has its document type
+ *   written as one that asks for quirks mode instead.
  * - For a parser running scripts, a `<noscript>` inside another one, when an
  *   element closed it inside the outer one's text: its end tag ends the
  *   outer one when read back, and what followed it there becomes page
@@ -112,7 +120,10 @@ const startTagOf = (element: Element): string =>
  * The nodes are walked without recursion, so that no depth can overflow the
  * stack.
  */
-export const serialize = (node: Document | Element, options: { readonly scripting: boolean }): string => {
+export const serialize = (
+  node: Document | Element,
+  options: { readonly scripting: boolean; readonly keepQuirksMode?: boolean }
+): string => {
   const parts: Array<string> = []
   // Nodes still to write, and the end tags between them, last first.
   const pending: Array<Pending | string> = childrenOf(node).toReversed().map((child) => ({
@@ -131,7 +142,8 @@ export const serialize = (node: Document | Element, options: { readonly scriptin
     } else if (isComment(next)) {
       parts.push(`<!--${next.data}-->`)
     } else if (isDocumentType(next)) {
-      parts.push(`<!DOCTYPE ${next.name}>`)
+      const quirks = options.keepQuirksMode === true && next.ownerDocument !== null && isQuirksMode(next.ownerDocument)
+      parts.push(quirks ? quirksDocumentType : `<!DOCTYPE ${next.name}>`)
     } else if (isElement(next)) {
       const html = isHtmlIn(next, entry.place)
       parts.push(startTagOf(next))

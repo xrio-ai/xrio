@@ -100,8 +100,11 @@ const parsePage = (html: string, options: { readonly scripting: boolean }): Docu
   const parsed = parseDocument(html, options)
   // Shadow content moved into its host can form what no parser builds, such
   // as a table row outside any table, which the Markdown converter fails on;
-  // parsed again, the page is one a browser could have parsed.
-  return flattenShadowRoots(parsed) ? parseDocument(serialize(parsed, options), options) : parsed
+  // parsed again, in the mode it was first read in, the page is one a browser
+  // could have parsed.
+  return flattenShadowRoots(parsed)
+    ? parseDocument(serialize(parsed, { ...options, keepQuirksMode: true }), options)
+    : parsed
 }
 
 /**

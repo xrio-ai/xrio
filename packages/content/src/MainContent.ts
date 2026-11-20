@@ -44,9 +44,10 @@ const isSingleImage = (element: Element): boolean => {
  * so the page's title, as `titlesOf` finds it, moves into the head, wherever
  * an early end of the head left it. The page's other titles go, as a browser
  * shows none in the page, and linkedom writes a title's text as it is, which
- * Readability cannot take, as `removeTextareas` says. A `<title>` inside
- * another element, as an XML page's own element, such as a feed entry's,
- * keeps its text as a `<span>`, which linkedom writes escaped.
+ * Readability cannot take, as `removeTextareas` says. Every other `<title>`
+ * in the body but an SVG one, such as one inside another element, which
+ * `titlesOf` does not take, becomes a `<span>`, which keeps its text and
+ * which linkedom writes escaped.
  */
 const putTitleAloneInHead = (document: Document): void => {
   const [pageTitle, ...others] = titlesOf(document)

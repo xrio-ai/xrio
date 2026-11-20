@@ -23,12 +23,7 @@ const treeOf = (node: Node): Tree => {
 const escapeForPage = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\"", "&quot;").replaceAll("\r", "&#13;")
 
-/**
- * Text that looks like markup, character references and the ends of the
- * elements it sits in, or any text, made well formed as text decoded from a
- * page's bytes is: parse5 fails on some lone surrogates before any of it is
- * written out.
- */
+/** Text that looks like markup, character references and the ends of the elements it sits in, or any text. */
 const MarkupLikeText = Schema.Array(
   Schema.Union([
     Schema.String,
@@ -52,7 +47,7 @@ const MarkupLikeText = Schema.Array(
       "Leak"
     ])
   ])
-).pipe(Arbitrary.schema, Arbitrary.map((parts) => parts.join("").toWellFormed()))
+).pipe(Arbitrary.schema, Arbitrary.map((parts) => parts.join("")))
 
 /** The tree a second parse reads from `document` written out. */
 const reparsed = (document: Document, scripting: boolean): Tree =>
@@ -105,6 +100,14 @@ describe("serialize", () => {
     const html = `<pre>\n\nOne</pre><textarea>\n\nTwo</textarea><listing>\n\nThree</listing>`
     const document = parseDocument(html, { scripting: true })
     assert.deepStrictEqual(reparsed(document, true), treeOf(document))
+  })
+
+  it("keeps a page read in quirks mode in quirks mode when asked, and writes <!DOCTYPE html> otherwise", () => {
+    const html = `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"><p>Intro<table></table>After</p>`
+    const document = parseDocument(html, { scripting: true })
+    const kept = serialize(document, { scripting: true, keepQuirksMode: true })
+    assert.deepStrictEqual(treeOf(parseDocument(kept, { scripting: true })), treeOf(document))
+    assert.isTrue(serialize(document, { scripting: true }).startsWith("<!DOCTYPE html><html>"))
   })
 
   it("ends a <plaintext> in a <noscript> with the <noscript>, for a parser that runs scripts", () => {

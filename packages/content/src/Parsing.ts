@@ -62,8 +62,8 @@ export const placeWithin = (element: Element, html: boolean): Place => {
 /**
  * Whether a parser made `element` an HTML element, as `Place` tells from
  * where it sits: an SVG or MathML element can share an HTML element's name,
- * such as a `<slot>`. Its ancestors are walked once, so it suits the few
- * elements asked about, not every node of a page.
+ * such as a `<template>` or a `<slot>`. Its ancestors are walked once, so it
+ * suits the few elements asked about, not every node of a page.
  */
 export const isHtmlInTree = (element: Element): boolean => {
   const ancestors: Array<Element> = []
@@ -86,15 +86,36 @@ export const isWebUrl = (url: URL): boolean => url.protocol === "http:" || url.p
  */
 export const childrenOf = (node: Node): Array<Node> => [...node.childNodes]
 
-/** Every node under `root`, in document order, walked without recursion so that no depth can overflow the stack. */
+/**
+ * Every node under `root`, in document order, walked without recursion so
+ * that no depth can overflow the stack. Children are pushed one at a time:
+ * spread into one call as arguments, a long list of them overflows it too.
+ */
 export const descendantsOf = (root: Node): Array<Node> => {
   const nodes: Array<Node> = []
   const pending = childrenOf(root).toReversed()
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     nodes.push(node)
-    pending.push(...childrenOf(node).toReversed())
+    for (const child of childrenOf(node).toReversed()) pending.push(child)
   }
   return nodes
+}
+
+/**
+ * Appends `nodes` to `parent`, one at a time: spread into one call as
+ * arguments, as `append` takes them, a long list of nodes overflows the stack.
+ * They are copied into an array first: the DOM standard's `childNodes` is a
+ * live list, which moving its nodes changes, though linkedom's is built anew
+ * on each read.
+ */
+export const appendAll = (parent: Node, nodes: Iterable<Node>): void => {
+  for (const node of Array.from(nodes)) parent.appendChild(node)
+}
+
+/** Puts `nodes` in the place of `node`, one at a time, for the reason `appendAll` gives. */
+export const replaceWithAll = (node: ChildNode, nodes: Iterable<Node>): void => {
+  for (const replacement of Array.from(nodes)) node.parentNode?.insertBefore(replacement, node)
+  node.remove()
 }
 
 /** A copy, in `document`, of one of parse5's elements, without its children. */
@@ -125,6 +146,16 @@ const noscriptContentOf = (noscript: Parse5.Element): Parse5.DocumentFragment =>
     scriptingEnabled: false
   })
 
+// The documents `parseDocument` read in quirks mode, as an old or missing
+// document type asks; a linkedom document keeps no mode of its own.
+const quirksModeDocuments = new WeakSet<Document>()
+
+/**
+ * Whether `parseDocument` read `document` in quirks mode, where some
+ * elements leave others open: a `<table>` leaves an open `<p>` open.
+ */
+export const isQuirksMode = (document: Document): boolean => quirksModeDocuments.has(document)
+
 /**
  * Parses HTML into the document a browser would build from it, running
  * scripts or not as `scripting` says. parse5 implements the HTML standard's
@@ -134,6 +165,9 @@ const noscriptContentOf = (noscript: Parse5.Element): Parse5.DocumentFragment =>
  * parser keeps a fragment's shape (a lone `<p>` becomes the root) and fails
  * on text without markup. The copy is a loop, so no nesting depth can
  * overflow the stack. Any document type is written as `<!DOCTYPE html>`.
+ * A lone surrogate, which a page's script can put in the DOM that a browser
+ * Mode reads the page from, is read as U+FFFD, as a browser writes it when
+ * it encodes the page: parse5 fails on some.
  *
  * The two differ only in how `<noscript>` is read. Without scripting, what
  * it holds is read as elements, which a browser shows, by the rules of where
@@ -154,10 +188,11 @@ const noscriptContentOf = (noscript: Parse5.Element): Parse5.DocumentFragment =>
  * MathML is an element of theirs, whose text is already text.
  */
 export const parseDocument = (html: string, options: { readonly scripting: boolean }): Document => {
-  const source = parse(html, { scriptingEnabled: options.scripting })
+  const source = parse(html.toWellFormed(), { scriptingEnabled: options.scripting })
   const hasDoctype = source.childNodes.some((node) => node.nodeName === "#documentType")
   const { document } = parseHTML(hasDoctype ? "<!DOCTYPE html><html></html>" : "<html></html>")
   document.documentElement.remove()
+  if (source.mode === HtmlStandard.DOCUMENT_MODE.QUIRKS) quirksModeDocuments.add(document)
   // Each entry: a parse5 node whose children are still to copy, the copy
   // they go into, and whether it was parsed with scripting on, so that only
   // a `<noscript>` from that parse is read again. A template's children live
@@ -204,7 +239,7 @@ export const inNoscript = (element: Element): boolean => {
  */
 export const baseOf = (document: Document, options: { readonly scripting: boolean }): Element | undefined =>
   [...document.querySelectorAll("base[href]")].find((base) =>
-    isHtmlElement(base) && !(options.scripting && inNoscript(base))
+    isHtmlInTree(base) && !(options.scripting && inNoscript(base))
   )
 
 /**
