@@ -63,6 +63,7 @@ jobs:
       - run: python3 -B browser/tools/test-browser-inputs.py
       - run: python3 -B browser/tools/test-asan-results.py
       - run: python3 -B browser/tools/test-asan-resources.py
+      - run: python3 -B infra/ci-runner/test-check-memory.py
       - run: python3 -B browser/tools/test-linux-font-set.py
       - name: Check the shell scripts
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
@@ -130,7 +131,12 @@ jobs:
       # they hold the build server's DNS settings.
       - name: Check that the browser contacts no host but its pages'
         run: exec bash infra/ci-runner/run-browser-tests.sh bash tests/leaks/network.sh pnpm exec vitest run --project phone-home
+      # Its memory is checked, so that a suite grown too heavy fails here,
+      # saying why, before the runner's limit ends the job
+      # (infra/ci-runner/check-memory.py).
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
+        env:
+          XRIO_MEMORY_CHECK: persona
       - name: Check main build retention
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: bash infra/ci-runner/check-main-inputs.sh .
@@ -207,9 +213,12 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         id: parity
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
+      # Its memory is checked, as in the check job.
       - if: steps.inputs.outputs.changed == 'true'
         id: persona
         run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:persona
+        env:
+          XRIO_MEMORY_CHECK: persona
       # Fails the job on a native fatal assertion in any browser the parity or
       # Persona suite started, whether its tests passed or not. Each suite that
       # ran must have kept its browsers' stderr; the script says which ran.

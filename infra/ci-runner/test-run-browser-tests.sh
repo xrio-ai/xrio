@@ -84,7 +84,9 @@ COMMAND
 
 # Background shells inherit ignored SIGINT. Restore it before bash starts so
 # this exercises the first signal the runner sends to the foreground wrapper.
-env --default-signal=INT bash "$here/run-browser-tests.sh" bash "$fixture/command.sh" "$fixture" > "$fixture/log" 2>&1 &
+# With the memory record on, so that cancelling also ends the record.
+env --default-signal=INT XRIO_MEMORY_CHECK=cancelled-fixture bash "$here/run-browser-tests.sh" \
+  bash "$fixture/command.sh" "$fixture" > "$fixture/log" 2>&1 &
 wrapper=$!
 pids+=("$wrapper")
 for _ in {1..100}; do
@@ -107,9 +109,29 @@ for pid in "$member" "$browser"; do
 done
 [[ $status == 130 ]] || fail "cancelled wrapper returned $status instead of 130"
 grep -q "SIGKILL pid=$browser " "$fixture/log" || fail 'the unresponsive browser was not ended'
+! pgrep -f 'asan_resources.py /sys/fs/cgroup cancelled-fixture ' > /dev/null || fail 'the memory record survived cancellation'
 
 status=0
 bash "$here/run-browser-tests.sh" bash -c 'exit 23' || status=$?
 [[ $status == 23 ]] || fail 'the command exit code was not preserved'
 bash "$here/run-browser-tests.sh" true
+
+# The memory record: the step's peaks and events are printed, the command's
+# own failure stays its result, and without the variable nothing is printed.
+XRIO_MEMORY_CHECK=fixture bash "$here/run-browser-tests.sh" true > "$fixture/memory.log" 2>&1 ||
+  { cat "$fixture/memory.log"; fail 'a step well under the memory ceiling failed'; }
+grep -Eq '^Memory of the fixture step: peak [0-9,]+ MiB, [0-9,]+ MiB less page cache; max [0-9]+, oom 0, oom_kill 0$' \
+  "$fixture/memory.log" || { cat "$fixture/memory.log"; fail 'the step did not print its memory'; }
+status=0
+XRIO_MEMORY_CHECK=fixture bash "$here/run-browser-tests.sh" bash -c 'exit 23' > "$fixture/memory.log" 2>&1 || status=$?
+[[ $status == 23 ]] || fail "the command's exit code was not preserved beside the memory record, got $status"
+grep -q '^Memory of the fixture step: ' "$fixture/memory.log" || fail 'a failed step did not print its memory'
+# A check that fails, here on a record that a newline in the step's name
+# splits, fails a step whose command passed.
+status=0
+XRIO_MEMORY_CHECK=$'fixture\nsplit' bash "$here/run-browser-tests.sh" true > "$fixture/memory.log" 2>&1 || status=$?
+[[ $status == 1 ]] || fail "a failed memory check did not fail a passing step, got $status"
+grep -q 'must hold a header and one row' "$fixture/memory.log" || fail 'the failed memory check did not say why'
+bash "$here/run-browser-tests.sh" true > "$fixture/memory.log" 2>&1
+! grep -q 'Memory of' "$fixture/memory.log" || fail 'a step without XRIO_MEMORY_CHECK printed its memory'
 echo 'Browser command cancellation tests passed.'

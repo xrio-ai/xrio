@@ -144,11 +144,12 @@ export default defineConfig({
           // image, less page cache: every file at once, Vitest's default on a
           // CI runner's 96 threads, held 14,269 to 16,526 MiB, up to past the
           // runner's 16,384 MiB limit, which once ended a CI job; the four
-          // heaviest files' peaks alone add up to 11,900 MiB; four at once
-          // held 6,879 to 9,284 MiB. The suite took 137 to 142 seconds at four
-          // and 154 at every file, since its longest file takes about 140 by
-          // itself. A worker count of its own needs a group of its own: Vitest
-          // refuses projects with different worker counts in one group.
+          // heaviest files' peaks alone, each the higher of two runs, add up
+          // to 11,982 MiB; four at once held 6,879 to 9,284 MiB. The suite
+          // took 137 to 142 seconds at four and 154 at every file, since its
+          // longest file takes about 140 by itself. A worker count of its own
+          // needs a group of its own: Vitest refuses projects with different
+          // worker counts in one group.
           maxWorkers: 4,
           sequence: { groupOrder: 2 },
           testTimeout: 120_000,

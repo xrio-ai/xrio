@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Record how close one phase of an ASan run comes to its memory limit, and
-how long it waited for memory, CPU and disk.
+"""Record how close one phase of a run, an ASan phase or a CI step, comes
+to its memory limit, and how long it waited for memory, CPU and disk.
 
     asan_resources.py CGROUP PHASE TABLE CONTROL
 
-run-asan.sh starts this before each phase, in the background. It reads the
-container's cgroup, CGROUP, then creates CONTROL/started, which the phase
-waits for, so that its counts start with the phase. It samples the cgroup
-five times a second until CONTROL/stopped exists, which run-asan.sh creates
-once the phase has ended, then appends the phase's row to TABLE, whose
-first line names the columns, separated by tabs:
+Its caller starts it before the phase, in the background: run-asan.sh before
+each ASan phase, and infra/ci-runner/run-browser-tests.sh before the command
+of a CI step that sets XRIO_MEMORY_CHECK, whose row
+infra/ci-runner/check-memory.py then checks. It reads the container's cgroup,
+CGROUP, then creates CONTROL/started, which the phase waits for, so that its
+counts start with the phase. It samples the cgroup five times a second until
+CONTROL/stopped exists, which its caller creates once the phase has ended,
+then appends the phase's row to TABLE, whose first line names the columns,
+separated by tabs:
 
 - peak_mib: the highest memory.current sampled, in MiB. It counts page
   cache, which the run fills by reading its binaries and the kernel reclaims
