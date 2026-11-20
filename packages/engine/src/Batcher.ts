@@ -4,7 +4,7 @@ import {
   type BatchEvent,
   type BatchPage,
   type BatchRequest,
-  type EndedBatchPage,
+  type EndedPage,
   FetchRequest,
   FetchResponse,
   type HttpUrl,
@@ -93,7 +93,7 @@ export const handler = (options: HandlerOptions) =>
     }))
 
 /** A page that ended, as the contract gives it: its result, its error, or the queue's reason for giving up on it. */
-const endedPage = (url: HttpUrl, outcome: PageOutcome): EndedBatchPage => {
+const endedPage = (url: HttpUrl, outcome: PageOutcome): EndedPage => {
   if (outcome._tag === "Succeeded") {
     return { url, status: "succeeded", data: outcome.result.data, meta: outcome.result.meta }
   }

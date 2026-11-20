@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
 import { CountryCode, Format, HttpUrl, Mode, PersonaOs, ResolvedMode, Verdict } from "./Common.ts"
+import { ErrorReport } from "./Errors.ts"
 import { RetryRules } from "./RetryRules.ts"
 
 // Each default applies when a request is decoded from its wire form, where
@@ -44,7 +45,10 @@ export const PersonaRequest = Schema.Struct({
 })
 export type PersonaRequest = typeof PersonaRequest.Type
 
-/** Retrieve one URL and return its content in the requested Formats. */
+/**
+ * Retrieve one URL and return its content in the requested Formats: a Fetch
+ * of one URL. A Fetch of several, up to 10, is a `FetchUrlsRequest`.
+ */
 export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   url: HttpUrl,
   formats: Schema.NonEmptyArray(Format).check(
@@ -199,3 +203,69 @@ export type Meta = typeof Meta.Type
 
 export const FetchResponse = Schema.Struct({ data: FetchData, meta: Meta })
 export type FetchResponse = typeof FetchResponse.Type
+
+// Destructured here, since destructuring straight into an export would export `_url` too.
+const { url: _url, ...pageFields } = FetchRequest.fields
+
+/**
+ * Every field of a `FetchRequest` but its URL, with the same defaults: what
+ * the pages of a request that takes a list of URLs share, a
+ * `FetchUrlsRequest`'s or a Batch's.
+ */
+export const fetchOptionFields = pageFields
+
+/** The most URLs one Fetch takes, in a `FetchUrlsRequest`; a Batch takes more. */
+export const maxFetchUrls = 10
+
+/**
+ * Retrieve up to 10 URLs side by side and return each one's content in the
+ * requested Formats, or its error. Each URL is fetched as a Fetch of that URL
+ * with this request's other fields would be, in a Fresh Session of its own,
+ * and is a request of its Site under the politeness limits, so that the pages
+ * of one Site wait for their turns while those of others go on. `timeoutMs`
+ * is each page's own time, counted from the request's start, which its wait
+ * for a turn counts against, so that the response comes within it, but for
+ * the time the cache takes. One page's failure is its own, and leaves the
+ * others' results. More URLs, or pages that must outlast the Engine
+ * stopping, are a Batch's.
+ */
+export class FetchUrlsRequest extends Schema.Class<FetchUrlsRequest>("FetchUrlsRequest")({
+  /** The URLs, each a page of its own, in the order the response gives them; up to 10. */
+  urls: Schema.NonEmptyArray(HttpUrl).check(
+    Schema.isMaxLength(maxFetchUrls, { message: `Expected at most ${maxFetchUrls} URLs; a Batch takes more` })
+  ),
+  ...fetchOptionFields
+}) {}
+
+/** The URL of a page, as its request gave it. */
+const pageUrl = { url: HttpUrl }
+
+/**
+ * A page of a `FetchUrlsResponse` or a Batch that succeeded: the response a Fetch
+ * of its URL alone gives.
+ */
+export const SucceededPage = Schema.Struct({
+  ...pageUrl,
+  status: Schema.Literal("succeeded"),
+  data: FetchData,
+  meta: Meta
+})
+export type SucceededPage = typeof SucceededPage.Type
+
+/**
+ * A page of a `FetchUrlsResponse` or a Batch that failed: the error a Fetch of its
+ * URL alone ends with, as every interface reports it, or, for a Batch's
+ * page, `internal` when the Engine gave up on it.
+ */
+export const FailedPage = Schema.Struct({ ...pageUrl, status: Schema.Literal("failed"), error: ErrorReport })
+export type FailedPage = typeof FailedPage.Type
+
+/** A page of a `FetchUrlsResponse` or a Batch that has ended, with its result or its error. */
+export const EndedPage = Schema.Union([SucceededPage, FailedPage])
+export type EndedPage = typeof EndedPage.Type
+
+/** The response to a `FetchUrlsRequest`: one page for each of its URLs, in their order. */
+export const FetchUrlsResponse = Schema.Struct({
+  pages: Schema.NonEmptyArray(EndedPage).check(Schema.isMaxLength(maxFetchUrls))
+})
+export type FetchUrlsResponse = typeof FetchUrlsResponse.Type

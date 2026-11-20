@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
-import { FetchRequest, type Format, HttpUrl, type Mode } from "../src/index.ts"
+import {
+  FetchRequest,
+  FetchUrlsRequest,
+  FetchUrlsResponse,
+  type Format,
+  HttpUrl,
+  maxFetchUrls,
+  type Mode
+} from "../src/index.ts"
 
 const decode = Schema.decodeUnknownEffect(FetchRequest)
 
@@ -91,5 +99,77 @@ describe("FetchRequest", () => {
     Effect.gen(function*() {
       const exit = yield* Effect.exit(decode(input))
       assert.isTrue(Exit.isFailure(exit))
+    }))
+})
+
+const decodeUrls = Schema.decodeUnknownEffect(FetchUrlsRequest)
+
+/** `count` URLs, each another page of one Site. */
+const urls = (count: number) => Array.from({ length: count }, (_, index) => `https://example.com/${index}`)
+
+describe("FetchUrlsRequest", () => {
+  it.effect("takes from 1 to 10 URLs, in order, with a Fetch's defaults for the fields its pages share", () =>
+    Effect.gen(function*() {
+      const one = yield* decodeUrls({ urls: urls(1) })
+      assert.deepStrictEqual<ReadonlyArray<string>>(one.urls, ["https://example.com/0"])
+      const ten = yield* decodeUrls({ urls: urls(maxFetchUrls) })
+      assert.deepStrictEqual<ReadonlyArray<string>>(ten.urls, urls(10))
+      // Every field but the URL is a Fetch's, with its default.
+      const { url: _url, ...defaults } = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/") })
+      const { urls: _urls, ...shared } = one
+      assert.deepStrictEqual(shared, defaults)
+      const asked = yield* decodeUrls({ urls: urls(2), formats: ["links"], mode: "http", timeoutMs: 5_000 })
+      const page: Omit<FetchRequest, "url"> = asked
+      assert.deepStrictEqual([page.formats, page.mode, page.timeoutMs], [["links"], "http", 5_000])
+    }))
+
+  it.effect.each([
+    ["no URLs", { urls: [] }],
+    ["a URL that is not one", { urls: ["https://example.com/", "/path"] }],
+    ["a field a Fetch refuses", { urls: urls(2), timeoutMs: 10 }],
+    ["a single URL in place of the list", { url: "https://example.com/" }]
+  ])("rejects %s", ([, input]) =>
+    Effect.gen(function*() {
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(decodeUrls(input))))
+    }))
+
+  it.effect("rejects 11 URLs, saying that a Batch takes more", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(decodeUrls({ urls: urls(maxFetchUrls + 1) }))
+      assert.include(error.message, "Expected at most 10 URLs; a Batch takes more")
+    }))
+})
+
+describe("FetchUrlsResponse", () => {
+  it.effect("gives each page its result or its error, as a Batch's ended page does", () =>
+    Effect.gen(function*() {
+      const meta = {
+        requestId: "r1",
+        status: 200,
+        verdict: "ok",
+        mode: "headless",
+        session: { id: "s1", os: "windows" },
+        cached: false,
+        attempts: 1,
+        timingsMs: { total: 1_200 },
+        cost: { bytes: 2_048, llmTokens: 0 }
+      }
+      const wire = {
+        pages: [
+          { url: "https://example.com/", status: "succeeded", data: { url: "https://example.com/" }, meta },
+          {
+            url: "https://example.org/",
+            status: "failed",
+            error: { type: "timeout", message: "It took too long", retryable: true, requestId: "r2" }
+          }
+        ]
+      }
+      const response = yield* Schema.decodeUnknownEffect(FetchUrlsResponse)(wire)
+      assert.deepStrictEqual(response.pages.map((page) => page.status), ["succeeded", "failed"])
+      assert.deepStrictEqual<unknown>(yield* Schema.encodeEffect(FetchUrlsResponse)(response), wire)
+      // One page for each URL of a request, which has 1 to 10.
+      for (const pages of [[], Array.from({ length: maxFetchUrls + 1 }, () => wire.pages[1])]) {
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)({ pages }))))
+      }
     }))
 })

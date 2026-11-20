@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { Schema } from "effect"
 import { HttpUrl } from "./Common.ts"
-import { ErrorReport } from "./Errors.ts"
-import { FetchData, FetchRequest, Meta } from "./Fetch.ts"
+import { EndedPage, fetchOptionFields } from "./Fetch.ts"
 import { JobId, JobStatus } from "./Job.ts"
 
 /** The most URLs one Batch takes. */
 export const maxBatchUrls = 10_000
-
-// Every field of a Fetch but its URL, with the same defaults.
-const { url: _url, ...fetchOptions } = FetchRequest.fields
 
 /**
  * Fetch many URLs as a job. Each URL is fetched as a Fetch of that URL with
@@ -21,26 +17,11 @@ const { url: _url, ...fetchOptions } = FetchRequest.fields
 export class BatchRequest extends Schema.Class<BatchRequest>("BatchRequest")({
   /** The URLs, each a page of its own, in the order the results give them; up to 10,000. */
   urls: Schema.NonEmptyArray(HttpUrl).check(Schema.isMaxLength(maxBatchUrls)),
-  ...fetchOptions
+  ...fetchOptionFields
 }) {}
 
 /** The URL of a Batch's page, as its request gave it. */
 const pageUrl = { url: HttpUrl }
-
-/** A Batch's page that succeeded: the response its Fetch gave. */
-export const SucceededBatchPage = Schema.Struct({
-  ...pageUrl,
-  status: Schema.Literal("succeeded"),
-  data: FetchData,
-  meta: Meta
-})
-
-/** A Batch's page that failed: the error its Fetch ended with, or `internal` when the Engine gave up on it. */
-export const FailedBatchPage = Schema.Struct({ ...pageUrl, status: Schema.Literal("failed"), error: ErrorReport })
-
-/** A Batch's page that has ended, with its result or its error. */
-export const EndedBatchPage = Schema.Union([SucceededBatchPage, FailedBatchPage])
-export type EndedBatchPage = typeof EndedBatchPage.Type
 
 /**
  * One page of a Batch: waiting for its turn, being fetched, ended with its
@@ -49,7 +30,7 @@ export type EndedBatchPage = typeof EndedBatchPage.Type
  */
 export const BatchPage = Schema.Union([
   Schema.Struct({ ...pageUrl, status: Schema.Literals(["queued", "running", "cancelled"]) }),
-  ...EndedBatchPage.members
+  ...EndedPage.members
 ])
 export type BatchPage = typeof BatchPage.Type
 
@@ -91,7 +72,7 @@ export const BatchEvent = Schema.Union([
     sequence: Count,
     /** The page's place among the request's URLs, from 0. */
     position: Count,
-    page: EndedBatchPage
+    page: EndedPage
   }),
   Schema.Struct({
     type: Schema.Literal("batchEnded"),
