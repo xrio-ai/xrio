@@ -155,6 +155,11 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         // Beyond 2^53 - 1, a rate could make a price overflow.
         [["https://example.com/", "--price-per-gigabyte", "1e308"], usageError],
         [["https://example.com/", "--echo-endpoint", "not a url"], usageError],
+        [["https://example.com/", "--screenshot-area", "page"], exitCodes.invalid_request],
+        [["https://example.com/", "--screenshot", "page.png", "--screenshot-area", "element"], usageError],
+        [["https://example.com/", "--screenshot-when-blocked"], exitCodes.invalid_request],
+        [["https://example.com/", "--screenshot", "page.png", "--mode", "http"], exitCodes.invalid_request],
+        [["https://example.com/", "--screenshot", "page.png", "--screenshot-area", "page"], engineUnavailable],
         // For several URLs, what their pages share is refused before the
         // browser starts, and a URL the Guard refuses fails its page alone.
         [["https://example.com/", "https://example.org/", "--json", "--mode", "headed"], exitCodes.invalid_request],
@@ -164,7 +169,11 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         ],
         [["https://example.com/", "https://example.org/", "--json", "--country", "de"], exitCodes.invalid_request],
         [["https://example.com/", "not-a-url", "--json"], exitCodes.invalid_request],
-        [["https://example.com/", "http://10.0.0.1/", "--json"], engineUnavailable]
+        [["https://example.com/", "http://10.0.0.1/", "--json"], engineUnavailable],
+        [
+          ["https://example.com/", "https://example.org/", "--json", "--screenshot", "page.png"],
+          exitCodes.invalid_request
+        ]
       ] as const
       for (const [args, code] of cases) {
         const ran = yield* xrio(["fetch", ...args, ...noBrowser])

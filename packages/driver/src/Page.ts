@@ -5,8 +5,10 @@ import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connect
 import { defaultTimeout } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
+import * as Png from "./Png.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 import type { Targets } from "./Targets.ts"
+import * as WholePage from "./WholePage.ts"
 
 /** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
 export interface Page extends Channel {
@@ -1177,12 +1179,121 @@ export const isVisible = Effect.fn("Page.isVisible")(function*(page: Page, selec
   return yield* onCurrentDocument(read)
 })
 
-/** A JPEG of the viewport, as base64; capture is bounded by ten seconds. */
-export const screenshot = Effect.fn("Page.screenshot")(function*(page: Page) {
-  const { data } = yield* page.send("Page.captureScreenshot", {
-    format: "jpeg",
-    quality: 70,
-    captureBeyondViewport: false
-  }, { timeout: Duration.seconds(10) })
+/** How large, in the image's own pixels, `screenshot` may take a whole page. */
+export interface ScreenshotCut {
+  /** The widest the image may be; a wider page is cut on its right. */
+  readonly maxWidth: number
+  /** The tallest the image may be; a taller page is cut at its bottom. */
+  readonly maxHeight: number
+}
+
+/** How `screenshot` captures a page. */
+export type ScreenshotOptions =
+  & {
+    /** How long each capture may take: ten seconds unless given. */
+    readonly timeout?: Duration.Input
+  }
+  & (
+    /** JPEG at quality 70, smaller, of the viewport. */
+    | { readonly format: "jpeg" }
+    | {
+      /** PNG, which keeps every pixel. */
+      readonly format: "png"
+      /**
+       * The whole page, as wide and as tall as its document as the browser
+       * draws it, rather than the viewport alone, cut from its top left at
+       * `maxWidth` by `maxHeight` of the image's own pixels, or a pixel short
+       * of either at a fractional device pixel ratio.
+       */
+      readonly wholePage?: ScreenshotCut
+    }
+  )
+
+/**
+ * An image of the page as rendered, as base64, at the page's device pixel
+ * ratio, rounded to whole pixels: of its viewport, scroll bars included, or
+ * of the whole page. No script runs in the page.
+ *
+ * The browser draws the whole page without changing the size of its
+ * viewport or its device pixel ratio, which the page's scripts read
+ * unchanged. It does fire a `resize` event at the page each time it draws
+ * the whole page, and hides the page's scroll bars as it draws, which, where
+ * a scroll bar takes room, as on Linux, stay hidden until the page next lays
+ * itself out, as it does when its document changes: meanwhile the page's
+ * width without a scroll bar, `document.documentElement.clientWidth`, reads
+ * as the viewport's. A viewport capture does neither. Content that a page
+ * loads only once it scrolls into view, such as lazy images, is drawn as it
+ * stands.
+ *
+ * So where a scroll bar took room, the page is drawn wider than the browser
+ * reports it laid out, at the whole viewport's width, which a viewport
+ * image, encoded for speed, gives first. How tall it is laid out at that
+ * width cannot be read, since its layout goes back as soon as it lays itself
+ * out again, so its height is taken as growing in the same proportion as the
+ * width it is laid out at: by 15 parts in the width it had for a 15-pixel
+ * scroll bar, under a hundredth at 1,920 CSS pixels and about 1.1% at 1,366.
+ * Content whose height follows that width, as a full-width block of a set
+ * aspect ratio does, is then never cut, and a page whose height does not
+ * grow keeps a strip below it as long as it grew. Content narrower than the
+ * viewport by a fixed margin m grows faster, so a page of it of height H
+ * loses H × 15m / (W × (W - m)) at the bottom, for a width W laid out: about
+ * 0.3%, 51 pixels of a 16,000-pixel page, beside a 300-pixel sidebar at 1,366
+ * CSS pixels. A page laid out otherwise at that width, as by a media or
+ * container query whose width falls between the two, can be taller still,
+ * and is cut at the height taken.
+ *
+ * The cut goes by the device pixel ratio read from the viewport's width in
+ * whole device pixels, which at a fractional ratio is a little off; an
+ * image that misses the cut is captured once more: a side it was cut on, or
+ * came out past the cut on, at the ratio it was drawn at, and a side that
+ * fit whole at the ratio its clip was cut by.
+ */
+export const screenshot = Effect.fn("Page.screenshot")(function*(page: Page, options: ScreenshotOptions) {
+  const timeout = options.timeout ?? Duration.seconds(10)
+  const capture = (clip?: PageDomain.Viewport, optimizeForSpeed = false) =>
+    Effect.map(
+      page.send("Page.captureScreenshot", {
+        format: options.format,
+        ...(options.format === "jpeg" ? { quality: 70 } : {}),
+        ...(optimizeForSpeed ? { optimizeForSpeed } : {}),
+        ...(clip === undefined ? {} : { clip, captureBeyondViewport: true })
+      }, { timeout }),
+      ({ data }) => data
+    )
+  const wholePage = options.format === "png" ? options.wholePage : undefined
+  if (wholePage === undefined) return yield* capture()
+  const { cssContentSize, cssLayoutViewport, layoutViewport } = yield* page.send(
+    "Page.getLayoutMetrics",
+    {},
+    { timeout }
+  )
+  // The device pixel ratio, from the viewport's width in whole device
+  // pixels, which only this deprecated field still gives, and in CSS pixels.
+  const ratio = layoutViewport.clientWidth / cssLayoutViewport.clientWidth
+  const viewportImage = yield* capture(undefined, true)
+  const viewport = Png.sizeOfBase64(viewportImage)
+  // Not a PNG, which the caller refuses, rather than another area.
+  if (viewport === undefined) return viewportImage
+  // How much wider the viewport is drawn than it was laid out, in device
+  // pixels: content sized to it grows by as much, whatever overflows it.
+  const grown = viewport.width / layoutViewport.clientWidth
+  const drawn = {
+    width: Math.max(cssContentSize.width, Math.round(viewport.width / ratio)),
+    height: Math.max(
+      Math.ceil(cssContentSize.height * grown),
+      Math.round(viewport.height / ratio)
+    )
+  }
+  let ratios = WholePage.both(ratio)
+  let data = ""
+  for (let shot = 0; shot < 2; shot++) {
+    const cssClip = WholePage.clip(drawn, wholePage, ratios)
+    data = yield* capture(cssClip)
+    const image = Png.sizeOfBase64(data)
+    if (image === undefined) return data
+    const again = WholePage.ratiosToCutAgain(drawn, wholePage, cssClip, image, ratios)
+    if (again === undefined) return data
+    ratios = again
+  }
   return data
 })

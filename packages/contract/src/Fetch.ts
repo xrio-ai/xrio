@@ -333,12 +333,14 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * `http://example.com/` are one; the same `formats`, in any order; and the
    * same `fullPage`, `mode`, `waitFor`, `actions`, in their order, `country`,
    * `persona` and `referer`, where leaving `referer` out, which arrives from
-   * the default page, and `null`, which arrives from none, differ, and a named
-   * one counts as the URL Standard parses it. `timeoutMs`, `maxAgeMs` and
-   * `retryRules` do not count. Results are also kept apart by the Engine's
-   * own settings that change them: its browser and screen, where Sessions
-   * learn their location, how they leave, and the private destinations it
-   * lets through, so that a page it no longer lets through is never returned.
+   * the default page, and `null`, which arrives from none, differ, and a
+   * named one counts as the URL Standard parses it; and the same Screenshot
+   * `area`, or no Screenshot, whatever its `whenBlocked`. `timeoutMs`,
+   * `maxAgeMs` and `retryRules` do not count. Results are also kept apart by
+   * the Engine's own settings that change them: its browser and screen,
+   * where Sessions learn their location, how they leave, and the private
+   * destinations it lets through, so that a page it no longer lets through
+   * is never returned.
    *
    * The Engine keeps a cached result for a time of its own, 7 days unless
    * its settings say otherwise (`defaultCacheRetentionMs`), and returns it

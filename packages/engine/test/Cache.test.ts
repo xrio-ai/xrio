@@ -983,13 +983,18 @@ describe("Cache", () => {
         { country: "US" },
         { persona: { os: "linux" } },
         { referer: null },
-        { referer: "https://www.google.com/" }
+        { referer: "https://www.google.com/" },
+        { screenshot: {} },
+        { screenshot: { area: "page" } }
       ]
       for (const [index, fields] of others.entries()) {
         const response = yield* fetch({ maxAgeMs: minute, ...fields })
         assert.isFalse(response.meta.cached, JSON.stringify(fields))
         assert.strictEqual(yield* loads, index + 2)
       }
+      // A block is never kept, so whether one may carry a Screenshot does not count.
+      assert.isTrue((yield* fetch({ maxAgeMs: minute, screenshot: { whenBlocked: true } })).meta.cached)
+      assert.strictEqual(yield* loads, others.length + 1)
     })))
 
   it.effect("keeps apart the results of Engines whose own settings that change a result differ", () =>

@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
+import { layOut, pdfOf } from "@xrio/content/test/Pdfs"
 import { FetchResponse, FetchUrlsResponse } from "@xrio/contract"
 import { Cost, Playbook, Site, Storage } from "@xrio/engine"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
@@ -18,10 +19,21 @@ const locationDatabase = process.env["XRIO_LOCATION_DATABASE"]
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
 
-const pages: Readonly<Record<string, readonly [status: number, type: string, body: string]>> = {
+// A PDF of one line, which the browser would save as a file under this type.
+const savedPdf = Buffer.from(pdfOf({ title: "Rivers", pages: layOut([{ heading: 1, text: "Rivers of Europe" }]) }))
+
+const pages: Readonly<Record<string, readonly [status: number, type: string, body: string | Buffer]>> = {
   "/trace": [200, "text/plain", "ip=93.184.216.34\nloc=de\n"],
   "/article": [200, "text/html", `<!DOCTYPE html><title>Rivers</title><h1>Rivers of Europe</h1><p>${paragraph}</p>`],
   "/refused": [403, "text/html", "<!DOCTYPE html><h1>Access denied</h1>"],
+  "/saved.pdf": [200, "application/octet-stream", savedPdf],
+  "/refused.pdf": [403, "application/octet-stream", savedPdf],
+  "/tall": [
+    200,
+    "text/html",
+    `<!DOCTYPE html><title>Tall</title><style>body { margin: 0 } h1 { position: absolute; top: 0; margin: 0 }</style>`
+    + `<h1>Tall</h1><div style="height: 3000px"><p style="position: absolute; top: 40px">${paragraph}</p></div>`
+  ],
   // A button a click on its button adds, and a paragraph a click on that one adds, written in parts so that its HTML
   // holds it only then: the second click needs the first.
   "/acting": [
@@ -162,6 +174,87 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(ran.stdout, "")
       assert.match(ran.stderr, /^xrio: blocked: The site refused .* \(trying again may work\)\n$/m)
     }))
+
+  it.effect("writes the page's Screenshot to the file --screenshot names, of the viewport or the whole page", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const sizes: Array<readonly [number, number]> = []
+      for (const flags of [[], ["--screenshot-area", "page"]]) {
+        const file = `${directory}/page${flags.length}.png`
+        const ran = yield* xrio(["fetch", `${origin}/tall`, "--screenshot", file, ...flags, ...settings(origin)])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        // The Markdown is written as without it.
+        assert.match(ran.stdout, /^# Tall/)
+        const image = Buffer.from(yield* fileSystem.readFile(file))
+        assert.strictEqual(image.toString("latin1", 1, 4), "PNG")
+        sizes.push([image.readUInt32BE(16), image.readUInt32BE(20)])
+      }
+      const [viewport, whole] = sizes
+      // The page is 3,000 CSS pixels tall, more than any viewport, and an
+      // image is at least as many pixels as CSS pixels, at any device pixel ratio.
+      assert.isBelow(viewport?.[1] ?? Infinity, whole?.[1] ?? 0)
+      assert.isAtLeast(whole?.[1] ?? 0, 3_000)
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("writes a refused page's Screenshot only with --screenshot-when-blocked, and exits as blocked", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/refused.png`
+      // A block is waited for until its time is up, so the Fetch has less than the default, but enough for a
+      // Session under load.
+      const refused = ["fetch", `${origin}/refused`, "--timeout", "6", "--screenshot", file, ...settings(origin)]
+      const unasked = yield* xrio(refused)
+      assert.strictEqual(unasked.code, exitCodes.blocked)
+      assert.isFalse(yield* fileSystem.exists(file))
+      const asked = yield* xrio([...refused, "--screenshot-when-blocked"])
+      assert.strictEqual(asked.code, exitCodes.blocked)
+      assert.match(asked.stderr, /^xrio: blocked: /m)
+      assert.strictEqual(Buffer.from(yield* fileSystem.readFile(file)).toString("latin1", 1, 4), "PNG")
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("writes the content and no Screenshot of a response that shows no page, and says so", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/saved.png`
+      // An earlier run's file, which a fetch that writes no image leaves as it was.
+      yield* fileSystem.writeFileString(file, "earlier")
+      const ran = yield* xrio(["fetch", `${origin}/saved.pdf`, "--screenshot", file, ...settings(origin)])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, "Rivers of Europe")
+      assert.include(ran.stderr, `xrio: no Screenshot written to ${file}: the response showed no page`)
+      assert.strictEqual(yield* fileSystem.readFileString(file), "earlier")
+      // A refusal that shows no page has none to write, even when asked.
+      const refused = yield* xrio([
+        "fetch",
+        `${origin}/refused.pdf`,
+        // A block is waited for until its time is up; enough of it for a Session under load.
+        "--timeout",
+        "6",
+        "--screenshot",
+        file,
+        "--screenshot-when-blocked",
+        ...settings(origin)
+      ])
+      assert.strictEqual(refused.code, exitCodes.blocked, refused.stderr)
+      assert.include(refused.stderr, `xrio: no Screenshot written to ${file}: the response showed no page`)
+      assert.match(refused.stderr, /^xrio: blocked: /m)
+      assert.strictEqual(yield* fileSystem.readFileString(file), "earlier")
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("exits as for an internal failure when it cannot write the Screenshot, and says where", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const fileSystem = yield* FileSystem.FileSystem
+      const file = `${yield* fileSystem.makeTempDirectoryScoped()}/missing/page.png`
+      const ran = yield* xrio(["fetch", `${origin}/article`, "--screenshot", file, ...settings(origin)])
+      assert.strictEqual(ran.code, exitCodes.internal)
+      assert.strictEqual(ran.stdout, "")
+      assert.include(ran.stderr, `xrio: internal: Cannot write the Screenshot to ${file}`)
+    }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("arrives from no page with --no-referer, in any browser", () =>
     Effect.gen(function*() {

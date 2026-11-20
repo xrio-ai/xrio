@@ -4,8 +4,10 @@ import {
   FetchUrlsRequest,
   Format,
   InvalidRequest,
+  maxScreenshotSize,
   Mode,
   PersonaOs,
+  ScreenshotArea,
   type WaitCondition,
   XrioError
 } from "@xrio/contract"
@@ -14,7 +16,7 @@ import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { engineUnavailable } from "./ExitCode.ts"
-import { failToStart, failWith, writeFetched, writePages } from "./Output.ts"
+import { failToStart, failWith, sayNoScreenshot, writeFetched, writePages, writeScreenshot } from "./Output.ts"
 import { engineOptions, proxySource, settingsFlags, telemetry } from "./Settings.ts"
 
 const fetchFlags = {
@@ -64,6 +66,24 @@ const fetchFlags = {
     Flag.withDescription(
       "How to fetch: http for the page as the server sent it, without running it; headless to load it; auto, the default, to start in the Mode the Site's Playbook expects to succeed and move to headless when http falls short; headed comes later"
     )
+  ),
+  screenshot: Flag.String("screenshot").pipe(
+    Flag.optional,
+    Flag.withDescription(
+      "Also write a PNG of the page as rendered to this file: its viewport, unless --screenshot-area says page; a response that shows no page, as a PDF the browser would save as a file, writes none and says so; with --json, the output carries the image too, as base64"
+    )
+  ),
+  screenshotArea: Flag.Literals("screenshot-area", ScreenshotArea.literals).pipe(
+    Flag.optional,
+    Flag.withDescription(
+      `With --screenshot, viewport, the default, or page for the whole page, cut at ${
+        maxScreenshotSize.width.toLocaleString("en-US")
+      } by ${maxScreenshotSize.height.toLocaleString("en-US")} of the image's pixels`
+    )
+  ),
+  screenshotWhenBlocked: Flag.Boolean("screenshot-when-blocked").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("With --screenshot, write it of a page the site refused too, before saying it was blocked")
   ),
   waitForSelector: Flag.String("wait-for-selector").pipe(
     Flag.optional,
@@ -176,6 +196,16 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   if (input.noReferer && Option.isSome(input.referer)) {
     return yield* refuse(new InvalidRequest({ message: "Give --referer or --no-referer, not both" }))
   }
+  if ((Option.isSome(input.screenshotArea) || input.screenshotWhenBlocked) && Option.isNone(input.screenshot)) {
+    return yield* refuse(
+      new InvalidRequest({ message: "--screenshot-area and --screenshot-when-blocked need --screenshot <file>" })
+    )
+  }
+  // One file holds one page's Screenshot.
+  if (Option.isSome(input.screenshot) && input.urls.length > 1) {
+    return yield* refuse(new InvalidRequest({ message: "--screenshot writes one page's Screenshot: give one URL" }))
+  }
+  const screenshotFile = Option.getOrUndefined(input.screenshot)
   const [waitFor, ...moreWaits] = waitConditions(input)
   if (moreWaits.length > 0) {
     return yield* refuse(
@@ -199,7 +229,15 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     ...Option.match(input.referer, {
       onNone: () => input.noReferer ? { referer: null } : {},
       onSome: (referer) => ({ referer })
-    })
+    }),
+    ...(screenshotFile === undefined
+      ? {}
+      : {
+        screenshot: {
+          ...Option.match(input.screenshotArea, { onNone: () => ({}), onSome: (area) => ({ area }) }),
+          whenBlocked: input.screenshotWhenBlocked
+        }
+      })
   }
   // One URL is a Fetch of one page, written as it is; several are the pages
   // of a `FetchUrlsRequest`, written as JSON.
@@ -250,11 +288,26 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   return yield* Effect.gen(function*() {
     const fetcher = yield* Fetcher.Fetcher
     if (request instanceof FetchUrlsRequest) return yield* writePages(yield* fetcher.fetchUrls(request))
-    return yield* writeFetched(yield* fetcher.fetch(request, { requestId }), format, input.json)
+    const response = yield* fetcher.fetch(request, { requestId })
+    if (screenshotFile !== undefined) {
+      yield* response.data.screenshot === undefined
+        ? sayNoScreenshot(screenshotFile)
+        : writeScreenshot(screenshotFile, response.data.screenshot, requestId, input.json)
+    }
+    return yield* writeFetched(response, format, input.json)
   }).pipe(
     Effect.provide(Engine.layer(engineOptions(input, source))),
     Effect.catch((error) => {
       if (error._tag === "Exit") return Effect.fail(error)
+      // A refused page's Screenshot, asked for, is written before the error is told.
+      if (error._tag === "Blocked" && screenshotFile !== undefined && input.screenshotWhenBlocked) {
+        return Effect.andThen(
+          error.screenshot === undefined
+            ? sayNoScreenshot(screenshotFile)
+            : writeScreenshot(screenshotFile, error.screenshot, requestId, input.json),
+          refuse(error)
+        )
+      }
       if (isXrioError(error)) return refuse(error)
       return failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)
     })

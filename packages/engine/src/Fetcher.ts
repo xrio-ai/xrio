@@ -16,6 +16,7 @@ import {
   NavigationFailed,
   type ResolvedMode,
   type RetryAction,
+  type Screenshot as ScreenshotData,
   Timeout,
   toErrorReport,
   type Verdict as VerdictName
@@ -33,6 +34,7 @@ import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { type AutoMode, autoModes, Playbooks } from "./Playbook.ts"
 import { type Answer, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
+import * as Screenshot from "./Screenshot.ts"
 import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
@@ -91,14 +93,15 @@ export class Fetcher extends Context.Service<Fetcher, {
    * `wait` waits for the page to navigate itself, and judges each document it
    * brings: for `waitMs` when an action of the rules after it can still run,
    * and otherwise until the time the request gives the page runs out,
-   * `timeoutMs` less a tenth kept for reading and rendering. Chrome's own
-   * error page for a refusal without a body runs nothing of the site's, and
-   * is not waited for. `new-session` and `new-exit` close the attempt's
-   * Session and try again in a new one. `escalate` tries again in the next
-   * Mode, `http` to `headless`, in the same Session, whose cookies the page
-   * keeps, unless the page was a block, when a new Session meets the site
-   * instead of the one it refused. A Fetch whose last attempt was a block
-   * fails with `Blocked`.
+   * `timeoutMs` less a tenth kept for reading and rendering, and less the
+   * time a Screenshot keeps for drawing it when the request asks for one.
+   * Chrome's own error page for a refusal without a body runs nothing of the
+   * site's, and is not waited for. `new-session` and `new-exit` close the
+   * attempt's Session and try again in a new one. `escalate` tries again in
+   * the next Mode, `http` to `headless`, in the same Session, whose cookies
+   * the page keeps, unless the page was a block, when a new Session meets the
+   * site instead of the one it refused. A Fetch whose last attempt was a
+   * block fails with `Blocked`.
    * `meta.attempts` counts the attempts, and `meta.cost` counts the bytes
    * and the browser time of every Session the Fetch used, with their price
    * under the Engine's rates, if it has any (`Cost.Rates`). An attempt that
@@ -211,8 +214,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * could follow waits for its network and its assertion no longer than the
    * rules' wait, so that its time is left for that action. Each attempt waits
    * for its turn among its Site's requests as a Fetch's does. It loads its
-   * page, so it refuses `http` Mode, and its options say how it waits, so it
-   * refuses a wait condition and actions.
+   * page, so it refuses `http` Mode; its options say how it waits, so it
+   * refuses a wait condition and actions; and it takes its own image of the
+   * viewport, so it refuses a Screenshot, whose time it would otherwise keep.
    */
   readonly diagnose: (
     request: FetchRequest,
@@ -222,7 +226,8 @@ export class Fetcher extends Context.Service<Fetcher, {
 
 // Shares of a request's time: at most this much for checking the Session's
 // Exit IP, which the Session can do without; and this much kept, once the
-// wait for the page ends, for reading and rendering it.
+// wait for the page ends, for reading and rendering it, beside the time a
+// Screenshot keeps (see `pageDeadline`).
 const checkShare = 0.3
 const renderShare = 0.1
 
@@ -255,11 +260,12 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
 
 /**
  * Refuses what every page of a request shares and the Fetcher cannot carry
- * out: a Mode not available yet, or a wait condition or actions in `http`
- * Mode, which renders nothing to wait for or act on.
+ * out: a Mode not available yet, or in `http` Mode, which renders nothing, a
+ * wait condition or actions, which would have nothing to wait for or act on,
+ * or a Screenshot, which would have nothing to show.
  */
 export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
-  function*(request: Pick<FetchRequest, "mode" | "waitFor" | "actions">) {
+  function*(request: Pick<FetchRequest, "mode" | "waitFor" | "actions" | "screenshot">) {
     if (request.mode === "headed") {
       return yield* new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" })
     }
@@ -273,16 +279,19 @@ export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
         message: "Actions need a Mode that renders the page, and http renders nothing: use auto or headless"
       })
     }
+    if (request.mode === "http" && request.screenshot !== undefined) {
+      return yield* new InvalidRequest({
+        message: "A Screenshot needs a page the browser renders, which http Mode does not; use auto or headless"
+      })
+    }
     return yield* Effect.void
   }
 )
 
 /**
  * Refuses a request the Fetcher cannot carry out, before anything starts for
- * it: a Mode not available yet, a wait condition or actions in `http` Mode,
- * which renders nothing to wait for or act on, or a URL the Guard refuses.
- * The Relay refuses such a URL too, but only as a network error; this says
- * why.
+ * it: what `checkPageOptions` refuses, or a URL the Guard refuses. The Relay
+ * refuses such a URL too, but only as a network error; this says why.
  */
 export const checkRequest = Effect.fn("Fetcher.checkRequest")(
   function*(request: FetchRequest, guard: Guard["Service"]) {
@@ -580,8 +589,15 @@ export const failedOnItsExit = (error: Page.NavigationError): boolean =>
  */
 const toldNothingOfItsSite = (error: Page.NavigationError): boolean => error.download || failedOnItsExit(error)
 
-/** When the request's time for its page ends: `timeoutMs` past `startedAt`, less what reading and rendering keep. */
-const pageDeadline = (request: FetchRequest, startedAt: number) => startedAt + request.timeoutMs * (1 - renderShare)
+/**
+ * When the request's time for its page ends: `timeoutMs` past `startedAt`,
+ * less what reading and rendering keep, and less what drawing its Screenshot
+ * keeps when it asks for one (`screenshotTimeMs`, at most half of
+ * `timeoutMs`), so that every wait of the page, a block's included, ends with
+ * time left to draw it.
+ */
+const pageDeadline = (request: FetchRequest, startedAt: number) =>
+  startedAt + request.timeoutMs * (1 - renderShare) - Screenshot.timeKept(request)
 
 /** The request's time left, past `startedAt`. */
 const timeLeft = Effect.fn("Fetcher.timeLeft")(function*(request: FetchRequest, startedAt: number) {
@@ -614,6 +630,8 @@ interface Fetched {
    * `http` Mode what the server sent; for a PDF, the HTML made of its text.
    */
   readonly rawHtml: string
+  /** The page as rendered, when the request asked for it. */
+  readonly screenshot?: ScreenshotData | undefined
   /** Whether the page is a PDF, whose Formats are made of all of its text. */
   readonly pdf: boolean
 }
@@ -1015,6 +1033,110 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     }
   )
 
+  /** A document an attempt read and judged. */
+  type Read = Effect.Success<ReturnType<typeof judged>>
+
+  /**
+   * Runs the request's actions on a document that is no block, at most once
+   * an attempt, and gives the document they leave, judged; or gives the
+   * document as it is.
+   */
+  type Act<E> = (page: Read, clearedAfterMs: number | undefined) => Effect.Effect<Read, E>
+
+  /**
+   * What every document an attempt goes on with takes once it is judged, in
+   * this order: how long a block before it took to clear, read from
+   * `blockedFor` when it is no block, before any wait of the caller's; then
+   * `act`, the request's actions, which run once an attempt and give the
+   * document they leave; then, when that is no block and no PDF, the
+   * request's wait condition (`ready`), until `deadline`, failing with
+   * `NotReady` when it does not hold by then, and a read and judgement of
+   * the document again once it holds, since the page may have changed or
+   * gone on to another document meanwhile. A block is returned as it is.
+   */
+  const readyToRead = Effect.fn("Fetcher.readyToRead")(function*<E>(
+    request: FetchRequest,
+    opened: OpenedPage,
+    keep: KeepRead,
+    read: Read,
+    ready: WaitCondition.Watched | undefined,
+    deadline: number,
+    blockedFor: Stopwatch.Elapsed | undefined,
+    act: Act<E>
+  ) {
+    if (isBlock(read.verdict)) return { read, clearedAfterMs: undefined }
+    const clearedAfterMs = blockedFor === undefined ? undefined : yield* blockedFor
+    const acted = yield* act(read, clearedAfterMs)
+    // A PDF's text is in its body, read as it arrived, never in the page, so it waits for nothing.
+    if (ready === undefined || isBlock(acted.verdict) || acted.pdf) return { read: acted, clearedAfterMs }
+    if (!(yield* ready.until(deadline))) {
+      return yield* new NotReady({ url: acted.navigation.url, condition: ready.description })
+    }
+    // The page may have changed, or gone on to another document, while it was waited for.
+    return { read: yield* judged(request, opened, keep), clearedAfterMs }
+  })
+
+  /**
+   * Captures the Screenshot the request asks of the page `read` gave. The
+   * browser never answers a capture whose page goes on to another document
+   * while it draws, so the capture is then given up, and the new document is
+   * waited for until `deadline`, judged, taken on as `readyToRead` takes it,
+   * and captured, up to three captures in all. `clearedAfterMs` is how long
+   * the block `blockedFor` times took to clear, before any wait of the
+   * caller's, read from the first such document that is no block. No
+   * Screenshot when the request asks for none, or asks for none of a block
+   * and the page is one. Each capture is bounded by the request's own time,
+   * which bounds the Fetch.
+   */
+  const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E>(
+    request: FetchRequest,
+    opened: OpenedPage,
+    keep: KeepRead,
+    read: Read,
+    ready: WaitCondition.Watched | undefined,
+    deadline: number,
+    blockedFor: Stopwatch.Elapsed | undefined,
+    act: Act<E>
+  ) {
+    const asked = request.screenshot
+    const { page, snapshot } = opened
+    let shown = read
+    let clearedAfterMs: number | undefined
+    for (let capture = 0; capture < 3; capture++) {
+      if (asked === undefined || (isBlock(shown.verdict) && !asked.whenBlocked)) {
+        return { read: shown, screenshot: undefined, clearedAfterMs }
+      }
+      const { loaderId } = shown.navigation
+      const screenshot = yield* Effect.raceFirst(
+        Screenshot.capture(page, asked, Duration.millis(request.timeoutMs)),
+        Effect.gen(function*() {
+          while ((yield* snapshot()).loaderId === loaderId) yield* Effect.sleep("100 millis")
+          return undefined
+        })
+      )
+      if (screenshot !== undefined && (yield* snapshot()).loaderId === loaderId) {
+        return { read: shown, screenshot, clearedAfterMs }
+      }
+      // The last capture given up: no document is waited for that none would capture.
+      if (capture === 2) break
+      yield* awaitOwnNavigation(snapshot, loaderId, "networkQuiet", deadline)
+      const taken = yield* readyToRead(
+        request,
+        opened,
+        keep,
+        yield* judged(request, opened, keep),
+        ready,
+        deadline,
+        blockedFor,
+        act
+      )
+      shown = taken.read
+      // The first document that cleared the block times its clearance; a later one would count the caller's wait.
+      clearedAfterMs ??= taken.clearedAfterMs
+    }
+    return yield* new Internal({ message: "The document kept changing while its Screenshot was taken" })
+  })
+
   /**
    * The HTML made of the text of the PDF a document loaded, from the body
    * `bodies` read as it arrived. Every PDF Chrome shows has a body read, as
@@ -1297,7 +1419,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * until then. It then waits for the request's wait condition, if any
    * (`ready`). All of it ends by `deadline`, and the page is read and judged
    * again; one whose condition does not hold by then fails with `NotReady`,
-   * and an action fails as `Action.Prepared` says.
+   * and an action fails as `Action.Prepared` says. The page's Screenshot,
+   * when the request asks for one, is taken last, of the document it returns
+   * or, when asked, of the block it fails with; a document that replaces it
+   * meanwhile is waited for until `deadline` too, and runs the actions if
+   * they have not run.
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
@@ -1342,42 +1468,52 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         read = yield* judged(request, opened, keep)
       }
     }
-    // How long a block took to clear, before any wait of the caller's.
-    const clearedAfterMs = blockedFor === undefined || isBlock(read.verdict) ? undefined : yield* blockedFor
-    if (actions !== undefined && !isBlock(read.verdict)) {
-      if (read.pdf) return yield* actionsOnPdf(read.navigation.url, actions)
-      const verdict = read.verdict
+    // The request's actions, at most once an attempt, on the first document
+    // that is no block: the one the rules' wait left, or one that replaced a
+    // block during its capture.
+    let acted = false
+    const act = Effect.fn("Fetcher.act")(function*(page: Read, clearedAfterMs: number | undefined) {
+      if (actions === undefined || acted) return page
+      acted = true
+      if (page.pdf) return yield* actionsOnPdf(page.navigation.url, actions)
+      const verdict = page.verdict
       yield* actions.run(
         deadline,
         plan.inputBegins.pipe(
           Effect.andThen(
-            beforeInput({ verdict, pdf: read.pdf, ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }) })
+            beforeInput({ verdict, pdf: page.pdf, ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }) })
           )
         )
       )
       // The document the actions left, which may be another, a PDF or a block among them.
-      read = yield* judged(request, opened, keep)
-    }
-    // A PDF's text is in its body, read as it arrived, never in the page, so its wait condition waits for nothing.
-    if (ready !== undefined && !isBlock(read.verdict) && !read.pdf) {
-      if (!(yield* ready.until(deadline))) {
-        return yield* new NotReady({ url: read.navigation.url, condition: ready.description })
-      }
-      // The page may have changed, or gone on to another document, while it was waited for.
-      read = yield* judged(request, opened, keep)
-    }
-    const { response, verdict } = read
+      return yield* judged(request, opened, keep)
+    })
+    const taken = yield* readyToRead(request, opened, keep, read, ready, deadline, blockedFor, act)
+    const { read: shown, screenshot, clearedAfterMs: clearedDuringCapture } = yield* withScreenshot(
+      request,
+      opened,
+      keep,
+      taken.read,
+      ready,
+      deadline,
+      blockedFor,
+      act
+    )
+    const { response, verdict } = shown
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
     if (isBlock(verdict)) {
       return yield* new Blocked({
-        message: `The site refused ${withoutQuery(read.navigation.url)} (HTTP ${response.status})`,
+        message: `The site refused ${withoutQuery(shown.navigation.url)} (HTTP ${response.status})`,
         verdict,
-        attempts: 1
+        attempts: 1,
+        ...(screenshot === undefined ? {} : { screenshot })
       })
     }
     return {
-      ...read,
-      clearedAfterMs
+      ...shown,
+      screenshot,
+      // Or a block a document replaced during the capture cleared.
+      clearedAfterMs: taken.clearedAfterMs ?? clearedDuringCapture
     }
   })
 
@@ -1530,7 +1666,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         return fetched
       }
       let beforeInput: Learned | undefined
-      const { navigation, pdf, response, source, verdict, inspected } = yield* whileSetUp(
+      const { navigation, pdf, response, source, verdict, inspected, screenshot } = yield* whileSetUp(
         session,
         attempt(request, loaded, plan, deadline, keep, (page) =>
           Effect.sync(() => {
@@ -1547,7 +1683,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         verdict,
         inspected,
         rawHtml: source.html,
-        pdf
+        pdf,
+        screenshot
       }
       return fetched
     })
@@ -1570,15 +1707,18 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   /**
    * The Modes a Fetch's attempts may run in: the Mode the request names
    * alone, so that it is never escalated; `headless` alone for a request in
-   * `auto` with a wait condition or actions, since only a browser Mode
-   * renders the page it waits on or acts on, whatever the Site's Playbook
-   * says; or, in `auto`, from the Mode its Site's Playbook starts it in
-   * (`Playbooks.startingMode`) up through `autoModes`. A Playbook that cannot
-   * be read is logged, and the Fetch starts in `headless`, as it would with no
-   * Playbook.
+   * `auto` with a wait condition, actions or a Screenshot, since only a
+   * browser Mode renders the page it waits on, acts on or draws, whatever the
+   * Site's Playbook says; or, in `auto`, from the Mode its Site's Playbook
+   * starts it in (`Playbooks.startingMode`) up through `autoModes`. A
+   * Playbook that cannot be read is logged, and the Fetch starts in
+   * `headless`, as it would with no Playbook.
    */
   const modesOf = Effect.fn("Fetcher.modesOf")(function*(request: FetchRequest) {
-    if (request.mode !== "auto" || request.waitFor !== undefined || request.actions !== undefined) {
+    if (
+      request.mode !== "auto" || request.waitFor !== undefined || request.actions !== undefined ||
+      request.screenshot !== undefined
+    ) {
       const alone: ModeLadder = [request.mode === "http" ? "http" : "headless"]
       return alone
     }
@@ -1632,10 +1772,10 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       )
       const page = yield* outcome.pipe(
         // A block counts every attempt the Fetch made, not the last alone.
-        Effect.catchTag(
-          "Blocked",
-          (error) => Effect.fail(new Blocked({ message: error.message, verdict: error.verdict, attempts }))
-        )
+        Effect.catchTag("Blocked", ({ message, verdict, screenshot }) =>
+          Effect.fail(
+            new Blocked({ message, verdict, attempts, ...(screenshot === undefined ? {} : { screenshot }) })
+          ))
       )
       // A PDF has no menus or other parts around its content to leave out.
       const rendered = yield* page.inspected.render({ formats, fullPage: fullPage || page.pdf })
@@ -1658,7 +1798,12 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       }
       // In `http` Mode, the HTML before cleaning is what the server sent, even
       // text the page shows in a `<pre>`; for a PDF, the HTML made of its text.
-      const data = { url: page.url, ...rendered, ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }) }
+      const data = {
+        url: page.url,
+        ...rendered,
+        ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }),
+        ...(page.screenshot === undefined ? {} : { screenshot: page.screenshot })
+      }
       const result: FetchResponse = { data, meta }
       return result
     }))
@@ -1786,6 +1931,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     }
     if (request.actions !== undefined) {
       return yield* new InvalidRequest({ message: "A diagnostic attempt reads its page as it loads, without actions" })
+    }
+    if (request.screenshot !== undefined) {
+      return yield* new InvalidRequest({
+        message: "A diagnostic attempt takes its own image of the viewport, not a Screenshot"
+      })
     }
     yield* checkRequest(request, guard)
     yield* checkReferer(request, pool)
@@ -1998,7 +2148,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           operationError = diagnosticError(error)
           return Effect.succeed("error" as const)
         }))
-      const screenshotBase64 = yield* Page.screenshot(page).pipe(Effect.catch((error) => {
+      const screenshotBase64 = yield* Page.screenshot(page, { format: "jpeg" }).pipe(Effect.catch((error) => {
         notes.push(`screenshot failed: ${error._tag}`)
         return Effect.succeed(undefined)
       }))

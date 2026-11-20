@@ -4,9 +4,23 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { type Block, layOut, pdfOf } from "@xrio/content/test/Pdfs"
-import { FetchRequest, FetchUrlsRequest } from "@xrio/contract"
-import { Browser } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Result, Schema, Scope } from "effect"
+import { FetchRequest, type FetchResponse, FetchUrlsRequest, maxScreenshotSize, Screenshot } from "@xrio/contract"
+import { Browser, Png } from "@xrio/driver"
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  Option,
+  Result,
+  Schema,
+  Scope
+} from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
@@ -16,6 +30,7 @@ import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks, type PlaybookSettingsInput } from "../src/Playbook.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
+import * as EngineScreenshot from "../src/Screenshot.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
@@ -65,6 +80,16 @@ const selfReplace = "<script>setTimeout(() => location.replace('/diagnostic-fina
 const afterLoad =
   "<script>addEventListener('load', () => setTimeout(() => { const p = document.createElement('p'); p.textContent = 'Text added after load'; document.body.append(p) }, 250))</script>"
 
+// A page exactly `height` CSS pixels tall that writes the size of its
+// viewport, its width without a scroll bar and its device pixel ratio, for a
+// test to compare with its Screenshot.
+const tallPage = (height: number) =>
+  page(
+    `<div style="height: ${height}px; background: linear-gradient(#fff, #000)"></div><p id="viewport"></p><p>${paragraph}</p>`
+      + "<script>document.getElementById('viewport').textContent = 'Viewport ' + "
+      + "[innerWidth, innerHeight, document.documentElement.clientWidth, devicePixelRatio].join(' ')</script>",
+    "<title>Tall</title><style>body { margin: 0 } p { position: absolute; top: 0; margin: 0 }</style>"
+  )
 // A report as a word processor saves one as a PDF.
 const reportBlocks: ReadonlyArray<Block> = [
   { heading: 1, text: "Rivers of Europe" },
@@ -162,6 +187,90 @@ const site = makeTextSite({
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
+  "/screenshot-tall": html(200, tallPage(3_000)),
+  "/screenshot-very-tall": html(200, tallPage(40_000)),
+  // A page 3,000 CSS pixels tall that goes on to one 2,000 tall at the
+  // `resize` event a whole-page capture fires, so during the capture.
+  "/screenshot-moves": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>First</title><script>addEventListener('resize', () => location.replace('/screenshot-moved'))</script>"
+    )
+  ),
+  "/screenshot-moved": html(200, tallPage(2_000).replace("<title>Tall</title>", "<title>Moved</title>")),
+  // A thin refusal that goes on to an ordinary page at the `resize` event a
+  // whole-page capture fires, so during a capture of the block.
+  "/screenshot-refusal-moves": html(
+    403,
+    page(
+      "<h1>Access denied</h1><script>addEventListener('resize', () => location.replace('/screenshot-moved'))</script>"
+    )
+  ),
+  // The same refusal, but going on to `/screenshot-moves`, which goes on
+  // again at its own capture's `resize` event: two documents in turn.
+  "/screenshot-refusal-moves-twice": html(
+    403,
+    page(
+      "<h1>Access denied</h1><script>addEventListener('resize', () => location.replace('/screenshot-moves'))</script>"
+    )
+  ),
+  // As the two above, but the first holds `#ready` at once, and the second
+  // adds it 1.5 s after it loads, well after its default wait.
+  "/screenshot-moves-ready": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>First</title><script>addEventListener('resize', () => location.replace('/screenshot-moved-ready'))</script>"
+    ).replace("<p id=\"viewport\"></p>", "<p id=\"viewport\"></p><p id=\"ready\">Ready at once</p>")
+  ),
+  "/screenshot-moved-ready": html(
+    200,
+    tallPage(2_000).replace(
+      "<title>Tall</title>",
+      "<title>Moved</title><script>addEventListener('load', () => setTimeout(() => document.body.append("
+        + "Object.assign(document.createElement('p'), { id: 'ready', textContent: 'Ready late' })), 1500))</script>"
+    )
+  ),
+  // A page 1,000 CSS pixels tall that grows to 5,000 well after its default
+  // wait, adding the element that makes it so, and then writes its viewport
+  // again: a scroll bar may only take room once it has grown.
+  "/screenshot-grows": html(
+    200,
+    tallPage(1_000).replace(
+      "<title>Tall</title>",
+      "<title>Grows</title><script>addEventListener('load', () => setTimeout(() => {"
+        + " const grown = Object.assign(document.createElement('div'), { style: 'height: 4000px' });"
+        + " document.body.append(grown);"
+        + " document.getElementById('viewport').textContent = 'Viewport ' + [innerWidth, innerHeight,"
+        + " document.documentElement.clientWidth, devicePixelRatio].join(' ');"
+        + " grown.id = 'grown' }, 1500))</script>"
+    )
+  ),
+  // The same page 1,000 CSS pixels tall, grown to 5,000 by a click on its
+  // button rather than by time.
+  "/screenshot-acts": html(
+    200,
+    tallPage(1_000).replace(
+      "<title>Tall</title>",
+      "<title>Acts</title><script>addEventListener('load', () => document.getElementById('grow').onclick = () => {"
+        + " document.body.append(Object.assign(document.createElement('div'), { style: 'height: 4000px' }));"
+        + " document.getElementById('viewport').textContent = 'Viewport ' + [innerWidth, innerHeight,"
+        + " document.documentElement.clientWidth, devicePixelRatio].join(' ') })</script>"
+    ).replace(
+      "<p id=\"viewport\"></p>",
+      "<p id=\"viewport\"></p><button id=\"grow\" style=\"position: absolute; top: 0; left: 50%; z-index: 1\">Grow</button>"
+    )
+  ),
+  "/screenshot-refusal": html(403, page("<h1>Request refused</h1>")),
+  // A thin refusal that goes on to `/screenshot-acts` at the `resize` event a
+  // whole-page capture fires, so during a capture of the block.
+  "/screenshot-refusal-acts": html(
+    403,
+    page(
+      "<h1>Access denied</h1><script>addEventListener('resize', () => location.replace('/screenshot-acts'))</script>"
+    )
+  ),
   // A page that opens each kind of dialog as it loads, and says how each was answered.
   "/dialogs": html(
     200,
@@ -307,6 +416,13 @@ const site = makeTextSite({
   // Sent to be saved as a file, which Chrome would download.
   "/report-attached": {
     status: 200,
+    type: "application/pdf",
+    body: report,
+    headers: { "content-disposition": "attachment; filename=report.pdf" }
+  },
+  // The same report refused, sent as a file to save: a thin refusal no page shows.
+  "/report-refused-attached": {
+    status: 403,
     type: "application/pdf",
     body: report,
     headers: { "content-disposition": "attachment; filename=report.pdf" }
@@ -840,6 +956,58 @@ const assertSameHops = (received: ReadonlyArray<Received>, xrioBrowser: boolean)
     }
   }
 }
+
+/**
+ * The size of its viewport, its width without a scroll bar and its device
+ * pixel ratio, as the page `/screenshot-tall` wrote them in its text.
+ */
+const viewportIn = (text: string | undefined) => {
+  const [width = 0, height = 0, clientWidth = 0, ratio = 0] = (/Viewport ([\d. ]+)/.exec(text ?? "")?.[1] ?? "")
+    .trim().split(" ").map(Number)
+  return { width, height, clientWidth, ratio }
+}
+
+/** A Screenshot's format and size, and the size its PNG's own header gives. */
+const shapeOf = (screenshot: Screenshot | undefined) =>
+  screenshot === undefined ? undefined : {
+    mediaType: screenshot.mediaType,
+    width: screenshot.width,
+    height: screenshot.height,
+    header: Png.sizeOfBase64(screenshot.data)
+  }
+
+/**
+ * Asserts that a Fetch's Screenshot is a PNG whose size is in its header and,
+ * divided by the device pixel ratio its own page read, is the CSS size `shows`
+ * takes from what that page read, within one CSS pixel: a page reads its CSS
+ * sizes rounded, so at 1.25 a viewport of 1,172 pixels reads as 938.
+ */
+const assertShows = (
+  fetched: FetchResponse,
+  shows: (read: ReturnType<typeof viewportIn>) => [number, number],
+  wholePage = false
+) => {
+  const read = viewportIn(fetched.data.text)
+  assert.isAbove(read.width * read.height * read.ratio, 0)
+  const shown = shapeOf(fetched.data.screenshot)
+  assert.strictEqual(shown?.mediaType, "image/png")
+  assert.deepStrictEqual(shown?.header, { width: shown?.width, height: shown?.height })
+  const [width, height] = shows(read)
+  assert.closeTo((shown?.width ?? 0) / read.ratio, width, 1)
+  // A whole page's height is taken to grow with its width, from as it was
+  // laid out with its scroll bar to the viewport's whole width it is drawn
+  // at, a strip below a page whose height does not grow. The driver takes
+  // that growth in whole device pixels, where the page reads its widths in
+  // CSS pixels rounded, so the two can differ by a fraction of a pixel more.
+  assert.isAtLeast((shown?.height ?? 0) / read.ratio, height - 1)
+  assert.isAtMost((shown?.height ?? 0) / read.ratio, wholePage ? tallestDrawn(height, read) : height + 1)
+}
+
+/**
+ * The tallest, in CSS pixels, a whole page `height` tall can be drawn, as
+ * `assertShows` says: grown with its width, and two pixels more.
+ */
+const tallestDrawn = (height: number, read: ReturnType<typeof viewportIn>) => height * read.width / read.clientWidth + 2
 
 /** How a Fetch ended: `ok` for a response, whatever its Verdict, or its error's tag. */
 const ended = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
@@ -1410,6 +1578,201 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual(data.links, [`${origin}/sources`])
           assert.deepStrictEqual(data.metadata, { title: "Rivers", description: "About rivers" })
           assert.deepStrictEqual(Object.keys(data).toSorted(), ["links", "metadata", "url"])
+        }))
+
+      it.effect("returns a PNG of the viewport, the Session's window's size, or of the whole page, its height, as asked", () =>
+        Effect.gen(function*() {
+          const fields = { formats: ["text"], fullPage: true }
+          // Each Fetch is a Fresh Session, which may present another Persona,
+          // so each image is checked against what its own page read.
+          assertShows(yield* fetchPath("/screenshot-tall", { ...fields, screenshot: {} }), (read) => [
+            read.width,
+            read.height
+          ])
+          assertShows(
+            yield* fetchPath("/screenshot-tall", { ...fields, screenshot: { area: "page" } }),
+            // Drawn with its scroll bar hidden, at the viewport's whole width.
+            (read) => [read.width, 3_000],
+            true
+          )
+          // A Screenshot is no Format: asked for none, a result has none.
+          assert.notProperty((yield* fetchPath("/screenshot-tall", fields)).data, "screenshot")
+        }))
+
+      it.effect("cuts a whole page at the contract's height in the image's own pixels, at any device pixel ratio", () =>
+        Effect.gen(function*() {
+          // 40,000 CSS pixels tall. At a fractional ratio, the driver's first
+          // image can come out a few pixels past or short of the cut, and is
+          // captured again, at most a pixel short.
+          const fetched = yield* fetchPath("/screenshot-very-tall", {
+            formats: ["text"],
+            fullPage: true,
+            screenshot: { area: "page" }
+          })
+          const read = viewportIn(fetched.data.text)
+          const shown = shapeOf(fetched.data.screenshot)
+          assert.deepStrictEqual(shown?.header, { width: shown?.width, height: shown?.height })
+          // Within one CSS pixel, as `assertShows` says why.
+          assert.closeTo((shown?.width ?? 0) / read.ratio, read.width, 1)
+          assert.isAtMost(shown?.height ?? Infinity, maxScreenshotSize.height)
+          assert.isAtLeast(shown?.height ?? 0, maxScreenshotSize.height - 1)
+        }))
+
+      it.effect("returns the Formats and the Screenshot of one document when the page moves on during the capture", () =>
+        Effect.gen(function*() {
+          const fetched = yield* fetchPath("/screenshot-moves", {
+            formats: ["metadata", "text"],
+            fullPage: true,
+            screenshot: { area: "page" }
+          })
+          // Whether the new document commits before the capture ends is a
+          // race; either way the result is one document's.
+          const title = fetched.data.metadata?.title
+          const read = viewportIn(fetched.data.text)
+          const height = (fetched.data.screenshot?.height ?? 0) / read.ratio
+          const pageHeight = title === "Moved" ? 2_000 : 3_000
+          assert.include(["Moved", "First"], title)
+          // As tall as the page, or taller by as much as it was drawn wider, as `assertShows` says.
+          assert.isAtLeast(height, pageHeight - 1)
+          assert.isAtMost(height, tallestDrawn(pageHeight, read))
+          assert.strictEqual(fetched.data.url.endsWith("/screenshot-moved"), title === "Moved")
+        }))
+
+      it.effect("waits for the request's condition on a document that replaced the page during the capture", () =>
+        Effect.gen(function*() {
+          const fetched = yield* fetchPath("/screenshot-moves-ready", {
+            formats: ["metadata", "text"],
+            fullPage: true,
+            waitFor: { type: "selector", selector: "#ready" },
+            screenshot: { area: "page" }
+          })
+          // Whether the second document commits before the capture ends is a
+          // race; either way the result is one document's, read once its
+          // condition held.
+          const title = fetched.data.metadata?.title
+          assert.include(["First", "Moved"], title)
+          assert.include(fetched.data.text, title === "Moved" ? "Ready late" : "Ready at once")
+        }))
+
+      it.effect("takes the Screenshot once the request's wait condition holds, of the page as it then stands", () =>
+        Effect.gen(function*() {
+          const fetched = yield* fetchPath("/screenshot-grows", {
+            formats: ["text"],
+            fullPage: true,
+            waitFor: { type: "selector", selector: "#grown" },
+            screenshot: { area: "page" }
+          })
+          // 5,000 CSS pixels tall once grown, as `assertShows` allows for a whole page.
+          assertShows(fetched, (read) => [read.width, 5_000], true)
+        }))
+
+      it.effect("takes the Screenshot of the page the request's actions left", () =>
+        Effect.gen(function*() {
+          const fetched = yield* fetchPath("/screenshot-acts", {
+            formats: ["text"],
+            actions: [{ type: "click", selector: "#grow" }],
+            screenshot: { area: "page" }
+          })
+          // 5,000 CSS pixels tall once the click has grown it, as `assertShows` allows for a whole page.
+          assertShows(fetched, (read) => [read.width, 5_000], true)
+        }))
+
+      it.effect("runs the request's actions on a page that replaced a block during its capture, then takes it", () =>
+        Effect.gen(function*() {
+          const result = yield* Effect.result(fetchPath("/screenshot-refusal-acts", {
+            formats: ["text"],
+            actions: [{ type: "click", selector: "#grow" }],
+            screenshot: { area: "page", whenBlocked: true },
+            retryRules: { blocked: [] }
+          }))
+          // Whether the next page commits before the capture ends is a race; a
+          // Fetch that ended on the block ran no actions.
+          if (Result.isSuccess(result)) {
+            assert.isTrue(result.success.data.url.endsWith("/screenshot-acts"), result.success.data.url)
+            // Grown to 5,000 CSS pixels by the click, as `assertShows` allows for a whole page.
+            assertShows(result.success, (read) => [read.width, 5_000], true)
+          } else {
+            assert.strictEqual(result.failure._tag, "Blocked")
+          }
+        }))
+
+      it.effect("refuses a Screenshot in http Mode before it requests anything", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          const error = yield* Effect.flip(fetchPath("/screenshot-tall-held", { mode: "http", screenshot: {} }))
+          assert.strictEqual(error._tag, "InvalidRequest")
+          assert.include(error.message, "http Mode")
+          assert.isFalse(received.some(({ line }) => line.startsWith("GET /screenshot-tall-held ")))
+        }))
+
+      it.effect("carries a refused page's Screenshot in Blocked only when the request asks for it", () =>
+        Effect.gen(function*() {
+          // One attempt, so that each Fetch is one request of the page.
+          const fields = { retryRules: { blocked: [] }, timeoutMs: 10_000 * timeScale }
+          const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, screenshot: {} }))
+          assert.strictEqual(unasked._tag, "Blocked")
+          assert.notProperty(unasked, "screenshot")
+          const asked = yield* Effect.flip(
+            fetchPath("/screenshot-refusal", { ...fields, screenshot: { whenBlocked: true } })
+          )
+          assert.strictEqual(asked._tag, "Blocked")
+          const blocked = asked._tag === "Blocked" ? asked : undefined
+          const captured = shapeOf(blocked?.screenshot)
+          assert.strictEqual(captured?.mediaType, "image/png")
+          assert.deepStrictEqual(captured?.header, { width: captured?.width, height: captured?.height })
+          assert.strictEqual(blocked?.attempts, 1)
+        }))
+
+      it.effect("draws a refused page's whole page in the time kept for it, after a wait on the block to the page's deadline", () =>
+        Effect.gen(function*() {
+          const timeoutMs = 10_000 * timeScale
+          // Half of `timeoutMs`, which is less than a whole page's time kept.
+          const keptMs = EngineScreenshot.timeKept({ timeoutMs, screenshot: { area: "page", whenBlocked: true } })
+          const deadlineMs = timeoutMs * 0.9 - keptMs
+          const took = yield* Stopwatch.start
+          // A rule that waits on a block, with no action after it, waits until
+          // the page's deadline, as the default rules end.
+          const refused = yield* Effect.flip(fetchPath("/screenshot-refusal", {
+            screenshot: { area: "page", whenBlocked: true },
+            retryRules: { blocked: ["wait"] },
+            timeoutMs
+          }))
+          const tookMs = yield* took
+          assert.strictEqual(refused._tag, "Blocked", refused.message)
+          const captured = shapeOf(refused._tag === "Blocked" ? refused.screenshot : undefined)
+          assert.strictEqual(captured?.mediaType, "image/png")
+          // The wait ended at the deadline, which leaves the time kept to draw
+          // the page in; without it, the wait would end at nine tenths.
+          assert.isAtLeast(tookMs, deadlineMs - 500)
+          assert.isBelow(tookMs, deadlineMs + keptMs / 2)
+        }))
+
+      it.effect("takes each page's Screenshot in a Fetch of several URLs, a refused one's in its error when asked", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* LocalSite
+          const asked = (fields: Readonly<Record<string, unknown>>) =>
+            Schema.decodeUnknownEffect(FetchUrlsRequest)({
+              urls: [`${origin}/screenshot-tall`, `${origin}/screenshot-refusal`],
+              screenshot: { whenBlocked: true },
+              // One attempt, so that the refusal is one request.
+              retryRules: { blocked: [] },
+              timeoutMs: 10_000 * timeScale,
+              ...fields
+            })
+          const [shown, refused] = (yield* fetcher.fetchUrls(yield* asked({}))).pages
+          assert.strictEqual(shown?.status === "succeeded" ? shown.data.screenshot?.mediaType : undefined, "image/png")
+          const details = refused?.status === "failed" ? refused.error.details : undefined
+          assert.strictEqual(refused?.status === "failed" ? refused.error.type : undefined, "blocked")
+          // An error's details are the wire's; the Screenshot among them decodes as one.
+          const screenshot = Schema.decodeUnknownOption(Screenshot)(details?.["screenshot"])
+          assert.strictEqual(Option.getOrUndefined(screenshot)?.mediaType, "image/png")
+          // In http Mode each page fails as the request does, before anything is requested.
+          const held = (yield* fetcher.fetchUrls(yield* asked({ mode: "http" }))).pages
+          assert.deepStrictEqual(
+            held.map((each) => each.status === "failed" ? each.error.type : each.status),
+            ["invalid_request", "invalid_request"]
+          )
         }))
 
       it.effect("ends each page of the block site as it should: blocked, of its kind, or a result", () =>
@@ -2369,6 +2732,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(error._tag, "InvalidRequest")
         }))
 
+      it.effect("refuses a Screenshot for a diagnostic attempt, which takes its own image, before it requests anything", () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* LocalSite
+          const before = received.length
+          const error = yield* Effect.flip(fetcherDiagnose(`${origin}/article`, {}, { screenshot: {} }))
+          assert.strictEqual(error._tag, "InvalidRequest")
+          assert.include(error.message, "takes its own image of the viewport")
+          assert.lengthOf(received.slice(before), 0)
+        }))
+
       it.effect("refuses actions for a diagnostic attempt, which reads its page as it loads", () =>
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
@@ -2452,6 +2825,47 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               assert.deepStrictEqual(others, [], label)
             }
           }
+        }))
+
+      it.effect("returns a PDF Chrome shows with its text and one screen of its viewer, whatever the Screenshot's area", () =>
+        Effect.gen(function*() {
+          for (const area of ["viewport", "page"] as const) {
+            const fetched = yield* fetchPath("/report.pdf", { screenshot: { area } })
+            assert.deepStrictEqual([fetched.data.markdown, fetched.meta.mode, fetched.meta.verdict], [
+              reportMarkdown,
+              "headless",
+              "ok"
+            ], area)
+            const shown = shapeOf(fetched.data.screenshot)
+            assert.strictEqual(shown?.mediaType, "image/png", area)
+            assert.deepStrictEqual(shown?.header, { width: shown?.width, height: shown?.height }, area)
+            // A screen, wider than tall, not the PDF's pages: a page of it as
+            // wide as the viewer would be taller than it is wide.
+            assert.isBelow(shown?.height ?? Infinity, shown?.width ?? 0, area)
+          }
+        }))
+
+      it.effect("returns a PDF Chrome would save as a file with its text and no Screenshot, which no page showed", () =>
+        Effect.gen(function*() {
+          for (const path of [...savedTypes.map(({ reportPath }) => reportPath), "/report-attached"]) {
+            const fetched = yield* fetchPath(path, { screenshot: { area: "page" } })
+            assert.deepStrictEqual([fetched.data.markdown, fetched.meta.mode, fetched.meta.verdict], [
+              reportMarkdown,
+              "headless",
+              "ok"
+            ], path)
+            assert.notProperty(fetched.data, "screenshot", path)
+          }
+        }))
+
+      it.effect("refuses a PDF Chrome would save as a file with no Screenshot, even when asked whenBlocked", () =>
+        Effect.gen(function*() {
+          const refused = yield* Effect.flip(fetchPath("/report-refused-attached", {
+            screenshot: { area: "page", whenBlocked: true },
+            retryRules: { blocked: [] }
+          }))
+          assert.strictEqual(refused._tag, "Blocked", refused.message)
+          assert.notProperty(refused, "screenshot")
         }))
 
       it.effect("fails any other body sent under a type Chrome saves as a file as a file to download, in both Modes", () =>
@@ -2791,6 +3205,55 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.isBelow(checks?.longestMs ?? Infinity, callerWaitMs)
       }))
 
+    it.effect("teaches the Playbook a block's clearance without the caller's wait, when it cleared during its capture", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const callerWaitMs = 5_000 * timeScale
+        // No rule's wait after the block, so that it clears only by moving on during its capture.
+        const result = yield* Effect.result(fetchPath("/screenshot-refusal-moves", {
+          screenshot: { area: "page", whenBlocked: true },
+          waitFor: { type: "time", ms: callerWaitMs },
+          retryRules: { blocked: [] },
+          timeoutMs: 60_000 * timeScale
+        }))
+        // Whether the next page commits before the capture ends is a race; a
+        // Fetch that ended on the block has no clearance to learn.
+        if (Result.isSuccess(result)) {
+          const { checks } = yield* playbooks.show(local)
+          assert.strictEqual(checks?.cleared, 1)
+          assert.isBelow(checks?.longestMs ?? Infinity, callerWaitMs)
+        } else {
+          assert.strictEqual(result.failure._tag, "Blocked")
+        }
+      }))
+
+    it.effect("teaches the Playbook a block's clearance without the caller's wait, when the page went on twice during its captures", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const callerWaitMs = 5_000 * timeScale
+        // The first page after the block clears it; the second, which comes
+        // after the caller's wait on the first, must not time it again.
+        const result = yield* Effect.result(fetchPath("/screenshot-refusal-moves-twice", {
+          screenshot: { area: "page", whenBlocked: true },
+          waitFor: { type: "time", ms: callerWaitMs },
+          retryRules: { blocked: [] },
+          timeoutMs: 60_000 * timeScale
+        }))
+        // Whether the next page commits before the capture ends is a race; a
+        // Fetch that ended on the block has no clearance to learn.
+        if (Result.isSuccess(result)) {
+          const { checks } = yield* playbooks.show(local)
+          assert.strictEqual(checks?.cleared, 1)
+          assert.isBelow(checks?.longestMs ?? Infinity, callerWaitMs)
+        } else {
+          assert.strictEqual(result.failure._tag, "Blocked")
+        }
+      }))
+
     it.effect("starts a request in auto in headless until 18 of its Site's latest 20 http attempts succeeded, then in http", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
@@ -2804,6 +3267,21 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual(yield* modeOf, ["headless", "ok", 1])
         yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
         assert.deepStrictEqual(yield* modeOf, ["http", "ok", 1])
+        yield* playbooks.reset(local)
+      }))
+
+    it.effect("loads a request in auto that asks for a Screenshot in headless, where its Site's Playbook starts in http", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        for (let attempt = 0; attempt < 20; attempt++) {
+          yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
+        }
+        assert.strictEqual((yield* fetchPath("/screenshot-tall")).meta.mode, "http")
+        const fetched = yield* fetchPath("/screenshot-tall", { screenshot: {} })
+        assert.deepStrictEqual([fetched.meta.mode, fetched.meta.verdict, fetched.meta.attempts], ["headless", "ok", 1])
+        assert.strictEqual(fetched.data.screenshot?.mediaType, "image/png")
         yield* playbooks.reset(local)
       }))
 

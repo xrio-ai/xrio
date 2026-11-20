@@ -6,10 +6,11 @@ import {
   FetchUrlsResponse,
   type Format,
   Internal,
+  type Screenshot,
   toErrorBody,
   type XrioError
 } from "@xrio/contract"
-import { Effect, Schema, Stdio, Stream } from "effect"
+import { Effect, FileSystem, Schema, Stdio, Stream } from "effect"
 import { Exit, exitCodes } from "./ExitCode.ts"
 
 /**
@@ -101,5 +102,35 @@ export const failToStart = Effect.fn("Output.failToStart")(
     if (json) return yield* failWith(new Internal({ message }), requestId, true, code)
     yield* writeLine("stderr", `xrio: ${message}`)
     return yield* new Exit({ code })
+  }
+)
+
+/**
+ * Says on standard error that no Screenshot was written to `path`, where the
+ * response showed no page, as a PDF the browser would save as a file does:
+ * the content is written as without it, and any file at `path` is left as it
+ * was, so that a script can tell an earlier run's image from none.
+ */
+export const sayNoScreenshot = Effect.fn("Output.sayNoScreenshot")(function*(path: string) {
+  yield* writeLine(
+    "stderr",
+    `xrio: no Screenshot written to ${path}: the response showed no page; any file there is unchanged`
+  )
+})
+
+/**
+ * Writes a Screenshot's PNG to `path`, replacing any file there. When it
+ * cannot, `xrio` says why as an internal failure, as `failWith` writes one,
+ * and exits with its code: the page was fetched, but not all of what was
+ * asked for is written.
+ */
+export const writeScreenshot = Effect.fn("Output.writeScreenshot")(
+  function*(path: string, screenshot: Screenshot, requestId: string, json: boolean) {
+    const fileSystem = yield* FileSystem.FileSystem
+    yield* fileSystem.writeFile(path, Buffer.from(screenshot.data, "base64")).pipe(
+      Effect.catch((error) =>
+        failWith(new Internal({ message: `Cannot write the Screenshot to ${path}: ${error.message}` }), requestId, json)
+      )
+    )
   }
 )

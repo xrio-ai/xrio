@@ -160,6 +160,38 @@ window.readSibling = async (change) => {
 `
 
 /**
+ * A page exactly `height` CSS pixels tall, and `width` wide when given,
+ * that writes in `#viewport` the size of its viewport, its width without a
+ * scroll bar and its device pixel ratio as it loads, and in `#resized` each
+ * `resize` event and each other size it reads on any frame after, so that a
+ * test can tell whether anything changed what the page's scripts read.
+ */
+const tall = (height: number, width?: number) =>
+  measured(
+    `<div style="height: ${height}px;${
+      width === undefined ? "" : ` width: ${width}px;`
+    } background: linear-gradient(#fff, #000)"></div>`
+  )
+
+/**
+ * A page whose content is `content`, with no margin, that writes what `tall`
+ * says it writes.
+ */
+const measured = (content: string) =>
+  `<style>body { margin: 0 } p { position: absolute; top: 0; margin: 0 }</style>
+${content}
+<p id="viewport"></p><p id="resized"></p>
+<script>
+const size = () => [innerWidth, innerHeight, document.documentElement.clientWidth, devicePixelRatio].join(" ")
+const first = size()
+const changed = (what) => { document.getElementById("resized").textContent += what + ";" }
+document.getElementById("viewport").textContent = first
+addEventListener("resize", () => changed("resize " + size()))
+const watch = () => { if (size() !== first) changed(size()); requestAnimationFrame(watch) }
+requestAnimationFrame(watch)
+</script>`
+
+/**
  * The page of `/stores`, which stores what a site would in its Session: a
  * cookie, local storage, an IndexedDB blob, Cache Storage and, in the HTTP
  * cache, `/cached`. Its title says when it has.
@@ -316,6 +348,25 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, "<p id=\"marker\">Home</p>")
     case "/stores":
       return send(response, 200, stores)
+    case "/tall":
+      return send(response, 200, tall(3_000))
+    case "/very-tall":
+      return send(response, 200, tall(40_000))
+    case "/very-wide":
+      return send(response, 200, tall(40_000, 10_000))
+    // As tall as twice its width, so taller where it is laid out wider.
+    case "/twice-as-tall":
+      return send(response, 200, measured("<main style=\"display: block; aspect-ratio: 1 / 2\"></main>"))
+    // The same, below a line as wide as the whole viewport, scroll bar
+    // included, so that the page overflows its width where a scroll bar takes room.
+    case "/twice-as-tall-and-wide":
+      return send(
+        response,
+        200,
+        measured(
+          "<div style=\"width: 100vw; height: 1px\"></div><main style=\"display: block; aspect-ratio: 1 / 2\"></main>"
+        )
+      )
     case "/visibility":
       return send(response, 200, visibility)
     case "/input":

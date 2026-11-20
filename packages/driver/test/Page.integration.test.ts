@@ -4,9 +4,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Duration, Effect, Fiber, Option, Schedule, Stream } from "effect"
+import { constants } from "node:buffer"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
+import * as Png from "../src/Png.ts"
 import { makeTestServer, unusedPort } from "./TestServer.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -371,6 +373,98 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "captures the viewport as PNG at the page's device pixel ratio, scroll bar included",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        yield* Page.navigate(page, `${server.origin}/tall`, { maxWait })
+        const { viewport } = viewportOf(yield* Page.content(page))
+        const image = Buffer.from(yield* Page.screenshot(page, { format: "png" }), "base64")
+        // The image is the viewport's whole device pixels, whose CSS size the
+        // page reads rounded: at a ratio of 1.25, 1,172 pixels are 938 CSS pixels.
+        const size = Png.size(image)
+        assert.deepStrictEqual(
+          [size?.width ?? 0, size?.height ?? 0].map((pixels) => Math.round(pixels / viewport.ratio)),
+          [viewport.width, viewport.height]
+        )
+        // Frames enough for the page to have read a change, had there been one.
+        yield* Effect.sleep("200 millis")
+        assert.deepStrictEqual(viewportOf(yield* Page.content(page)), { viewport, changes: [] })
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "captures the whole page cut to its widest and tallest, the sizes the page reads unchanged",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const wholePage = { maxWidth: 4_096, maxHeight: 16_384 }
+        // A whole page is drawn with its scroll bar hidden, at the viewport's
+        // whole width, wider than the page was laid out before where a
+        // scroll bar takes room, as on Linux.
+        const pages: ReadonlyArray<readonly [string, Sizes]> = [
+          ["/tall", fixed(undefined, 3_000)],
+          ["/very-tall", fixed(undefined, 40_000)],
+          ["/very-wide", fixed(10_000, 40_000)],
+          ["/twice-as-tall", twiceAsTall(0)],
+          ["/twice-as-tall-and-wide", twiceAsTall(1)]
+        ]
+        for (const [path, sizes] of pages) {
+          yield* Page.navigate(page, `${server.origin}${path}`, { maxWait })
+          const { viewport } = viewportOf(yield* Page.content(page))
+          const data = yield* Page.screenshot(page, { format: "png", wholePage })
+          const size = Png.sizeOfBase64(data)
+          // Its height is taken to grow with the viewport's width from how it
+          // was laid out, a strip below a page whose height did not grow.
+          const { drawn, laidOut } = sizes(viewport)
+          const drawnWidth = drawn.width
+          const drawnHeight = drawn.height
+          const grownHeight = Math.ceil(laidOut.height * viewport.width / viewport.clientWidth)
+          const pixels = (css: number, max: number) => Math.min(Math.round(css * viewport.ratio), max)
+          // Each side within its range, or the cut's or a pixel short of it, as `Page.screenshot` promises.
+          const expectedWidth = pixels(drawnWidth, wholePage.maxWidth)
+          assert.isAtMost(size?.width ?? Infinity, expectedWidth, path)
+          assert.isAtLeast(size?.width ?? 0, expectedWidth - 1, path)
+          // The driver grows the height in whole device pixels, where the page
+          // reads its widths in CSS pixels rounded: two pixels more, at most.
+          assert.isAtMost(size?.height ?? Infinity, pixels(grownHeight + 2, wholePage.maxHeight), path)
+          assert.isAtLeast(size?.height ?? 0, pixels(drawnHeight, wholePage.maxHeight) - 1, path)
+          // The largest image, as one message of the browser's and one string here, is far within a string's limit.
+          assert.isBelow(data.length, constants.MAX_STRING_LENGTH / 10, path)
+          // A second whole page, for a second event: the browser fires one
+          // `resize` event each time it draws the whole page.
+          yield* Page.screenshot(page, { format: "png", wholePage })
+          yield* Effect.sleep("200 millis")
+          // In each event, and on every frame after, the page reads its viewport and
+          // ratio unchanged; where a scroll bar takes room, as on Linux, the
+          // page's width without one grows to the viewport's, the scroll bar
+          // hidden until the page next lays itself out, and where scroll bars
+          // overlay the page, as on macOS, it stays as it was.
+          const { changes } = viewportOf(yield* Page.content(page))
+          // One event a draw: two for the two captures of a page that fits the
+          // cut, drawn once each, and up to four for one cut, which a capture
+          // can draw again to meet the cut.
+          const resizes = changes.filter((change) => change.startsWith("resize ")).length
+          assert.isAtLeast(resizes, 2, path)
+          assert.isAtMost(resizes, ["/very-tall", "/very-wide"].includes(path) ? 4 : 2, path)
+          for (const change of changes) {
+            const [readWidth, readHeight, readClientWidth, readRatio] = change.replace(/^resize /, "").split(" ").map(
+              Number
+            )
+            assert.deepStrictEqual([readWidth, readHeight, readRatio], [
+              viewport.width,
+              viewport.height,
+              viewport.ratio
+            ], path)
+            assert.include([viewport.clientWidth, viewport.width], readClientWidth, path)
+          }
+        }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "answers each dialog at once, a frame's of another site too, dismissing a confirm",
     () =>
       Effect.gen(function*() {
@@ -450,3 +544,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       })
   )
 })
+
+/** What a page of `tall` or `measured` read of its viewport. */
+type Read = ReturnType<typeof viewportOf>["viewport"]
+/** A page's size in CSS pixels as laid out and as drawn, from what it read of its viewport. */
+type Sizes = (read: Read) => { readonly laidOut: Png.Size; readonly drawn: Png.Size }
+/** A page of a fixed height, `width` wide or else the viewport's. */
+const fixed = (width: number | undefined, height: number): Sizes => (read) => ({
+  laidOut: { width: width ?? read.clientWidth, height },
+  drawn: { width: width ?? read.width, height }
+})
+// A block twice as tall as it is wide, below a line of `line` CSS pixels as wide as the whole viewport.
+const twiceAsTall = (line: number): Sizes => (read) => ({
+  laidOut: { width: line === 0 ? read.clientWidth : read.width, height: line + 2 * read.clientWidth },
+  drawn: { width: read.width, height: line + 2 * read.width }
+})
+
+/** What a page of `tall` or `measured` in the test server wrote of its viewport as it loaded, and of each change it read after. */
+const viewportOf = (html: string) => {
+  const [width = 0, height = 0, clientWidth = 0, ratio = 0] = (/<p id="viewport">([^<]*)<\/p>/.exec(html)?.[1] ?? "")
+    .split(" ").map(Number)
+  const changes = (/<p id="resized">([^<]*)<\/p>/.exec(html)?.[1] ?? "").split(";").filter((change) => change !== "")
+  return { viewport: { width, height, clientWidth, ratio }, changes }
+}

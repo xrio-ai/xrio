@@ -78,12 +78,14 @@ export class Cache extends Context.Service<Cache, {
  * changes what a Fetch returns, and of the Engine's own such settings,
  * `partition`. The first element numbers this choice and the format of the
  * result kept under it, so that changing either later leaves the entries of
- * the old one unread rather than misread: 4 since a request's actions
- * count.
+ * the old one unread rather than misread: 5 since a result may carry a
+ * Screenshot, which a request's key names, and 4 before since a request's
+ * actions count. Whether a block may carry a Screenshot does not count,
+ * since a block is never kept.
  */
 export const keyOf = (request: FetchRequest, partition = ""): string =>
   createHash("sha256").update(JSON.stringify([
-    4,
+    5,
     partition,
     new URL(request.url).href,
     request.formats.toSorted(),
@@ -94,7 +96,8 @@ export const keyOf = (request: FetchRequest, partition = ""): string =>
     request.country ?? null,
     request.persona?.os ?? null,
     // Left out, the referer is the default page; `null` is none.
-    request.referer === undefined ? { default: true } : request.referer && new URL(request.referer).href
+    request.referer === undefined ? { default: true } : request.referer && new URL(request.referer).href,
+    request.screenshot === undefined ? null : { area: request.screenshot.area }
   ])).digest("hex")
 
 /** A cached result, as its file holds it. */
