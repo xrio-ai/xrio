@@ -2,7 +2,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
 import {
-  BatchRequest,
   Cost,
   FetchData,
   FetchRequest,
@@ -252,16 +251,6 @@ describe("Screenshots", () => {
         screenshot: { area: "page" }
       })
       assert.deepStrictEqual(request.screenshot, { area: "page", whenBlocked: false })
-    }))
-
-  it.effect("are not taken by a Batch, which decodes a request that names one without it", () =>
-    Effect.gen(function*() {
-      const batch = yield* Schema.decodeUnknownEffect(BatchRequest)({
-        urls: ["https://example.com/"],
-        screenshot: {}
-      })
-      assert.notProperty(batch, "screenshot")
-      assert.strictEqual(batch.fullPage, false)
     }))
 })
 

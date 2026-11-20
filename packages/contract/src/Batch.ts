@@ -1,30 +1,56 @@
 // SPDX-License-Identifier: MIT
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { HttpUrl } from "./Common.ts"
+import { InvalidRequest } from "./Errors.ts"
 import { EndedPage, fetchOptionFields } from "./Fetch.ts"
 import { JobId, JobStatus } from "./Job.ts"
 
 /** The most URLs one Batch takes. */
 export const maxBatchUrls = 10_000
 
-// Every field a page of a Fetch of several URLs shares, but its Screenshot.
-const { screenshot: _screenshot, ...batchFields } = fetchOptionFields
-
 /**
  * Fetch many URLs as a job. Each URL is fetched as a Fetch of that URL with
  * this request's other fields would be, in a Fresh Session of its own, and is a
  * request of its Site under the politeness limits, so the pages of one Site
  * wait for their turns while those of others go on. `timeoutMs` is each
- * page's own time, which its wait for a turn counts against. A Batch takes no
- * Screenshot for now: its results are kept in the Engine's database until
- * the Batch expires, which is no place for images, and keeping a job's
- * Screenshots as files is still to come.
+ * page's own time, which its wait for a turn counts against.
+ *
+ * Besides its `urls`, a Batch takes these fields of a `FetchRequest`, with
+ * their defaults, for each of its pages: `formats`, `mode`, `country`,
+ * `persona`, `referer`, `fullPage`, `timeoutMs`, `waitFor`, `actions`,
+ * `maxAgeMs` and `retryRules`. It takes no `screenshot` for now: its results
+ * are kept in the Engine's database until the Batch expires, which is no
+ * place for images, and keeping a job's Screenshots as files is still to
+ * come. A request that names one is refused, however it is decoded.
+ *
+ * Decoding this schema leaves out any other field a request names, so an
+ * interface decodes a request with `decodeBatchRequest`, which refuses it.
  */
 export class BatchRequest extends Schema.Class<BatchRequest>("BatchRequest")({
   /** The URLs, each a page of its own, in the order the results give them; up to 10,000. */
   urls: Schema.NonEmptyArray(HttpUrl).check(Schema.isMaxLength(maxBatchUrls)),
-  ...batchFields
+  ...fetchOptionFields,
+  /**
+   * Never given: a Batch takes no Screenshot. Declared in place of a
+   * Fetch's so that the schema refuses one by name, where it would leave out
+   * a field it does not know.
+   */
+  screenshot: Schema.optionalKey(Schema.Never.annotate({ message: "A Batch takes no Screenshot" }))
 }) {}
+
+const decodeStrictly = Schema.decodeUnknownEffect(BatchRequest, { onExcessProperty: "error" })
+
+/**
+ * Decodes a Batch request as an interface receives it. A request that names
+ * a field a Batch does not take, at its top or within one of its fields, as
+ * a `screenshot` or a misspelled option, fails with `InvalidRequest` rather
+ * than running without it: no caller waits on a Batch, so an option it went
+ * without would show only in its results. The message names the first such
+ * field, or the first other problem the request has.
+ */
+export const decodeBatchRequest = Effect.fn("BatchRequest.decode")((input: unknown) =>
+  decodeStrictly(input).pipe(Effect.mapError((error) => new InvalidRequest({ message: error.message })))
+)
 
 /** The URL of a Batch's page, as its request gave it. */
 const pageUrl = { url: HttpUrl }
