@@ -53,6 +53,37 @@ describe("Content.inspect", () => {
       assert.strictEqual((yield* inspect(page)).refreshAfter, undefined)
     }))
 
+  it.effect("reads escaped markup in a <title> or <textarea> as text on a page with a shadow root", () =>
+    Effect.gen(function*() {
+      const page = `<head><title>&lt;/title&gt;&lt;meta http-equiv="refresh" content="0"&gt;</title></head>` +
+        `<body><x-form><template shadowrootmode="open"><slot></slot></template>Sign in</x-form>` +
+        `<textarea>&lt;/textarea&gt;&lt;input type="password" class="captcha"&gt;</textarea></body>`
+      const signals = yield* inspect(page)
+      assert.isUndefined(signals.refreshAfter)
+      assert.isFalse(signals.passwordField)
+      assert.isFalse(signals.captcha)
+    }))
+
+  it.effect("reads nothing from a host's children that only an SVG or MathML <slot> asks for", () =>
+    Effect.gen(function*() {
+      // A browser assigns nothing to an SVG or MathML `<slot>`, so the host's
+      // children are not shown. Put in an SVG one's place, they would sit
+      // inside SVG, where a script's or a style's text reads back as markup.
+      for (
+        const page of [
+          `<x-icon><template shadowrootmode="open"><svg><slot></slot></svg></template>` +
+          `<script>var s = '<meta http-equiv="refresh" content="0">'</script></x-icon>`,
+          `<x-icon><template shadowrootmode="open"><svg><slot></slot></svg></template>` +
+          `<math><mi><style></svg><meta http-equiv="refresh" content="0"></style></mi></math></x-icon>`
+        ]
+      ) {
+        assert.isUndefined((yield* inspect(page)).refreshAfter, page)
+      }
+      const mathMlSlot = `<x-icon><template shadowrootmode="open"><math><slot></slot></math></template>` +
+        `<p>Words no browser shows</p></x-icon>`
+      assert.strictEqual((yield* inspect(mathMlSlot)).words, 0)
+    }))
+
   it.effect("counts the words after a <noscript> left with an element open in it", () =>
     Effect.gen(function*() {
       // Parsed without scripting, the open `<div>` would keep `</noscript>`

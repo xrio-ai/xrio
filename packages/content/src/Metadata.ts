@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { PageMetadata } from "@xrio/contract"
-import { collapseWhiteSpace, isWebUrl } from "./Parsing.ts"
+import { collapseWhiteSpace, isWebUrl, titlesOf } from "./Parsing.ts"
 
 const nonEmpty = (text: string | null | undefined): string | undefined => {
   const collapsed = collapseWhiteSpace(text ?? "")
@@ -31,10 +31,11 @@ const canonicalUrlOf = (document: Document, base: URL): string | undefined => {
 /**
  * Facts about a page taken from its markup: its title (from `<title>`, else
  * OpenGraph), description, language and canonical URL. A fact the markup does
- * not state is left out.
+ * not state is left out. The title is the first `titlesOf` finds; the other
+ * values are read wherever the page puts them, in its `<head>` or its body.
  */
 export const metadataOf = (document: Document, base: URL): PageMetadata => {
-  const title = nonEmpty(document.querySelector("head > title")?.textContent) ?? metaContent(document, "og:title")
+  const title = nonEmpty(titlesOf(document)[0]?.textContent) ?? metaContent(document, "og:title")
   const description = metaContent(document, "description") ?? metaContent(document, "og:description")
   const language = nonEmpty(document.documentElement.getAttribute("lang")) ??
     metaContent(document, "content-language")

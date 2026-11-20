@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { childrenOf, collapseWhiteSpace, isElement } from "./Parsing.ts"
+import { childrenOf, collapseWhiteSpace, isElement, isHtmlElement, titlesOf } from "./Parsing.ts"
 
 /** A page's main content, and the title Readability found for it. */
 export interface MainContent {
@@ -38,6 +38,39 @@ const isSingleImage = (element: Element): boolean => {
 }
 
 /**
+ * Puts the page's title alone in the `<head>`, where Readability finds it.
+ * When the page's metadata gives no title, Readability takes it from
+ * `document.title`, and linkedom reads `document.title` only from the head:
+ * so the page's title, as `titlesOf` finds it, moves into the head, wherever
+ * an early end of the head left it. The page's other titles go, as a browser
+ * shows none in the page, and linkedom writes a title's text as it is, which
+ * Readability cannot take, as `removeTextareas` says. A `<title>` inside
+ * another element, as an XML page's own element, such as a feed entry's,
+ * keeps its text as a `<span>`, which linkedom writes escaped.
+ */
+const putTitleAloneInHead = (document: Document): void => {
+  const [pageTitle, ...others] = titlesOf(document)
+  const head = document.querySelector("head")
+  if (pageTitle !== undefined && head !== null) head.prepend(pageTitle)
+  for (const title of others) title.remove()
+  for (const title of document.querySelectorAll("body title")) {
+    if (isHtmlElement(title)) retag(title, "span")
+  }
+}
+
+/**
+ * Removes every `<textarea>`, which Readability leaves out of the main
+ * content anyway. When its first try finds too little, Readability reads the
+ * body again from what linkedom's `innerHTML` writes, and linkedom writes a
+ * textarea's text as it is, so that text which ends the element would come
+ * back as elements. A textarea's text then no longer counts toward the score
+ * of what holds it, as text a reader types over is not the page's own.
+ */
+const removeTextareas = (document: Document): void => {
+  for (const textarea of document.querySelectorAll("textarea")) textarea.remove()
+}
+
+/**
  * Finds a page's main content with Readability, or returns undefined when it
  * finds none. Readability rearranges the document it reads, so `document`
  * must be a copy of the cleaned page, taken while it still has `<noscript>`,
@@ -52,6 +85,9 @@ const isSingleImage = (element: Element): boolean => {
  * A lone image in `<noscript>`, often a counting pixel, then stays out of the
  * main content unless an image comes just before it.
  *
+ * First, the page's title goes alone into the `<head>`, and its textareas
+ * go, as `putTitleAloneInHead` and `removeTextareas` say.
+ *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
  * page's own `<h1>`s become `<h1>` again. Readability also writes the URLs of
@@ -63,6 +99,8 @@ export const mainContentOf = (
   options: { readonly scriptsRan: boolean }
 ): MainContent | undefined => {
   if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
+  putTitleAloneInHead(document)
+  removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content

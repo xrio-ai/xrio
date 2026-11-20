@@ -7,11 +7,73 @@ const elementNode = 1
 const textNode = 3
 const commentNode = 8
 const documentNode = 9
+const documentTypeNode = 10
 
 export const isElement = (node: Node): node is Element => node.nodeType === elementNode
 export const isText = (node: Node): node is Text => node.nodeType === textNode
 export const isComment = (node: Node): node is Comment => node.nodeType === commentNode
 export const isDocument = (node: Node): node is Document => node.nodeType === documentNode
+export const isDocumentType = (node: Node): node is DocumentType => node.nodeType === documentTypeNode
+
+/**
+ * Whether a node is an HTML element, not an SVG one, which can share its
+ * name. linkedom gives every element outside SVG the HTML namespace, so a
+ * MathML element counts as HTML here.
+ */
+export const isHtmlElement = (node: Node | null): node is Element =>
+  node !== null && isElement(node) && node.namespaceURI === HtmlStandard.NS.HTML
+
+// MathML's text integration points, whose child elements a parser makes
+// HTML's, but for these two.
+const mathMlTextIntegrationPoints = new Set(["mi", "mn", "mo", "ms", "mtext"])
+const mathMlInTextIntegrationPoints = new Set(["malignmark", "mglyph"])
+
+// The `encoding`s that make a MathML `<annotation-xml>` an HTML integration
+// point, whose child elements a parser makes HTML's.
+const htmlEncodings = new Set(["application/xhtml+xml", "text/html"])
+
+/**
+ * Where a node sits, as a parser places it: among HTML's elements, inside
+ * `<math>`, or right inside one of MathML's text integration points.
+ * linkedom gives every element outside SVG the HTML namespace, so where it
+ * sits tells a MathML element from an HTML one of the same name, such as a
+ * `<style>` in `<math>`, which a parser reads as MathML's.
+ */
+export type Place = "html" | "mathMl" | "mathMlText"
+
+/** Whether a parser made `element`, sitting in `place`, an HTML element. */
+export const isHtmlIn = (element: Element, place: Place): boolean => {
+  if (!isHtmlElement(element) || place === "mathMl") return false
+  if (place === "mathMlText" && mathMlInTextIntegrationPoints.has(element.localName)) return false
+  return element.localName !== "math"
+}
+
+/** Where the children of `element`, an HTML element or not as `html` says, sit. */
+export const placeWithin = (element: Element, html: boolean): Place => {
+  // An SVG element's children that linkedom calls HTML are HTML's: only an
+  // HTML integration point, such as `<foreignObject>`, holds any, since
+  // `flattenShadowRoots` fills only HTML's `<slot>`.
+  if (html || !isHtmlElement(element)) return "html"
+  if (mathMlTextIntegrationPoints.has(element.localName)) return "mathMlText"
+  const encoding = element.getAttribute("encoding")?.toLowerCase() ?? ""
+  return element.localName === "annotation-xml" && htmlEncodings.has(encoding) ? "html" : "mathMl"
+}
+
+/**
+ * Whether a parser made `element` an HTML element, as `Place` tells from
+ * where it sits: an SVG or MathML element can share an HTML element's name,
+ * such as a `<slot>`. Its ancestors are walked once, so it suits the few
+ * elements asked about, not every node of a page.
+ */
+export const isHtmlInTree = (element: Element): boolean => {
+  const ancestors: Array<Element> = []
+  for (let ancestor = element.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+    ancestors.push(ancestor)
+  }
+  let place: Place = "html"
+  for (const ancestor of ancestors.toReversed()) place = placeWithin(ancestor, isHtmlIn(ancestor, place))
+  return isHtmlIn(element, place)
+}
 
 /** Whether a URL is one a page can be loaded from: http or https. */
 export const isWebUrl = (url: URL): boolean => url.protocol === "http:" || url.protocol === "https:"
@@ -124,16 +186,52 @@ export const parseDocument = (html: string, options: { readonly scripting: boole
   return document
 }
 
-/** A document as HTML, from the DOM standard's own properties. */
-export const serialize = (document: Document): string =>
-  `${document.doctype === null ? "" : `<!DOCTYPE ${document.doctype.name}>`}${document.documentElement.outerHTML}`
-
-/** What relative URLs in a page resolve against: its `<base href>`, or else its own URL. */
-export const baseUrlOf = (document: Document, pageUrl: URL): URL => {
-  const href = document.querySelector("base[href]")?.getAttribute("href")
-  const base = href === null || href === undefined ? null : URL.parse(href.trim(), pageUrl)
-  return base !== null && isWebUrl(base) ? base : pageUrl
+/** Whether an element is inside an HTML `<noscript>`. */
+export const inNoscript = (element: Element): boolean => {
+  for (let ancestor = element.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+    if (isHtmlElement(ancestor) && ancestor.localName === "noscript") return true
+  }
+  return false
 }
+
+/**
+ * The `<base href>` that sets a page's base URL: the page's first, or
+ * undefined when it has none. In a document parsed with scripting, one in a
+ * `<noscript>` does not count: a browser running scripts holds what
+ * `<noscript>` holds as text, which `parseDocument` reads again as elements.
+ * Without scripting, it counts as any other does, as in a browser with
+ * scripting off, where it is an element.
+ */
+export const baseOf = (document: Document, options: { readonly scripting: boolean }): Element | undefined =>
+  [...document.querySelectorAll("base[href]")].find((base) =>
+    isHtmlElement(base) && !(options.scripting && inNoscript(base))
+  )
+
+/**
+ * What relative URLs in a page resolve against: the `href` of `base`, the
+ * element `baseOf` finds, resolved against the page's URL, or else the
+ * page's own URL.
+ */
+export const baseUrlOf = (base: Element | undefined, pageUrl: URL): URL => {
+  const href = base?.getAttribute("href")
+  const url = href === null || href === undefined ? null : URL.parse(href.trim(), pageUrl)
+  return url !== null && isWebUrl(url) ? url : pageUrl
+}
+
+/**
+ * A page's own HTML `<title>`s, in document order: those right inside its
+ * `<head>` or `<body>`, the first of which is the page's title. Not only in
+ * the head: an element the head cannot hold, such as a `<noscript>` image in
+ * a page read without scripts, ends it, and the rest of the head, title
+ * included, goes into the body. A `<title>` inside another element is not
+ * one: in an XML page read as HTML, such as a feed, each entry's `<title>`
+ * is the entry's own, which a browser shows. An SVG's `<title>` names its
+ * drawing, not the page. An HTML page that puts a `<title>` inside another
+ * element in its body, which a browser would take and not show, is left
+ * without it, and its text stays in the page's text.
+ */
+export const titlesOf = (document: Document): Array<Element> =>
+  [...document.querySelectorAll("head > title, body > title")].filter(isHtmlElement)
 
 /** Text with each run of white space made one space, and none at either end. */
 export const collapseWhiteSpace = (text: string): string => text.replace(/\s+/g, " ").trim()

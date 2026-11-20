@@ -2,11 +2,12 @@
 import { htmlToMarkdown } from "@mdream/js"
 import type { FetchData, Format, ResolvedMode } from "@xrio/contract"
 import { Context, Effect, Layer, Schema } from "effect"
-import { clean, removeNoscript, removeUnshown, unwrapNoscript } from "./Cleaning.ts"
+import { clean, removeNoscript, removeTitles, removeUnshown, unwrapNoscript } from "./Cleaning.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
-import { baseUrlOf, collapseWhiteSpace, isDocument, isWebUrl, parseDocument, serialize } from "./Parsing.ts"
+import { baseOf, baseUrlOf, collapseWhiteSpace, isDocument, isWebUrl, parseDocument } from "./Parsing.ts"
+import { serialize } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
 import { type PageSignals, signalsOf } from "./Signals.ts"
 import { textOf } from "./Text.ts"
@@ -100,7 +101,7 @@ const parsePage = (html: string, options: { readonly scripting: boolean }): Docu
   // Shadow content moved into its host can form what no parser builds, such
   // as a table row outside any table, which the Markdown converter fails on;
   // parsed again, the page is one a browser could have parsed.
-  return flattenShadowRoots(parsed) ? parseDocument(serialize(parsed), options) : parsed
+  return flattenShadowRoots(parsed) ? parseDocument(serialize(parsed, options), options) : parsed
 }
 
 /**
@@ -156,8 +157,9 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
     try: () => parsePage(source.html, { scripting: scriptsRan }),
     catch: unreadable
   })
-  const base = baseUrlOf(document, pageUrl)
-  yield* Effect.try({ try: () => clean(document, base), catch: unreadable })
+  const baseElement = baseOf(document, { scripting: scriptsRan })
+  const base = baseUrlOf(baseElement, pageUrl)
+  yield* Effect.try({ try: () => clean(document, base, baseElement), catch: unreadable })
   const wantsMarkdown = wanted.has("markdown")
   const wantsText = wanted.has("text")
   // Readability reads a copy taken while `<noscript>` is still there, so that
@@ -171,20 +173,24 @@ const render = Effect.fn("Content.render")(function*(source: Source, options: Re
     try: () => scriptsRan ? removeNoscript(document) : unwrapNoscript(document),
     catch: unreadable
   })
-  const cleaned = serialize(document)
+  const cleaned = serialize(document, { scripting: scriptsRan })
   if (wanted.has("html")) rendered.html = cleaned
   if (wanted.has("links")) rendered.links = yield* Effect.try({ try: () => linksOf(document, base), catch: unreadable })
   if (wanted.has("metadata")) {
     rendered.metadata = yield* Effect.try({ try: () => metadataOf(document, base), catch: unreadable })
   }
   if (!wantsMarkdown && !wantsText) return rendered
+  yield* Effect.try({ try: () => removeTitles(document), catch: unreadable })
 
   if (copy === undefined) yield* Effect.annotateCurrentSpan("content.mainContent", "fullPage")
   const main = copy === undefined ? undefined : yield* findMainContent(copy, cleaned.length, base, scriptsRan)
   const element = main?.element ?? bodyOf(document)
   const heading = main === undefined ? undefined : headingFor(document, main)
   if (wantsMarkdown) {
-    const markdown = yield* Effect.try({ try: () => htmlToMarkdown(element.innerHTML).trim(), catch: unreadable })
+    const markdown = yield* Effect.try({
+      try: () => htmlToMarkdown(serialize(element, { scripting: scriptsRan })).trim(),
+      catch: unreadable
+    })
     rendered.markdown = withHeading(markdown, heading === undefined ? undefined : `# ${escapeMarkdown(heading)}`)
   }
   if (wantsText) {

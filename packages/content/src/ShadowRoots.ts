@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { isElement } from "./Parsing.ts"
+import { isElement, isHtmlInTree } from "./Parsing.ts"
 
 /** The slot a host's child asks for: its `slot` attribute, or the default slot. */
 const slotOf = (node: Node): string => isElement(node) ? (node.getAttribute("slot") ?? "") : ""
@@ -17,7 +17,9 @@ const flatten = (template: HTMLTemplateElement): void => {
   const light = [...host.childNodes]
   const assigned = new Set<Node>()
   // The first slot with a name takes every child that asks for that name.
-  for (const slot of shadow.querySelectorAll("slot")) {
+  // Only HTML's `<slot>` is one: a browser assigns nothing to an SVG or
+  // MathML element of that name.
+  for (const slot of [...shadow.querySelectorAll("slot")].filter(isHtmlInTree)) {
     const name = slot.getAttribute("name") ?? ""
     const children = light.filter((node) => !assigned.has(node) && slotOf(node) === name)
     for (const child of children) assigned.add(child)

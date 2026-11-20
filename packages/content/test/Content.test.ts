@@ -24,6 +24,13 @@ const render = (
     )
   }).pipe(Effect.provide(Content.layer))
 
+/** Measures what a page shows with the Content service that runs in this process. */
+const inspect = (html: string) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    return yield* content.inspect({ html, url: pageUrl })
+  }).pipe(Effect.provide(Content.layer))
+
 // What surrounds the article: navigation, a cookie banner, a sidebar, a
 // footer, the no-script message, scripts and an editor's comment.
 const furniture = [
@@ -107,6 +114,36 @@ describe("Content.render, the main content", () => {
         `<img src="placeholder.gif" class="lazy"><noscript><img src="images/full.jpg" alt="Full"></noscript>`
       const { markdown = "" } = yield* render(Pages.articleWith("Field notes", image), ["markdown"])
       assert.include(markdown, "![Full](https://example.com/blog/images/full.jpg)")
+    }))
+
+  it.effect("keeps escaped markup in a <textarea> from becoming elements when Readability tries again", () =>
+    Effect.gen(function*() {
+      // Too short for Readability's first try, so it reads the page again.
+      const textarea = `<textarea>&lt;/textarea&gt;&lt;b&gt;Leak&lt;/b&gt;&lt;title&gt;Second&lt;/title&gt;</textarea>`
+      const shadowRoot = `<x-card><template shadowrootmode="open"><slot></slot></template></x-card>`
+      for (const extra of ["", shadowRoot]) {
+        const page = `<head><title>Notes</title></head><body>${extra}<article><p>The tide came in slowly.</p>` +
+          `${textarea}</article><title>&lt;/title&gt;&lt;i&gt;Leak&lt;/i&gt;</title></body>`
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"])
+        // Readability leaves form fields out of the main content, and a browser shows no title in the page.
+        assert.strictEqual(markdown, "# Notes\n\nThe tide came in slowly.", extra)
+        assert.strictEqual(text, "Notes\n\nThe tide came in slowly.", extra)
+      }
+    }))
+
+  it.effect("keeps escaped markup in a <title> inside another element from becoming elements when Readability tries again", () =>
+    Effect.gen(function*() {
+      // A `<title>` inside another element is not the page's, so it stays in
+      // Readability's copy; linkedom would write its text as it is.
+      const shadowRoot = `<x-card><template shadowrootmode="open"><slot></slot></template></x-card>`
+      for (const extra of ["", shadowRoot]) {
+        const page = `<head><title>Notes</title></head><body>${extra}` +
+          `<article><p>The tide came in slowly.</p></article><aside><title>&lt;/title&gt;` +
+          `&lt;p id="leaked"&gt;Leaked words from escaped title.&lt;/p&gt;</title></aside></body>`
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"])
+        assert.strictEqual(markdown, "# Notes\n\nThe tide came in slowly.", extra)
+        assert.strictEqual(text, "Notes\n\nThe tide came in slowly.", extra)
+      }
     }))
 
   it.effect("shows an image that loads nothing as its alternative text", () =>
@@ -244,6 +281,52 @@ describe("Content.render, the other Formats", () => {
       assert.deepStrictEqual(links, ["https://example.com/a/docs/guide"])
     }))
 
+  it.effect("reads no base from a <noscript> in a browser Mode, where scripts ran and it is text", () =>
+    Effect.gen(function*() {
+      const noscriptBase = `<noscript><base href="https://noscript.example/"></noscript>`
+      for (const head of [`${noscriptBase}<base href="https://cdn.example/docs/">`, noscriptBase]) {
+        const page = `<head>${head}</head><body><a href="guide">Guide</a></body>`
+        const { html = "", links } = yield* render(page, ["html", "links"], { url: "https://example.com/a/b" })
+        assert.notInclude(html, "noscript.example", head)
+        if (head === noscriptBase) {
+          assert.deepStrictEqual(links, ["https://example.com/a/guide"])
+        } else {
+          // The page's own base keeps its `href`.
+          assert.include(html, `<base href="https://cdn.example/docs/">`)
+          assert.deepStrictEqual(links, ["https://cdn.example/docs/guide"])
+        }
+      }
+    }))
+
+  it.effect("reads no base from an SVG <base>, which never sets the page's base URL", () =>
+    Effect.gen(function*() {
+      const page = `<body><svg><base href="https://svg.example/"></base></svg><a href="guide">Guide</a></body>`
+      for (const mode of ["http", "headless"] as const) {
+        const { links } = yield* render(page, ["links"], { url: "https://example.com/a/b", mode })
+        assert.deepStrictEqual(links, ["https://example.com/a/guide"], mode)
+      }
+    }))
+
+  it.effect("reads a base from a <noscript> in http Mode as a browser with scripting off does", () =>
+    Effect.gen(function*() {
+      // With scripting off, a `<base>` ends a `<noscript>` in the head and
+      // stays in the head; in the body, it stays in the `<noscript>`. Either
+      // way it is a base like any other, and the first in the page counts.
+      for (
+        const page of [
+          `<head><noscript><base href="https://noscript.example/"></noscript><base href="https://cdn.example/"></head>` +
+          `<body><a href="guide">Guide</a></body>`,
+          `<body><noscript><base href="https://noscript.example/"></noscript><a href="guide">Guide</a>` +
+          `<base href="https://cdn.example/"></body>`
+        ]
+      ) {
+        const { html = "", links } = yield* render(page, ["html", "links"], { mode: "http" })
+        assert.include(html, `<base href="https://noscript.example/">`, page)
+        assert.include(html, "<base>", page)
+        assert.deepStrictEqual(links, ["https://noscript.example/guide"], page)
+      }
+    }))
+
   it.effect("reads the page's metadata, leaving out what the markup does not state", () =>
     Effect.gen(function*() {
       assert.deepStrictEqual((yield* render(Pages.article, ["metadata"])).metadata, {
@@ -296,6 +379,65 @@ describe("Content.render, <noscript>", () => {
     Effect.gen(function*() {
       const { markdown = "" } = yield* render(headPixel, ["markdown"], { fullPage: true, mode: "http" })
       assert.include(markdown, "![Counted](https://example.com/pixel.gif)")
+    }))
+
+  it.effect("keeps the title a <noscript> image in the <head> moves into the body, in http Mode", () =>
+    Effect.gen(function*() {
+      assert.strictEqual((yield* render(headPixel, ["metadata"], { mode: "http" })).metadata?.title, "Status")
+      // The first title is the first of HTML's: an SVG's title names a drawing.
+      const page = `<head><noscript><img src="pixel.gif"></noscript></head>` +
+        `<body><svg><title>Icon</title></svg><title>Status</title><title>Second</title></body>`
+      for (const mode of ["http", "headless"] as const) {
+        assert.strictEqual((yield* render(page, ["metadata"], { mode })).metadata?.title, "Status", mode)
+      }
+    }))
+
+  it.effect("keeps the titles an XML page holds inside its elements, such as a feed's entries, as text", () =>
+    Effect.gen(function*() {
+      // Read as HTML, a feed's `<title>`s are HTML's inside its elements; in
+      // the XML document a browser renders, they are the feed's own, shown.
+      const feed = `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Coastal Notes</title>
+<entry><title>How tides work</title><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">` +
+        `<p>The Moon pulls on the oceans.</p></div></content></entry></feed>`
+      const { text = "", markdown = "", metadata } = yield* render(feed, ["text", "markdown", "metadata"], {
+        fullPage: true,
+        mode: "http"
+      })
+      for (const output of [text, markdown]) assert.include(output, "How tides work")
+      // Like `document.title` in the XML document, the page has no title.
+      assert.deepStrictEqual(metadata, {})
+    }))
+
+  it.effect("shows no title the <head> leaves in the body, as a browser shows none, in http Mode", () =>
+    Effect.gen(function*() {
+      const { markdown = "", text = "" } = yield* render(headPixel, ["markdown", "text"], {
+        fullPage: true,
+        mode: "http"
+      })
+      assert.strictEqual(markdown, "![Counted](https://example.com/pixel.gif)\n\nAll systems normal.")
+      assert.strictEqual(text, "All systems normal.")
+    }))
+
+  it.effect("puts the title on top of the main content, wherever the <head> left it, but not one in a <noscript>", () =>
+    Effect.gen(function*() {
+      const page = Pages.articleWith("Field notes", "").replace(
+        "<head><title>",
+        `<head><noscript><img src="pixel.gif"></noscript><title>`
+      )
+      const { markdown = "" } = yield* render(page, ["markdown"], { mode: "http" })
+      assert.match(markdown, /^# Field notes\n\nThe tide came in/, markdown)
+      // An SVG's title before it names a drawing, not the page.
+      const withIcon = page.replace("<noscript>", `<noscript><svg><title>Icon</title></svg>`)
+      const { markdown: underIcon = "" } = yield* render(withIcon, ["markdown"], { mode: "http" })
+      assert.match(underIcon, /^# Field notes\n\nThe tide came in/, underIcon)
+      // Where scripts ran, a title in a `<noscript>` is text, which Readability does not read.
+      const noscriptTitle = Pages.articleWith("Field notes", "").replace(
+        "<head><title>",
+        `<head><noscript><title>Turn on JavaScript</title></noscript><title>`
+      )
+      const { markdown: shown = "" } = yield* render(noscriptTitle, ["markdown"])
+      assert.match(shown, /^# Field notes\n\nThe tide came in/, shown)
     }))
 
   it.effect("keeps what <noscript> holds for a page read in http Mode, where no script ran", () =>
@@ -368,6 +510,57 @@ describe("Content.render, shadow roots", () => {
       const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { fullPage: true })
       assert.strictEqual(text, "Cell")
       assert.strictEqual(markdown, "Cell")
+    }))
+
+  it.effect("keeps the page after a <plaintext> in a <noscript> on a page with a shadow root, where scripts ran", () =>
+    Effect.gen(function*() {
+      // With scripting, a `<plaintext>` in a `<noscript>` ends where the
+      // `<noscript>`'s text does, and the page goes on after it.
+      const shadow = `<x-card><template shadowrootmode="open"><slot></slot></template>All systems normal.</x-card>`
+      for (
+        const page of [
+          `<head><noscript><plaintext>Turn on JavaScript</noscript><title>Status</title></head><body>${shadow}</body>`,
+          `<body><noscript><div><plaintext>Turn on JavaScript</noscript><p>Read on.</p>${shadow}</body>`
+        ]
+      ) {
+        const { text = "", metadata } = yield* render(page, ["text", "metadata"], { fullPage: true })
+        assert.include(text, "All systems normal.", page)
+        assert.notInclude(text, "JavaScript", page)
+        if (page.startsWith("<head>")) assert.strictEqual(metadata?.title, "Status")
+        assert.isAtLeast((yield* inspect(page)).words, 3, page)
+      }
+    }))
+
+  it.effect("fills only HTML's <slot>, as a browser assigns nothing to an SVG or MathML one", () =>
+    Effect.gen(function*() {
+      for (const foreign of ["svg", "math"]) {
+        const page = `<x-a><template shadowrootmode="open"><${foreign}><slot></slot></${foreign}>` +
+          `<p><slot name="shown"></slot></p></template><p>One<br>Two</p><b slot="shown">Shown</b></x-a>`
+        const { text, html = "" } = yield* render(page, ["text", "html"], { fullPage: true })
+        assert.strictEqual(text, "Shown", foreign)
+        assert.include(html, `<${foreign}><slot></slot></${foreign}>`, foreign)
+      }
+    }))
+
+  it.effect("keeps escaped markup in a <title> or <textarea> as text on a page with a shadow root", () =>
+    Effect.gen(function*() {
+      const page = `<head><title>&lt;/title&gt;&lt;p&gt;Leak</title></head><body>` +
+        `<x-card><template shadowrootmode="open"><p>Shadow text</p></template></x-card>` +
+        `<textarea>&lt;/textarea&gt;&lt;b&gt;Embed&lt;/b&gt;</textarea></body>`
+      const { html = "", markdown = "", text = "", metadata } = yield* render(page, [
+        "html",
+        "markdown",
+        "text",
+        "metadata"
+      ], { fullPage: true })
+      assert.strictEqual(metadata?.title, "</title><p>Leak")
+      assert.include(html, "<title>&lt;/title&gt;&lt;p&gt;Leak</title>")
+      assert.include(html, "<textarea>&lt;/textarea&gt;&lt;b&gt;Embed&lt;/b&gt;</textarea>")
+      assert.notInclude(html, "<p>Leak")
+      assert.notInclude(html, "<b>")
+      assert.notInclude(markdown, "**Embed**")
+      assert.include(text, "</textarea><b>Embed</b>")
+      assert.notInclude(text, "Leak")
     }))
 })
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { childrenOf, descendantsOf, isComment } from "./Parsing.ts"
+import { childrenOf, descendantsOf, isComment, titlesOf } from "./Parsing.ts"
 
 // Elements whose content a page never shows: code, styles and templates.
 const notContent = "script, style, template"
@@ -58,23 +58,35 @@ export const removeUnshown = (document: Document): void => {
 
 /**
  * Removes from a parsed page what it never shows (scripts, styles, templates,
- * comments) and makes its URLs absolute. `<noscript>` stays for now, because
+ * comments) and makes its URLs absolute against `base`. `baseElement`, the
+ * `<base href>` that set it, keeps its `href`, written as `base`; every
+ * other `<base>` loses its own. `<noscript>` stays for now, because
  * Readability recovers lazily loaded images from it; `removeNoscript` or
  * `unwrapNoscript` takes it out afterwards. Hidden elements stay: in the
  * whole page, what a page hides can be content a reader opens, such as a
  * collapsed answer, while the main content follows Readability, which leaves
  * hidden elements out.
  */
-export const clean = (document: Document, base: URL): void => {
+export const clean = (document: Document, base: URL, baseElement: Element | undefined): void => {
   removeUnshown(document)
   for (const node of descendantsOf(document)) {
     if (isComment(node)) node.remove()
   }
-  // Only the first base counts; it is written as the absolute URL it means.
-  const [first, ...others] = document.querySelectorAll("base[href]")
-  first?.setAttribute("href", base.href)
-  for (const other of others) other.removeAttribute("href")
+  // The base that counts is written as the absolute URL it means.
+  for (const element of document.querySelectorAll("base[href]")) {
+    if (element === baseElement) element.setAttribute("href", base.href)
+    else element.removeAttribute("href")
+  }
   absolutizeUrls(document, base)
+}
+
+/**
+ * Removes the page's own `<title>`s, as `titlesOf` finds them, which a
+ * browser never shows in the page, even one an early end of the `<head>`
+ * leaves in the body.
+ */
+export const removeTitles = (document: Document): void => {
+  for (const title of titlesOf(document)) title.remove()
 }
 
 /**
