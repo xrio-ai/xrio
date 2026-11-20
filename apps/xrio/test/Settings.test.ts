@@ -11,6 +11,7 @@ const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings 
   locationDatabase: "/var/xrio/location.mmdb",
   stateDirectory: "/var/xrio/state",
   maxAge: 0,
+  contentWorkers: Option.none(),
   echoEndpoint: Option.none(),
   nameResolver,
   allow: [],
@@ -31,6 +32,14 @@ describe("engineOptions", () => {
     assert.strictEqual(options.stateDirectory, "/var/xrio/state")
     assert.strictEqual(options.maxAgeMs, 90_000)
     assert.strictEqual(options.jobs?.concurrency, 0)
+  })
+
+  it("gives the Engine the number of Content workers the settings name, and leaves it to its default otherwise", () => {
+    assert.strictEqual(
+      engineOptions({ ...settings(Option.none()), contentWorkers: Option.some(0) }, Option.none()).contentWorkers,
+      0
+    )
+    assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "contentWorkers")
   })
 
   it("gives the Engine each rate the settings set, and none they leave out", () => {

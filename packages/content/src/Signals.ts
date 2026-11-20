@@ -1,61 +1,83 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { descendantsOf, isText } from "./Parsing.ts"
+import { Schema } from "effect"
+import { notContentNames } from "./Cleaning.ts"
+import { descendantsOf, isElement, isText } from "./Parsing.ts"
 
 /**
  * What a page shows, measured for judging its Verdict. Each measure is general:
  * none recognizes a particular site or anti-bot vendor.
  */
-export interface PageSignals {
+export const PageSignals = Schema.Struct({
   /** The words of text the whole page shows, in any language. */
-  readonly words: number
+  words: Schema.Int,
   /**
    * Whether a visible element is named for a CAPTCHA: an id, class or name, or
    * a frame's address, containing "captcha". Hidden form fields do not count.
    */
-  readonly captcha: boolean
+  captcha: Schema.Boolean,
   /**
    * After how many seconds a `<meta http-equiv="refresh">` reloads the page or
-   * leaves it, when the page has one.
+   * leaves it, when the page has one: `Infinity` for a delay of more digits
+   * than a number holds, which never comes.
    */
-  readonly refreshAfter: number | undefined
+  refreshAfter: Schema.UndefinedOr(Schema.Number),
   /** Whether the page has a password field, as a sign-in form has. */
-  readonly passwordField: boolean
+  passwordField: Schema.Boolean,
   /**
    * How many links the page shows: `<a>` and `<area>` elements with an
    * `href`. A site's own page leads on to the rest of the site; a page served
    * in its place rarely leads anywhere.
    */
-  readonly links: number
+  links: Schema.Int,
   /**
    * Whether the page's title or text says it is checking its visitor: that
    * it verifies the visitor is a person, or checks the browser.
    */
-  readonly namesACheck: boolean
+  namesACheck: Schema.Boolean,
   /**
    * Whether the page's title or text says its visitor's access was refused:
    * denied, blocked, restricted or forbidden, or held back for unusual or
    * automated traffic.
    */
-  readonly namesARefusal: boolean
-}
+  namesARefusal: Schema.Boolean
+})
+export type PageSignals = typeof PageSignals.Type
 
 // Words as the language of the text marks them: languages such as Chinese,
 // Japanese and Thai put no spaces between words.
 const segmenter = new Intl.Segmenter("und", { granularity: "word" })
 
+// Elements whose content a page never shows, which cleaning removes, and
+// `<noscript>`, which a browser that runs scripts never shows. A page whose
+// words are all in `<noscript>` often says only to turn JavaScript on, or is
+// a site's refusal, so it is judged to show none rather than to be the site's
+// own page; this holds in every Mode, `http` included, where the Formats
+// keep `<noscript>`.
+const unshown: ReadonlySet<string> = new Set([...notContentNames, "noscript"])
+
+/**
+ * The nodes under `root` that a page shows, in document order: each node is
+ * looked at once, and an element whose content the page never shows is
+ * skipped with all under it, so that the walk grows with the page's size,
+ * whatever its depth.
+ */
+const shownUnder = (root: Node): Array<Node> =>
+  descendantsOf(root, (node) => isElement(node) && unshown.has(node.localName))
+
 const wordsIn = (root: Node): number => {
   let words = 0
-  for (const node of descendantsOf(root)) {
-    if (!isText(node)) continue
-    for (const segment of segmenter.segment(node.data)) {
+  for (const text of shownUnder(root).filter(isText)) {
+    for (const segment of segmenter.segment(text.data)) {
       if (segment.isWordLike === true) words += 1
     }
   }
   return words
 }
 
-const namesCaptcha = (document: Document): boolean =>
-  [...document.querySelectorAll("[id], [class], [name], iframe[src]")].some((element) =>
+const namesCaptcha = (elements: ReadonlyArray<Element>): boolean =>
+  elements.some((element) =>
+    (["id", "class", "name"].some((name) => element.hasAttribute(name)) ||
+      (element.localName === "iframe" && element.hasAttribute("src"))) &&
     !(element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "hidden") &&
     ["id", "class", "name", "src"].some((name) => /captcha/i.test(element.getAttribute(name) ?? ""))
   )
@@ -89,12 +111,12 @@ const refusalPhrases = new RegExp(
 )
 
 /**
- * The text a page shows, its title included, as one line in lower case, with
- * typographic apostrophes as the ASCII one the phrases above are written with.
+ * The text of `texts`, the text nodes a page shows, its title included, as
+ * one line in lower case, with typographic apostrophes as the ASCII one the
+ * phrases above are written with.
  */
-const statedTextOf = (document: Document): string =>
-  descendantsOf(document.documentElement)
-    .filter(isText)
+const statedTextOf = (texts: ReadonlyArray<Text>): string =>
+  texts
     .map((node) => node.data)
     .join(" ")
     .normalize("NFKC")
@@ -122,8 +144,11 @@ export const refreshDelayOf = (content: string): number | undefined => {
   return digits === "" ? 0 : Number(digits)
 }
 
-const refreshAfterOf = (document: Document): number | undefined => {
-  for (const meta of document.querySelectorAll("meta[http-equiv][content]")) {
+const refreshAfterOf = (elements: ReadonlyArray<Element>): number | undefined => {
+  const metas = elements.filter((element) =>
+    element.localName === "meta" && element.hasAttribute("http-equiv") && element.hasAttribute("content")
+  )
+  for (const meta of metas) {
     if (meta.getAttribute("http-equiv")?.trim().toLowerCase() !== "refresh") continue
     const delay = refreshDelayOf(meta.getAttribute("content") ?? "")
     if (delay !== undefined) return delay
@@ -132,23 +157,30 @@ const refreshAfterOf = (document: Document): number | undefined => {
 }
 
 /**
- * The signals of a parsed page from which scripts, styles, templates and
- * `<noscript>` are gone. Its URLs are as the page wrote them, so the page's
- * own address cannot name a CAPTCHA.
+ * The signals of a parsed page, left as it is: what is inside its scripts,
+ * styles, templates and `<noscript>` does not count, so that the same
+ * document can then be cleaned for the Formats without being parsed again.
+ * Its URLs are as the page wrote them, so the page's own address cannot name
+ * a CAPTCHA.
  */
 export const signalsOf = (document: Document): PageSignals => {
-  const text = statedTextOf(document)
+  const shown = shownUnder(document)
+  const elements = shown.filter(isElement)
+  const text = statedTextOf(shown.filter(isText))
   return {
     // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
     words: wordsIn(document.querySelector("body") ?? document.documentElement),
-    captcha: namesCaptcha(document),
-    refreshAfter: refreshAfterOf(document),
+    captcha: namesCaptcha(elements),
+    refreshAfter: refreshAfterOf(elements),
     // An input's type is matched in any case, but with nothing around it: a
     // browser makes `type=" password "` a text field.
-    passwordField: [...document.querySelectorAll("input[type]")].some((input) =>
-      input.getAttribute("type")?.toLowerCase() === "password"
+    passwordField: elements.some((element) =>
+      element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "password"
     ),
-    links: document.querySelectorAll("a[href], area[href]").length,
+    links:
+      elements.filter((element) =>
+        (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
+      ).length,
     namesACheck: checkPhrases.test(text),
     namesARefusal: refusalPhrases.test(text)
   }

@@ -19,7 +19,18 @@ const render = (html: string, fullPage: boolean, mode: ResolvedMode) =>
 const inspect = (html: string) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    return yield* content.inspect({ html, url: "https://example.com/dir/page" })
+    return (yield* Effect.scoped(content.inspect({ html, url: "https://example.com/dir/page" }, { mode: "headless" })))
+      .signals
+  }).pipe(Effect.provide(Content.layer))
+
+/** The page inspected as read in `mode`, then rendered from that inspection, in every Format. */
+const inspectThenRender = (html: string, fullPage: boolean, mode: ResolvedMode) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    return yield* Effect.scoped(Effect.gen(function*() {
+      const page = yield* content.inspect({ html, url: "https://example.com/dir/page" }, { mode })
+      return yield* page.render({ formats: allFormats, fullPage })
+    }))
   }).pipe(Effect.provide(Content.layer))
 
 /** Markup that stresses a parser: unclosed and misplaced tags, shadow roots, comments, odd characters. */
@@ -46,6 +57,9 @@ const TagSoup = Schema.Array(
     "</script>",
     "<noscript>",
     "</noscript>",
+    "<frameset>",
+    "</frameset>",
+    "<frame src=\"f.html\">",
     "<img src=\"i.png\">",
     "<pre>",
     "</pre>",
@@ -195,6 +209,19 @@ describe("Content.render, for any markup", () => {
           }
           assert.isTrue(Exit.isSuccess(yield* Effect.exit(inspect(html))), JSON.stringify(html))
         }
+      })
+  )
+
+  it.effect.prop(
+    "renders an inspected page as it renders the page on its own, whatever the markup, in every Mode",
+    [TagSoup, Schema.Boolean, ResolvedMode],
+    ([soup, fullPage, mode]) =>
+      Effect.gen(function*() {
+        assert.deepStrictEqual(
+          yield* inspectThenRender(soup, fullPage, mode),
+          yield* render(soup, fullPage, mode),
+          JSON.stringify(soup)
+        )
       })
   )
 

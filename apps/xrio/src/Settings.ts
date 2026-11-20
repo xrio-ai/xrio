@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { HttpUrl } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Cost, type Engine, Relay, type SessionPool, Telemetry } from "@xrio/engine"
+import { Cost, Engine, Relay, type SessionPool, Telemetry } from "@xrio/engine"
 import { Config, Effect, type Layer, Option, Redacted, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { homedir } from "node:os"
@@ -88,6 +88,18 @@ export const settingsFlags = {
     Flag.withDescription(
       "How many seconds old a cached result may be to be returned instead of fetching the page live, and whether "
         + "results are cached: 0, the default, fetches every page live and caches nothing (or XRIO_MAX_AGE)"
+    )
+  ),
+  contentWorkers: Flag.Int("content-workers").pipe(
+    Flag.withSchema(Engine.ContentWorkers),
+    Flag.withFallbackConfig(Config.schema(Engine.ContentWorkers, "XRIO_CONTENT_WORKERS")),
+    Flag.optional,
+    Flag.withDescription(
+      "How many worker processes turn pages into Formats, from 0 to 64; by default one for each processor but one, "
+        + "at most 4. With 0, pages are read on the Engine's own thread, where nothing ends a page's reading once it "
+        + "has started, even past its Fetch's time; a small page is read there too when its worker is busy or starting, "
+        + "but for the render of a page a worker inspected "
+        + "(or XRIO_CONTENT_WORKERS)"
     )
   ),
   echoEndpoint: Flag.String("echo-endpoint").pipe(
@@ -201,6 +213,7 @@ export const engineOptions = (
   locationDatabase: settings.locationDatabase,
   stateDirectory: settings.stateDirectory,
   maxAgeMs: settings.maxAge * 1_000,
+  ...Option.match(settings.contentWorkers, { onNone: () => ({}), onSome: (contentWorkers) => ({ contentWorkers }) }),
   // A command that answers one Fetch leaves jobs to an Engine that serves them.
   jobs: { concurrency: 0 },
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),

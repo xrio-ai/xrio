@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { parseHTML } from "linkedom"
-import { type DefaultTreeAdapterTypes as Parse5, html as HtmlStandard, parse, parseFragment } from "parse5"
+import {
+  defaultTreeAdapter,
+  type DefaultTreeAdapterTypes as Parse5,
+  html as HtmlStandard,
+  parse,
+  parseFragment
+} from "parse5"
 
 // DOM node types, from the DOM standard: Node has no DOM globals to name them.
 const elementNode = 1
@@ -88,13 +94,15 @@ export const childrenOf = (node: Node): Array<Node> => [...node.childNodes]
 
 /**
  * Every node under `root`, in document order, walked without recursion so
- * that no depth can overflow the stack. Children are pushed one at a time:
- * spread into one call as arguments, a long list of them overflows it too.
+ * that no depth can overflow the stack, but for each node `skip` names, with
+ * all under it. Children are pushed one at a time: spread into one call as
+ * arguments, a long list of them overflows it too.
  */
-export const descendantsOf = (root: Node): Array<Node> => {
+export const descendantsOf = (root: Node, skip?: (node: Node) => boolean): Array<Node> => {
   const nodes: Array<Node> = []
   const pending = childrenOf(root).toReversed()
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (skip?.(node) === true) continue
     nodes.push(node)
     for (const child of childrenOf(node).toReversed()) pending.push(child)
   }
@@ -156,6 +164,17 @@ const quirksModeDocuments = new WeakSet<Document>()
  */
 export const isQuirksMode = (document: Document): boolean => quirksModeDocuments.has(document)
 
+// The documents whose parse made an HTML `<noscript>` element, whether or not
+// it is still in the document.
+const noscriptDocuments = new WeakSet<Document>()
+
+/**
+ * Whether parsing `document` made an HTML `<noscript>` element, kept or not:
+ * a `<frameset>` can take away the body that held one. Text that only spells
+ * the tag, in a comment or a script, makes none.
+ */
+export const madeNoscript = (document: Document): boolean => noscriptDocuments.has(document)
+
 /**
  * Parses HTML into the document a browser would build from it, running
  * scripts or not as `scripting` says. parse5 implements the HTML standard's
@@ -188,11 +207,22 @@ export const isQuirksMode = (document: Document): boolean => quirksModeDocuments
  * MathML is an element of theirs, whose text is already text.
  */
 export const parseDocument = (html: string, options: { readonly scripting: boolean }): Document => {
-  const source = parse(html.toWellFormed(), { scriptingEnabled: options.scripting })
+  let noscript = false
+  // The default tree, told of each element it makes, which the copy below
+  // cannot see once a `<frameset>` has taken it out.
+  const treeAdapter: typeof defaultTreeAdapter = {
+    ...defaultTreeAdapter,
+    createElement: (tagName, namespaceURI, attrs) => {
+      if (tagName === "noscript" && namespaceURI === HtmlStandard.NS.HTML) noscript = true
+      return defaultTreeAdapter.createElement(tagName, namespaceURI, attrs)
+    }
+  }
+  const source = parse(html.toWellFormed(), { scriptingEnabled: options.scripting, treeAdapter })
   const hasDoctype = source.childNodes.some((node) => node.nodeName === "#documentType")
   const { document } = parseHTML(hasDoctype ? "<!DOCTYPE html><html></html>" : "<html></html>")
   document.documentElement.remove()
   if (source.mode === HtmlStandard.DOCUMENT_MODE.QUIRKS) quirksModeDocuments.add(document)
+  if (noscript) noscriptDocuments.add(document)
   // Each entry: a parse5 node whose children are still to copy, the copy
   // they go into, and whether it was parsed with scripting on, so that only
   // a `<noscript>` from that parse is read again. A template's children live

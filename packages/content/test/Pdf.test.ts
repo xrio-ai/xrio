@@ -513,7 +513,8 @@ describe("Content.readPdf", () => {
       assert.deepStrictEqual(yield* renderPdf(pdf), { markdown: "", text: "", metadata: { title: "Scanned letter" } })
       const signals = yield* Effect.gen(function*() {
         const content = yield* Content.Content
-        return yield* content.inspect({ html: yield* content.readPdf(pdf), url: pdfUrl })
+        const html = yield* content.readPdf(pdf)
+        return (yield* Effect.scoped(content.inspect({ html, url: pdfUrl }, { mode: "headless" }))).signals
       }).pipe(Effect.provide(Content.layer))
       assert.strictEqual(signals.words, 0)
     }))

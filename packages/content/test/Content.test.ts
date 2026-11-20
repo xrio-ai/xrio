@@ -28,7 +28,7 @@ const render = (
 const inspect = (html: string) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    return yield* content.inspect({ html, url: pageUrl })
+    return (yield* Effect.scoped(content.inspect({ html, url: pageUrl }, { mode: "headless" }))).signals
   }).pipe(Effect.provide(Content.layer))
 
 // What surrounds the article: navigation, a cookie banner, a sidebar, a

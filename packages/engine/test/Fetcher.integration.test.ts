@@ -24,6 +24,7 @@ import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from
 import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { pageRendersOf } from "./Renders.ts"
 import {
   eventually,
   type FailingExit,
@@ -421,6 +422,8 @@ const throughProxy = (
     const httpsSite = yield* makeTlsTextSite({
       "/article": html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)),
       "/blank": html(200, page("")),
+      // A page that shows no words, long enough to be read in a worker.
+      "/blank-long": html(200, page(`<!-- ${"filler ".repeat(4_000)} -->`)),
       "/away": { status: 302, body: "", headers: { location: nowhere } },
       ...redirectChains
     })
@@ -2955,6 +2958,21 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           yield* eventually(() => proxy.open() === 0)
           assert.isAbove(meta.cost.bytes, proxy.exchanged(first))
           assert.isAtMost(meta.cost.bytes, proxy.exchanged())
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "renders the page of an attempt whose retry got no turn from the parse its Verdict was read from",
+      () =>
+        Effect.gen(function*() {
+          // Ten minutes between two of a Site's requests leave the retry no turn,
+          // so the first attempt's page is the result, read in a worker for its length.
+          const { fetcher, httpsSite } = yield* throughProxy([], { ...unlimited, intervalMs: 600_000 })
+          const { value: { meta }, parsedAgain } = yield* pageRendersOf(fetcher.fetch(
+            yield* request({ url: `${httpsSite.origin}/blank-long`, retryRules: { empty: ["new-session"] } })
+          ))
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["empty", 1])
+          assert.deepStrictEqual(parsedAgain, [false])
         })
     )
 

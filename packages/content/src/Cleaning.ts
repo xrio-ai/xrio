@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { childrenOf, descendantsOf, isComment, replaceWithAll, titlesOf } from "./Parsing.ts"
 
-// Elements whose content a page never shows: code, styles and templates.
-const notContent = "script, style, template"
+/** The names of the elements whose content a page never shows: code, styles and templates. */
+export const notContentNames: ReadonlySet<string> = new Set(["script", "style", "template"])
+
+// The same elements, as a selector.
+const notContent = [...notContentNames].join(", ")
 
 // The URL attributes that Markdown and links read. Others, such as `srcset`,
 // stay as written and resolve against the page's base.
@@ -52,7 +55,7 @@ export const absolutizeUrls = (root: Document | Element, base: URL): void => {
 }
 
 /** Removes the elements whose content a page never shows: scripts, styles and templates. */
-export const removeUnshown = (document: Document): void => {
+const removeUnshown = (document: Document): void => {
   for (const element of document.querySelectorAll(notContent)) element.remove()
 }
 

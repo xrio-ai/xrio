@@ -4,6 +4,7 @@ import { defaultJobRetentionMs } from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
 import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
+import { availableParallelism } from "node:os"
 import * as Batcher from "./Batcher.ts"
 import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
@@ -27,7 +28,8 @@ import * as Storage from "./Storage.ts"
 // time a finished job is kept by default; and a wait for a held Site of ten
 // times the longest backoff for errors by default, beyond which a hold fails
 // the pages it keeps from their turns at once.
-const defaultJobConcurrency = Effect.succeed(4)
+const defaultJobPagesAtOnce = 4
+const defaultJobConcurrency = Effect.succeed(defaultJobPagesAtOnce)
 const defaultLeaseMs = Effect.succeed(30_000)
 const defaultKeepEndedForMs = Effect.succeed(defaultJobRetentionMs)
 const defaultMaxSiteWaitMs = Effect.succeed(600_000)
@@ -78,6 +80,37 @@ export const JobSettings = Schema.Struct({
 
 /** The job settings as settings give them, each one left out taking its default. */
 export type JobSettingsInput = typeof JobSettings.Encoded
+
+// How many worker processes turn pages into Formats when the settings name no
+// number: one for each processor but the one the Engine's own thread keeps,
+// and no more than the pages the job queue fetches at once by default, since
+// each worker is a process of its own, which takes about 115 MB once it has
+// read a page. The first starts with the Engine, and each other one when
+// pages need it.
+const defaultContentWorkers = () => Math.min(defaultJobPagesAtOnce, Math.max(1, availableParallelism() - 1))
+
+/**
+ * How many worker processes turn pages into Formats: a whole number from 0 to
+ * 64, where 0 reads every page on the Engine's own thread.
+ */
+export const ContentWorkers = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 64 }))
+
+/** The number of Content workers cannot be used. */
+export class InvalidContentWorkers extends Schema.TaggedError<InvalidContentWorkers>()("InvalidContentWorkers", {
+  reason: Schema.String
+}) {}
+
+/**
+ * The Content service, reading pages in `workers` worker processes, or with
+ * none, on the Engine's own thread.
+ */
+const contentLayer = (workers: number | undefined) =>
+  Layer.unwrap(
+    Schema.decodeEffect(ContentWorkers)(workers ?? defaultContentWorkers()).pipe(
+      Effect.mapError((error) => new InvalidContentWorkers({ reason: error.message })),
+      Effect.map((size) => size === 0 ? Content.layer : Content.layerWorkers({ size }))
+    )
+  )
 
 /** The job settings cannot be used. */
 export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()("InvalidJobSettings", {
@@ -143,6 +176,26 @@ export interface EngineOptions {
   readonly keepCachedForMs?: number
   /** How the Engine runs jobs; each setting left out takes its default, as `JobSettings` gives it. */
   readonly jobs?: JobSettingsInput
+  /**
+   * How many worker processes turn pages into Formats and measure them for
+   * their Verdicts, so that reading a large page, which can take seconds,
+   * does not hold the Engine's own thread, and the pages of Fetches that end
+   * together are read side by side: from 0 to 64, where 0 reads every page
+   * on the Engine's thread. Each worker is a process of its own, given an
+   * empty environment and only the pages it reads. A page of fewer than
+   * 16,384 characters is read on the Engine's thread when the worker it
+   * would go to is not answering, as while it starts, or has a call in
+   * hand, rather than waiting for it; a page inspected in a worker is
+   * rendered there, from the parse that worker holds. By default, one for
+   * each processor but one, at most 4. A page that runs its worker out of
+   * memory fails its Fetch with `Internal`, and a page whose Fetch runs out
+   * of time while it is read ends its worker, the Fetch ending at its time
+   * with `Timeout`; either way the worker starts again for the pages that
+   * follow. With 0, nothing ends a page's reading: it holds the Engine's
+   * thread until it is done, however long that takes, and every other Fetch
+   * waits meanwhile.
+   */
+  readonly contentWorkers?: number
   /**
    * The rates from which each result's `meta.cost` gives an estimated
    * price: none unless given, and then no result has a price.
@@ -212,6 +265,7 @@ export const cacheSettings = (options: EngineOptions): Cache.CacheSettings => ({
  */
 export type EngineUnavailable =
   | Guard.InvalidAllowEntry
+  | InvalidContentWorkers
   | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
@@ -268,6 +322,9 @@ export const layer = (
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > => {
   const guard = Guard.layer({ allow: options.allow })
+  // One Content service, and with it one set of workers, for the Session
+  // Pool's checks and the Fetcher's pages.
+  const content = contentLayer(options.contentWorkers)
   const pool = SessionPool.layer({
     browser: options.browser,
     ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
@@ -279,7 +336,7 @@ export const layer = (
         Layer.provide(guard)
       ),
       LocationDatabase.layer(options.locationDatabase),
-      Content.layer
+      content
     ))
   )
   // One Storage, so that the Playbooks, the cache and the job queue share one
@@ -291,7 +348,7 @@ export const layer = (
   // the Fetcher keeps to.
   const fetcher = (rates: Cost.Rates) =>
     Fetcher.layer({ rates }).pipe(
-      Layer.provide(Layer.mergeAll(pool, Content.layer, guard, cache)),
+      Layer.provide(Layer.mergeAll(pool, content, guard, cache)),
       Layer.provideMerge(Layer.merge(playbooks, Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
     )

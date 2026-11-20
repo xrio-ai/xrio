@@ -7,9 +7,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./test/Pdfs": "./test/Pdfs.ts"
+    "./test/Pdfs": "./test/Pdfs.ts",
+    "./test/Holds": "./test/Holds.ts"
   },
   "dependencies": {
+    "@effect/platform-node": "catalog:",
     "@mdream/js": "catalog:",
     "@mozilla/readability": "catalog:",
     "@xrio/contract": "workspace:*",
@@ -21,7 +23,6 @@
     "whatwg-mimetype": "catalog:"
   },
   "devDependencies": {
-    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@types/whatwg-mimetype": "catalog:",

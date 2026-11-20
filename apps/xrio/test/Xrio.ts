@@ -18,7 +18,8 @@ interface XrioOptions {
   /**
    * Variables over this process's environment, `undefined` to leave one out.
    * `XRIO_PROXY` is always left out unless given here, so that a developer's
-   * own proxy does not change what tests do, `XRIO_MAX_AGE` likewise,
+   * own proxy does not change what tests do, `XRIO_MAX_AGE` and
+   * `XRIO_CONTENT_WORKERS` likewise,
    * `XRIO_OTLP_ENDPOINT` so that no test sends to a developer's collector, and
    * `XRIO_STATE_DIRECTORY` is a new directory of the run's own, removed after
    * it, so that no test reads or writes a developer's state, such as its
@@ -70,6 +71,7 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       ...process.env,
       XRIO_PROXY: undefined,
       XRIO_MAX_AGE: undefined,
+      XRIO_CONTENT_WORKERS: undefined,
       XRIO_OTLP_ENDPOINT: undefined,
       XRIO_PRICE_PER_GIGABYTE: undefined,
       XRIO_PRICE_PER_BROWSER_HOUR: undefined,

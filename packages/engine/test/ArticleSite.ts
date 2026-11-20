@@ -16,6 +16,16 @@ import { listen } from "./Servers.ts"
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
 
+// About a megabyte of sections, each with a heading, text and a link.
+const longArticle = html(
+  "<article><h1>About the long river</h1>"
+    + Array.from(
+      { length: 1_800 },
+      (_, index) => `<h2>Reach ${index}</h2><p>${paragraph}<a href="/reach/${index}">Reach ${index}</a></p>`
+    ).join("")
+    + "</article>"
+)
+
 /**
  * One page request the site received: its Site's host, its path, when it
  * arrived and was answered, and when its connection closed.
@@ -38,6 +48,8 @@ const answer = (res: ServerResponse, status: number, body: string) => {
  * A local site, which stands in for the web at two Sites, `127.0.0.1` and
  * `localhost`, until the scope closes. `/trace` is the IP echo endpoint;
  * `/article/<name>` an article, answered after `?ms=` milliseconds;
+ * `/long` an article of about a megabyte, long enough that reading it holds
+ * a thread for hundreds of milliseconds;
  * `/gone` a 404 page; `/stalled` a page that never answers; `/held` a
  * page that never answers the first time it is asked for; and `/limited` a
  * 429 whose `Retry-After` asks for `?s=` seconds, answered after `?ms=`
@@ -82,6 +94,7 @@ export const makeArticleSite = Effect.gen(function*() {
       setTimeout(refuse, Number(url.searchParams.get("ms") ?? "0"))
       return
     }
+    if (url.pathname === "/long") return end(200, longArticle)
     const name = url.pathname.replace(/^\/article\//, "")
     const respond = () => end(200, html(`<article><h1>About ${name}</h1><p>${paragraph}</p></article>`))
     const ms = Number(url.searchParams.get("ms") ?? "0")
@@ -114,12 +127,17 @@ export const unlimited: SiteLimitsSettings = {
 /**
  * The Engine on the browser `XRIO_BROWSER_PATH` names, with a new state
  * directory, the article site beside it (`ArticleSite`) and its echo
- * endpoint, `siteLimits`, or else none, and `concurrency` pages of jobs at
- * once, or else the default. Its Guard opens loopback, where the local site
+ * endpoint, `siteLimits`, or else none, `concurrency` pages of jobs at
+ * once, or else the default, and `contentWorkers` workers reading pages, or
+ * else the default. Its Guard opens loopback, where the local site
  * stands in for the web, and nothing else.
  */
 export const engineLayer = (
-  options: { readonly siteLimits?: SiteLimitsSettings; readonly concurrency?: number } = {}
+  options: {
+    readonly siteLimits?: SiteLimitsSettings
+    readonly concurrency?: number
+    readonly contentWorkers?: number
+  } = {}
 ) =>
   Layer.unwrap(Effect.gen(function*() {
     const site = yield* makeArticleSite
@@ -138,7 +156,8 @@ export const engineLayer = (
         siteLimits: options.siteLimits ?? unlimited,
         // No request in auto probes http, so that each loads in headless, as these tests read it.
         playbooks: { probeShare: 0 },
-        ...(options.concurrency === undefined ? {} : { jobs: { concurrency: options.concurrency } })
+        ...(options.concurrency === undefined ? {} : { jobs: { concurrency: options.concurrency } }),
+        ...(options.contentWorkers === undefined ? {} : { contentWorkers: options.contentWorkers })
       }),
       Layer.succeed(ArticleSite, site)
     )

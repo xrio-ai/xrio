@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import type { Format, ResolvedMode } from "@xrio/contract"
+import { Duration, Effect, Fiber, Layer, Logger, Option, Tracer } from "effect"
+import { execFileSync, spawn } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import * as Content from "../src/Content.ts"
+import { longestHold } from "./Holds.ts"
+import * as Pages from "./Pages.ts"
+
+const pageUrl = "https://example.com/blog/tides"
+const allFormats: ReadonlyArray<Format> = ["markdown", "html", "rawHtml", "text", "links", "metadata"]
+
+/** One section of a long article: a heading, a sentence and a link. */
+const section = (index: number) =>
+  `<h2>Section ${index}</h2><p>The tide rose over the flats at the turn of the hour, and the gulls `
+  + `followed it inland, crying over the reeds. <a href="/notes/${index}">Notes</a> on section ${index}.</p>`
+
+/** An article of about `megabytes` megabytes, long enough that reading it holds a thread for a while. */
+const largeArticle = (megabytes: number) => {
+  const sections = Math.ceil(megabytes * 1024 * 1024 / section(0).length)
+  return Pages.articleWith("Tides", Array.from({ length: sections }, (_, index) => section(index)).join("\n"))
+}
+
+/** A page `inspect` reads, then renders in every Format, and the same page rendered on its own. */
+const readBothWays = (html: string, mode: ResolvedMode) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    const source = { html, url: pageUrl }
+    const inspected = yield* Effect.scoped(Effect.gen(function*() {
+      const page = yield* content.inspect(source, { mode })
+      return { signals: page.signals, rendered: yield* page.render({ formats: allFormats, fullPage: false }) }
+    }))
+    const rendered = yield* content.render(source, { formats: allFormats, fullPage: false, mode })
+    return { ...inspected, renderedAlone: rendered }
+  })
+
+/** The spans `effect` starts, in order, with whatever it gives. */
+const spansOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const spans: Array<Tracer.Span> = []
+    const tracer = Tracer.make({
+      span(options) {
+        const span = Tracer.nativeTracer.span(options)
+        spans.push(span)
+        return span
+      }
+    })
+    const value = yield* effect.pipe(Effect.provideService(Tracer.Tracer, tracer))
+    return { spans, value }
+  })
+
+/** How many times the page was parsed, by the spans of its parses: the calling thread's alone. */
+const parses = (spans: ReadonlyArray<Tracer.Span>) => spans.filter((span) => span.name === "Content.parse").length
+
+/** For each render, whether it parsed the page itself, as its span records it on the calling thread. */
+const rendersParsed = (spans: ReadonlyArray<Tracer.Span>) =>
+  spans.filter((span) => span.name === "Content.render").map((span) => span.attributes.get("content.parsed"))
+
+// Pages read once, and whether their Formats parse them again after their
+// inspection: only in `http` Mode, for a page whose parse made a `<noscript>`.
+const articleWithoutNoscript = Pages.article.replace("<noscript>Please turn on JavaScript.</noscript>", "")
+const onceAndAgain: ReadonlyArray<
+  { readonly name: string; readonly html: string; readonly mode: ResolvedMode; readonly parsedAgain: boolean }
+> = [
+  { name: "in a browser Mode", html: Pages.article, mode: "headless", parsedAgain: false },
+  { name: "in http Mode without <noscript>", html: articleWithoutNoscript, mode: "http", parsedAgain: false },
+  {
+    name: "in http Mode with <noscript> written only in a comment and a script",
+    html: Pages.articleWith(
+      "Field notes",
+      `<!-- <noscript> --><script>const fallback = "<noscript>"</script><p>No fallback here.</p>`
+    ),
+    mode: "http",
+    parsedAgain: false
+  },
+  { name: "with shadow roots, in a browser Mode", html: Pages.webComponents, mode: "headless", parsedAgain: false },
+  {
+    name: "in http Mode as a page of frames without <noscript>",
+    html: `<head><title>Old site</title></head><frameset><frame src="/main.html"></frameset>`,
+    mode: "http",
+    parsedAgain: false
+  },
+  {
+    name: "in http Mode as a page of frames that writes <noscript> only in a comment and a script",
+    html:
+      `<head><title>Old site</title><!-- <noscript> --><script>const fallback = "<noscript>"</script></head><frameset><frame src="/main.html"></frameset>`,
+    mode: "http",
+    parsedAgain: false
+  },
+  { name: "with shadow roots, in http Mode", html: Pages.webComponents, mode: "http", parsedAgain: false },
+  { name: "in http Mode with <noscript>", html: Pages.articleInNoscript, mode: "http", parsedAgain: true },
+  {
+    // A host's children that fill no slot go when its shadow root is put in
+    // place, and with them this `<noscript>`, which still changed the parse.
+    name: "in http Mode with a <noscript> that putting shadow roots in place drops",
+    html:
+      `<div><template shadowrootmode="open"><p>Shadow text.</p></template><noscript></div><p>Outside text.</p></noscript>`,
+    mode: "http",
+    parsedAgain: true
+  },
+  {
+    // With scripting on, the `<frameset>` takes away the body that holds the
+    // `<noscript>`; with scripting off, the text in it keeps the body.
+    name: "in http Mode with a <noscript> that a <frameset> takes away",
+    html:
+      `<head><title>Old site</title></head><noscript>Please turn on JavaScript.</noscript><frameset><frame src="/main.html"></frameset>`,
+    mode: "http",
+    parsedAgain: true
+  }
+]
+
+/** What `effect` gives, and how long it took, in milliseconds. */
+const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const startedAt = performance.now()
+    const value = yield* effect
+    return { value, tookMs: performance.now() - startedAt }
+  })
+
+/** Whether the process `pid` is still running. */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Starts `WorkersProcess.ts`, which reads two pages in two workers, and gives
+ * it once it says so, with its workers' process ids and what it has written
+ * to its standard output and error: its logger writes to the first.
+ */
+const startWorkersProcess = async () => {
+  const parent = spawn(process.execPath, [fileURLToPath(new URL("./WorkersProcess.ts", import.meta.url))], {
+    stdio: ["ignore", "pipe", "pipe"]
+  })
+  let written = ""
+  const collect = (data: Buffer) => {
+    written += data.toString()
+  }
+  parent.stdout.on("data", collect)
+  parent.stderr.on("data", collect)
+  await new Promise<void>((resolve, reject) => {
+    parent.stdout.on("data", () => written.includes("ready") && resolve())
+    parent.once(
+      "exit",
+      (code) => reject(new Error(`the process ended with code ${code} before it was ready: ${written}`))
+    )
+  })
+  const workers = execFileSync("bash", ["-c", `pgrep -P ${parent.pid}`], { encoding: "utf8" }).trim().split("\n").map(
+    Number
+  )
+  assert.strictEqual(workers.length, 2)
+  return { parent, workers, output: () => written }
+}
+
+const inProcess: Layer.Layer<Content.Content> = Content.layer
+
+describe("Content.inspect", () => {
+  it.effect("parses a page once for its signals and its Formats, but an http page with <noscript>", () =>
+    Effect.gen(function*() {
+      for (const { name, html, mode, parsedAgain } of onceAndAgain) {
+        const { spans, value } = yield* spansOf(readBothWays(html, mode))
+        // The inspected page and its render, then the page rendered on its own.
+        assert.strictEqual(parses(spans), parsedAgain ? 3 : 2, name)
+        assert.deepStrictEqual(rendersParsed(spans), [parsedAgain, true], name)
+        assert.deepStrictEqual(value.rendered, value.renderedAlone, name)
+      }
+      // Its signals leave `<noscript>` out, and its Formats keep it.
+      const { value } = yield* spansOf(readBothWays(Pages.articleInNoscript, "http"))
+      assert.strictEqual(value.signals.words, 1)
+      assert.include(value.rendered.markdown ?? "", "Notes from the shore")
+    }).pipe(Effect.provide(inProcess)))
+
+  it.effect("parses a page rendered twice again for its second render, which gets the same Formats", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      const twice = Effect.scoped(Effect.gen(function*() {
+        const page = yield* content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" })
+        const first = yield* page.render({ formats: allFormats, fullPage: false })
+        return { first, second: yield* page.render({ formats: allFormats, fullPage: false }) }
+      }))
+      const { spans, value } = yield* spansOf(twice)
+      assert.strictEqual(parses(spans), 2)
+      assert.deepStrictEqual(rendersParsed(spans), [false, true])
+      assert.deepStrictEqual(value.second, value.first)
+    }).pipe(Effect.provide(inProcess)))
+})
+
+// On the live clock: a worker that stopped starts again after a second.
+describe("Content.layerWorkers", () => {
+  // The pages of the other tests, in every Mode: what the workers make of
+  // each must be what the calling thread makes of it.
+  const pages = [
+    Pages.article,
+    Pages.articleInNoscript,
+    Pages.webComponents,
+    Pages.withBase,
+    Pages.openGraphOnly,
+    Pages.short,
+    Pages.headlineUnlikeTitle
+  ]
+  const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]
+  const readAll = Effect.forEach(
+    pages.flatMap((html) => modes.map((mode) => ({ html, mode }))),
+    ({ html, mode }) => readBothWays(html, mode),
+    { concurrency: 10 }
+  )
+
+  it.live("reads pages, ten side by side, as the calling thread reads them", () =>
+    Effect.gen(function*() {
+      const expected = yield* readAll.pipe(Effect.provide(inProcess))
+      const read = yield* readAll.pipe(Effect.provide(Content.layerWorkers({ size: 3, smallPage: 0 })))
+      assert.deepStrictEqual(read, expected)
+    }), 60_000)
+
+  it.live(
+    "parses a page once in its worker for its signals and its Formats, but an http page with <noscript>",
+    () =>
+      Effect.gen(function*() {
+        for (const { name, html, mode, parsedAgain } of onceAndAgain) {
+          const expected = yield* readBothWays(html, mode).pipe(Effect.provide(inProcess))
+          const { spans, value } = yield* spansOf(readBothWays(html, mode))
+          assert.deepStrictEqual(rendersParsed(spans), [parsedAgain, true], name)
+          assert.deepStrictEqual(value, expected, name)
+        }
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 2, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live(
+    "reads a page of fewer than 16,384 characters on the calling thread until a worker answers, and in it after",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const read = (html: string) =>
+          content.render({ html, url: pageUrl }, { formats: allFormats, fullPage: false, mode: "headless" })
+        const larger = largeArticle(0.05)
+        assert.isBelow(Pages.article.length, 16_384)
+        assert.isAbove(larger.length, 16_384)
+        // Only the calling thread's parses reach this tracer. The first worker
+        // is still starting, and a small page does not wait for it.
+        const first = yield* spansOf(read(Pages.article))
+        assert.strictEqual(parses(first.spans), 1)
+        // A larger page waits for it, and is read in it.
+        const large = yield* spansOf(read(larger))
+        assert.strictEqual(parses(large.spans), 0)
+        assert.deepStrictEqual(large.value, yield* read(larger).pipe(Effect.provide(inProcess)))
+        // Once it has answered, small pages go to it too, with the same Formats.
+        const after = yield* spansOf(read(Pages.article))
+        assert.strictEqual(parses(after.spans), 0)
+        assert.deepStrictEqual(after.value, first.value)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1 }))),
+    60_000
+  )
+
+  it.live(
+    "reads a small page on the calling thread while the workers it could go to are busy or starting",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const read = (html: string) =>
+          content.render({ html, url: pageUrl }, { formats: allFormats, fullPage: false, mode: "headless" })
+        const larger = largeArticle(0.5)
+        // The first worker answers.
+        yield* read(larger)
+        // A large page keeps it busy, and the second worker has not started:
+        // the small page waits for neither.
+        // Started at once, so that its call is counted before the small page is read.
+        const busy = yield* Effect.forkChild(read(larger), { startImmediately: true })
+        const { spans, value: small } = yield* spansOf(read(Pages.article))
+        assert.strictEqual(parses(spans), 1)
+        assert.deepStrictEqual(small, yield* read(Pages.article).pipe(Effect.provide(inProcess)))
+        yield* Fiber.join(busy)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 2 }))),
+    60_000
+  )
+
+  it.live(
+    "reads a small page on the calling thread while its one worker reads another page",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const read = (html: string) =>
+          content.render({ html, url: pageUrl }, { formats: allFormats, fullPage: false, mode: "headless" })
+        const larger = largeArticle(0.5)
+        yield* read(larger)
+        // The one worker runs and answers, but has a page in hand: the small
+        // page does not queue behind it.
+        const busy = yield* Effect.forkChild(read(larger), { startImmediately: true })
+        const { spans } = yield* spansOf(read(Pages.article))
+        assert.strictEqual(parses(spans), 1)
+        yield* Fiber.join(busy)
+        // Idle again, it takes the small page.
+        const after = yield* spansOf(read(Pages.article))
+        assert.strictEqual(parses(after.spans), 0)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1 }))),
+    60_000
+  )
+
+  it.live(
+    "measures a refresh of more digits than a number holds as the calling thread does",
+    () =>
+      Effect.gen(function*() {
+        const html = `<head><meta http-equiv="refresh" content="${"9".repeat(400)}"></head><body>Wait.</body>`
+        const expected = yield* readBothWays(html, "headless").pipe(Effect.provide(inProcess))
+        assert.strictEqual(expected.signals.refreshAfter, Infinity)
+        assert.deepStrictEqual(yield* readBothWays(html, "headless"), expected)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live("leaves the calling thread free while ten large pages are read side by side", () =>
+    Effect.gen(function*() {
+      const html = largeArticle(1)
+      const readTen = Effect.gen(function*() {
+        const content = yield* Content.Content
+        return yield* Effect.forEach(
+          Array.from({ length: 10 }),
+          () =>
+            content.render({ html, url: pageUrl }, {
+              formats: ["markdown", "links"],
+              fullPage: false,
+              mode: "headless"
+            }),
+          { concurrency: "unbounded" }
+        )
+      })
+      const before = yield* longestHold(readTen).pipe(Effect.provide(inProcess))
+      const after = yield* longestHold(readTen).pipe(Effect.provide(Content.layerWorkers({ size: 4, smallPage: 0 })))
+      assert.deepStrictEqual(after.value, before.value)
+      assert.include(after.value[0]?.markdown ?? "", "Section 100")
+      // On the calling thread, each page holds it for as long as it takes to
+      // read, hundreds of milliseconds; in workers, only handing pages over
+      // and taking their Formats back does.
+      assert.isBelow(after.longest, before.longest / 2, `held ${after.longest} ms, and ${before.longest} ms before`)
+    }), 120_000)
+
+  it.live(
+    "fails only the page that runs its worker out of memory, and goes on reading pages after it",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const render = (html: string) =>
+          content.render({ html, url: pageUrl }, { formats: ["markdown"], fullPage: false, mode: "headless" })
+        // 64 MB of heap reads an article, and runs out on a page of 4 MB.
+        const [large, small] = yield* Effect.all([render(largeArticle(4)).pipe(Effect.flip), render(Pages.article)], {
+          concurrency: "unbounded"
+        })
+        assert.strictEqual(large._tag, "UnreadableContent")
+        assert.strictEqual(large.reason, "reading the page took more memory than its worker has")
+        assert.include(small.markdown ?? "", "How tides work")
+        // Both workers read pages again, the one that started again included.
+        const after = yield* Effect.all([render(Pages.article), render(Pages.article)], { concurrency: "unbounded" })
+        assert.deepStrictEqual(after[1], after[0])
+        assert.include(after[0].markdown ?? "", "How tides work")
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 2, heapMb: 64, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live(
+    "renders an inspected page in the worker that holds its parse, while another worker is free",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const expected = yield* readBothWays(Pages.headlineUnlikeTitle, "headless").pipe(Effect.provide(inProcess))
+        const { spans, value } = yield* spansOf(Effect.scoped(Effect.gen(function*() {
+          // Inspected side by side, so that each goes to a worker of its own.
+          const [, second] = yield* Effect.all([
+            content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" }),
+            content.inspect({ html: Pages.headlineUnlikeTitle, url: pageUrl }, { mode: "headless" })
+          ], { concurrency: "unbounded" })
+          // Both workers are free now, and the first is the one a new call goes to.
+          return yield* second.render({ formats: allFormats, fullPage: false })
+        })))
+        assert.deepStrictEqual(rendersParsed(spans), [false])
+        assert.deepStrictEqual(value, expected.rendered)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 2, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live(
+    "reads a page waiting for a worker whose read was cut short, even when that read runs it out of memory",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const inspectThenRender = (html: string) =>
+          Effect.scoped(Effect.gen(function*() {
+            const page = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+            return yield* page.render({ formats: ["markdown"], fullPage: false })
+          }))
+        // The worker started and answering, so that the large page's time
+        // runs out while the worker reads it, not while it starts.
+        yield* inspectThenRender("<p>Warm.</p>")
+        // The read would then run that worker out of memory, under the small
+        // page that waits for it.
+        const { spans, value: [large, small] } = yield* spansOf(Effect.all([
+          inspectThenRender(largeArticle(4)).pipe(Effect.timeoutOption(Duration.millis(20))),
+          inspectThenRender("<p>Hello world.</p>")
+        ], { concurrency: "unbounded" }))
+        assert.isTrue(Option.isNone(large))
+        assert.strictEqual(small.markdown, "Hello world.")
+        assert.strictEqual(spans.filter((span) => span.name === "Content.endWorker").length, 1)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live(
+    "logs each exit of a worker that the pool did not cause, a read cut short while it starts again included",
+    () =>
+      Effect.gen(function*() {
+        const warnings: Array<string> = []
+        const collected = Logger.make((entry) => {
+          if (entry.logLevel === "Warn") warnings.push(String(entry.message))
+        })
+        yield* Effect.gen(function*() {
+          const content = yield* Content.Content
+          const render = (html: string) =>
+            content.render({ html, url: pageUrl }, { formats: ["markdown"], fullPage: false, mode: "headless" })
+          // The page runs the worker out of memory, and the next read is cut
+          // short while the worker starts again, before it reaches it.
+          yield* Effect.flip(render(largeArticle(4)))
+          yield* render(Pages.article).pipe(Effect.timeoutOption(Duration.millis(300)))
+          // The started worker runs out of memory too, which is logged again.
+          yield* Effect.flip(render(largeArticle(4)))
+          const after = Date.now() + 5_000
+          while (warnings.length < 2 && Date.now() < after) yield* Effect.sleep(Duration.millis(50))
+        }).pipe(
+          Effect.provide(
+            Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }).pipe(Layer.provide(Logger.layer([collected])))
+          )
+        )
+        assert.deepStrictEqual(warnings, [
+          "A worker reading pages ended, and starts again",
+          "A worker reading pages ended, and starts again"
+        ])
+      }),
+    60_000
+  )
+
+  it.live(
+    "ends the worker of a read cut short, so that the page after it does not wait for that read",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const render = (html: string) =>
+          content.render({ html, url: pageUrl }, { formats: ["markdown"], fullPage: false, mode: "headless" })
+        const large = largeArticle(16)
+        // How long the large page holds the one worker when read to its end.
+        const whole = yield* timed(render(large))
+        const cut = yield* render(large).pipe(Effect.timeoutOption(Duration.millis(200)))
+        assert.isTrue(Option.isNone(cut))
+        // The worker starts again a second later; without being ended, it would
+        // first finish the large page.
+        const after = yield* timed(render(Pages.article))
+        assert.include(after.value.markdown ?? "", "How tides work")
+        assert.isBelow(after.tookMs, whole.tookMs / 2, `after ${after.tookMs} ms, the whole page ${whole.tookMs} ms`)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1, heapMb: 4096, smallPage: 0 }))),
+    120_000
+  )
+
+  it.live("ends its worker processes when the process that started them is killed", () =>
+    Effect.promise(async () => {
+      const { parent, workers } = await startWorkersProcess()
+      // As a crash or `kill -9` would: nothing of the parent's runs.
+      parent.kill("SIGKILL")
+      const until = Date.now() + 10_000
+      while (workers.some(alive) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100))
+      assert.deepStrictEqual(workers.filter(alive), [])
+    }), 60_000)
+
+  it.live(
+    "leaves its workers running through a Ctrl+C or a stop sent to them, which is the Engine's to act on",
+    () =>
+      Effect.promise(async () => {
+        const { parent, workers, output } = await startWorkersProcess()
+        // As a terminal's Ctrl+C, or a service manager stopping every process,
+        // reaches the workers in the parent's process group.
+        for (const pid of workers) {
+          process.kill(pid, "SIGINT")
+          process.kill(pid, "SIGTERM")
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_500))
+        try {
+          assert.deepStrictEqual(workers.filter(alive), workers)
+          assert.notInclude(output(), "starts again")
+          // An exit the pool did not cause is logged where this test reads.
+          const [first] = workers
+          assert.isDefined(first)
+          process.kill(first, "SIGKILL")
+          const until = Date.now() + 10_000
+          while (!output().includes("starts again") && Date.now() < until) {
+            await new Promise((resolve) => setTimeout(resolve, 100))
+          }
+          assert.include(output(), "starts again")
+        } finally {
+          parent.kill("SIGKILL")
+        }
+      }),
+    60_000
+  )
+
+  it.live(
+    "renders a page inspected in a worker that has since started again, by parsing it again",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const expected = yield* Effect.provide(readBothWays(Pages.article, "headless"), inProcess)
+        const { spans, value: rendered } = yield* spansOf(Effect.scoped(Effect.gen(function*() {
+          const page = yield* content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" })
+          // The one worker runs out of memory, and the parse it held goes with it.
+          yield* content.render({ html: largeArticle(4), url: pageUrl }, {
+            formats: ["markdown"],
+            fullPage: false,
+            mode: "headless"
+          }).pipe(Effect.flip)
+          return yield* page.render({ formats: allFormats, fullPage: false })
+        })))
+        assert.deepStrictEqual(rendered, expected.rendered)
+        // The large page's render failed, and records nothing; the inspected
+        // page's parsed it again.
+        assert.deepStrictEqual(rendersParsed(spans), [undefined, true])
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }))),
+    60_000
+  )
+})

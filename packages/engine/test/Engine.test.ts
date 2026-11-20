@@ -111,6 +111,17 @@ describe("Engine.layer", () => {
     }))
 })
 
+describe("ContentWorkers", () => {
+  it("takes a whole number of workers from 0 to 64, and nothing else", () => {
+    for (const workers of [0, 1, 64]) {
+      assert.strictEqual(Schema.decodeUnknownSync(Engine.ContentWorkers)(workers), workers)
+    }
+    for (const workers of [-1, 1.5, 65, Infinity, Number.NaN]) {
+      assert.isFalse(Schema.is(Engine.ContentWorkers)(workers), String(workers))
+    }
+  })
+})
+
 const options = (changes: Partial<Engine.EngineOptions> = {}): Engine.EngineOptions => ({
   browser: {
     executablePath: "/opt/xrio/chrome",

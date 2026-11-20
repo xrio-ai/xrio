@@ -201,6 +201,27 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       }
     }))
 
+  it.effect(
+    "reads the number of Content workers from --content-workers or XRIO_CONTENT_WORKERS, from 0 to 64",
+    () =>
+      Effect.gen(function*() {
+        for (
+          const [value, code] of [["0", engineUnavailable], ["2", engineUnavailable], ["-1", usageError], [
+            "65",
+            usageError
+          ], ["many", usageError]] as const
+        ) {
+          const fromFlag = yield* xrio(["fetch", "https://example.com/", "--content-workers", value, ...noBrowser])
+          assert.strictEqual(fromFlag.code, code, `--content-workers ${value}: ${fromFlag.stderr}`)
+          const fromVariable = yield* xrio(["fetch", "https://example.com/", ...noBrowser], {
+            env: { XRIO_CONTENT_WORKERS: value }
+          })
+          assert.strictEqual(fromVariable.code, code, `XRIO_CONTENT_WORKERS=${value}: ${fromVariable.stderr}`)
+        }
+      }),
+    60_000
+  )
+
   it.effect("reads the rates from XRIO_PRICE_PER_GIGABYTE and XRIO_PRICE_PER_BROWSER_HOUR, each at least 0", () =>
     Effect.gen(function*() {
       for (const variable of ["XRIO_PRICE_PER_GIGABYTE", "XRIO_PRICE_PER_BROWSER_HOUR"]) {

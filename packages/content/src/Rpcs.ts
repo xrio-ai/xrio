@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { ResolvedMode } from "@xrio/contract"
+import { Schema } from "effect"
+import { Rpc, RpcGroup } from "effect/rpc"
+import { UnreadableContent } from "./Errors.ts"
+import { RenderedPage, RenderOptions, Source } from "./Reading.ts"
+import { PageSignals } from "./Signals.ts"
+
+/**
+ * A page a worker holds parsed between its inspection and its render, named
+ * by the caller, which numbers pages across all its workers, so that no two
+ * hold the same number.
+ */
+const HeldPage = Schema.Int
+
+/**
+ * What a Content worker does: inspects a page and holds its parse under the
+ * number given, renders a page from the parse it holds, if any, and lets a
+ * held parse go.
+ */
+export class ContentRpcs extends RpcGroup.make(
+  Rpc.make("Inspect", {
+    payload: { page: HeldPage, source: Source, mode: ResolvedMode },
+    success: PageSignals,
+    error: UnreadableContent
+  }),
+  Rpc.make("Render", {
+    payload: { page: Schema.optionalKey(HeldPage), source: Source, options: RenderOptions },
+    success: RenderedPage,
+    error: UnreadableContent
+  }),
+  Rpc.make("Release", { payload: { page: HeldPage } })
+) {}

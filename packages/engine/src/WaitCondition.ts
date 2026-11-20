@@ -59,9 +59,9 @@ const polled = (description: string, check: Effect.Effect<boolean, CheckError>):
       const held = yield* check.pipe(Effect.timeoutOption(Duration.millis(deadline - startedAt)))
       if (Option.isNone(held)) return false
       const now = yield* Clock.currentTimeMillis
-      // Reading the page's text ends in work on this thread that no timeout
-      // can cut short, so a check may still end past the deadline: it counts
-      // only by then.
+      // Read on the Engine's thread, as with no Content workers, the page's
+      // text is read by work no timeout can cut short, so a check may still
+      // end past the deadline: it counts only by then.
       if (held.value) return now <= deadline
       const pause = Math.min(Math.max(checkInterval, now - startedAt), deadline - now)
       if (pause <= 0) return false
