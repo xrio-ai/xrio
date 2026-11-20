@@ -192,6 +192,35 @@ requestAnimationFrame(watch)
 </script>`
 
 /**
+ * A page 3,000 CSS pixels tall that writes in `#heard` each event it gets of
+ * its window's and its `visualViewport`'s size, with the sizes it then
+ * reads, and each `change` of its media queries, with what the query then
+ * matches, so that a test can tell what drawing it fired at the page. One
+ * query, of the reduced motion the page prefers, is of nothing a size
+ * changes. Two frames after it loads, by when the events of its own first
+ * layout have reached it, it writes in `#settled` the same sizes and what
+ * each query matches. It runs a frame loop, which keeps a whole-page
+ * capture from laying it out for a frame at one pixel by one, as a still
+ * page now and then is, which would add events of that size.
+ */
+const listens = `<style>body { margin: 0 } p { position: absolute; top: 0; margin: 0 }</style>
+<div style="height: 3000px"></div><p id="heard"></p><p id="settled"></p>
+<script>
+const queries = ["(max-width: 10px)", "(orientation: portrait)", "(prefers-reduced-motion: reduce)"]
+const lists = queries.map((query) => matchMedia(query))
+const sizes = () => [innerWidth, innerHeight, devicePixelRatio, visualViewport.width, visualViewport.height].join(" ")
+const heard = (what) => { document.getElementById("heard").textContent += what + ";" }
+addEventListener("resize", () => heard("resize " + sizes()))
+visualViewport.addEventListener("resize", () => heard("visualViewport resize " + sizes()))
+for (const list of lists) list.addEventListener("change", () => heard("change " + list.media + " " + list.matches))
+addEventListener("load", () => requestAnimationFrame(() => requestAnimationFrame(() => {
+  document.getElementById("settled").textContent = [sizes(), ...lists.map((list) => list.media + " " + list.matches)].join(";")
+})))
+const frame = () => requestAnimationFrame(frame)
+frame()
+</script>`
+
+/**
  * The page of `/stores`, which stores what a site would in its Session: a
  * cookie, local storage, an IndexedDB blob, Cache Storage and, in the HTTP
  * cache, `/cached`. Its title says when it has.
@@ -370,6 +399,8 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, tall(3_000))
     case "/very-tall":
       return send(response, 200, tall(40_000))
+    case "/listens":
+      return send(response, 200, listens)
     case "/very-wide":
       return send(response, 200, tall(40_000, 10_000))
     // As tall as twice its width, so taller where it is laid out wider.

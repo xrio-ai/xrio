@@ -465,6 +465,74 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "fires at the page, for each whole page drawn, a resize at its window and its visual viewport and a change of the queries a 1 by 1 viewport would change, all as before, and nothing for a viewport",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        yield* Page.navigate(page, `${server.origin}/listens`, { maxWait })
+        const read = (id: string) =>
+          Effect.map(
+            Page.content(page),
+            (html) =>
+              (new RegExp(`<p id="${id}">([^<]*)</p>`).exec(html)?.[1] ?? "").split(";").filter((part) => part !== "")
+          )
+        // What the page heard as it loaded: where a scroll bar takes room, as
+        // on Linux, a resize of its visual viewport, which the scroll bar
+        // narrows, by the time two frames have run.
+        let settled: ReadonlyArray<string> = []
+        while (settled.length === 0) {
+          yield* Effect.sleep("50 millis")
+          settled = yield* read("settled")
+        }
+        const [sizes = "", ...matches] = settled
+        // The page's three queries, each with its result, so that the check of
+        // their events below has something to check.
+        assert.deepStrictEqual(matches.map((query) => query.replace(/ (true|false)$/, "")), [
+          "(max-width: 10px)",
+          "(orientation: portrait)",
+          "(prefers-reduced-motion: reduce)"
+        ])
+        const [width, height, ratio, visualWidth, visualHeight] = sizes.split(" ").map(Number)
+        const loaded = (yield* read("heard")).length
+        const since = Effect.map(read("heard"), (events) => events.slice(loaded))
+        yield* Page.screenshot(page, { format: "png" })
+        yield* Effect.sleep("200 millis")
+        assert.deepStrictEqual(yield* since, [])
+        yield* Page.screenshot(page, { format: "png", wholePage: { maxWidth: 4_096, maxHeight: 16_384 } })
+        yield* Effect.sleep("200 millis")
+        const events = yield* since
+        // One resize at each, reading the window's sizes and ratio as before.
+        // The visual viewport reads its own width as before, or, where the
+        // scroll bar took room and is now hidden, the window's.
+        const resizes = events.filter((event) => event.includes("resize "))
+        assert.deepStrictEqual(resizes.map((event) => event.replace(/ [\d. ]+$/, "")).toSorted(), [
+          "resize",
+          "visualViewport resize"
+        ])
+        for (const event of resizes) {
+          const [readWidth, readHeight, readRatio, readVisualWidth, readVisualHeight] = event.replace(/^[^\d]+/, "")
+            .split(" ").map(Number)
+          assert.deepStrictEqual([readWidth, readHeight, readRatio, readVisualHeight], [
+            width,
+            height,
+            ratio,
+            visualHeight
+          ])
+          assert.include([visualWidth, width], readVisualWidth)
+        }
+        // A change of each query whose result differs at a viewport of one
+        // pixel by one, its result as before; none of the query of nothing
+        // a size changes.
+        assert.deepStrictEqual(
+          events.filter((event) => event.startsWith("change ")).map((event) => event.replace(/^change /, ""))
+            .toSorted(),
+          matches.filter((query) => !query.startsWith("(prefers-reduced-motion")).toSorted()
+        )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "answers each dialog at once, a frame's of another site too, dismissing a confirm",
     () =>
       Effect.gen(function*() {

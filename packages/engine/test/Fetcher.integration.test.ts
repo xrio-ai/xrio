@@ -3667,6 +3667,35 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
 
     it.effect.skipIf(!headedOutOfSight)(
+      "returns a PNG of the viewport, or of the whole page, from a headed Fetch, each the size its page reads",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, launched, origin } = yield* headedEngine()
+          const fetchTall = (screenshot: Readonly<Record<string, unknown>>) =>
+            Effect.flatMap(
+              request({
+                url: `${origin}/screenshot-tall`,
+                mode: "headed",
+                formats: ["text"],
+                fullPage: true,
+                screenshot
+              }),
+              fetcher.fetch
+            )
+          const viewport = yield* fetchTall({})
+          assert.strictEqual(viewport.meta.mode, "headed")
+          // The window's viewport, which the page reads as headless does.
+          assertShows(viewport, (read) => [read.width, read.height])
+          const whole = yield* fetchTall({ area: "page" })
+          assert.strictEqual(whole.meta.mode, "headed")
+          // Drawn with its scroll bar hidden, at the viewport's whole width, as headless.
+          assertShows(whole, (read) => [read.width, 3_000], true)
+          // Both drawn by the headed browser, on its own X server, the headless one launched with the Engine.
+          assert.deepStrictEqual(yield* launched, bothBrowsers)
+        })
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
       "escalates to headed in a new Session even after a Verdict that is no block, which keeps one from http",
       () =>
         Effect.gen(function*() {

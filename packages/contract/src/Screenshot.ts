@@ -21,10 +21,12 @@ export const maxScreenshotSize = { width: 4_096, height: 16_384 } as const
  * included, is drawn in time.
  *
  * A whole page cut at `maxScreenshotSize` whose pixels do not compress, a
- * canvas of random values, took 5.1 to 5.7 seconds to draw in Chrome for
+ * canvas of random values, took 5.1 to 6.2 seconds to draw in Chrome for
  * Testing 156.0.8078.80 and a Chromium 156 build, on a Mac and on a Linux
- * server, where a plain gradient took under one; at a fractional device
- * pixel ratio a whole page can be drawn twice, to meet the cut. A page whose
+ * server, headless and with windows alike, where a plain gradient took under
+ * one, or 3.2 as the first image Chrome for Testing drew on Linux; at a
+ * fractional device pixel ratio a whole page can be drawn twice, to meet the
+ * cut. A page whose
  * waits run to their end, as a refused page's do under the default Retry
  * Rules, has the time kept and the tenth of `timeoutMs` kept for reading
  * left to be drawn in, and one that takes longer to draw then fails the
@@ -72,8 +74,41 @@ export const ScreenshotRequest = Schema.Struct({
    * 16,000-pixel page, beside a 300-pixel sidebar at 1,366 CSS pixels wide. A
    * page that lays itself out differently at the wider width, as one with a
    * style for widths that fall between the two does, can be taller still,
-   * and its bottom is then cut off. Where scroll bars overlay the page, as on
-   * macOS, the page is drawn as it was laid out.
+   * and its bottom is then cut off: one 3,000 pixels tall at 1,905 pixels
+   * wide and 6,000 at 1,920 was drawn 3,024 tall, headless and with
+   * windows alike. Where scroll bars overlay the page, as on macOS, the page
+   * is drawn as it was laid out.
+   *
+   * Drawing the whole page fires events at it that its scripts can observe,
+   * after the page is read. To draw it, the browser sets the page's viewport
+   * to one pixel by one and back, so each draw fires at the page a `resize`
+   * event at its window and one at its `visualViewport`, in which `innerWidth`,
+   * `innerHeight` and `devicePixelRatio` read as before, and a `change` event
+   * on each media query the page listens to whose result differs at one
+   * pixel by one, such as `(max-width: 10px)` or `(orientation: portrait)`,
+   * its `matches` as before. Where scroll bars take room, the page reads,
+   * from then until it next lays itself out, the viewport's whole width, and
+   * where the page also scrolls sideways its whole height, in
+   * `visualViewport` and in `document.documentElement.clientWidth` and
+   * `clientHeight`, and `ResizeObserver` reports each element whose size
+   * follows the viewport's at that size. Now and then a page that runs no
+   * frame loop is laid out one pixel wide for a frame, which its
+   * `ResizeObserver` and a second `resize` event report: 3 of 260 such pages
+   * headless on macOS, and none of 180 with a window on macOS or of 560 on
+   * Linux. One of the three had its image checked, and each band of the page
+   * was in place in it; whether such a page's image can come out wrong was
+   * not otherwise measured. With windows, the page sometimes also gets
+   * `mouseover` and `mousemove` events where the pointer rests, in up to 3 of
+   * 20 pages a run, and in none without a capture. The `resize` events and
+   * the media query changes come headless and with windows alike, in Xrio
+   * Browser as in Chrome, whose way of drawing a whole page it is.
+   *
+   * These events are a signal a site can read, and note the Session and its
+   * exit for later. A window a person resizes can give a `resize` with those
+   * sizes as before, at a fractional device pixel ratio, but it fires
+   * `change` only on a query whose result its new size changed, unless the
+   * window crosses the query's threshold and back within one frame. A
+   * viewport Screenshot fires none of them.
    */
   area: ScreenshotArea.pipe(Schema.withDecodingDefault(defaultArea), Schema.withConstructorDefault(defaultArea)),
   /**

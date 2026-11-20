@@ -1389,14 +1389,20 @@ export type ScreenshotOptions =
  * ratio, rounded to whole pixels: of its viewport, scroll bars included, or
  * of the whole page. No script runs in the page.
  *
- * The browser draws the whole page without changing the size of its
- * viewport or its device pixel ratio, which the page's scripts read
- * unchanged. It does fire a `resize` event at the page each time it draws
- * the whole page, and hides the page's scroll bars as it draws, which, where
- * a scroll bar takes room, as on Linux, stay hidden until the page next lays
- * itself out, as it does when its document changes: meanwhile the page's
- * width without a scroll bar, `document.documentElement.clientWidth`, reads
- * as the viewport's. A viewport capture does neither. Content that a page
+ * The browser draws the whole page at the size of its viewport and its
+ * device pixel ratio, and leaves both as they were. On the way, it sets the
+ * page's viewport to one pixel by one and back, so each draw fires a `resize` event at the page's window
+ * and at its `visualViewport`, in which those sizes read as before, and a
+ * `change` event on each of its media queries whose result differs at one
+ * pixel by one, its value as before. Now and then a page that runs no frame
+ * loop is laid out one pixel wide for a frame, and with windows the page
+ * sometimes gets mouse events where the pointer rests. It hides the page's scroll bars as
+ * it draws, which, where a scroll bar takes room, as on Linux, stay hidden
+ * until the page next lays itself out, as it does when its document
+ * changes: meanwhile `document.documentElement.clientWidth` and
+ * `visualViewport.width` read as the viewport's whole width, and, where the
+ * page also scrolls sideways, `clientHeight` and `visualViewport.height` as
+ * its whole height. A viewport capture does none of this. Content that a page
  * loads only once it scrolls into view, such as lazy images, is drawn as it
  * stands.
  *
