@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { FetchRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger, Result, Schema, type Scope } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Result, Schema, Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
@@ -1836,6 +1836,40 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.strictEqual(referer, xrioBrowser ? "referer: https://www.google.com/" : undefined, path)
             assert.include(headers, xrioBrowser ? "sec-fetch-site: cross-site" : "sec-fetch-site: none", path)
           }
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "lets its Engine close soon after Fetches whose pages failed on the site's certificate",
+      () =>
+        Effect.gen(function*() {
+          const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+          // A certificate the browser does not trust: the page fails before it
+          // commits, and the browser may report its URL only once the Fetch
+          // has failed, as the Session's page closes. The browser never
+          // answers a command sent to the page then, and the Engine's close
+          // must not wait for one. Each Fetch is another chance of that.
+          const untrusted = yield* makeTlsTextSite({ "/article": html(200, page(`<p>${paragraph}</p>`)) })
+          // Its own scope, closed by the test or else with the test's.
+          const scope = yield* Scope.fork(yield* Scope.Scope)
+          const engine = yield* Layer.buildWithScope(engineLayer({ echoEndpoint: `${echo.origin}/trace` }), scope)
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const failing = yield* request({ url: `${untrusted.origin}/article` })
+          const errors = yield* Effect.all(
+            Array.from({ length: 24 }, () => Effect.flip(fetcher.fetch(failing))),
+            { concurrency: 8 }
+          )
+          assert.deepStrictEqual(
+            new Set(errors.map((error) => `${error._tag} ${error._tag === "NavigationFailed" ? error.reason : ""}`)),
+            new Set(["NavigationFailed ERR_CERT_AUTHORITY_INVALID"])
+          )
+          const closeStartedAt = yield* Clock.currentTimeMillis
+          yield* Scope.close(scope, Exit.void)
+          // A close that waits for an unanswered command takes the
+          // connection's 30 seconds; the driver itself gives a browser slow
+          // to exit up to about 10, 5 to close and 5 more before it is
+          // killed, so 20 tells the two apart.
+          assert.isBelow((yield* Clock.currentTimeMillis) - closeStartedAt, 20_000)
         })
     )
   })
