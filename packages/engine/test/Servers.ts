@@ -71,7 +71,9 @@ export type FailingExit = "broken" | "breaking" | "stalling"
  * closes the connection; or with `tunnels`, connects each CONNECT target it
  * names, as `host:port`, to that loopback port, and refuses any other with
  * 502, or with `refusal`. With `failingExits` as well, the first exits,
- * told apart by their credentials, fail as it lists them.
+ * told apart by their credentials, fail as it lists them; and with
+ * `exitTunnels`, the first exits connect the targets each names to its own
+ * ports instead, as exits in different places reach different servers.
  */
 export type ProxyAnswer =
   | "tunnel"
@@ -83,6 +85,7 @@ export type ProxyAnswer =
     readonly tunnels: Readonly<Record<string, number>>
     readonly refusal?: number
     readonly failingExits?: ReadonlyArray<FailingExit>
+    readonly exitTunnels?: ReadonlyArray<Readonly<Record<string, number>>>
   }
 
 /** What a CDN's plain-HTTP port answered a TLS handshake with, through such an exit. */
@@ -132,12 +135,13 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
           socket.end(`HTTP/1.1 ${answer} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
         } else if (typeof answer === "object") {
           const authority = /^CONNECT (\S+) /.exec(head.line)?.[1] ?? ""
-          const port = answer.tunnels[authority]
+          const exitIndex = credentials === undefined ? -1 : exits.indexOf(credentials)
+          const port = answer.exitTunnels?.[exitIndex]?.[authority] ?? answer.tunnels[authority]
           if (port === undefined) {
             socket.end(`HTTP/1.1 ${answer.refusal ?? 502} Refused\r\nContent-Length: 0\r\n\r\n`)
             return
           }
-          const failing = credentials === undefined ? undefined : answer.failingExits?.[exits.indexOf(credentials)]
+          const failing = answer.failingExits?.[exitIndex]
           if (credentials !== undefined && !firstTargets.has(credentials)) firstTargets.set(credentials, authority)
           if (failing === "broken" || (failing === "breaking" && firstTargets.get(credentials ?? "") !== authority)) {
             socket.write("HTTP/1.1 200 Connection established\r\n\r\n")

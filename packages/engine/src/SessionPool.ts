@@ -63,7 +63,11 @@ export interface SessionPoolOptions {
 
 /** What a Fresh Session must be. */
 export interface FreshOptions {
-  /** The country its Exit IP should be in. Its timezone follows the Exit IP. */
+  /**
+   * The country its Exit IP should be in: an exit found in another is
+   * replaced while the check's time lasts (see `fresh`). Its timezone follows
+   * the Exit IP.
+   */
   readonly country?: CountryCode
   /**
    * The operating system it presents. Without one, Windows where Sessions
@@ -71,8 +75,9 @@ export interface FreshOptions {
    */
   readonly os?: PersonaOs
   /**
-   * How long checking its Exit IP may take, on every exit it tries; 20
-   * seconds if not given. Past it, the Session goes on without one.
+   * How long checking its Exit IP may take, on all the exits it tries
+   * together; 20 seconds if not given. Past it, the Session goes on with the
+   * exit it keeps, and that exit's Exit IP if its check learned one.
    */
   readonly checkMaxWait?: Duration.Input
 }
@@ -95,8 +100,8 @@ export interface Session {
   readonly exitCountry: CountryCode | undefined
   /**
    * The bytes sent and received through the Session's route so far, the check
-   * of its Exit IP included, and through the routes it closed for another exit,
-   * as `RelayPort.transferred` counts them.
+   * of its Exit IP included, and through the routes it closed while it chose
+   * its exit, as `RelayPort.transferred` counts them.
    */
   readonly transferred: Effect.Effect<number>
   /**
@@ -161,11 +166,17 @@ export class SessionPool extends Context.Service<SessionPool, {
    * discards it.
    *
    * Through a Proxy Source, a Session whose check cannot reach the IP echo
-   * endpoint at all takes another exit, with a warning, up to
-   * {@link exitsPerSession} exits in all while the check's time lasts: its
-   * pages would leave through the same broken exit. A Session whose Exit IP
-   * or timezone still cannot be learned is handed out, with a warning, since
-   * its pages may well load: then its pages keep the browser's own timezone.
+   * endpoint at all takes another exit, with a warning, since its pages
+   * would leave through the same broken exit; and so does one whose Exit IP
+   * is in another country than asked for, since its pages would come from
+   * there. Either closes the exit before any page of the Session can use
+   * it, up to {@link exitsPerSession} exits in all while the check's time
+   * lasts; an exit whose check learns no Exit IP replaces only one whose
+   * check learned none either. A Session still in another country on the
+   * exit it keeps is handed out, with a warning and its Exit IP's timezone,
+   * when the location database has one. So is one whose Exit IP or
+   * timezone cannot be learned, since its pages may well load: its pages
+   * then keep the browser's own timezone.
    *
    * If the browser's connection ends, or it does not answer a check within
    * its time, its Sessions fail and its resources are released. A browser
@@ -189,12 +200,15 @@ export class SessionPool extends Context.Service<SessionPool, {
 /**
  * How many exits a Session through a Proxy Source tries, one after another,
  * while the check of its Exit IP cannot reach the IP echo endpoint through
- * them. Some exits of a residential pool fail every TLS handshake through
- * them, the site's server unable to read it as TLS: the Session's check
- * fails, and so does every page it loads through the exit, while another
- * exit of the same pool almost always works. Of 478 exits of a pool
- * measured, 16 did so, each again when tried again, and 18 more opened no
- * tunnel, most of them again when tried again.
+ * them, or finds the Exit IP in another country than the Session asked for.
+ * Some exits of a residential pool fail every TLS handshake through them,
+ * the site's server unable to read it as TLS: the Session's check fails, and
+ * so does every page it loads through the exit, while another exit of the
+ * same pool almost always works. Of 478 exits of a pool measured, 16 did so,
+ * each again when tried again, and 18 more opened no tunnel, most of them
+ * again when tried again. A pool asked for a country may still give an exit
+ * that the location database, or else the echo endpoint, places in another,
+ * and another exit can be in the country asked for.
  */
 export const exitsPerSession = 3
 
@@ -403,10 +417,9 @@ const probeOf = (endpoint: string) => {
  * What a check of a route's Exit IP learned, or why it learned none, and
  * whether that is because the route could not reach the endpoint at all.
  */
-interface Checked {
-  readonly exitIp: ExitIp.ExitIp | undefined
-  readonly failure: { readonly reason: string; readonly unreachable: boolean } | undefined
-}
+type Checked =
+  | { readonly exitIp: ExitIp.ExitIp; readonly failure: undefined }
+  | { readonly exitIp: undefined; readonly failure: { readonly reason: string; readonly unreachable: boolean } }
 
 /** A check that learned no Exit IP, for `reason`. */
 const failed = (reason: string, unreachable: boolean): Checked => ({
@@ -659,6 +672,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const presentsPersonas = initialLibrary !== undefined
   yield* warnOfGpuSandbox(machineOs, presentsPersonas)
 
+  // Where an Exit IP is, as far as the location database knows, with why
+  // the database could not place it, if it could not.
+  const placed = Effect.fn("SessionPool.placed")(function*(exitIp: ExitIp.ExitIp | undefined) {
+    if (exitIp === undefined) return { location: nowhere, unplaced: undefined }
+    return yield* locations.lookup(exitIp.address).pipe(
+      Effect.map((location) => ({ location, unplaced: undefined })),
+      Effect.catchTag("LocationUnknown", (error) => Effect.succeed({ location: nowhere, unplaced: error.reason }))
+    )
+  })
+
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
       const { connection, library, targets } = yield* enter.pipe(
@@ -694,30 +717,36 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         const relayPort = yield* Effect.flatMap(routeFor(proxySource, id, freshOptions.country), relay.open).pipe(
           Scope.provide(scope)
         )
-        const maxWait = Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis)))
+        const left = deadline - (yield* Clock.currentTimeMillis)
+        const maxWait = Duration.millis(Math.max(0, left))
         const endpoint = options.echoEndpoint ?? ExitIp.defaultEndpoint
-        const check = Effect.scoped(
-          Effect.flatMap(
-            BrowserContext.make(connection, { proxyServer: relayPort.proxyServer }),
-            (context) => ExitIp.check(context, { endpoint, maxWait })
+        // No check is made that opening its route left no time for: its
+        // BrowserContext could not be made and closed in no time.
+        const timely = left > 0
+        const check = timely
+          ? Effect.scoped(
+            Effect.flatMap(
+              BrowserContext.make(connection, { proxyServer: relayPort.proxyServer }),
+              (context) => ExitIp.check(context, { endpoint, maxWait })
+            )
+          ).pipe(
+            Effect.provideService(Content.Content, content),
+            // The check's time covers the whole check, its BrowserContext and
+            // page opened and its answer read, not the navigation alone.
+            Effect.timeoutOption(maxWait),
+            Effect.map((answer): Checked =>
+              Option.isSome(answer)
+                ? { exitIp: answer.value, failure: undefined }
+                : failed("the check took longer than its time", false)
+            ),
+            Effect.catchTags({
+              ExitIpUnknown: (error) => Effect.succeed(failed(error.reason, false)),
+              // The browser could not load the endpoint at all: the route failed, not the endpoint.
+              NavigationError: (error) => Effect.succeed(failed(error.reason, true)),
+              PageCrashed: () => Effect.succeed(failed("the check's page crashed", false))
+            })
           )
-        ).pipe(
-          Effect.provideService(Content.Content, content),
-          // The check's time covers the whole check, its BrowserContext and
-          // page opened and its answer read, not the navigation alone.
-          Effect.timeoutOption(maxWait),
-          Effect.map((answer): Checked =>
-            Option.isSome(answer)
-              ? { exitIp: answer.value, failure: undefined }
-              : failed("the check took longer than its time", false)
-          ),
-          Effect.catchTags({
-            ExitIpUnknown: (error) => Effect.succeed(failed(error.reason, false)),
-            // The browser could not load the endpoint at all: the route failed, not the endpoint.
-            NavigationError: (error) => Effect.succeed(failed(error.reason, true)),
-            PageCrashed: () => Effect.succeed(failed("the check's page crashed", false))
-          })
-        )
+          : Effect.succeed(failed("no time was left for the check", false))
         // Whether the route carries UDP, asked of its source beside the
         // check, about the check's own host, which the Session reaches
         // anyway, and within the check's time: a source that has not
@@ -725,31 +754,77 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         const [checked, carriesUdp] = yield* Effect.all(
           [
             check,
+            // Asked even with no time left: a Direct route answers without
+            // waiting, before a timeout of no time can end the question,
+            // and its Session's WebRTC needs that answer.
             relayPort.carriesUdp(probeOf(endpoint)).pipe(
               Effect.timeoutOrElse({ duration: maxWait, orElse: () => Effect.succeed(false) })
             )
           ],
           { concurrency: 2 }
         )
-        return { id, scope, relayPort, carriesUdp, ...checked }
+        const { location, unplaced } = yield* placed(checked.exitIp)
+        // The location database's country, or else the echo endpoint's.
+        const exitCountry = location.country ?? checked.exitIp?.country
+        return { id, scope, relayPort, carriesUdp, ...checked, location, unplaced, exitCountry }
       })
 
+      const requested = freshOptions.country
+      // Why the Session's pages should not leave from `route`'s exit, if they
+      // should not: the check could not reach the echo endpoint through it at
+      // all, so that its pages would fail as the check did; or its Exit IP is
+      // in another country than asked for, which its pages would come from.
+      // A Session whose check learned no Exit IP for another reason, or whose
+      // country neither the location database nor the echo endpoint gives,
+      // keeps its exit, since its pages may well load from the country asked
+      // for.
+      const otherExitFor = (route: Effect.Success<ReturnType<typeof checkedRoute>>) =>
+        route.failure?.unreachable === true
+          ? {
+            message: "The Session's exit could not reach the IP echo endpoint, so it takes another",
+            reason: route.failure.reason
+          }
+          : requested !== undefined && route.exitCountry !== undefined && route.exitCountry !== requested
+          ? {
+            message: "The Session's Exit IP is in another country than asked for, so it takes another exit",
+            reason: `asked for ${requested}, it is in ${route.exitCountry}`
+          }
+          : undefined
+
       // Another exit only through a Proxy Source: a Direct Session has the
-      // machine's alone. What a closed route carried still counts.
+      // machine's alone, and can ask for no country. An exit the Session does
+      // not keep is closed before its pages can use it, and what it carried
+      // still counts.
       const exitsToTry = direct ? 1 : exitsPerSession
       let route = yield* checkedRoute()
       let carriedByClosed = 0
-      for (let tried = 1; route.failure !== undefined && route.failure.unreachable && tried < exitsToTry; tried += 1) {
-        if ((yield* Clock.currentTimeMillis) >= deadline) break
-        yield* warnOf(route.id)(
-          "The Session's exit could not reach the IP echo endpoint, so it takes another",
-          route.failure.reason
-        )
-        carriedByClosed += yield* route.relayPort.transferred
-        yield* Scope.close(route.scope, Exit.void)
-        route = yield* checkedRoute()
+      const discard = Effect.fn("SessionPool.discard")(function*(unused: typeof route) {
+        carriedByClosed += yield* unused.relayPort.transferred
+        yield* Scope.close(unused.scope, Exit.void)
+      })
+      for (let tried = 1; tried < exitsToTry; tried += 1) {
+        const why = otherExitFor(route)
+        if (why === undefined || (yield* Clock.currentTimeMillis) >= deadline) break
+        // Checked before the exit it would replace is closed: one whose check
+        // learned no Exit IP, as when it is broken or the check's time ran
+        // out first, replaces only an exit whose check learned none either,
+        // since an exit that works in another country serves pages better
+        // than one not known to work at all. The search goes on from the
+        // exit kept, while exits and time are left.
+        const next = yield* checkedRoute()
+        if (next.exitIp === undefined && route.exitIp !== undefined) {
+          yield* warnOf(next.id)(
+            "The Session's next exit learned no Exit IP, so it closes that one instead of the one in another country",
+            next.failure.reason
+          )
+          yield* discard(next)
+          continue
+        }
+        yield* warnOf(route.id)(why.message, why.reason)
+        yield* discard(route)
+        route = next
       }
-      const { id, relayPort, exitIp, failure, carriesUdp } = route
+      const { id, relayPort, exitIp, failure, carriesUdp, location, unplaced, exitCountry } = route
       const { proxyServer } = relayPort
       const warn = warnOf(id)
       if (failure !== undefined) {
@@ -757,24 +832,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           "The Session's Exit IP could not be learned, so it keeps the browser's own timezone",
           failure.reason
         )
+      } else if (unplaced !== undefined) {
+        yield* warn("The Session's Exit IP could not be placed, so it keeps the browser's own timezone", unplaced)
+      } else if (location.timezone === undefined) {
+        yield* warn("The Session keeps the browser's own timezone", "the location database has none for its Exit IP")
       }
-      const location = exitIp === undefined ? nowhere : yield* locations.lookup(exitIp.address).pipe(
-        Effect.tap((found) =>
-          found.timezone === undefined
-            ? warn("The Session keeps the browser's own timezone", "the location database has none for its Exit IP")
-            : Effect.void
-        ),
-        Effect.catchTag(
-          "LocationUnknown",
-          (error) =>
-            Effect.as(
-              warn("The Session's Exit IP could not be placed, so it keeps the browser's own timezone", error.reason),
-              nowhere
-            )
-        )
-      )
-      const requested = freshOptions.country
-      const exitCountry = location.country ?? exitIp?.country
       const settings = library === undefined || !presented.persona
         ? undefined
         : yield* sessionSettings(library, presented.os, exitCountry, location.timezone)

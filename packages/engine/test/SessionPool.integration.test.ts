@@ -6,7 +6,20 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode } from "@xrio/contract"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Clock, Duration, Effect, Exit, FileSystem, Layer, Path, Schedule, Schema, Scope } from "effect"
+import {
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Logger,
+  Path,
+  References,
+  Schedule,
+  Schema,
+  Scope
+} from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
@@ -16,7 +29,8 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browserWith, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { makeFakeProxy, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { makeFakeProxy, makeHttpSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -223,6 +237,63 @@ const poolWithBrokenExits = (brokenExits: number) =>
   })
 
 /**
+ * Where an exit of `poolWithExits` takes the check: to an IP echo endpoint
+ * that places it in the United States; to a plain-HTTP server, which answers
+ * the check's TLS handshake with a 400, as a broken exit does; or to a server
+ * that never answers, so that the check runs out of its time.
+ */
+type ExitTo = "US" | "broken" | "silent"
+
+/**
+ * A Session Pool whose Proxy Source is a stand-in proxy that asks for
+ * Germany, whose first exits take the check where `exits` says, and whose
+ * later exits reach an IP echo endpoint over HTTPS that answers with
+ * 93.184.216.34, in Berlin, the browser trusting both endpoints'
+ * certificates. Only the servers `exits` names are started.
+ */
+const poolWithExits = (exits: ReadonlyArray<ExitTo>) =>
+  Effect.gen(function*() {
+    const inBerlin = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+    const inUnitedStates = exits.includes("US")
+      ? yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=8.8.8.8\nloc=US\n" } })
+      : undefined
+    const ports: Record<ExitTo, number | undefined> = {
+      US: inUnitedStates?.port,
+      broken: exits.includes("broken") ? (yield* makeHttpSite()).port : undefined,
+      silent: exits.includes("silent") ? (yield* makeFakeProxy("silent")).port : undefined
+    }
+    const endpoint = `127.0.0.1:${inBerlin.port}`
+    const proxy = yield* makeFakeProxy({
+      tunnels: { [endpoint]: inBerlin.port },
+      exitTunnels: exits.map((exit) => ({ [endpoint]: ports[exit] ?? inBerlin.port }))
+    })
+    const pins = [inBerlin.pin, ...(inUnitedStates === undefined ? [] : [inUnitedStates.pin])]
+    const browser = yield* browserWith(executablePath ?? "", [
+      `--ignore-certificate-errors-spki-list=${pins.join(",")}`
+    ])
+    const pool = yield* makePool({
+      echoEndpoint: `${inBerlin.origin}/trace`,
+      proxySource: { url: `http://user-country-de-session-abc123:secret@127.0.0.1:${proxy.port}` }
+    }, browser)
+    return { pool, proxy: { ...proxy, endpoint: inBerlin.origin } }
+  })
+
+/** What `effect` gives, with the warnings it logged, and each one's reason. */
+const withWarnings = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const warnings: Array<string> = []
+    const reasons: Array<{ readonly message: string; readonly reason: unknown }> = []
+    const logger = Logger.make((options) => {
+      if (options.logLevel !== "Warn") return
+      const message = String(options.message)
+      warnings.push(message)
+      reasons.push({ message, reason: options.fiber.getRef(References.CurrentLogAnnotations)["reason"] })
+    })
+    const value = yield* effect.pipe(Effect.provide(Logger.layer([logger])))
+    return { value, warnings, reasons }
+  })
+
+/**
  * What `session` and `proxy` have counted once neither count has changed
  * between two readings 50 milliseconds apart, within two seconds; or else
  * a failure that gives the last reading.
@@ -241,6 +312,27 @@ const settled = (session: SessionPool.Session, proxy: { readonly exchanged: () =
       duration: "2 seconds",
       orElse: () => Effect.fail(`still changing after 2 seconds: ${last.counted} of ${last.exchanged}`)
     }))
+  })
+
+/**
+ * Checks that `session` counts what `proxy` carried for it, its closed exit's
+ * included, once nothing is in flight: no more than the proxy exchanged, and
+ * short of it by no more than the proxy sent on any one connection of
+ * `closedExit`. An answer still on its way as that exit's route closed, such
+ * as to a request the browser made as its check ended, reaches no reader in
+ * the Relay.
+ */
+const assertCountedWith = (
+  session: SessionPool.Session,
+  proxy: Effect.Success<ReturnType<typeof makeFakeProxy>>,
+  closedExit: string | undefined
+) =>
+  Effect.gen(function*() {
+    const { counted, exchanged } = yield* settled(session, proxy)
+    const shortfall = exchanged - counted
+    const mostSentOnOneConnection = Math.max(...proxy.carried(closedExit).map(({ sent }) => sent))
+    assert.isAtLeast(shortfall, 0, `${counted} of ${exchanged}`)
+    assert.isAtMost(shortfall, mostSentOnOneConnection, `${counted} of ${exchanged}`)
   })
 
 /** The header with which the Relay passes `user` and the password on to the Proxy Source. */
@@ -591,16 +683,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
-    "lets a Direct Session's WebRTC gather UDP through the Relay, its host candidate behind a .local name",
+    "lets a Direct Session's WebRTC gather UDP through the Relay, its host candidate behind a .local name, with or without time for its check",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
-        const session = yield* pool.fresh()
-        if (!(yield* isXrioBrowser(session.browserContext.connection))) return
-        const page = yield* session.openPage
-        const { result } = yield* page.send("Runtime.evaluate", {
-          expression: `(async () => {
+        for (const checkMaxWait of [undefined, Duration.zero]) {
+          const session = yield* pool.fresh(checkMaxWait === undefined ? {} : { checkMaxWait })
+          if (!(yield* isXrioBrowser(session.browserContext.connection))) return
+          const page = yield* session.openPage
+          const { result } = yield* page.send("Runtime.evaluate", {
+            expression: `(async () => {
             const peer = new RTCPeerConnection()
             peer.createDataChannel("udp")
             const candidates = []
@@ -613,16 +706,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
             peer.close()
             return candidates
           })()`,
-          awaitPromise: true,
-          returnByValue: true
-        })
-        // The Route carries UDP, so the Engine said so: without it, the policy leaves no candidate.
-        const candidates = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.String))(result.value)
-        assert.lengthOf(candidates, 1, JSON.stringify(candidates))
-        assert.match(
-          candidates[0] ?? "",
-          / udp \d+ [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local \d+ typ host /
-        )
+            awaitPromise: true,
+            returnByValue: true
+          })
+          // The Route carries UDP, so the Engine said so: without it, the policy leaves no candidate.
+          const candidates = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.String))(result.value)
+          assert.lengthOf(candidates, 1, JSON.stringify(candidates))
+          assert.match(
+            candidates[0] ?? "",
+            / udp \d+ [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local \d+ typ host /
+          )
+        }
       })
   )
 
@@ -677,6 +771,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         })
         // The policy as it is: no candidate.
         assert.deepStrictEqual(result.value, [])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "makes no check of an Exit IP that opening its route left no time for",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const { value: session, reasons } = yield* withWarnings(pool.fresh({ checkMaxWait: Duration.zero }))
+        assert.isUndefined(session.exitIp)
+        // A check that was made would have run out of its time instead.
+        assert.deepStrictEqual(
+          reasons.filter(({ message }) => message.startsWith("The Session's Exit IP could not be learned")),
+          [{
+            message: "The Session's Exit IP could not be learned, so it keeps the browser's own timezone",
+            reason: "no time was left for the check"
+          }]
+        )
       })
   )
 
@@ -738,16 +851,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const exits = proxy.exits()
         assert.strictEqual(exits.length, 2)
         assert.strictEqual(exits[1], credentials(`user-session-${session.id}`))
-        // Once nothing is in flight, no more than the proxy exchanged, and
-        // short of it by no more than the proxy sent on any one connection of
-        // the closed route: an answer still on its way as that route closed,
-        // such as to a request the browser made as the check failed, reaches
-        // no reader in the Relay.
-        const { counted, exchanged } = yield* settled(session, proxy)
-        const shortfall = exchanged - counted
-        const mostSentOnOneConnection = Math.max(...proxy.carried(exits[0]).map(({ sent }) => sent))
-        assert.isAtLeast(shortfall, 0, `${counted} of ${exchanged}`)
-        assert.isAtMost(shortfall, mostSentOnOneConnection, `${counted} of ${exchanged}`)
+        yield* assertCountedWith(session, proxy, exits[0])
       })
   )
 
@@ -761,6 +865,96 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const exits = proxy.exits()
         assert.strictEqual(exits.length, SessionPool.exitsPerSession)
         assert.strictEqual(exits.at(-1), credentials(`user-session-${session.id}`))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "replaces an exit in another country than asked for before the Session uses it, counting what it carried",
+    () =>
+      Effect.gen(function*() {
+        const { pool, proxy } = yield* poolWithExits(["US"])
+        const { value: session, warnings } = yield* withWarnings(pool.fresh({ country: countryCode("DE") }))
+        assert.strictEqual(session.exitIp?.address, "93.184.216.34")
+        assert.strictEqual(session.exitCountry, "DE")
+        const exits = proxy.exits()
+        assert.strictEqual(exits.length, 2)
+        assert.strictEqual(exits[1], credentials(`user-country-de-session-${session.id}`))
+        assert.include(warnings, "The Session's Exit IP is in another country than asked for, so it takes another exit")
+        assert.notInclude(warnings, "The Session's Exit IP is in another country than asked for")
+        yield* assertCountedWith(session, proxy, exits[0])
+        // Its pages leave from the exit it kept, which reaches the endpoint in
+        // Berlin, and the closed exit carries nothing more.
+        const closedCarried = proxy.exchanged(exits[0])
+        const page = yield* session.openPage
+        yield* Page.navigate(page, `${proxy.endpoint}/trace`, { maxWait })
+        assert.include(yield* Page.content(page), "ip=93.184.216.34")
+        assert.strictEqual(proxy.exchanged(exits[0]), closedCarried)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "hands out a Session still in another country on the last exit it may try, with a warning",
+    () =>
+      Effect.gen(function*() {
+        const { pool, proxy } = yield* poolWithExits(
+          Array.from({ length: SessionPool.exitsPerSession + 1 }, () => "US" as const)
+        )
+        const { value: session, warnings } = yield* withWarnings(pool.fresh({ country: countryCode("DE") }))
+        assert.strictEqual(session.exitCountry, "US")
+        const exits = proxy.exits()
+        assert.strictEqual(exits.length, SessionPool.exitsPerSession)
+        assert.strictEqual(exits.at(-1), credentials(`user-country-de-session-${session.id}`))
+        assert.strictEqual(warnings.at(-1), "The Session's Exit IP is in another country than asked for")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "keeps an exit in another country over one whose check learns no Exit IP in the check's time",
+    () =>
+      Effect.gen(function*() {
+        const { pool, proxy } = yield* poolWithExits(["US", "silent"])
+        // Long enough for the first exit's check, also under ASan, and short
+        // enough that, with the margin below, the bound stays under the
+        // check's default 20 seconds.
+        const checkMs = 4_000 * timeScale
+        const preparing = yield* Stopwatch.start
+        const session = yield* pool.fresh({ country: countryCode("DE"), checkMaxWait: Duration.millis(checkMs) })
+        // Within the check's time, and what preparing the Session takes
+        // after its last check.
+        assert.isBelow(yield* preparing, checkMs + 2_000 * timeScale)
+        assert.deepStrictEqual([session.exitIp?.address, session.exitCountry], ["8.8.8.8", "US"])
+        const exits = proxy.exits()
+        assert.strictEqual(exits.length, 2)
+        assert.strictEqual(exits[0], credentials(`user-country-de-session-${session.id}`))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "goes on past an exit whose check learns no Exit IP to one in the country asked for",
+    () =>
+      Effect.gen(function*() {
+        const { pool, proxy } = yield* poolWithExits(["US", "broken"])
+        const { value: session, warnings } = yield* withWarnings(pool.fresh({ country: countryCode("DE") }))
+        assert.deepStrictEqual([session.exitIp?.address, session.exitCountry], ["93.184.216.34", "DE"])
+        const exits = proxy.exits()
+        assert.strictEqual(exits.length, SessionPool.exitsPerSession)
+        assert.strictEqual(exits.at(-1), credentials(`user-country-de-session-${session.id}`))
+        assert.include(
+          warnings,
+          "The Session's next exit learned no Exit IP, so it closes that one instead of the one in another country"
+        )
+        assert.notInclude(warnings, "The Session's Exit IP is in another country than asked for")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "keeps an exit in any country when the Session asks for none",
+    () =>
+      Effect.gen(function*() {
+        const { pool, proxy } = yield* poolWithExits(["US"])
+        const session = yield* pool.fresh()
+        assert.strictEqual(session.exitCountry, "US")
+        assert.deepStrictEqual(proxy.exits(), [credentials(`user-country-de-session-${session.id}`)])
       })
   )
 })
