@@ -1053,8 +1053,9 @@ window.report = (async () => {
  * compressor and a sine wave through an analyser, written as the Windows
  * capture wrote them, so their hashes compare. Voices are read once they stop
  * changing for a second, or after `voiceWait` milliseconds, eight seconds
- * unless the caller asks for less. Declares `readSound` and `hash`, a SHA-256
- * of bytes in hexadecimal.
+ * unless the caller asks for less. A running context's output latency is read
+ * once Chrome reports it, or after 5 seconds. Declares `readSound` and `hash`,
+ * a SHA-256 of bytes in hexadecimal.
  */
 export const readSound = `async function hash(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (value) => value.toString(16).padStart(2, "0")).join("")
@@ -1065,7 +1066,14 @@ async function readSound(running, voiceWait = 8000) {
     const context = new AudioContext({ latencyHint })
     if (running) {
       await context.resume()
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      // Chrome reports an output latency of 0 until the context has rendered
+      // its first quantum of audio, which a busy machine delays: wait for it,
+      // for at most 5 s, so a context that never reports one still reaches
+      // the assertion as 0 rather than ending in the command's timeout.
+      const deadline = performance.now() + 5000
+      while (context.outputLatency === 0 && performance.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
     }
     contexts[latencyHint] = {
       state: context.state,
