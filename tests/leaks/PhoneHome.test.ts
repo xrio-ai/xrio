@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Guard, Relay } from "@xrio/engine"
-import { Cause, Duration, Effect, Fiber, FileSystem, Layer, type PlatformError, Schedule, Schema } from "effect"
+import { Duration, Effect, FileSystem, Layer, type PlatformError, Schema } from "effect"
 import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -31,6 +31,7 @@ import {
   withoutSearchDomains
 } from "./Fixtures.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
+import { asFindings, poll, type Readings } from "./Poll.ts"
 import { describedListening, isLoopback, listeningSockets, multicastGroups } from "./Sockets.ts"
 
 /**
@@ -269,24 +270,6 @@ const failLoads = Effect.fn("PhoneHome.failLoads")(function*<E, R>(
   return reasons
 })
 
-/**
- * Reads `read` every 250 milliseconds until `stop`, which gives every line
- * any reading returned; `seen` gives the lines so far. A reading that fails
- * gives a line saying why, so the check it serves fails rather than miss what
- * it could not read.
- */
-const poll = Effect.fn("PhoneHome.poll")(function*<R>(read: Effect.Effect<ReadonlyArray<string>, unknown, R>) {
-  const seen = new Set<string>()
-  const fiber = yield* read.pipe(
-    Effect.catchCause((cause) => Effect.succeed([`could not read: ${Cause.pretty(cause)}`])),
-    Effect.tap((lines) => Effect.sync(() => lines.forEach((line) => seen.add(line)))),
-    Effect.repeat(Schedule.spaced("250 millis")),
-    Effect.forkScoped
-  )
-  const seenSoFar = Effect.sync(() => [...seen])
-  return { seen: seenSoFar, stop: Effect.andThen(Fiber.interrupt(fiber), seenSoFar) }
-})
-
 /** The histogram in which Chromium counts main-frame navigations to another page, by scheme. */
 const navigationsByScheme = "Navigation.MainFrameSchemeDifferentPage2"
 
@@ -315,14 +298,14 @@ interface Control {
   readonly webRtcPolicy?: Browser.WebRtcPolicy
   /**
    * How long to watch the browser after `use`, `watchedFor` by default, or
-   * what to watch for, given the sockets the browser has listened on so far:
-   * waited for within a bound, after which the control's checks say what is
-   * missing.
+   * what to watch for, given the readings so far of the sockets the browser
+   * listens on: waited for within a bound, after which the control's checks
+   * say what is missing.
    */
   readonly watch?:
     | Duration.Input
     | ((
-      listened: Effect.Effect<ReadonlyArray<string>>
+      listened: Effect.Effect<Readings>
     ) => Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem>)
 }
 
@@ -331,11 +314,12 @@ interface Control {
  * NetLog, trusting the echo server's certificate by `pin`. Runs `use`,
  * watches the browser, then closes it and reads its NetLog, which Chromium
  * completes as it exits. Returns what `use` returned, what the NetLog names,
- * the sockets of the browser's processes found listening off the loopback
- * by readings every 250 milliseconds from when it first answers until it is
- * asked to close, its HTTPS navigations as `httpsNavigations` counts them,
- * and its exit code. With `XRIO_NETLOG_DIR`, the NetLog is written there, as
- * `<name>.json`, so that it is kept whatever happens.
+ * the readings of the sockets its processes listen on off the loopback (what
+ * they found and why any failed), taken every 250 milliseconds from when it
+ * first answers until it is asked to close, its HTTPS navigations as
+ * `httpsNavigations` counts them, and its exit code. With `XRIO_NETLOG_DIR`,
+ * the NetLog is written there, as `<name>.json`, so that it is kept whatever
+ * happens.
  */
 const runBrowser = Effect.fn("PhoneHome.runBrowser")(
   function*<A, E, R>(
@@ -538,7 +522,7 @@ layer(
               }))
             ),
             unread: browser.netLog.unread,
-            listened: browser.listened
+            listened: asFindings(browser.listened)
           }])),
           exitTargets: exit.targets.filter((target) => {
             const host = Destinations.hostOf(target)
@@ -546,7 +530,7 @@ layer(
           }),
           resolved: counts(resolverQueries().filter((query) => !expectedQuery(query.name)), domains),
           sent,
-          joined: yield* joined.stop
+          joined: asFindings(yield* joined.stop)
         }
         yield* Effect.logInfo(
           `Connected only: ${
@@ -641,11 +625,18 @@ layer(
         watch: (listened) =>
           Effect.gen(function*() {
             const sent = sentBetween(sentBefore, yield* sentOffLoopback())
-            return sent.length > 0 && (yield* listened).length > 0 && (yield* joined.seen).length > 0
+            return sent.length > 0 && (yield* listened).found.length > 0 && (yield* joined.seen).found.length > 0
           })
       })
       assert.isNotEmpty(sentBetween(sentBefore, yield* sentOffLoopback()), "No packet left the machine")
-      assert.isNotEmpty(peer.listened, "No socket listened off the loopback")
-      assert.isNotEmpty(yield* joined.stop, "No multicast group was joined")
+      assert.isNotEmpty(
+        peer.listened.found,
+        `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
+      )
+      const groups = yield* joined.stop
+      assert.isNotEmpty(
+        groups.found,
+        `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
+      )
     }).pipe(Effect.scoped), { timeout: 180_000 })
 })
