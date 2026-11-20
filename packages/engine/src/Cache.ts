@@ -311,16 +311,16 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * longer, this one before its setting was lowered, or another on the same
    * state directory. The pass runs it only when this Engine was given a time
    * to keep results (`keepCachedForMs`). It reads which results are longer
-   * before it writes, a batch at a time, so that a pass that finds none
-   * takes no write lock, and one that lowers many holds the thread for one
-   * batch at a time. It goes in the order the rows are stored in, not the
-   * order of their keys: a key is a digest, so key order jumps across the
-   * table, and a pass in that order reads its rows from pages scattered
-   * across it. On an Apple M4 Pro, at 100,000 results, in six runs, one
-   * statement lowering them all took 61 to 165 ms, which is why the pass
-   * works in batches. A pass that found none longer took 3.4 to 4.4 ms in
-   * storage order against 58 to 67 ms in key order. Lowering them all, the
-   * longest batch took 4 to 26 ms and the whole 105 to 253 ms in storage
+   * before it writes, a batch at a time, so that it takes no write lock when
+   * it finds none, and holds the thread for one batch at a time when it
+   * lowers many. It goes in the order the rows are stored in, not the order
+   * of their keys: a key is a digest, so key order jumps across the table,
+   * and lowering in that order reads its rows from pages scattered across
+   * it. On an Apple M4 Pro, at 100,000 results, in six runs, one statement
+   * lowering them all took 61 to 165 ms, which is why the pass works in
+   * batches. The look for results to lower, finding none, took 3.4 to 4.4 ms
+   * in storage order against 58 to 67 ms in key order. Lowering them all,
+   * the longest batch took 4 to 26 ms and the whole 105 to 253 ms in storage
    * order, against 108 to 166 ms and 4.9 to 6.4 seconds in key order. A
    * result kept again meanwhile, which takes its time from the Engine that
    * keeps it, is left as it is unless that time is longer too.
