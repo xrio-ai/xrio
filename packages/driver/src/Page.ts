@@ -646,6 +646,41 @@ export const observeDocument = Effect.fn("Page.observeDocument")(function*(page:
   })
 })
 
+/** Reads which document the page holds now, as `observeDocument` returns it. */
+export type CurrentDocument = Effect.Success<ReturnType<typeof observeDocument>>
+
+/**
+ * How many times `readDocument` reads a page whose document changes while it
+ * is read: enough for a page that goes on to another document or two as it is
+ * read, as a check that has passed and the page it brings do, and few enough
+ * that a page that never settles fails at once rather than holding its reader.
+ */
+const documentReads = 3
+
+/** The page went on to another document each time `readDocument` read it. */
+export class DocumentKeptChanging extends Schema.TaggedError<DocumentKeptChanging>()("DocumentKeptChanging", {
+  message: Schema.String
+}) {}
+
+/**
+ * Reads the page's HTML between two calls of `current`, from
+ * `observeDocument`, and returns it with the second when both name the same
+ * document, so that the HTML and the document's response are of one document.
+ * A page that went on to another document meanwhile is read again, up to
+ * `documentReads` times, and then fails with `DocumentKeptChanging`. When the
+ * page holds one of Chrome's own error pages, as for an HTTP error without a
+ * body, its HTML is empty: nothing of it is the site's.
+ */
+export const readDocument = Effect.fn("Page.readDocument")(function*(page: Page, current: CurrentDocument) {
+  for (let read = 0; read < documentReads; read++) {
+    const before = yield* current()
+    const html = before.errorPage ? "" : yield* content(page)
+    const after = yield* current()
+    if (before.loaderId === after.loaderId) return { navigation: after, html }
+  }
+  return yield* new DocumentKeptChanging({ message: "The document kept changing while it was read" })
+})
+
 /**
  * The responses to the page's documents, from now until the calling scope
  * closes; start watching before navigating. Each comes once, as its headers

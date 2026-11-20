@@ -18,6 +18,8 @@ interface Script {
   readonly refusedHistories?: number
   /** What the browser refuses the page's history with; Chromium's refusal before it has processed a commit by default. */
   readonly historyRefusal?: string
+  /** The main frame's document as the frame tree reports it when asked, which the test may change meanwhile. */
+  readonly document?: { loaderId: string; url: string }
 }
 
 /** Answers the commands of opening and reading a page, and navigates as the script says. */
@@ -41,6 +43,10 @@ const answers = (script: Script) => {
         return { result: { sessionId: "S1" } }
       case "Page.navigate":
         return script.navigate === undefined ? undefined : { result: script.navigate }
+      case "Page.getFrameTree":
+        return script.document === undefined
+          ? { result: {} }
+          : { result: { frameTree: { frame: { id: "F1", ...script.document } } } }
       case "DOM.getDocument":
         return { result: { root: { nodeId: 1 } } }
       case "DOM.getOuterHTML":
@@ -530,6 +536,53 @@ describe("Page", () => {
     Effect.gen(function*() {
       const { page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 1 })
       assert.strictEqual(yield* Page.content(page), "<!DOCTYPE html><html><body>Hello</body></html>")
+    }))
+
+  // Live, as a snapshot gives the browser's report of a new document's response a moment to arrive.
+  it.live("reads a document again when the page goes on to another while it is read, with that one's own status", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/first" }
+      const { browser, page, committed, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const read = yield* Effect.forkChild(Page.readDocument(page, snapshot))
+      // The second document commits while the first one's HTML is read.
+      const first = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* committed("https://a.test/second", "L2")
+      yield* responded("https://a.test/second", 203, "L2")
+      Object.assign(document, { loaderId: "L2", url: "https://a.test/second" })
+      yield* browser.reply({ id: first.id, result: { outerHTML: "<p>First</p>" }, sessionId: "S1" })
+      const second = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: second.id, result: { outerHTML: "<p>Second</p>" }, sessionId: "S1" })
+      const { navigation, html } = yield* Fiber.join(read)
+      assert.deepStrictEqual([navigation.url, navigation.response?.status, navigation.loaderId, html], [
+        "https://a.test/second",
+        203,
+        "L2",
+        "<p>Second</p>"
+      ])
+    }))
+
+  it.live("fails with DocumentKeptChanging when the page goes on to another document on each of three reads", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/1" }
+      const { browser, page, committed, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const read = yield* Effect.forkChild(Effect.flip(Page.readDocument(page, snapshot)))
+      for (const next of [2, 3, 4]) {
+        const command = yield* browser.waitFor("DOM.getOuterHTML")
+        const url = `https://a.test/${next}`
+        yield* committed(url, `L${next}`)
+        yield* responded(url, 200, `L${next}`)
+        Object.assign(document, { loaderId: `L${next}`, url })
+        yield* browser.reply({ id: command.id, result: { outerHTML: `<p>${next - 1}</p>` }, sessionId: "S1" })
+      }
+      const error = yield* Fiber.join(read)
+      assert.deepStrictEqual([error._tag, error.message], [
+        "DocumentKeptChanging",
+        "The document kept changing while it was read"
+      ])
     }))
 
   it.effect("closes the page, and disposes of the BrowserContext, with their scopes", () =>

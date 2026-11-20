@@ -453,9 +453,6 @@ const joinedHeaders = (headers: ReadonlyArray<{ readonly name: string; readonly 
   return joined
 }
 
-/** Reads which document the page holds, as `Page.observeDocument` returns it. */
-type DocumentSnapshot = Effect.Success<ReturnType<typeof Page.observeDocument>>
-
 /** An attempt's page, judged, as a Fetch returns it. */
 interface Fetched {
   readonly url: string
@@ -506,29 +503,13 @@ interface Ended<A, E> {
 }
 
 /**
- * The page's current document and its HTML, both of the same document: a
- * page that navigates while it is read is read again. For an HTTP error
- * without a body, the document is Chrome's own error page: nothing of it is
- * the site's.
- */
-const readDocument = Effect.fn("Fetcher.readDocument")(function*(page: Page.Page, snapshot: DocumentSnapshot) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const before = yield* snapshot()
-    const html = before.errorPage ? "" : yield* Page.content(page)
-    const after = yield* snapshot()
-    if (before.loaderId === after.loaderId) return { navigation: after, html }
-  }
-  return yield* new Internal({ message: "The document kept changing while it was read" })
-})
-
-/**
  * Waits for the page to replace the document `from` with one of its own, a
  * navigation the page starts itself, until that document reaches `until` as
  * `Page.navigate` counts it, or until `deadline`; checked at least once. The
  * page's document when the wait ends.
  */
 const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
-  snapshot: DocumentSnapshot,
+  snapshot: Page.CurrentDocument,
   from: Protocol.Network.LoaderId | undefined,
   until: "load" | "networkQuiet",
   deadline: number
@@ -653,8 +634,8 @@ export const make = Effect.fn("Fetcher.make")(function*() {
    * fails with the browser's reason.
    */
   const judged = Effect.fn("Fetcher.judged")(
-    function*(request: FetchRequest, page: Page.Page, snapshot: DocumentSnapshot) {
-      const { navigation, html } = yield* readDocument(page, snapshot)
+    function*(request: FetchRequest, page: Page.Page, snapshot: Page.CurrentDocument) {
+      const { navigation, html } = yield* Page.readDocument(page, snapshot)
       const { networkError, response } = navigation
       if (networkError !== undefined) {
         return yield* new NavigationFailed({
@@ -855,7 +836,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
     page: Page.Page,
-    snapshot: DocumentSnapshot,
+    snapshot: Page.CurrentDocument,
     navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer,
     plan: AttemptPlan
   ) {
@@ -1140,6 +1121,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         // The first attempt had no time left for its page.
         NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs }))
       }),
+      Effect.catchTag("DocumentKeptChanging", (error) => Effect.fail(new Internal({ message: error.message }))),
       Effect.catchTag(
         "NotHeld",
         () => Effect.fail(new Internal({ message: `The browser loaded ${withoutQuery(url)} instead of holding it` }))
@@ -1278,7 +1260,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       // Retain an initial document before optional waits. Later failures can
       // then return that evidence with an error and an explicit stale note.
       const capture = Effect.fn("Fetcher.captureDiagnostic")(function*() {
-        return yield* readDocument(page, snapshot).pipe(
+        return yield* Page.readDocument(page, snapshot).pipe(
           Effect.map((read) => {
             retained = read
             return true
