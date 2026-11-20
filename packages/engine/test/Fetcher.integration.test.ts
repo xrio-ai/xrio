@@ -92,6 +92,20 @@ const reportText = [
   "The Danube reaches the Black Sea.\nThe Rhine reaches the North Sea.\n1. Find the river.\n2. Read its length."
 ].join("\n\n")
 
+/**
+ * The types Chrome saves as a file, under which servers send PDFs, each with
+ * the paths that send a PDF and a zip's start under it.
+ */
+const savedTypes = [
+  "application/octet-stream",
+  "binary/octet-stream",
+  "application/x-pdf",
+  "application/force-download"
+].map((type) => ({ type, reportPath: `/report-as/${type}`, archivePath: `/archive-as/${type}` }))
+
+/** A zip's first kilobyte. */
+const zipStart = Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), Buffer.alloc(1020)])
+
 const html = (status: number, body: string, headers: Readonly<Record<string, string>> = {}) => ({
   status,
   type: "text/html",
@@ -260,8 +274,13 @@ const site = makeTextSite({
     body: Buffer.concat([Buffer.from("\n"), report]),
     headers: { "content-disposition": "attachment; filename=report.pdf" }
   },
-  // Sent as bytes of no stated kind, which Chrome would download.
-  "/report-binary": { status: 200, type: "application/octet-stream", body: report },
+  // Sent under a type Chrome saves as a file, and a zip's start sent so: longer
+  // than the five bytes a held body's start is, so that those five bytes, not
+  // the body's end, decide whether the rest is read.
+  ...Object.fromEntries(savedTypes.flatMap(({ archivePath, reportPath, type }) => [
+    [reportPath, { status: 200, type, body: report }],
+    [archivePath, { status: 200, type, body: zipStart }]
+  ])),
   // Sent to be saved as a file, which Chrome would download.
   "/report-attached": {
     status: 200,
@@ -1821,7 +1840,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
-      it.effect("returns a PDF's text in both Modes, from the Session's own navigation to it, typed or not, attached, or sent as bytes", () =>
+      it.effect("returns a PDF's text in both Modes, from the Session's own navigation to it, typed or not, attached, or under a type Chrome saves as a file", () =>
         Effect.gen(function*() {
           const { received } = yield* LocalSite
           for (const mode of ["http", "headless"] as const) {
@@ -1831,7 +1850,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 "/report-untyped",
                 "/report-attached",
                 "/report-attached-late",
-                "/report-binary"
+                ...savedTypes.map((saved) => saved.reportPath)
               ]
             ) {
               const before = received.length
@@ -1858,6 +1877,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               const others = received.slice(before).map(({ line }) => line.split(" ")[1])
                 .filter((target) => target !== path && target !== "/favicon.ico" && target !== "/trace")
               assert.deepStrictEqual(others, [], label)
+            }
+          }
+        }))
+
+      it.effect("fails any other body sent under a type Chrome saves as a file as a file to download, in both Modes", () =>
+        Effect.gen(function*() {
+          for (const mode of ["http", "headless"] as const) {
+            for (const { archivePath, type } of savedTypes) {
+              const error = yield* Effect.flip(fetchPath(archivePath, { mode }))
+              assert.strictEqual(error._tag, "InvalidRequest", `${mode} ${type}`)
+              assert.include(error.message, `is a file to download, ${type}`, `${mode} ${type}`)
             }
           }
         }))
@@ -1890,27 +1920,30 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([fetched.data.markdown, fetched.meta.attempts], [reportMarkdown, 1])
         }))
 
-      it.effect("fails a file sent as bytes that is no PDF at once in headless Mode, as a file to download, however slow", () =>
+      it.effect("fails a file under a type Chrome saves as a file that is no PDF at once in headless Mode, as a file to download, however slow", () =>
         Effect.gen(function*() {
-          // A zip's first kilobyte at once, and the rest after the page's time.
+          // A zip's first kilobyte at once, under the type its path names, and the rest after the page's time.
           const server = createServer((incoming, response) => {
-            if (incoming.url !== "/archive") {
+            const saved = savedTypes.find(({ archivePath }) => archivePath === incoming.url)
+            if (saved === undefined) {
               response.writeHead(404).end()
               return
             }
-            response.writeHead(200, { "content-type": "application/octet-stream" })
-            response.write(Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), Buffer.alloc(1020)]))
+            response.writeHead(200, { "content-type": saved.type })
+            response.write(zipStart)
             setTimeout(() => response.end(Buffer.alloc(1024)), 60_000)
           })
           const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
           const fetcher = yield* Fetcher.Fetcher
-          const started = yield* Clock.currentTimeMillis
-          const error = yield* Effect.flip(
-            fetcher.fetch(yield* request({ url: `${origin}/archive`, mode: "headless", timeoutMs: 30_000 }))
-          )
-          assert.strictEqual(error._tag, "InvalidRequest")
-          assert.include(error.message, "is a file to download, application/octet-stream")
-          assert.isBelow((yield* Clock.currentTimeMillis) - started, 10_000)
+          for (const { archivePath, type } of savedTypes) {
+            const started = yield* Clock.currentTimeMillis
+            const error = yield* Effect.flip(
+              fetcher.fetch(yield* request({ url: `${origin}${archivePath}`, mode: "headless", timeoutMs: 30_000 }))
+            )
+            assert.strictEqual(error._tag, "InvalidRequest", type)
+            assert.include(error.message, `is a file to download, ${type}`, type)
+            assert.isBelow((yield* Clock.currentTimeMillis) - started, 10_000, type)
+          }
         }))
 
       it.effect("reads a PDF without waiting for a condition, its text never being in the page", () =>

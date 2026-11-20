@@ -26,6 +26,14 @@ const forbidding = (body: string | Uint8Array, contentType?: string): ServedResp
   return { ...response, headers: [...response.headers, { name: "x-content-type-options", value: "NoSniff, other" }] }
 }
 
+/** The types Chrome saves as a file, under which servers send PDFs. */
+const savedTypes = [
+  "application/octet-stream",
+  "binary/octet-stream",
+  "application/x-pdf",
+  "application/force-download"
+]
+
 /**
  * `text` without the control characters that make plain text a file to
  * download, as Chrome reads it: those the MIME Sniffing Standard counts as
@@ -85,12 +93,13 @@ describe("readServed", () => {
       _tag: "Pdf"
     })
     assert.deepStrictEqual(readServed(served("%PDF-1.4", undefined, "attachment")), { _tag: "Pdf" })
-    // And when it is sent as bytes of no stated kind, which other bytes so sent are not.
-    assert.deepStrictEqual(readServed(served("%PDF-1.4", "application/octet-stream")), { _tag: "Pdf" })
-    assert.deepStrictEqual(readServed(served("PK\x03\x04", "application/octet-stream")), {
-      _tag: "Download",
-      mediaType: "application/octet-stream"
-    })
+    // And when it is sent under a type Chrome saves as a file, which other bytes so sent are not.
+    for (const type of savedTypes) {
+      assert.deepStrictEqual(readServed(served("%PDF-1.4", type)), { _tag: "Pdf" }, type)
+      assert.deepStrictEqual(readServed(forbidding("%PDF-1.4", type)), { _tag: "Pdf" }, type)
+      assert.deepStrictEqual(readServed(served("PK\x03\x04", type)), { _tag: "Download", mediaType: type }, type)
+      assert.deepStrictEqual(readServed(served("\n%PDF-1.4", type)), { _tag: "Download", mediaType: type }, type)
+    }
   })
 
   it("reads what Chrome shows in a viewer as no page, and any other type as a download, by its media type", () => {
@@ -527,13 +536,16 @@ describe("mayBePdf", () => {
   it("says Chrome would save a PDF whose headers ask for that as a file", () => {
     assert.strictEqual(mayBePdf(headers(served("", "application/pdf", "attachment; filename=a.pdf"))), "saved")
     assert.strictEqual(mayBePdf(headers(served("", undefined, "attachment"))), "saved")
-    // Bytes of no stated kind, which Chrome saves as a file, may be a PDF.
-    assert.strictEqual(mayBePdf(headers(served("", "application/octet-stream"))), "saved")
+    // A response sent under a type Chrome saves as a file may be a PDF.
+    for (const type of savedTypes) {
+      assert.strictEqual(mayBePdf(headers(served("", type))), "saved", type)
+      assert.strictEqual(mayBePdf(headers(forbidding("", type))), "saved", type)
+    }
   })
 
   it("leaves no other response to be a PDF, as Chrome shows or downloads it without its PDF viewer", () => {
     // Chrome shows a PDF sent as plain text as text.
-    for (const type of ["text/html", "text/plain", "application/x-pdf", "image/png"]) {
+    for (const type of ["text/html", "text/plain", "application/zip", "image/png"]) {
       assert.isUndefined(mayBePdf(headers(served("", type))), type)
     }
     // Nothing is sniffed with nosniff, whatever the disposition.
@@ -546,9 +558,11 @@ describe("isPdf", () => {
   it("decides from a body's first bytes as readServed does from the whole: a PDF's type whatever they are", () => {
     // A PDF's header past a blank line, which a reader finds.
     assert.isTrue(isPdf(served("\n%PDF", "application/pdf", "attachment; filename=a.pdf")))
-    assert.isTrue(isPdf(served("%PDF-", "application/octet-stream")))
     assert.isTrue(isPdf(served("%PDF-")))
-    assert.isFalse(isPdf(served("PK\x03\x04", "application/octet-stream")))
-    assert.isFalse(isPdf(served("\n%PDF", "application/octet-stream")))
+    for (const type of savedTypes) {
+      assert.isTrue(isPdf(served("%PDF-", type)), type)
+      assert.isFalse(isPdf(served("PK\x03\x04", type)), type)
+      assert.isFalse(isPdf(served("\n%PDF", type)), type)
+    }
   })
 })

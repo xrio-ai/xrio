@@ -215,8 +215,22 @@ const shownImageTypes: ReadonlySet<string> = new Set([
 /** The type of a PDF, which Chrome shows in its PDF viewer. */
 const pdfType = "application/pdf"
 
-/** Bytes of no stated kind, which Chrome downloads, a PDF sent so among them. */
-const bytesType = "application/octet-stream"
+/**
+ * Types Chrome saves as a file, under which servers send PDFs:
+ * `application/octet-stream`, the standard type for bytes of no stated kind;
+ * `binary/octet-stream`, a nonstandard form of it some servers send;
+ * `application/x-pdf`, an old name for a PDF's type, which Chrome's PDF
+ * viewer does not take; and `application/force-download`, which some servers
+ * send to have any file saved. Chrome for Testing 156 downloaded a PDF sent
+ * under each, and showed the same bytes sent as `application/pdf` in its
+ * viewer. A body under one of them is a PDF only when its first bytes say so.
+ */
+const savedTypes: ReadonlySet<string> = new Set([
+  "application/octet-stream",
+  "binary/octet-stream",
+  "application/x-pdf",
+  "application/force-download"
+])
 
 /** Whether a body starts as a PDF's does, with `%PDF-`, as Chrome names a PDF by its first bytes. */
 const startsAsPdf = (body: Uint8Array) => Buffer.from(body.subarray(0, 5)).toString("latin1") === "%PDF-"
@@ -596,7 +610,9 @@ const typeOf = (
  * Reads a response as a page, as Chrome would show it:
  * - A PDF is a PDF, whose text the caller reads from the body, even when its
  *   `Content-Disposition` asks for it to be saved as a file, and when it is
- *   sent as `application/octet-stream`, which Chrome saves as a file.
+ *   sent as `application/octet-stream`, `binary/octet-stream`,
+ *   `application/x-pdf` or `application/force-download`, which Chrome saves
+ *   as a file, and its first bytes say it is a PDF.
  * - Any other response Chrome saves as a file, by its `Content-Disposition`,
  *   is a download whatever its type.
  * - The media type is the one the Fetch standard extracts from the
@@ -622,9 +638,9 @@ export const readServed = (response: ServedResponse): Served => {
   const noSniff = forbidsSniffing(headers)
   const mediaType = typeOf(body, extracted, noSniff)
   const { essence } = mediaType
-  // A PDF Chrome would save as a file is read too, one sent as bytes of no
-  // stated kind among them: its text is what the caller asked for.
-  if (essence === pdfType || (essence === bytesType && startsAsPdf(body))) return { _tag: "Pdf" }
+  // A PDF Chrome would save as a file is read too, one sent under a type
+  // Chrome saves as a file among them: its text is what the caller asked for.
+  if (essence === pdfType || (savedTypes.has(essence) && startsAsPdf(body))) return { _tag: "Pdf" }
   // Chrome refuses a response whose dispositions differ; the last stands for them here.
   if (isAttachment(valuesOf(headers, "content-disposition").at(-1))) return { _tag: "Download", mediaType: essence }
   const isMarkup = htmlTypes.has(essence) || essence === svgType
@@ -656,15 +672,16 @@ export const readServed = (response: ServedResponse): Served => {
  * the type they name is a PDF's, or when they name none that parses, or one
  * the MIME Sniffing Standard treats as unknown, and allow sniffing, so that
  * Chrome reads a body that starts with `%PDF-` as a PDF; and when they name
- * `application/octet-stream`, which Chrome saves as a file, `saved`. Any
+ * `application/octet-stream`, `binary/octet-stream`, `application/x-pdf` or
+ * `application/force-download`, which Chrome saves as a file, `saved`. Any
  * other response is no PDF, whatever its body: Chrome shows a PDF sent as
  * `text/plain` as text.
  */
 export const mayBePdf = (headers: ReadonlyArray<Header>): "shown" | "saved" | undefined => {
   const extracted = extractMediaType(valuesOf(headers, "content-type"))
   const essence = extracted?.type.essence
-  // Bytes of no stated kind, which Chrome saves as a file, may be a PDF too.
-  if (essence === bytesType) return "saved"
+  // A type Chrome saves as a file, which servers send PDFs under, may be a PDF too.
+  if (essence !== undefined && savedTypes.has(essence)) return "saved"
   const may = essence === pdfType ||
     (!forbidsSniffing(headers) && (extracted === undefined || unknownTypes.has(extracted.type.essence)))
   if (!may) return undefined
@@ -675,9 +692,11 @@ export const mayBePdf = (headers: ReadonlyArray<Header>): "shown" | "saved" | un
  * Whether a response is a PDF, by its headers and its body's first bytes, as
  * `readServed` reads it whole: a PDF's type, whatever its bytes, since a
  * reader finds a PDF's header past a blank line or a byte order mark; or a
- * body that starts with `%PDF-`, sent as `application/octet-stream`, without
- * a type, with one that does not parse, or with one the MIME Sniffing
- * Standard treats as unknown, which Chrome sniffs. So both Modes decide
- * alike, one from a held body's first bytes, the other from the whole body.
+ * body that starts with `%PDF-`, sent as `application/octet-stream`,
+ * `binary/octet-stream`, `application/x-pdf` or `application/force-download`,
+ * without a type, with one that does not parse, or with one the MIME
+ * Sniffing Standard treats as unknown, which Chrome sniffs. So both Modes
+ * decide alike, one from a held body's first bytes, the other from the whole
+ * body.
  */
 export const isPdf = (response: ServedResponse): boolean => readServed(response)._tag === "Pdf"
