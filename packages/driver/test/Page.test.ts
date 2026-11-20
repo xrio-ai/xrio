@@ -113,6 +113,68 @@ const sentUntil = (browser: FakeBrowser, method: string) =>
     return [...methods, method]
   })
 
+/** A frame tree whose main frame is at this document. */
+const frameOf = (loaderId: string, url: string) => ({ frameTree: { frame: { id: "F1", loaderId, url } } })
+
+/**
+ * A page's document snapshot, each of whose reads of the frame the test
+ * answers by hand, so that each commit comes while the snapshot waits for the
+ * response of the document it last read.
+ */
+const snapshotWaiting = Effect.gen(function*() {
+  const { browser, page, committed, crashed } = yield* openPage({ unanswered: ["Page.getFrameTree"] })
+  const observing = yield* Effect.forkChild(Page.observeDocument(page))
+  const setUp = yield* browser.waitFor("Page.getFrameTree")
+  yield* browser.reply({ id: setUp.id, result: frameOf("L1", "https://a.test/first"), sessionId: "S1" })
+  const snapshot = yield* Fiber.join(observing)
+  // Answers the snapshot's next read of the frame with this document, whose response has not been reported.
+  const answer = (loaderId: string, url: string) =>
+    Effect.gen(function*() {
+      const read = yield* browser.waitFor("Page.getFrameTree")
+      yield* browser.reply({ id: read.id, result: frameOf(loaderId, url), sessionId: "S1" })
+    })
+  return {
+    browser,
+    page,
+    snapshot,
+    answer,
+    committed,
+    crashed,
+    waitForRead: Effect.asVoid(browser.waitFor("Page.getFrameTree")),
+    emit: (method: string, params: object) => browser.emit(method, params, "S1")
+  }
+})
+
+/**
+ * A snapshot, with a yield after every operation, whose read of the frame is
+ * answered with L1, and after `yields` more an event: a navigation's request
+ * or L2's commit. Whether the snapshot had ended before the event, and what it
+ * gave.
+ */
+const eventAfterRead = (yields: number, event: "request" | "commit") =>
+  Effect.gen(function*() {
+    const { snapshot, answer, committed, emit } = yield* snapshotWaiting
+    const reading = yield* Effect.forkChild(
+      snapshot().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+    )
+    // A frame with no web document, whose read waits for no response.
+    yield* answer("L1", "about:blank")
+    for (let yielded = 0; yielded < yields; yielded++) yield* Effect.yieldNow
+    const ended = reading.pollUnsafe() !== undefined
+    if (event === "commit") yield* committed("about:blank#second", "L2")
+    else {
+      yield* emit("Page.frameRequestedNavigation", {
+        frameId: "F1",
+        reason: "anchorClick",
+        url: "https://a.test/second",
+        disposition: "currentTab"
+      })
+    }
+    // Any later read is answered with L2.
+    yield* Effect.forkChild(Effect.forever(answer("L2", "about:blank#second")))
+    return { ended, after: yield* Fiber.join(reading) }
+  }).pipe(Effect.scoped)
+
 const summary = (navigation: Page.Navigation) => ({
   url: navigation.url,
   status: navigation.response?.status,
@@ -804,11 +866,13 @@ describe("Page", () => {
 
   it.effect("leaves no observer past the calling scope when interrupted at any point after the frame's answer", () =>
     Effect.gen(function*() {
-      // A setup interrupted at each point of a range after its read of the frame is answered, with a yield after
-      // every operation. One interrupted before its snapshot was made leaves nothing; one interrupted after leaves
-      // the snapshot to the calling scope that owns it, as any resource acquired in a scope is. Either way, once
-      // that scope closes, no observer is left: a malformed event then reaches none, and the connection reads on.
-      for (let yields = 0; yields < 150; yields++) {
+      // A setup interrupted at each point after its read of the frame is answered, with a yield after every
+      // operation, up to the first point at which it has already ended by itself: every later point is the same.
+      // One interrupted before its snapshot was made leaves nothing; one interrupted after leaves the snapshot to
+      // the calling scope that owns it, as any resource acquired in a scope is. Either way, once that scope
+      // closes, no observer is left: a malformed event then reaches none, and the connection reads on.
+      let ended = false
+      for (let yields = 0;; yields++) {
         yield* Effect.gen(function*() {
           const { browser, page } = yield* openPage({ unanswered: ["Page.getFrameTree"] })
           const calling = yield* Scope.make()
@@ -825,12 +889,14 @@ describe("Page", () => {
             sessionId: "S1"
           })
           for (let yielded = 0; yielded < yields; yielded++) yield* Effect.yieldNow
+          ended = setting.pollUnsafe() !== undefined
           yield* Fiber.interrupt(setting)
           yield* Scope.close(calling, Exit.void)
           assert.strictEqual(calling.state._tag, "Closed", `${yields} yields`)
           yield* browser.emit("Page.frameNavigated", {}, "S1")
           yield* page.send("Page.enable")
         }).pipe(Effect.scoped)
+        if (ended) break
       }
     }))
 
@@ -838,9 +904,11 @@ describe("Page", () => {
   it.live("takes a navigation's request from before its first read and the stop after it, in that order", () =>
     Effect.gen(function*() {
       // Where setting up pauses is the scheduler's: with a yield after every operation, the stop is sent after each
-      // of a range of yields, so that one of them comes while the early events are still to be taken.
+      // number of yields, so that one of them comes while the early events are still to be taken, up to the first
+      // at which setting up has already ended before the stop: every later one is the same.
       const unordered: Array<number> = []
-      for (let yields = 0; yields < 90; yields++) {
+      let ended = false
+      for (let yields = 0;; yields++) {
         yield* Effect.gen(function*() {
           const { browser, page } = yield* openPage({ unanswered: ["Page.getFrameTree"] })
           const observing = yield* Effect.forkChild(
@@ -858,6 +926,7 @@ describe("Page", () => {
           const frame = { frameTree: { frame: { id: "F1", loaderId: "L1", url: "about:blank" } } }
           yield* browser.reply({ id: read.id, result: frame, sessionId: "S1" })
           for (let yielded = 0; yielded < yields; yielded++) yield* Effect.yieldNow
+          ended = observing.pollUnsafe() !== undefined
           yield* browser.emit("Page.frameStoppedLoading", { frameId: "F1" }, "S1")
           const snapshot = yield* Fiber.join(observing)
           const reading = yield* Effect.forkChild(snapshot())
@@ -865,6 +934,7 @@ describe("Page", () => {
           yield* browser.reply({ id: next.id, result: frame, sessionId: "S1" })
           if ((yield* Fiber.join(reading)).navigating) unordered.push(yields)
         }).pipe(Effect.scoped)
+        if (ended) break
       }
       assert.deepStrictEqual(unordered, [])
     }))
@@ -895,6 +965,92 @@ describe("Page", () => {
         const after = yield* snapshot()
         assert.deepStrictEqual([after.loaderId, after.navigating], ["L1", false], `round ${round}`)
       }
+    }))
+
+  // Live, as the snapshot waits a real moment for a document's response.
+  it.live("reads the frame again when a document commits while the response of the one it read is waited for", () =>
+    Effect.gen(function*() {
+      const { snapshot, answer, committed } = yield* snapshotWaiting
+      const reading = yield* Effect.forkChild(snapshot())
+      yield* answer("L1", "https://a.test/first")
+      // L2 commits while L1's response is waited for, and a read after it is answered with L2, by a fiber of
+      // its own, so that a snapshot that reads no more fails the assertion rather than the wait.
+      yield* committed("https://a.test/second", "L2")
+      yield* Effect.forkChild(answer("L2", "https://a.test/second"))
+      const after = yield* Fiber.join(reading)
+      assert.deepStrictEqual([after.loaderId, after.navigating], ["L2", false])
+    }).pipe(Effect.scoped))
+
+  it.live("gives a page that commits during each of its three reads of the frame as still on its way", () =>
+    Effect.gen(function*() {
+      const { snapshot, answer, committed } = yield* snapshotWaiting
+      const reading = yield* Effect.forkChild(snapshot())
+      for (const next of [2, 3, 4]) {
+        yield* answer(`L${next - 1}`, `https://a.test/${next - 1}`)
+        yield* committed(`https://a.test/${next}`, `L${next}`)
+      }
+      const after = yield* Fiber.join(reading)
+      assert.deepStrictEqual([after.loaderId, after.navigating], ["L3", true])
+    }).pipe(Effect.scoped))
+
+  it.live("fails with PageCrashed, not a read's timeout, when the renderer crashes as a document commits during the wait", () =>
+    Effect.gen(function*() {
+      const { snapshot, answer, committed, crashed } = yield* snapshotWaiting
+      const reading = yield* Effect.forkChild(Effect.flip(snapshot()))
+      yield* answer("L1", "https://a.test/first")
+      yield* committed("https://a.test/second", "L2")
+      yield* crashed
+      // No later read is answered, as a crashed renderer answers none.
+      assert.strictEqual((yield* Fiber.join(reading))._tag, "PageCrashed")
+    }).pipe(Effect.scoped))
+
+  it.live("fails with PageCrashed, sending no read, when the renderer's crash has been taken before the snapshot", () =>
+    Effect.gen(function*() {
+      const { browser, page, snapshot, crashed } = yield* snapshotWaiting
+      yield* crashed
+      // Answered after the crash, so the observer has taken it by then.
+      yield* page.send("Browser.getVersion")
+      assert.strictEqual((yield* Effect.flip(snapshot()))._tag, "PageCrashed")
+      yield* page.send("Page.enable")
+      assert.notInclude(yield* sentUntil(browser, "Page.enable"), "Page.getFrameTree")
+    }).pipe(Effect.scoped))
+
+  // On the test clock, so that the wait for a response never ends by itself.
+  it.effect("fails with PageCrashed when the renderer crashes while the response of the document read is waited for", () =>
+    Effect.gen(function*() {
+      const { snapshot, answer, crashed } = yield* snapshotWaiting
+      const reading = yield* Effect.forkChild(Effect.flip(snapshot()))
+      yield* answer("L1", "https://a.test/first")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(reading))._tag, "PageCrashed")
+    }).pipe(Effect.scoped))
+
+  it.live("fails with PageCrashed when the renderer crashes while the frame is read again, though no read is answered", () =>
+    Effect.gen(function*() {
+      const { snapshot, answer, committed, crashed, waitForRead } = yield* snapshotWaiting
+      const reading = yield* Effect.forkChild(Effect.flip(snapshot()))
+      yield* answer("L1", "https://a.test/first")
+      yield* committed("https://a.test/second", "L2")
+      // The second read reaches the browser, and the renderer crashes before it is answered.
+      yield* waitForRead
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(reading))._tag, "PageCrashed")
+    }).pipe(Effect.scoped))
+
+  it.live("never gives the document it read as settled when another commits before it gives it", () =>
+    Effect.gen(function*() {
+      // With a yield after every operation, an event comes after each number of yields following the answer
+      // naming L1, up to the first at which the snapshot has already ended. At each number, a run whose event is
+      // a navigation's request tells whether the event came before the snapshot was given, as its `navigating`
+      // is read then; where it did, the run whose event is L2's commit must not give L1 as settled.
+      const settledOld: Array<number> = []
+      for (let yields = 0;; yields++) {
+        const asked = yield* eventAfterRead(yields, "request")
+        const { after, ended } = yield* eventAfterRead(yields, "commit")
+        if (asked.after.navigating && after.loaderId === "L1" && !after.navigating) settledOld.push(yields)
+        if (ended && asked.ended) break
+      }
+      assert.deepStrictEqual(settledOld, [])
     }))
 
   it.live("reads no HTML, and no drawn sizes, of Chrome's PDF viewer, whose page holds none of the PDF's text", () =>

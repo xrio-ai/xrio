@@ -910,10 +910,10 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
  * redirects that happen after `navigate` returns, and tells whether the main
  * frame is on its way to another document. Each event is taken as the
  * connection reads it, so a snapshot reflects every event the browser sent
- * before it answered the snapshot's read. Once the page's renderer has
- * crashed, a snapshot fails with `PageCrashed`, one already waiting for the
- * browser's answer included, which a crashed renderer never gives. No script
- * runs in the page.
+ * before it answered the snapshot's last read of the frame. Once the page's
+ * renderer has crashed, a snapshot fails with `PageCrashed`, one already
+ * waiting for the browser's answer included, which a crashed renderer never
+ * gives. No script runs in the page.
  */
 export const observeDocument = Effect.fn("Page.observeDocument")(function*(page: Page) {
   // Set up in a child of the calling scope, closed at once when setting up
@@ -956,6 +956,8 @@ const watchDocument = (page: Page) =>
     // downloaded. Going back in history makes no request: the browser begins
     // it at once, and holds the snapshot's read until it commits.
     let navigating = false
+    // How many documents the main frame has committed, so that a read can tell one came while it waited.
+    let commits = 0
     const live = (item: Observed) => {
       if (item.method === "Page.frameRequestedNavigation") {
         if (item.params.frameId === frame.id && item.params.disposition === "currentTab") navigating = true
@@ -965,7 +967,10 @@ const watchDocument = (page: Page) =>
         if (item.params.frameId === frame.id) navigating = false
         return
       }
-      if (item.method === "Page.frameNavigated" && item.params.frame.id === frame.id) navigating = false
+      if (item.method === "Page.frameNavigated" && item.params.frame.id === frame.id) {
+        navigating = false
+        commits++
+      }
       if (item.method === "Network.requestWillBeSent") {
         if (item.params.type === "Document" && item.params.frameId === frame.id) {
           documentRequests.set(item.params.requestId, item.params.loaderId)
@@ -1002,16 +1007,44 @@ const watchDocument = (page: Page) =>
       Effect.andThen(Effect.suspend(() => Effect.fail(new PageCrashed({ url: progress.url }))))
     )
     const snapshot = Effect.fn("Page.documentSnapshot")(function*() {
-      const { frameTree: { frame: currentFrame } } = yield* Effect.raceFirst(page.send("Page.getFrameTree"), crashed)
       // A document's response can come a moment after the frame's answer, as
       // the network reports it apart from the page: give it that moment;
-      // absence stays explicit.
-      if (isWebUrl(currentFrame.url)) {
-        for (let pending = 0; pending < 100; pending++) {
-          if (progress.responses.has(currentFrame.loaderId) || failures.has(currentFrame.loaderId)) break
-          yield* Effect.sleep("1 millis")
-        }
-      }
+      // absence stays explicit. A document that commits from when the frame
+      // is asked for until the snapshot gives its result, the wait and what
+      // follows it included, may make the answer stale: the browser may have
+      // answered before the commit or after it, and the count of commits
+      // cannot tell which, so the frame is read again, up to
+      // `frameReads` times; a page that goes on committing is then given as
+      // still on its way. A crashed renderer answers no read, so a crash
+      // already taken sends none, and one taken during a read or its wait
+      // ends both at once.
+      const readAndWait = (before: number) =>
+        Effect.gen(function*() {
+          const read = (yield* page.send("Page.getFrameTree")).frameTree.frame
+          if (isWebUrl(read.url)) {
+            for (let pending = 0; pending < 100; pending++) {
+              const answered = progress.responses.has(read.loaderId) || failures.has(read.loaderId)
+              // The observer counts commits as the connection reads them, between these waits.
+              if (answered || commits !== before) break
+              yield* Effect.sleep("1 millis")
+            }
+          }
+          return read
+        })
+      // Each read's commits are counted from when it began, and compared in
+      // the same step as what is given below, so that no commit taken in
+      // between is missed.
+      let currentFrame: PageDomain.Frame
+      let before: number
+      let reads = 0
+      do {
+        // Done at once when the crash is taken already, so that no read is sent.
+        if (progress.crashed) return yield* crashed
+        before = commits
+        currentFrame = yield* Effect.raceFirst(readAndWait(before), crashed)
+        reads++
+      } while (commits !== before && reads < frameReads)
+      const movedOn = commits !== before
       const current = progress
       // The crash may have come after the frame tree answered.
       if (current.crashed) return yield* crashed
@@ -1035,9 +1068,11 @@ const watchDocument = (page: Page) =>
          * under way, going back in history included, the browser holds the
          * commands it passes to the page, this read's included, until the
          * navigation commits or stops, so the read then gives the new
-         * document.
+         * document. It is true too when a document committed during each of
+         * the snapshot's reads of the frame, so that the last one may name a
+         * document the page has already left.
          */
-        navigating
+        navigating: navigating || movedOn
       }
     })
     return Object.assign(snapshot, {
@@ -1067,6 +1102,15 @@ export type CurrentDocument = Effect.Success<ReturnType<typeof observeDocument>>
  * that a page that never settles fails at once rather than holding its reader.
  */
 const documentReads = 3
+
+/**
+ * How many times a document snapshot reads the frame when a document commits
+ * during each read and its wait for the document's response: enough for a
+ * page that goes on to another document or two by itself as it is read, by a
+ * script or a refresh, and few enough that a page that never settles is given
+ * at once as still on its way. A redirect commits no document of its own.
+ */
+const frameReads = 3
 
 /** The page went on to another document each time `readDocument` read it. */
 export class DocumentKeptChanging extends Schema.TaggedError<DocumentKeptChanging>()("DocumentKeptChanging", {
