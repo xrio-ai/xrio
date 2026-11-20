@@ -62,14 +62,14 @@ describe("Cache", () => {
           fastest.pass = Math.min(fastest.pass, yield* processorTime(pass))
           fastest.plainRead = Math.min(fastest.plainRead, yield* processorTime(plainRead))
         }
-        // Walking the rows in the order they are stored in, the look takes
-        // about as long as the plain read: 1.2 to 2.9 times on an Apple M4 Pro
-        // at loads up to 202, and 0.7 to 2.8 in the CI runner's image on an
-        // AMD EPYC 9455, quiet or beside 64 busy processes. Walking them in the
-        // order of their keys, which are digests, jumps across the table, as
-        // the look first did: 9.3 to 23.5 times. The bound sits between the
-        // two, about as far from each in proportion.
-        assert.isBelow(fastest.pass / fastest.plainRead, 5, JSON.stringify(fastest))
+        // Walking the rows in the order they are stored in, the look takes 1.2
+        // to 2.1 times as long as the plain read on an Apple M4 Pro at loads up
+        // to 96, and 1.2 to 1.7 in the CI runner's image on an AMD EPYC 9455
+        // beside 64 busy processes. Walking them in the order of their keys,
+        // which are digests, jumps across the table, as the look first did:
+        // 9.3 to 23.5 times. The bound is more than twice the first and less
+        // than half the second.
+        assert.isBelow(fastest.pass / fastest.plainRead, 4.5, JSON.stringify(fastest))
       })),
     { timeout: 120_000 }
   )

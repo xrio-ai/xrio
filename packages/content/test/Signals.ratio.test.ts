@@ -14,7 +14,9 @@ const nested = (depth: number) =>
 describe("signalsOf, on deep pages", () => {
   it("measures a page nested 50,000 elements deep, each with a class, in time that grows with its depth", () => {
     // Parsed once, outside the measure, which is of the signals alone.
-    const pages = { shallow: nested(12_500), deep: nested(50_000) }
+    // Eight times as deep, so that time that grows with the square stands
+    // far from time that grows with the depth.
+    const pages = { shallow: nested(6_250), deep: nested(50_000) }
     const fastest = { shallow: Number.POSITIVE_INFINITY, deep: Number.POSITIVE_INFINITY }
     // Processor time, which waiting for a processor does not add to, each
     // depth's fastest of three, taken in turn.
@@ -27,8 +29,11 @@ describe("signalsOf, on deep pages", () => {
         assert.deepStrictEqual([signals.words, signals.passwordField], [1, true])
       }
     }
-    // Four times as deep takes about four times as long when each element is
-    // looked at once, and about sixteen when each looks at all its ancestors.
-    assert.isBelow(fastest.deep / fastest.shallow, 8, JSON.stringify(fastest))
+    // Eight times as deep takes 4.5 to 8.6 times as long on an Apple M4 Pro
+    // at loads up to 74, and 6.3 to 12.0 in the CI runner's image on an AMD
+    // EPYC 9455 beside 64 busy processes, when each element is looked at
+    // once; 58 to 92 times when each looks at all its ancestors. The bound is
+    // more than twice the first and less than half the second.
+    assert.isBelow(fastest.deep / fastest.shallow, 26, JSON.stringify(fastest))
   }, 120_000)
 })
