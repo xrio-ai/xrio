@@ -3,16 +3,21 @@ import { Content } from "@xrio/content"
 import {
   Blocked,
   BlockVerdict,
-  type FetchRequest,
+  type EndedPage,
+  FetchRequest,
   type FetchResponse,
+  type FetchUrlsRequest,
+  type FetchUrlsResponse,
   ForbiddenTarget,
   Internal,
   InvalidRequest,
   type Meta,
+  type Mode,
   NavigationFailed,
   type ResolvedMode,
   type RetryAction,
   Timeout,
+  toErrorReport,
   type Verdict as VerdictName
 } from "@xrio/contract"
 import {
@@ -61,7 +66,10 @@ export class SiteHeld extends Schema.TaggedError<SiteHeld>()("SiteHeld", {
   heldUntil: Schema.Number
 }) {}
 
-/** Carries out Fetches: one URL in, its content in the requested Formats out. */
+/**
+ * Carries out Fetches: one URL, or up to 10 side by side, in; each one's
+ * content in the requested Formats, or its error, out.
+ */
 export class Fetcher extends Context.Service<Fetcher, {
   /**
    * Fetches `request.url` in a Fresh Session and returns its content with how
@@ -121,6 +129,17 @@ export class Fetcher extends Context.Service<Fetcher, {
     options: FetchOptions & { readonly maxSiteWaitMs: number }
   ) => Effect.Effect<FetchResponse, FetchError | SiteHeld>
   /**
+   * Fetches each of `request.urls` side by side, each as `fetch` fetches a
+   * request of that URL with the request's other fields, under a request id
+   * of its own: in a Fresh Session of its own, as one of its Site's requests
+   * under the politeness limits, and within `timeoutMs` of the start, its
+   * wait for a turn included. Gives one page for each URL, in their order,
+   * with its result or its error. A page's failure, a URL the Guard refuses
+   * included, is its own and leaves the others' results, so the request as
+   * a whole never fails.
+   */
+  readonly fetchUrls: (request: FetchUrlsRequest) => Effect.Effect<FetchUrlsResponse>
+  /**
    * Runs diagnostic attempts through the same Session Pool, Verdict inspection
    * and Retry Rules as Fetch, and returns the last one. Retains refused and
    * partial pages for measurement, without turning them into successful Fetch
@@ -170,6 +189,12 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
   return typeof value === "string" ? value : undefined
 }
 
+/** Refuses a Mode not available yet, which every page of a request shares. */
+export const checkMode = (mode: Mode): Effect.Effect<void, InvalidRequest> =>
+  mode === "headed"
+    ? Effect.fail(new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" }))
+    : Effect.void
+
 /**
  * Refuses a request the Fetcher cannot carry out, before anything starts for
  * it: a Mode not available yet, or a URL the Guard refuses. The Relay
@@ -177,9 +202,7 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
  */
 export const checkRequest = Effect.fn("Fetcher.checkRequest")(
   function*(request: FetchRequest, guard: Guard["Service"]) {
-    if (request.mode === "headed") {
-      return yield* new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" })
-    }
+    yield* checkMode(request.mode)
     return yield* guard.checkHost(new URL(request.url).hostname).pipe(
       Effect.asVoid,
       Effect.mapError((error) =>
@@ -1149,6 +1172,23 @@ export const make = Effect.fn("Fetcher.make")(function*() {
   const fetchUnlessHeld = (request: FetchRequest, options: FetchOptions & { readonly maxSiteWaitMs: number }) =>
     runWithId(request, options, heldOrNoTurn(request, options.maxSiteWaitMs))
 
+  const fetchUrls = Effect.fn("Fetcher.fetchUrls")(function*(request: FetchUrlsRequest) {
+    const { urls, ...options } = request
+    yield* Effect.annotateCurrentSpan({ "fetch.pages": urls.length })
+    // At most 10 pages, each of which its Site's limits pace, so all start at once.
+    const pages = yield* Effect.forEach(urls, (url) => {
+      const requestId = randomUUID()
+      return fetch(new FetchRequest({ ...options, url }), { requestId }).pipe(
+        Effect.match({
+          onSuccess: ({ data, meta }): EndedPage => ({ url, status: "succeeded", data, meta }),
+          onFailure: (error): EndedPage => ({ url, status: "failed", error: toErrorReport(error, requestId) })
+        })
+      )
+    }, { concurrency: "unbounded" })
+    const response: FetchUrlsResponse = { pages }
+    return response
+  })
+
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
     const startedAt = yield* Clock.currentTimeMillis
     if (request.mode !== "auto" && request.mode !== "headless") {
@@ -1429,7 +1469,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     )
   })
 
-  return Fetcher.of({ fetch, fetchUnlessHeld, diagnose })
+  return Fetcher.of({ fetch, fetchUnlessHeld, fetchUrls, diagnose })
 })
 
 /** The Fetcher as a Layer, for the Engine to provide. */

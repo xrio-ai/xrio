@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { FetchResponse } from "@xrio/contract"
+import { FetchResponse, FetchUrlsResponse } from "@xrio/contract"
 import { Playbook, Site, Storage } from "@xrio/engine"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer } from "node:http"
@@ -151,5 +151,46 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(ran.code, exitCodes.timeout, ran.stderr)
       assert.strictEqual(ran.stdout, "")
       assert.match(ran.stderr, /^xrio: timeout: /m)
+    }))
+
+  it.effect("writes the pages of several URLs as JSON, in order, and exits with the first failed page's code", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      // Nothing listens there.
+      const nowhere = "http://127.0.0.1:2/"
+      const ran = yield* xrio([
+        "fetch",
+        `${origin}/article`,
+        nowhere,
+        `${origin}/never`,
+        "--json",
+        "--timeout",
+        "10",
+        ...settings(origin)
+      ])
+      assert.strictEqual(ran.code, exitCodes.navigation_failed, ran.stderr)
+      const { pages: fetched } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchUrlsResponse))(
+        ran.stdout.trim()
+      )
+      assert.deepStrictEqual(fetched.map((page) => page.url), [`${origin}/article`, nowhere, `${origin}/never`])
+      const [article, unreachable, never] = fetched
+      assert.include(article?.status === "succeeded" ? article.data.markdown : "", "Rivers of Europe")
+      assert.strictEqual(unreachable?.status === "failed" ? unreachable.error.type : "", "navigation_failed")
+      assert.strictEqual(never?.status === "failed" ? never.error.type : "", "timeout")
+    }))
+
+  it.effect("exits 0 when every page of several URLs was fetched", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const ran = yield* xrio(["fetch", `${origin}/article`, `${origin}/arrival`, "--json", ...settings(origin)])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      const { pages: fetched } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchUrlsResponse))(
+        ran.stdout.trim()
+      )
+      assert.deepStrictEqual(fetched.map((page) => page.status), ["succeeded", "succeeded"])
+      assert.notStrictEqual(
+        fetched[0]?.status === "succeeded" ? fetched[0].meta.session.id : "",
+        fetched[1]?.status === "succeeded" ? fetched[1].meta.session.id : ""
+      )
     }))
 })

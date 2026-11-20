@@ -4,145 +4,16 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { type BatchEvent, BatchRequest, FetchRequest, HttpUrl, JobId } from "@xrio/contract"
-import { Browser } from "@xrio/driver"
-import { Context, Effect, Fiber, FileSystem, Layer, Schema, Stream } from "effect"
-import { createServer, type ServerResponse } from "node:http"
-import type { Socket } from "node:net"
+import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
 import { Batcher } from "../src/Batcher.ts"
-import * as Engine from "../src/Engine.ts"
 import { Fetcher } from "../src/Fetcher.ts"
-import type { SiteLimitsSettings } from "../src/Politeness.ts"
+import { ArticleSite, engineLayer, makeArticleSite, unlimited } from "./ArticleSite.ts"
 import { start } from "./BatchProcess.ts"
-import { page as html } from "./BlockSite.ts"
-import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { eventually, listen, unusedPort } from "./Servers.ts"
+import { eventually, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
-
-const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
-  .repeat(6)
-
-/**
- * One page request the site received: its Site's host, its path, when it
- * arrived and was answered, and when its connection closed.
- */
-interface Visit {
-  readonly host: string
-  readonly path: string
-  readonly arrivedAt: number
-  answeredAt: number | undefined
-  closedAt: number | undefined
-}
-
-/** Answers with `body`, as HTML. */
-const answer = (res: ServerResponse, status: number, body: string) => {
-  res.writeHead(status, { "content-type": "text/html" })
-  res.end(body)
-}
-
-/**
- * A local site, which stands in for the web at two Sites, `127.0.0.1` and
- * `localhost`, until the scope closes. `/trace` is the IP echo endpoint;
- * `/article/<name>` an article, answered after `?ms=` milliseconds;
- * `/gone` a 404 page; `/stalled` a page that never answers; `/held` a
- * page that never answers the first time it is asked for; and `/limited` a
- * 429 whose `Retry-After` asks for `?s=` seconds, answered after `?ms=`
- * milliseconds. Every request but the echo
- * endpoint's and the favicon's is recorded in `visits`.
- */
-const makeSite = Effect.gen(function*() {
-  const visits: Array<Visit> = []
-  const connections = new Set<Socket>()
-  let held = 0
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://site.test")
-    if (url.pathname === "/trace") {
-      res.writeHead(200, { "content-type": "text/plain" })
-      res.end("ip=93.184.216.34\n")
-      return
-    }
-    if (url.pathname === "/favicon.ico") return answer(res, 404, "")
-    const visit: Visit = {
-      host: (req.headers.host ?? "").replace(/:\d+$/, ""),
-      path: url.pathname,
-      arrivedAt: Date.now(),
-      answeredAt: undefined,
-      closedAt: undefined
-    }
-    visits.push(visit)
-    req.socket.once("close", () => {
-      visit.closedAt = Date.now()
-    })
-    const end = (status: number, body: string) => {
-      visit.answeredAt = Date.now()
-      answer(res, status, body)
-    }
-    if (url.pathname === "/stalled" || (url.pathname === "/held" && held++ === 0)) return
-    if (url.pathname === "/gone") return end(404, html("<h1>Not found</h1><p>This page is not here any more.</p>"))
-    if (url.pathname === "/limited") {
-      const refuse = () => {
-        visit.answeredAt = Date.now()
-        res.writeHead(429, { "content-type": "text/html", "retry-after": url.searchParams.get("s") ?? "1" })
-        res.end(html("<h1>Too many requests</h1>"))
-      }
-      setTimeout(refuse, Number(url.searchParams.get("ms") ?? "0"))
-      return
-    }
-    const name = url.pathname.replace(/^\/article\//, "")
-    const respond = () => end(200, html(`<article><h1>About ${name}</h1><p>${paragraph}</p></article>`))
-    const ms = Number(url.searchParams.get("ms") ?? "0")
-    if (ms > 0) setTimeout(respond, ms)
-    else respond()
-  })
-  const port = yield* listen(server, connections)
-  return {
-    port,
-    /** The URL of `path` at the Site `host`. */
-    url: (host: "127.0.0.1" | "localhost", path: string) => Schema.decodeSync(HttpUrl)(`http://${host}:${port}${path}`),
-    visits
-  }
-})
-
-class Site extends Context.Service<Site, Effect.Success<typeof makeSite>>()("test/Batcher/Site") {}
-
-/** No politeness limits, unless a case asks for some: the cases share their Sites. */
-const unlimited: SiteLimitsSettings = {
-  maxInFlight: 1_000,
-  intervalMs: 0,
-  backoffMs: 0,
-  maxBackoffMs: 0,
-  maxRetryAfterMs: 0
-}
-
-/**
- * The Engine on the browser under test, with a new state directory, the
- * site beside it and its echo endpoint, `siteLimits`, or else none, and
- * `concurrency` pages of jobs at once. Its Guard opens loopback, where the
- * local site stands in for the web.
- */
-const engineLayer = (options: { readonly siteLimits?: SiteLimitsSettings; readonly concurrency: number }) =>
-  Layer.unwrap(Effect.gen(function*() {
-    const site = yield* makeSite
-    return Layer.merge(
-      Engine.layer({
-        browser: {
-          executablePath: executablePath ?? "",
-          headless: true,
-          screen: { width: 1920, height: 1080 },
-          environment: Browser.environmentFrom(process.env)
-        },
-        locationDatabase: yield* temporaryFile(maxMindDb([])),
-        stateDirectory: yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(),
-        echoEndpoint: site.url("127.0.0.1", "/trace"),
-        allow: ["127.0.0.1", "localhost"],
-        siteLimits: options.siteLimits ?? unlimited,
-        jobs: { concurrency: options.concurrency }
-      }),
-      Layer.succeed(Site, site)
-    )
-  })).pipe(Layer.provideMerge(NodeServices.layer))
 
 /** A Batch of `urls`, at least one, each page with `timeoutMs`, 30 seconds unless given. */
 const batchOf = (urls: ReadonlyArray<HttpUrl>, timeoutMs = 30_000 * timeScale) =>
@@ -170,7 +41,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       it.effect("gives a Batch's id at once and, once it ends, one result or error per URL, over several Sites", () =>
         Effect.gen(function*() {
           const batcher = yield* Batcher
-          const site = yield* Site
+          const site = yield* ArticleSite
           const nowhere = Schema.decodeSync(HttpUrl)(`http://127.0.0.1:${unusedPort}/`)
           const urls = [
             site.url("127.0.0.1", "/article/rivers"),
@@ -236,7 +107,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       it.effect("reports each page as it ends, while the others are still fetched", () =>
         Effect.gen(function*() {
           const batcher = yield* Batcher
-          const site = yield* Site
+          const site = yield* ArticleSite
           const batch = yield* batcher.submit(batchOf([
             site.url("127.0.0.1", "/article/slow?ms=3000"),
             site.url("localhost", "/article/quick")
@@ -266,7 +137,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       it.effect("cancels a Batch: the page being fetched stops, and the pages left never start", () =>
         Effect.gen(function*() {
           const batcher = yield* Batcher
-          const site = yield* Site
+          const site = yield* ArticleSite
           const left = Array.from({ length: 3 }, (_, index) => site.url("localhost", `/article/left-${index}`))
           // Its first page never ends, and holds the Engine's one place.
           const batch = yield* batcher.submit(batchOf([site.url("127.0.0.1", "/stalled"), ...left]))
@@ -314,7 +185,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
     it.effect("keeps a Batch's pages to their Sites' politeness limits, each Site to its own", () =>
       Effect.gen(function*() {
         const batcher = yield* Batcher
-        const site = yield* Site
+        const site = yield* ArticleSite
         // The other Site's pages come last, and start while the first
         // Site's wait for their turns.
         const urls = ["near-0", "near-1", "near-2", "near-3", "far-0", "far-1"].map((name) =>
@@ -354,7 +225,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
     it.effect("fetches each page of the held Site once its hold ends, and the other Site's meanwhile", () =>
       Effect.gen(function*() {
         const batcher = yield* Batcher
-        const site = yield* Site
+        const site = yield* ArticleSite
         const retryAfterMs = 6_000 * timeScale
         // Less time for each page than the hold lasts.
         const timeoutMs = 2_000 * timeScale
@@ -388,7 +259,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       Effect.gen(function*() {
         const batcher = yield* Batcher
         const fetcher = yield* Fetcher
-        const site = yield* Site
+        const site = yield* ArticleSite
         const retryAfterMs = 10_000 * timeScale
         // A Fetch beside the Batch holds the Site's one place, and draws a
         // 429 a second after it asks.
@@ -425,7 +296,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
     it.effect("cancels the pages that wait for their Site's hold, which then never start", () =>
       Effect.gen(function*() {
         const batcher = yield* Batcher
-        const site = yield* Site
+        const site = yield* ArticleSite
         const left = Array.from({ length: 3 }, (_, index) => site.url("127.0.0.1", `/article/left-${index}`))
         const batch = yield* batcher.submit(
           batchOf([site.url("127.0.0.1", "/limited?s=300"), ...left], 2_000 * timeScale)
@@ -449,7 +320,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
   layer(NodeServices.layer, { excludeTestServices: true, timeout: 180_000 })("and an Engine that is killed", (it) => {
     it.effect("finishes a Batch whose Engine was killed in the middle of a page, in the next Engine", () =>
       Effect.gen(function*() {
-        const site = yield* makeSite
+        const site = yield* makeArticleSite
         const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
         const echo = site.url("127.0.0.1", "/trace")
         const urls = [

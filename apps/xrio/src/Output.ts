@@ -3,6 +3,7 @@ import {
   errorInfo,
   type FetchData,
   FetchResponse,
+  FetchUrlsResponse,
   type Format,
   Internal,
   toErrorBody,
@@ -59,6 +60,19 @@ export const writeFetched = Effect.fn("Output.writeFetched")(
     return yield* writeLine("stdout", plain(response.data, format))
   }
 )
+
+/**
+ * Writes the pages of a Fetch of several URLs to standard output as JSON,
+ * `{ "pages": [...] }`, each with its result or its error. When a page
+ * failed, it then ends with the code of the first page that failed, in the
+ * order of the URLs, so that a script can tell that not every page came.
+ */
+export const writePages = Effect.fn("Output.writePages")(function*(response: FetchUrlsResponse) {
+  const encoded = yield* Schema.encodeEffect(FetchUrlsResponse)(response).pipe(Effect.orDie)
+  yield* writeLine("stdout", JSON.stringify(encoded))
+  const failed = response.pages.find((page) => page.status === "failed")
+  return failed === undefined ? undefined : yield* new Exit({ code: exitCodes[failed.error.type] })
+})
 
 /**
  * Writes an error and ends with `code`: with `--json` as the error body every

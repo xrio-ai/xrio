@@ -13,6 +13,9 @@ import { xrio } from "./Xrio.ts"
 // A browser that does not exist: nothing in these tests gets as far as starting one.
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
 
+/** `count` URLs, each another page of one site. */
+const urls = (count: number) => Array.from({ length: count }, (_, index) => `https://example.com/${index}`)
+
 describe("xrio fetch, before any page is fetched", () => {
   it.effect("calls a URL that is not one an invalid request, and says why on standard error", () =>
     Effect.gen(function*() {
@@ -36,6 +39,19 @@ describe("xrio fetch, before any page is fetched", () => {
       const ran = yield* xrio(["fetch", "https://example.com/", "-f", "links", "-f", "metadata", ...noBrowser])
       assert.strictEqual(ran.code, exitCodes.invalid_request)
       assert.include(ran.stderr, "--json")
+    }))
+
+  it.effect("writes several URLs only as JSON, and takes no more than 10", () =>
+    Effect.gen(function*() {
+      const plain = yield* xrio(["fetch", ...urls(2), ...noBrowser])
+      assert.strictEqual(plain.code, exitCodes.invalid_request)
+      assert.match(plain.stderr, /^xrio: invalid_request: Several URLs are written only as JSON: add --json/)
+      const eleven = yield* xrio(["fetch", ...urls(11), "--json", ...noBrowser])
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(eleven.stdout.trim())
+      assert.deepStrictEqual([eleven.code, body.error.type], [exitCodes.invalid_request, "invalid_request"])
+      assert.include(body.error.message, "Expected at most 10 URLs; a Batch takes more")
+      // Ten get as far as starting the Engine.
+      assert.strictEqual((yield* xrio(["fetch", ...urls(10), "--json", ...noBrowser])).code, engineUnavailable)
     }))
 
   it.effect("exits with its own code when the Engine cannot start, and says why", () =>
@@ -105,7 +121,13 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["https://example.com/", "--timeout", "0"], usageError],
         [["https://example.com/", "--max-age", "-1"], usageError],
         [["https://example.com/", "--max-age", "60"], engineUnavailable],
-        [["https://example.com/", "--echo-endpoint", "not a url"], usageError]
+        [["https://example.com/", "--echo-endpoint", "not a url"], usageError],
+        // For several URLs, what their pages share is refused before the
+        // browser starts, and a URL the Guard refuses fails its page alone.
+        [["https://example.com/", "https://example.org/", "--json", "--mode", "headed"], exitCodes.invalid_request],
+        [["https://example.com/", "https://example.org/", "--json", "--country", "de"], exitCodes.invalid_request],
+        [["https://example.com/", "not-a-url", "--json"], exitCodes.invalid_request],
+        [["https://example.com/", "http://10.0.0.1/", "--json"], engineUnavailable]
       ] as const
       for (const [args, code] of cases) {
         const ran = yield* xrio(["fetch", ...args, ...noBrowser])

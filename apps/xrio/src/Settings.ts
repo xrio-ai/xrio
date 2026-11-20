@@ -171,7 +171,7 @@ export const engineOptions = (
   locationDatabase: settings.locationDatabase,
   stateDirectory: settings.stateDirectory,
   maxAgeMs: settings.maxAge * 1_000,
-  // A command that fetches one page leaves jobs to an Engine that serves them.
+  // A command that answers one Fetch leaves jobs to an Engine that serves them.
   jobs: { concurrency: 0 },
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),
   ...Option.match(settings.echoEndpoint, { onNone: () => ({}), onSome: (echoEndpoint) => ({ echoEndpoint }) }),

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { FetchRequest, Format, InvalidRequest, Mode, PersonaOs, XrioError } from "@xrio/contract"
+import { FetchRequest, FetchUrlsRequest, Format, InvalidRequest, Mode, PersonaOs, XrioError } from "@xrio/contract"
 import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { engineUnavailable } from "./ExitCode.ts"
-import { failToStart, failWith, writeFetched } from "./Output.ts"
+import { failToStart, failWith, writeFetched, writePages } from "./Output.ts"
 import { engineOptions, proxySource, settingsFlags, telemetry } from "./Settings.ts"
 
 const fetchFlags = {
-  url: Argument.String("url").pipe(Argument.withDescription("The page to fetch, an http or https URL")),
+  urls: Argument.String("url").pipe(
+    Argument.atLeast(1),
+    Argument.withDescription("The pages to fetch, http or https URLs, up to 10; several are written only as JSON")
+  ),
   format: Flag.Literals("format", Format.literals).pipe(
     Flag.withAlias("f"),
     Flag.atLeast(0),
@@ -111,8 +114,8 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   if (input.noReferer && Option.isSome(input.referer)) {
     return yield* refuse(new InvalidRequest({ message: "Give --referer or --no-referer, not both" }))
   }
-  const request = yield* Schema.decodeUnknownEffect(FetchRequest)({
-    url: input.url,
+  // What every page takes, whether one URL is given or several.
+  const pageOptions = {
     ...(input.format.length === 0 ? {} : { formats: input.format }),
     mode: input.mode,
     fullPage: input.fullPage,
@@ -123,16 +126,31 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
       onNone: () => input.noReferer ? { referer: null } : {},
       onSome: (referer) => ({ referer })
     })
-  }).pipe(Effect.catch((error) => refuse(new InvalidRequest({ message: error.message }))))
-  const [format, ...more] = request.formats
-  if (more.length > 0 && !input.json) {
+  }
+  // One URL is a Fetch of one page, written as it is; several are the pages
+  // of a `FetchUrlsRequest`, written as JSON.
+  const invalid = (error: Schema.SchemaError) => refuse(new InvalidRequest({ message: error.message }))
+  const request: FetchRequest | FetchUrlsRequest = input.urls.length === 1
+    ? yield* Schema.decodeUnknownEffect(FetchRequest)({ url: input.urls[0], ...pageOptions }).pipe(
+      Effect.catch(invalid)
+    )
+    : yield* Schema.decodeUnknownEffect(FetchUrlsRequest)({ urls: input.urls, ...pageOptions }).pipe(
+      Effect.catch(invalid)
+    )
+  const [format, ...moreFormats] = request.formats
+  if (request instanceof FetchUrlsRequest && !input.json) {
+    return yield* refuse(new InvalidRequest({ message: "Several URLs are written only as JSON: add --json" }))
+  }
+  if (moreFormats.length > 0 && !input.json) {
     return yield* refuse(new InvalidRequest({ message: "Several Formats are written only as JSON: add --json" }))
   }
   const source = yield* proxySource.pipe(
     Effect.catch((problem) => failToStart(problem.message, requestId, input.json, engineUnavailable))
   )
 
-  // What can be refused without the browser is refused before it starts.
+  // What can be refused without the browser is refused before it starts:
+  // for several URLs, what their pages share, since a URL the Guard refuses
+  // fails its own page alone.
   const guard = yield* Guard.make({ allow: input.allow }).pipe(
     Effect.catch((error) =>
       refuse(
@@ -140,7 +158,8 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
       )
     )
   )
-  yield* Fetcher.checkRequest(request, guard).pipe(Effect.catch(refuse))
+  yield* (request instanceof FetchUrlsRequest ? Fetcher.checkMode(request.mode) : Fetcher.checkRequest(request, guard))
+    .pipe(Effect.catch(refuse))
   yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(
     Effect.catchTags({
       CountryUnavailable: (error) => refuse(Fetcher.countryRefused(error)),
@@ -154,8 +173,8 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   // Written while the Engine still runs: stopping the browser takes a moment.
   return yield* Effect.gen(function*() {
     const fetcher = yield* Fetcher.Fetcher
-    const response = yield* fetcher.fetch(request, { requestId })
-    return yield* writeFetched(response, format, input.json)
+    if (request instanceof FetchUrlsRequest) return yield* writePages(yield* fetcher.fetchUrls(request))
+    return yield* writeFetched(yield* fetcher.fetch(request, { requestId }), format, input.json)
   }).pipe(
     Effect.provide(Engine.layer(engineOptions(input, source))),
     Effect.catch((error) => {
@@ -167,13 +186,14 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
 })
 
 /**
- * `xrio fetch <url>`: fetches one page and writes its content to standard
- * output, sending what it records to the collector the settings name.
+ * `xrio fetch <url>...`: fetches one page and writes its content to standard
+ * output, or up to 10 pages side by side and writes each one's result or
+ * error as JSON, sending what it records to the collector the settings name.
  */
 export const fetchCommand = Command.make(
   "fetch",
   fetchFlags,
   (input) => run(input).pipe(Effect.provide(telemetry(input)))
 ).pipe(
-  Command.withDescription("Fetch one page and write its content to standard output")
+  Command.withDescription("Fetch one page, or up to 10, and write their content to standard output")
 )

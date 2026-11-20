@@ -40,7 +40,7 @@ export const JobSettings = Schema.Struct({
   /**
    * How many pages of jobs this Engine fetches at once, across all jobs: 4
    * by default, at most 1,000. With 0 it fetches none, and its jobs wait for
-   * an Engine that does, as for a command that fetches one page.
+   * an Engine that does, as for a command that answers one Fetch.
    */
   concurrency: Schema.Natural.check(Schema.isLessThanOrEqualTo(1_000)).pipe(
     Schema.withDecodingDefault(defaultJobConcurrency)
