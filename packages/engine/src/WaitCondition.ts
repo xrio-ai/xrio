@@ -3,6 +3,7 @@ import type { Content } from "@xrio/content"
 import type { WaitCondition } from "@xrio/contract"
 import { type CdpError, Page } from "@xrio/driver"
 import { Clock, Duration, Effect, Option } from "effect"
+import * as HeldRead from "./HeldRead.ts"
 
 /**
  * The least time between two checks of a condition read from the page's
@@ -66,12 +67,7 @@ const polled = (description: string, check: Effect.Effect<boolean, CheckError>):
       return { held, tookMs: (yield* Clock.currentTimeMillis) - startedAt }
     })
     while (true) {
-      const startedAt = yield* Clock.currentTimeMillis
-      if (startedAt >= deadline) return false
-      const checked = yield* timed.pipe(
-        Effect.retry({ while: (error) => error._tag === "CdpTimeout" }),
-        Effect.timeoutOption(Duration.millis(deadline - startedAt))
-      )
+      const checked = yield* HeldRead.by(timed, deadline)
       if (Option.isNone(checked)) return false
       const now = yield* Clock.currentTimeMillis
       // Read on the Engine's thread, as with no Content workers, the page's

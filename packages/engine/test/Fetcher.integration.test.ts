@@ -287,6 +287,13 @@ const site = makeTextSite({
     200,
     page("<script>const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random()))</script>")
   ),
+  // The same, a second after the page has loaded.
+  "/out-of-memory-after-load": html(
+    200,
+    page(
+      `<p>${paragraph}</p><script>addEventListener("load", () => setTimeout(() => { const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random())) }, 1_000))</script>`
+    )
+  ),
   // A page whose button's click takes memory until the renderer's V8 heap
   // runs out, which crashes the renderer while the click is being sent.
   "/out-of-memory-on-click": html(
@@ -851,10 +858,12 @@ addEventListener("scroll", () => log("scrolled " + scrollY))
  * never goes quiet once it has loaded and one that answers after
  * `?slow=<ms>`, a button whose click its handler holds for `?busy=<ms>`, a
  * long task of `?longtask=<ms>` that starts well after its default wait and
- * adds an element two seconds after it ends, a button that opens a pop-up, a
- * frame of its own site and one that holds another, a button its script adds
- * well after the page's default wait, and room to scroll. It logs the input
- * it sees (`logInput`), its frame to it too. With the URL of each request it
+ * adds an element two seconds after it ends, a refusal that a second after it
+ * loads replaces itself with the slow document, and one that does so with the
+ * page whose network never goes quiet, a button that opens a pop-up, a frame
+ * of its own site and one that holds another, a button its script adds well
+ * after the page's default wait, and room to scroll. It logs the input it
+ * sees (`logInput`), its frame to it too. With the URL of each request it
  * received, its query included.
  */
 const makeActingSite = Effect.gen(function*() {
@@ -922,6 +931,12 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
       ? [201, page(`<h1>Searched for ${searchParams.get("q") ?? ""}</h1><p>${paragraph}</p>`)]
       : pathname === "/refused"
       ? [403, page("<h1>Access denied</h1>")]
+      : pathname === "/refused-moving"
+      // As a check in the browser does once it passes; the slow document takes its time from this page's query.
+      ? [403, page(`<h1>Access denied</h1>${runAfterLoad(1_000, "location.replace('/slow-document')")}`)]
+      : pathname === "/refused-moving-busy"
+      // The same, to a page whose network never goes quiet.
+      ? [403, page(`<h1>Access denied</h1>${runAfterLoad(1_000, "location.replace('/busy-network')")}`)]
       : pathname === "/busy-network"
       // Three requests that never end, more than the default wait's quiet allows.
       ? [
@@ -2433,6 +2448,138 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         { timeout: 120_000 * timeScale }
       )
 
+      it.effect(
+        "reads a page past a command's usual 30 seconds while it runs a long task or navigates itself, by the request's time",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin } = yield* makeActingSite
+            // How long a long task or a navigation holds every read of the page: well past a command's 30 seconds
+            // after the wait before the read, and scaled with the pages' times, so that it fits within the long
+            // page's time.
+            const longMs = 36_000 * timeScale
+            const longTimeoutMs = 60_000 * timeScale
+            // Long enough for a held read to fail after a command's 30 seconds, after the wait before it, and
+            // shorter than the long task of the page it is given.
+            const expiringTimeoutMs = 40_000 * timeScale
+            // Past the long task's start, so that the Fetch's last read comes while the task runs.
+            const waitFor = { type: "time", ms: lateMs + 1_000 }
+            yield* Effect.all([
+              Effect.gen(function*() {
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/acting?longtask=${longMs}&case=read`,
+                    formats: ["rawHtml"],
+                    timeoutMs: longTimeoutMs,
+                    waitFor
+                  })
+                )
+                assert.strictEqual(meta.verdict, "ok")
+                assert.include(data.rawHtml, "<h1>Acting</h1>")
+              }),
+              // A long task that outlasts the request's time: the page used it up.
+              Effect.gen(function*() {
+                const error = yield* Effect.flip(
+                  fetcher.fetch(
+                    yield* request({
+                      url: `${origin}/acting?longtask=${2 * expiringTimeoutMs}&case=read-expires`,
+                      timeoutMs: expiringTimeoutMs,
+                      waitFor
+                    })
+                  )
+                )
+                assert.deepStrictEqual([error._tag, error.message], [
+                  "Timeout",
+                  `The fetch took longer than ${expiringTimeoutMs} ms`
+                ])
+              }),
+              // A refusal that replaces itself with a document that answers past 30 seconds, which the rules'
+              // wait, with nothing to follow it, waits for until the page's time runs out.
+              Effect.gen(function*() {
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/refused-moving?slow=${longMs}`,
+                    formats: ["rawHtml"],
+                    timeoutMs: longTimeoutMs,
+                    retryRules: { blocked: ["wait"] }
+                  })
+                )
+                assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/slow-document`, 200, "ok"])
+                assert.include(data.rawHtml, "Slow document")
+              }),
+              // A diagnosis of a refusal whose replacement answers only after the request's time: a diagnosis
+              // reads as before, so a check and a capture the browser holds past a command's limit are recorded,
+              // and it returns what it retained within its budget.
+              Effect.gen(function*() {
+                const diagnosed = yield* fetcher.diagnose(
+                  yield* request({
+                    url: `${origin}/refused-moving?slow=${2 * longTimeoutMs}`,
+                    timeoutMs: longTimeoutMs,
+                    retryRules: { blocked: ["wait"] }
+                  }),
+                  new DiagnosticOptions({ loadTimeoutMs: 5_000, networkIdleTimeoutMs: 0, assertionTimeoutMs: 0 })
+                )
+                assert.deepStrictEqual([diagnosed.verdict, diagnosed.error?.type], ["error", "Internal"])
+                assert.include(diagnosed.html, "Access denied")
+                assert.include(diagnosed.notes, "final capture failed; retained the last observed document")
+              })
+            ], { concurrency: "unbounded", discard: true })
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "reads the page a block replaced itself with at the end of the rules' wait, though its network never goes quiet",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin, received } = yield* makeActingSite
+            const timeoutMs = 20_000 * timeScale
+            yield* Effect.all([
+              // A replacement the server answers well after the wait has ended, which holds the wait's checks
+              // until then, under a wait an action of the rules could follow: read, in one request of the site.
+              Effect.gen(function*() {
+                const url = `${origin}/refused-moving?slow=${10_000 * timeScale}&case=held-after-wait`
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url,
+                    mode: "headless",
+                    timeoutMs: 30_000 * timeScale,
+                    retryRules: { maxAttempts: 2, waitMs: 3_000 * timeScale }
+                  })
+                )
+                assert.deepStrictEqual([data.url, meta.verdict, meta.attempts], [`${origin}/slow-document`, "ok", 1])
+                assert.lengthOf(received.filter((path) => url.endsWith(path)), 1)
+              }),
+              // A wait that an action of the rules could follow.
+              Effect.gen(function*() {
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/refused-moving-busy?case=followed`,
+                    mode: "headless",
+                    timeoutMs,
+                    retryRules: { maxAttempts: 2, waitMs: 3_000 * timeScale }
+                  })
+                )
+                assert.deepStrictEqual([data.url, meta.verdict, meta.attempts], [`${origin}/busy-network`, "ok", 1])
+              }),
+              // A wait that runs to the page's time, which leaves no time for an action.
+              Effect.gen(function*() {
+                const { data, meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/refused-moving-busy?case=capped`,
+                    mode: "headless",
+                    timeoutMs: 6_000 * timeScale,
+                    retryRules: { maxAttempts: 2, waitMs: timeoutMs }
+                  })
+                )
+                assert.deepStrictEqual([data.url, meta.verdict, meta.attempts], [`${origin}/busy-network`, "ok", 1])
+              })
+            ], { concurrency: "unbounded", discard: true })
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
       it.effect("fails with ActionFailed, and tries nothing else, when an action's element is not there", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
@@ -3824,6 +3971,34 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             (yield* Context.get(engine, Playbooks).show(Site.Site.make("127.0.0.1"))).modes,
             { headless: { attempts: 1, succeeded: 0, successRate: 0 } }
           )
+        })
+    )
+
+    it.effect.skipIf(!crashingTakesHeapLimit)(
+      "fails with PAGE_CRASHED at once when the renderer crashes after its page has loaded, while the Fetch waits",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(crashingPath ?? "", ["--js-flags=--max-old-space-size=32"]),
+            echoEndpoint: `${origin}/trace`
+          }))
+          const startedAt = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${origin}/out-of-memory-after-load`,
+                waitFor: { type: "time", ms: 3_000 },
+                retryRules: { maxAttempts: 1 }
+              })
+            )
+          )
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : error.message],
+            ["NavigationFailed", "PAGE_CRASHED"]
+          )
+          // Its read ends with the crash, not after a command's 30 seconds, or the request's 60.
+          assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 20_000 * timeScale)
         })
     )
 

@@ -676,6 +676,69 @@ describe("Page", () => {
       ])
     }))
 
+  it.live("ends a read the browser holds with PageCrashed once the page's renderer crashes, or at once after", () =>
+    Effect.gen(function*() {
+      const unanswered: Array<string> = []
+      const { browser, page, crashed } = yield* openPage({
+        document: { loaderId: "L1", url: "https://a.test/" },
+        unanswered
+      })
+      const snapshot = yield* Page.observeDocument(page)
+      // The frame tree the observer itself asked for, answered.
+      yield* browser.waitFor("Page.getFrameTree")
+      // A crashed renderer answers nothing the browser passes it.
+      unanswered.push("Page.getFrameTree")
+      const read = yield* Effect.forkChild(Effect.flip(snapshot()))
+      yield* browser.waitFor("Page.getFrameTree")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(read))._tag, "PageCrashed")
+      assert.strictEqual((yield* Effect.flip(snapshot()))._tag, "PageCrashed")
+    }))
+
+  it.live("ends a snapshot with PageCrashed for a crash reported before the observer's first read was answered", () =>
+    Effect.gen(function*() {
+      const { browser, page, crashed } = yield* openPage({
+        document: { loaderId: "L1", url: "https://a.test/" },
+        unanswered: ["Page.getFrameTree"]
+      })
+      const observing = yield* Effect.forkChild(Page.observeDocument(page))
+      const first = yield* browser.waitFor("Page.getFrameTree")
+      yield* crashed
+      yield* browser.reply({
+        id: first.id,
+        result: { frameTree: { frame: { id: "F1", loaderId: "L1", url: "https://a.test/" } } },
+        sessionId: "S1"
+      })
+      const snapshot = yield* Fiber.join(observing)
+      assert.strictEqual((yield* Effect.flip(snapshot()))._tag, "PageCrashed")
+    }))
+
+  it.live("ends a read of the sizes a page draws with PageCrashed once the page's renderer crashes", () =>
+    Effect.gen(function*() {
+      const { browser, page, crashed } = yield* openPage({
+        document: { loaderId: "L1", url: "https://a.test/" },
+        unanswered: ["DOM.querySelectorAll"]
+      })
+      const snapshot = yield* Page.observeDocument(page)
+      const read = yield* Effect.forkChild(Effect.flip(Page.readDocument(page, snapshot, { drawnSelector: "iframe" })))
+      yield* browser.waitFor("DOM.querySelectorAll")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(read))._tag, "PageCrashed")
+    }))
+
+  it.live("ends a read of a page's HTML with PageCrashed once the page's renderer crashes", () =>
+    Effect.gen(function*() {
+      const { browser, page, crashed } = yield* openPage({
+        document: { loaderId: "L1", url: "https://a.test/" },
+        unanswered: ["DOM.getOuterHTML"]
+      })
+      const snapshot = yield* Page.observeDocument(page)
+      const read = yield* Effect.forkChild(Effect.flip(Page.readDocument(page, snapshot)))
+      yield* browser.waitFor("DOM.getOuterHTML")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(read))._tag, "PageCrashed")
+    }))
+
   it.effect("fails as UnreadableEvent on an event from before its first read it cannot take, and observes no more", () =>
     Effect.gen(function*() {
       const { browser, page } = yield* openPage({ unanswered: ["Page.getFrameTree"] })

@@ -910,7 +910,10 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
  * redirects that happen after `navigate` returns, and tells whether the main
  * frame is on its way to another document. Each event is taken as the
  * connection reads it, so a snapshot reflects every event the browser sent
- * before it answered the snapshot's read. No script runs in the page.
+ * before it answered the snapshot's read. Once the page's renderer has
+ * crashed, a snapshot fails with `PageCrashed`, one already waiting for the
+ * browser's answer included, which a crashed renderer never gives. No script
+ * runs in the page.
  */
 export const observeDocument = Effect.fn("Page.observeDocument")(function*(page: Page) {
   // Set up in a child of the calling scope, closed at once when setting up
@@ -939,6 +942,12 @@ const watchDocument = (page: Page) =>
     }
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
+    // Done once the page's renderer has crashed: the browser never answers a
+    // command it would pass to that renderer, so a read waiting on one ends
+    // with the crash rather than a command's whole limit later. Set by the
+    // same handler as `progress`, which takes the events from before the
+    // first read too, so that no crash goes unseen by either.
+    const crash = yield* Deferred.make<void>()
     // From the page's request to take the main frame to another document, as a
     // click on a link or a form's submission makes, until a document commits or
     // the frame stops loading, as it does for a response that is no page, such
@@ -971,6 +980,7 @@ const watchDocument = (page: Page) =>
         return
       }
       progress = advance(progress, item)
+      if (item.method === "Inspector.targetCrashed") Deferred.doneUnsafe(crash, Exit.void)
     }
     // The early events are taken, and every later one as the connection reads
     // it, in one step, so that none the connection reads comes between them.
@@ -987,8 +997,12 @@ const watchDocument = (page: Page) =>
       },
       catch: () => new UnreadableEvent({ method: replaying?.method ?? "" })
     })
-    return Effect.fn("Page.documentSnapshot")(function*() {
-      const { frameTree: { frame: currentFrame } } = yield* page.send("Page.getFrameTree")
+    // Fails with `PageCrashed` once the renderer has crashed, and never succeeds.
+    const crashed = Deferred.await(crash).pipe(
+      Effect.andThen(Effect.suspend(() => Effect.fail(new PageCrashed({ url: progress.url }))))
+    )
+    const snapshot = Effect.fn("Page.documentSnapshot")(function*() {
+      const { frameTree: { frame: currentFrame } } = yield* Effect.raceFirst(page.send("Page.getFrameTree"), crashed)
       // A document's response can come a moment after the frame's answer, as
       // the network reports it apart from the page: give it that moment;
       // absence stays explicit.
@@ -999,7 +1013,8 @@ const watchDocument = (page: Page) =>
         }
       }
       const current = progress
-      if (current.crashed) return yield* new PageCrashed({ url: current.url })
+      // The crash may have come after the frame tree answered.
+      if (current.crashed) return yield* crashed
       const reached = toDocument(
         current,
         currentFrame.loaderId,
@@ -1024,6 +1039,14 @@ const watchDocument = (page: Page) =>
          */
         navigating
       }
+    })
+    return Object.assign(snapshot, {
+      /**
+       * Fails with `PageCrashed` once the page's renderer has crashed, and
+       * never succeeds: a read the page's renderer would answer can race it,
+       * since a crashed renderer answers nothing.
+       */
+      crashed
     })
   })
 
@@ -1068,20 +1091,24 @@ export interface ReadDocumentOptions {
  * With `drawnSelector`, it also reads the sizes at which that document draws
  * the selector's elements. A page that went on to another document meanwhile is
  * read again, up to `documentReads` times, and then fails with
- * `DocumentKeptChanging`. When the page holds one of Chrome's own error
- * pages, as for an HTTP error without a body, or its PDF viewer, whose page
- * holds none of the PDF's text, its HTML is empty and nothing is drawn:
- * nothing of it is the site's. Fails with `InvalidSelector` for a
- * `drawnSelector` the browser cannot read.
+ * `DocumentKeptChanging`. A page whose renderer crashes while it is read
+ * fails with `PageCrashed` at once, a read of its HTML or its sizes already
+ * waiting included. When the page holds one of Chrome's own error pages, as
+ * for an HTTP error without a body, or its PDF viewer, whose page holds none
+ * of the PDF's text, its HTML is empty and nothing is drawn: nothing of it is
+ * the site's. Fails with `InvalidSelector` for a `drawnSelector` the browser
+ * cannot read.
  */
 export const readDocument = Effect.fn("Page.readDocument")(
   function*(page: Page, current: CurrentDocument, { drawnAtLeast, drawnSelector }: ReadDocumentOptions = {}) {
     for (let read = 0; read < documentReads; read++) {
       const before = yield* current()
       const sitesOwn = !before.errorPage && !showsPdf(before)
-      const html = sitesOwn ? yield* content(page) : ""
+      // Raced with the crash, which these reads would otherwise wait out for
+      // a command's whole limit.
+      const html = sitesOwn ? yield* Effect.raceFirst(content(page), current.crashed) : ""
       const sizes = sitesOwn && drawnSelector !== undefined
-        ? yield* drawnSizes(page, drawnSelector, drawnAtLeast)
+        ? yield* Effect.raceFirst(drawnSizes(page, drawnSelector, drawnAtLeast), current.crashed)
         : []
       const after = yield* current()
       if (before.loaderId === after.loaderId) return { navigation: after, html, drawnSizes: sizes }

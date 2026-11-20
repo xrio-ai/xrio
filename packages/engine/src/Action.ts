@@ -3,6 +3,7 @@ import type { Content } from "@xrio/content"
 import { type Action, ActionFailed } from "@xrio/contract"
 import { Input, Page } from "@xrio/driver"
 import { Clock, Duration, Effect, Option, Schema, type Scope } from "effect"
+import * as HeldRead from "./HeldRead.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
 /**
@@ -19,22 +20,6 @@ class ActionOutOfTime extends Schema.TaggedError<ActionOutOfTime>()("ActionOutOf
 type Document = Effect.Success<ReturnType<Page.CurrentDocument>>
 
 /**
- * Reads the page's document by `deadline`, or none if it cannot. The browser
- * holds a read while the page runs a long task, or while a navigation to
- * another document is under way, possibly past a command's usual 30
- * seconds: a read it holds that long is made again, so that only `deadline`
- * ends the wait.
- */
-const readBy = Effect.fn("Action.readBy")(function*(snapshot: Page.CurrentDocument, deadline: number) {
-  const left = deadline - (yield* Clock.currentTimeMillis)
-  if (left <= 0) return Option.none<Document>()
-  return yield* snapshot().pipe(
-    Effect.retry({ while: (error) => error._tag === "CdpTimeout" }),
-    Effect.timeoutOption(Duration.millis(left))
-  )
-})
-
-/**
  * Waits, by `deadline`, until the page has settled after input that began at
  * the document `before`: when the input took the main frame to another
  * document, until that document has had its default wait, its `load` event
@@ -44,11 +29,12 @@ const readBy = Effect.fn("Action.readBy")(function*(snapshot: Page.CurrentDocume
  * its own, is waited for too; one that stops with no document, such as a 204
  * or a download, leaves the page as it was.
  *
- * Each read of the page's document is made as `readBy` makes it. Whether
- * the page settled: not when no read after the input answered by `deadline`,
- * as when the browser holds every read while a navigation the input started
- * never commits; nor when the last document read had not loaded, or was
- * still on its way. One that has loaded has a page to read, quiet or not.
+ * Each read of the page's document is made by `deadline` as `HeldRead.by`
+ * makes it. Whether the page settled: not when no read after the input
+ * answered by `deadline`, as when the browser holds every read while a
+ * navigation the input started never commits; nor when the last document
+ * read had not loaded, or was still on its way. One that has loaded has a
+ * page to read, quiet or not.
  */
 const settle = Effect.fn("Action.settle")(
   function*(page: Page.Page, snapshot: Page.CurrentDocument, before: Document, deadline: number) {
@@ -56,7 +42,7 @@ const settle = Effect.fn("Action.settle")(
     // Whether the page settled, once the deadline has come.
     const atDeadline = () => last !== undefined && !last.navigating && last.loaded
     while (true) {
-      const read = yield* readBy(snapshot, deadline)
+      const read = yield* HeldRead.by(snapshot(), deadline)
       if (Option.isNone(read)) return atDeadline()
       last = read.value
       const moved = last.loaderId !== before.loaderId
@@ -147,7 +133,7 @@ export const prepare: (
       description,
       input: true,
       run: Effect.fn("Action.input")(function*(deadline: number) {
-        const read = yield* readBy(snapshot, deadline)
+        const read = yield* HeldRead.by(snapshot(), deadline)
         if (Option.isNone(read)) return false
         const before = read.value
         const sent = yield* send.pipe(

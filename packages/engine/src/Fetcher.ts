@@ -43,6 +43,7 @@ import { Cache } from "./Cache.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
+import * as HeldRead from "./HeldRead.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { autoModes, Playbooks } from "./Playbook.ts"
@@ -101,7 +102,14 @@ export class Fetcher extends Context.Service<Fetcher, {
    * Fetches `request.url` in a Fresh Session and returns its content with how
    * it was obtained, or, when the request allows a maximum age above 0, a
    * result cached within it (`Cache`). `timeoutMs` bounds the live load alone,
-   * from its start: reading and writing the cache come on top. A page the site
+   * from its start: reading and writing the cache come on top. A page that
+   * holds the reads that judge it past a command's usual 30 seconds, as one
+   * running a long task or navigating by itself does, is read once it
+   * answers, the checks of the Retry Rules' `wait` included, and a page that
+   * holds them past `timeoutMs` ends the Fetch with `Timeout`, as any page
+   * that used up its time does. The reads a Screenshot makes of the page
+   * while it is captured are not made again: one the browser holds past that
+   * limit fails the Fetch with `Internal`. A page the site
    * refused is the error `Blocked`, never a result; the site's own error pages,
    * such as a 404 with content, are results with their status.
    *
@@ -808,16 +816,21 @@ interface OpenedPage {
  * Waits for the page to replace the document `from` with one of its own, a
  * navigation the page starts itself, until that document reaches `until` as
  * `Page.navigate` counts it, or until `deadline`; checked at least once. The
- * page's document when the wait ends.
+ * page's document when the wait ends. When `madeAgain`, as for a Fetch, a
+ * check the browser holds past a command's limit is made again
+ * (`HeldRead.untilAnswered`), so that only the caller's own time ends it;
+ * otherwise, as for a diagnosis, which records it, it fails as any command
+ * does.
  */
 const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
   snapshot: Page.CurrentDocument,
   from: Protocol.Network.LoaderId | undefined,
   until: "load" | "networkQuiet",
-  deadline: number
+  deadline: number,
+  madeAgain: boolean
 ) {
   while (true) {
-    const current = yield* snapshot()
+    const current = madeAgain ? yield* HeldRead.untilAnswered(snapshot()) : yield* snapshot()
     if (current.loaderId !== from && current.loaded && (until === "load" || current.networkQuiet)) return current
     const left = deadline - (yield* Clock.currentTimeMillis)
     if (left <= 0) return current
@@ -1094,11 +1107,14 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * Reads the page's current document and judges it: for a PDF, the HTML
    * made of the text of its body, which `bodies` read as it arrived. A
    * document the browser could not load, as when a page replaces itself with
-   * an unreachable one, fails with the browser's reason.
+   * an unreachable one, fails with the browser's reason. A read the browser
+   * holds past a command's limit is made again (`HeldRead.untilAnswered`),
+   * until the request's time ends the Fetch with `Timeout`, as for any page
+   * that used up its time.
    */
   const judged = Effect.fn("Fetcher.judged")(
     function*(request: FetchRequest, { bodies, page, snapshot }: OpenedPage, keep: KeepRead) {
-      const { drawnSizes, html, navigation } = yield* readJudged(page, snapshot)
+      const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(readJudged(page, snapshot))
       const { networkError, response } = navigation
       if (networkError !== undefined) {
         return yield* new NavigationFailed({
@@ -1209,7 +1225,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       }
       // The last capture given up: no document is waited for that none would capture.
       if (capture === 2) break
-      yield* awaitOwnNavigation(snapshot, loaderId, "networkQuiet", deadline)
+      // The Screenshot's step leaves a read the browser holds past a
+      // command's limit to fail, rather than making it again.
+      yield* awaitOwnNavigation(snapshot, loaderId, "networkQuiet", deadline, false)
       const taken = yield* readyToRead(
         request,
         opened,
@@ -1515,20 +1533,21 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * load, or whose renderer crashed, fails with its error, one that got no
    * answer with `NoAnswer`, and a block is the error `Blocked`. When the Retry
    * Rules `wait` after a block (`plan`), the page is given until the wait ends
-   * to replace itself, and each document it brings is judged. A page that was
-   * first a block and then replaced itself with one that is not, as a check in
-   * the browser does once it passes, gives how long that took, from the block's
-   * Verdict to the new page's. A page that is then no block runs the
-   * request's actions, if any: before the first that sends input, it tells
-   * `plan` that input begins and gives `beforeInput` how the page had ended
-   * until then. It then waits for the request's wait condition, if any
-   * (`ready`). All of it ends by `deadline`, and the page is read and judged
-   * again; one whose condition does not hold by then fails with `NotReady`,
-   * and an action fails as `Action.Prepared` says. The page's Screenshot,
-   * when the request asks for one, is taken last, of the document it returns
-   * or, when asked, of the block it fails with; a document that replaces it
-   * meanwhile is waited for until `deadline` too, and runs the actions if
-   * they have not run.
+   * to replace itself, and each document it brings is judged; a check of the
+   * page the browser holds is made again, as each read that judges the page
+   * is, until the request's time ends it. A page that was first a block and then
+   * replaced itself with one that is not, as a check in the browser does once
+   * it passes, gives how long that took, from the block's Verdict to the new
+   * page's. A page that is then no block runs the request's actions, if any:
+   * before the first that sends input, it tells `plan` that input begins and
+   * gives `beforeInput` how the page had ended until then. It then waits for
+   * the request's wait condition, if any (`ready`). All of it ends by
+   * `deadline`, and the page is read and judged again; one whose condition
+   * does not hold by then fails with `NotReady`, and an action fails as
+   * `Action.Prepared` says. The page's Screenshot, when the request asks for
+   * one, is taken last, of the document it returns or, when asked, of the
+   * block it fails with; a document that replaces it meanwhile is waited for
+   * until `deadline` too, and runs the actions if they have not run.
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
@@ -1568,7 +1587,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       : undefined
     if (waitEnds !== undefined) {
       while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds) {
-        const reached = yield* awaitOwnNavigation(snapshot, read.navigation.loaderId, "networkQuiet", waitEnds)
+        const reached = yield* awaitOwnNavigation(snapshot, read.navigation.loaderId, "networkQuiet", waitEnds, true)
         if (reached.loaderId === read.navigation.loaderId) break
         read = yield* judged(request, opened, keep)
       }
@@ -2235,7 +2254,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         from: Protocol.Network.LoaderId | undefined,
         deadline: number
       ) {
-        return yield* awaitOwnNavigation(snapshot, from, "load", deadline).pipe(
+        return yield* awaitOwnNavigation(snapshot, from, "load", deadline, false).pipe(
           Effect.map((reached) => reached.loaderId !== from && reached.loaded),
           Effect.catch((error) => {
             operationError = diagnosticError(error)
