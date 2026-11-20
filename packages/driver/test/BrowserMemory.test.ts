@@ -62,12 +62,17 @@ describe("parseSmapsRollup", () => {
 /**
  * A process that has exited and that its parent has not reaped, until the
  * scope closes: a shell's background child, the shell having replaced
- * itself with a program that never waits for it.
+ * itself with a program that never waits for it. The child exits only once
+ * the shell runs `sleep`, since the shell would reap it if it exited earlier,
+ * and stops waiting if the shell is gone; in the child, `$$` is still the
+ * shell's process ID.
  */
 const zombie = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
+  const script = `{ while [ -e /proc/$$ ] && [ "$(cat /proc/$$/comm)" != sleep ]; do sleep 0.01; done; } &
+echo $!; exec sleep 30`
   const parent = yield* Effect.acquireRelease(
-    Effect.sync(() => spawn("sh", ["-c", "true & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] })),
+    Effect.sync(() => spawn("sh", ["-c", script], { stdio: ["ignore", "pipe", "ignore"] })),
     (child) => Effect.sync(() => child.kill("SIGKILL"))
   )
   const id = yield* Effect.callback<number>((resume) => {
