@@ -8,7 +8,12 @@ import { Effect, Schema } from "effect"
  *   does once it passes, and judge each document it brings. Only after a
  *   block (`challenge`, `blocked` or `captcha`): a Fetch waits only on a
  *   page the Verdict reads as one.
- * - `escalate`: try again in the next Mode. Not available yet, so skipped.
+ * - `escalate`: try again in the next Mode, from `http` to `headless`, in the
+ *   same Session, whose cookies the page keeps, unless the page was a block,
+ *   when the attempt takes a new Session, as `new-session` does. Only a
+ *   request in `auto` escalates: one that names its Mode, or a page already
+ *   in `headless`, skips it. While it can run, an action before it in a rule
+ *   runs once in each Mode, so that the rule reaches it (see `RetryRules`).
  * - `new-session`: try again in a new Fresh Session, with a Persona of its
  *   own, and an exit of its own when Sessions leave through a Proxy Source.
  * - `new-exit`: try again in a new Session on another exit of the Proxy
@@ -51,14 +56,21 @@ const defaultWaitMs = Effect.succeed(15_000)
  * order, and a request may replace any of them, or the limits, leaving the
  * others at their defaults.
  *
- * An attempt is one page, loaded in one Session. When it ends with a Verdict,
- * the Fetch takes the first action of that Verdict's rule that it has not
- * yet taken for the page and that can run: a skipped action is passed over.
- * `wait` goes on with the same page, so that its Verdict may change; the
- * other actions that can run begin a new attempt, whose page starts each
- * rule from its beginning. When nothing is left to take, the Fetch ends with
- * the last attempt's outcome: a block is the error `Blocked`, which counts
- * the attempts made, and an `empty` page is a result.
+ * An attempt is one page, loaded in one Session, in one Mode. When it ends
+ * with a Verdict, the Fetch takes the first action of that Verdict's rule
+ * that it has not yet taken for the page and that can run: a skipped action
+ * is passed over. `wait` goes on with the same page, so that its Verdict may
+ * change; the other actions that can run begin a new attempt, whose page
+ * starts each rule from its beginning, so that `new-session`, say, can
+ * begin one attempt after another. One exception lets a rule reach
+ * `escalate`: while `escalate` can run, an action before it in the rule is
+ * passed over once an earlier attempt in the same Mode took it. So in
+ * `auto`, a page refused in `http` under the default `blocked` rule takes
+ * one new Session in `http`, then escalates to `headless`, where each new
+ * attempt again starts each rule from its beginning. When nothing is left
+ * to take, the Fetch ends with the last attempt's outcome: a block is the
+ * error `Blocked`, which counts the attempts made, and an `empty` page is a
+ * result.
  *
  * A new attempt starts only within `maxAttempts`, and while the request has
  * time left for its page and a turn among its Site's requests; otherwise the
@@ -98,7 +110,13 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * frame whose address names a CAPTCHA reads as `captcha` until it passes.
    */
   captcha: rule(RetryAction, ["wait", "new-session", "escalate"]),
-  /** A page with no content: by default `escalate`. */
+  /**
+   * A page with no content: by default `escalate`, since a page that its
+   * scripts fill shows nothing in `http` Mode, which runs none. A response in
+   * `http` Mode that is no page, such as an image, counts as `empty`, or as
+   * a block when the site refused it; a Fetch that ends in `http` with one
+   * that was not refused fails with `InvalidRequest`, which names its type.
+   */
   empty: rule(ActionWithoutWait, ["escalate"]),
   /** A page that could not be loaded, or whose renderer crashed: by default `new-exit`. */
   error: rule(ActionWithoutWait, ["new-exit"]),

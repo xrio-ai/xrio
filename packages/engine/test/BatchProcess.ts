@@ -51,6 +51,8 @@ const engine = (stateDirectory: string, echoEndpoint: string) =>
       stateDirectory,
       echoEndpoint,
       allow: ["127.0.0.1"],
+      // No request in auto probes http, so that each loads in headless, as these tests read it.
+      playbooks: { probeShare: 0 },
       jobs: { concurrency: 1, leaseMs }
     })
   }))

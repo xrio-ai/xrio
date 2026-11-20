@@ -299,7 +299,12 @@ export const Meta = Schema.Struct({
   /** The HTTP status of the site's final response. */
   status: Schema.Int,
   verdict: Verdict,
+  /**
+   * The Mode of the attempt that gave the result, which in `auto` may be a
+   * later one than the first, after the Retry Rules' `escalate`.
+   */
   mode: ResolvedMode,
+  /** The Session of the attempt that gave the result. */
   session: Schema.Struct({
     id: Schema.String,
     os: PersonaOs,

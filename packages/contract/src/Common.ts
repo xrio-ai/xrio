@@ -29,7 +29,13 @@ export type CountryCode = typeof CountryCode.Type
 export const Format = Schema.Literals(["markdown", "html", "rawHtml", "text", "links", "metadata"])
 export type Format = typeof Format.Type
 
-/** How a request may be carried out; `auto` lets Xrio choose and escalate. */
+/**
+ * How a request may be carried out. `auto`, the default, lets Xrio choose:
+ * it starts in `http` for a Site where enough of its latest requests in
+ * `http` succeeded, and otherwise in `headless`, now and then trying `http`
+ * to learn whether it does; and the Retry Rules' `escalate` moves it from
+ * `http` to `headless`. A request that names another Mode runs in it alone.
+ */
 export const Mode = Schema.Literals(["auto", "http", "headless", "headed"])
 export type Mode = typeof Mode.Type
 

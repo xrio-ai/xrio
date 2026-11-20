@@ -283,6 +283,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser l
           echoEndpoint: `${origin}/trace`,
           allow: ["127.0.0.1", "localhost"],
           siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 },
+          // No request in auto probes http, so that each loads in headless, as these tests read it.
+          playbooks: { probeShare: 0 },
           browserLimits: { sessionsPerBrowser: 1 }
         })
         const results = yield* Effect.gen(function*() {

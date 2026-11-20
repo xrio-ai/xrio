@@ -59,7 +59,9 @@ const fetcherOf = (options: {
       stateDirectory: yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(),
       echoEndpoint: options.echoEndpoint,
       ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
-      allow: ["127.0.0.1"]
+      allow: ["127.0.0.1"],
+      // No request in auto probes http, so that each loads in headless, as these tests read it.
+      playbooks: { probeShare: 0 }
     }))
     return Context.get(engine, Fetcher.Fetcher)
   })

@@ -114,7 +114,8 @@ export interface EngineOptions {
   readonly siteLimits?: Politeness.SiteLimitsSettings
   /**
    * How the Playbooks learn and forget: the Mode each pinned Site's attempts
-   * are to start in, and how long a Site is kept after its latest attempt.
+   * are to start in, how long a Site is kept after its latest attempt, and
+   * the share of requests in `auto` that probe a cheaper Mode.
    * Each setting left out takes its default, as `Playbook.PlaybookSettings`
    * gives it.
    */

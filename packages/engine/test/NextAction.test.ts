@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { RetryRules } from "@xrio/contract"
+import { type RetryAction, RetryRules } from "@xrio/contract"
 import * as NextAction from "../src/NextAction.ts"
 
 const defaults = new RetryRules({})
 
-const throughProxy = (attemptsLeft: number, pageCanWait = true): NextAction.Situation => ({
-  pageCanWait,
-  direct: false,
-  attemptsLeft
-})
+const throughProxy = (
+  attemptsLeft: number,
+  pageCanWait = true,
+  modeCanEscalate = false,
+  takenInMode: ReadonlySet<RetryAction> = new Set()
+): NextAction.Situation => ({ pageCanWait, direct: false, attemptsLeft, modeCanEscalate, takenInMode })
 
 describe("NextAction.next", () => {
   it("takes each Verdict's actions in order, passing over those taken and those that cannot run", () => {
     const situation = throughProxy(3)
     assert.strictEqual(NextAction.next(defaults, "challenge", new Set(), situation), "wait")
-    // `escalate` comes next, but there is no Mode to escalate to yet.
+    // `escalate` comes next, but the attempt has no Mode to escalate to.
     assert.strictEqual(NextAction.next(defaults, "challenge", new Set(["wait"]), situation), "new-session")
     assert.strictEqual(NextAction.next(defaults, "blocked", new Set(["wait"]), situation), "new-session")
     assert.strictEqual(NextAction.next(defaults, "captcha", new Set(["wait"]), situation), "new-session")
@@ -23,9 +24,56 @@ describe("NextAction.next", () => {
     assert.strictEqual(NextAction.next(defaults, "timeout", new Set(), situation), "new-exit")
   })
 
-  it("ends with an ok page, and with an empty one while no Mode can be escalated to", () => {
-    assert.isUndefined(NextAction.next(defaults, "ok", new Set(), throughProxy(3)))
+  it("ends with an ok page, and with an empty one when its attempt has no Mode to escalate to", () => {
+    assert.isUndefined(NextAction.next(defaults, "ok", new Set(), throughProxy(3, false, true)))
     assert.isUndefined(NextAction.next(defaults, "empty", new Set(), throughProxy(3)))
+  })
+
+  it("escalates to the next Mode while the attempt has one, as each Verdict's rule orders it", () => {
+    const escalating = throughProxy(3, false, true)
+    assert.strictEqual(NextAction.next(defaults, "empty", new Set(), escalating), "escalate")
+    // A page in http Mode cannot be waited on, so `challenge` escalates at once.
+    assert.strictEqual(NextAction.next(defaults, "challenge", new Set(), escalating), "escalate")
+    assert.strictEqual(NextAction.next(defaults, "blocked", new Set(), escalating), "new-session")
+    assert.strictEqual(NextAction.next(defaults, "captcha", new Set(), escalating), "new-session")
+    assert.strictEqual(NextAction.next(defaults, "error", new Set(), escalating), "new-exit")
+  })
+
+  it("passes over an action an earlier attempt in the Mode took on the way to an escalate that can run", () => {
+    const afterNewSession = throughProxy(2, false, true, new Set(["new-session"]))
+    assert.strictEqual(NextAction.next(defaults, "blocked", new Set(), afterNewSession), "escalate")
+    assert.strictEqual(NextAction.next(defaults, "captcha", new Set(), afterNewSession), "escalate")
+    // An action after `escalate` in its rule is never passed over.
+    const rules = new RetryRules({ blocked: ["escalate", "new-session"] })
+    assert.strictEqual(
+      NextAction.next(rules, "blocked", new Set(), throughProxy(2, false, false, new Set(["new-session"]))),
+      "new-session"
+    )
+    // A wait on a new attempt's page is its own, whatever the attempts before took.
+    assert.strictEqual(
+      NextAction.next(defaults, "blocked", new Set(), throughProxy(2, true, true, new Set(["new-session"]))),
+      "wait"
+    )
+  })
+
+  it("starts each new attempt's rule from its beginning where it cannot escalate, as a new Session can follow another", () => {
+    const tookNewSession = new Set<RetryAction>(["new-session"])
+    assert.strictEqual(
+      NextAction.next(defaults, "blocked", new Set(["wait"]), throughProxy(2, false, false, tookNewSession)),
+      "new-session"
+    )
+    assert.strictEqual(
+      NextAction.next(defaults, "captcha", new Set(["wait"]), throughProxy(2, false, false, tookNewSession)),
+      "new-session"
+    )
+    assert.strictEqual(
+      NextAction.next(defaults, "error", new Set(), throughProxy(2, false, true, new Set(["new-exit"]))),
+      "new-exit"
+    )
+  })
+
+  it("does not escalate past the attempt limit", () => {
+    assert.isUndefined(NextAction.next(defaults, "empty", new Set(), throughProxy(0, false, true)))
   })
 
   it("takes no wait once the attempt's page can no longer be waited on", () => {
@@ -39,7 +87,13 @@ describe("NextAction.next", () => {
   })
 
   it("takes no new exit when Sessions go Direct, from the machine's one address, but a new Session", () => {
-    const direct: NextAction.Situation = { pageCanWait: false, direct: true, attemptsLeft: 3 }
+    const direct: NextAction.Situation = {
+      pageCanWait: false,
+      direct: true,
+      attemptsLeft: 3,
+      modeCanEscalate: false,
+      takenInMode: new Set()
+    }
     assert.isUndefined(NextAction.next(defaults, "error", new Set(), direct))
     assert.isUndefined(NextAction.next(defaults, "timeout", new Set(), direct))
     assert.strictEqual(NextAction.next(defaults, "blocked", new Set(), direct), "new-session")

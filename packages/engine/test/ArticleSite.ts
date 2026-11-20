@@ -136,6 +136,8 @@ export const engineLayer = (
         echoEndpoint: site.url("127.0.0.1", "/trace"),
         allow: ["127.0.0.1", "localhost"],
         siteLimits: options.siteLimits ?? unlimited,
+        // No request in auto probes http, so that each loads in headless, as these tests read it.
+        playbooks: { probeShare: 0 },
         ...(options.concurrency === undefined ? {} : { jobs: { concurrency: options.concurrency } })
       }),
       Layer.succeed(ArticleSite, site)

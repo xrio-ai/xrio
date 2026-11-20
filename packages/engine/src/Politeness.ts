@@ -374,10 +374,11 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
 
 /**
  * Prepares what one of `site`'s requests needs, such as a Session, and then
- * takes its turn, which keeps its place in flight until everything prepared
- * is released: the turn's scope is forked from the calling one before
- * preparing, so that it closes last. A Site held until `deadline` or later
- * fails the request before anything is prepared.
+ * takes its turn, in a scope forked from the calling one before preparing:
+ * what `prepare` acquires in the calling scope is released before the turn,
+ * which keeps its place in flight until then. A caller whose `prepare`
+ * acquires in a scope of its own orders that release itself. A Site held
+ * until `deadline` or later fails the request before anything is prepared.
  */
 export const turnAfter = Effect.fn("Politeness.turnAfter")(function*<A, E, R>(
   politeness: Politeness["Service"],

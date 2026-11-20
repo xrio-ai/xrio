@@ -4,7 +4,19 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { ResolvedMode, Verdict } from "@xrio/contract"
-import { Context, Deferred, type Duration, Effect, Fiber, FileSystem, Layer, Logger, Path, Schema } from "effect"
+import {
+  Context,
+  Deferred,
+  type Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  Path,
+  Random,
+  Schema
+} from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import { DatabaseSync } from "node:sqlite"
@@ -476,6 +488,73 @@ describe("Playbooks", () => {
         assert.instanceOf(error, Playbook.InvalidPlaybookSettings, String(forgetAfterMs))
       }
       for (const forgetAfterMs of [0, Number.MAX_SAFE_INTEGER]) yield* playbooks({ forgetAfterMs })
+    }).pipe(Effect.scoped))
+
+  it.effect("starts a Site in headless until 18 of its latest 20 attempts in http succeeded, then in http", () =>
+    Effect.gen(function*() {
+      const service = yield* playbooks({ probeShare: 0 })
+      assert.strictEqual(yield* service.startingMode(acme), "headless")
+      // Successes in headless teach nothing of http.
+      yield* recordAll(service, acme, "headless", Array(20).fill("ok"))
+      yield* recordAll(service, acme, "http", Array(17).fill("ok"))
+      assert.strictEqual(yield* service.startingMode(acme), "headless")
+      yield* recordAll(service, acme, "http", ["ok"])
+      assert.strictEqual(yield* service.startingMode(acme), "http")
+      // Two failures among the latest 20 still start in http; a third, which
+      // pushes out an older success, does not.
+      yield* recordAll(service, acme, "http", ["blocked", "empty"])
+      assert.strictEqual(yield* service.startingMode(acme), "http")
+      yield* recordAll(service, acme, "http", ["challenge"])
+      assert.deepStrictEqual((yield* service.show(acme)).modes.http, {
+        attempts: 20,
+        succeeded: 17,
+        successRate: 17 / 20
+      })
+      assert.strictEqual(yield* service.startingMode(acme), "headless")
+      assert.strictEqual(yield* service.startingMode(news), "headless")
+    }).pipe(Effect.scoped))
+
+  it.effect("probes the Mode just cheaper than the one a Site is expected to succeed in, by its share of requests", () =>
+    Effect.gen(function*() {
+      const always = yield* playbooks({ probeShare: 1 })
+      assert.strictEqual(yield* always.startingMode(acme), "http")
+      // Nothing is cheaper than http.
+      yield* recordAll(always, acme, "http", Array(18).fill("ok"))
+      assert.strictEqual(yield* always.startingMode(acme), "http")
+
+      const byDefault = yield* playbooks()
+      const draws = 4_000
+      let probes = 0
+      for (let draw = 0; draw < draws; draw++) {
+        if ((yield* byDefault.startingMode(news)) === "http") probes++
+      }
+      // One in 20 by default: 200 expected, and 150 to 250 is more than
+      // five standard deviations either side.
+      assert.isAbove(probes, 150)
+      assert.isBelow(probes, 250)
+    }).pipe(Effect.scoped, Random.withSeed("probes")))
+
+  it.effect("starts a pinned Site in its pinned Mode, never probing it, and a pin to headed in headless", () =>
+    Effect.gen(function*() {
+      const service = yield* playbooks({
+        probeShare: 1,
+        pinnedModes: { "acme.example": "headless", "example-news.co.uk": "http", "example.com": "headed" }
+      })
+      yield* recordAll(service, acme, "http", Array(20).fill("ok"))
+      yield* recordAll(service, news, "http", Array(20).fill("blocked"))
+      assert.strictEqual(yield* service.startingMode(acme), "headless")
+      assert.strictEqual(yield* service.startingMode(news), "http")
+      assert.strictEqual(yield* service.startingMode(Site.Site.make("example.com")), "headless")
+    }).pipe(Effect.scoped))
+
+  it.effect("probes one request in 20 by default, and takes any share from 0 to 1", () =>
+    Effect.gen(function*() {
+      assert.strictEqual((yield* Schema.decodeEffect(Playbook.PlaybookSettings)({})).probeShare, 1 / 20)
+      for (const probeShare of [-0.1, 1.5, Infinity, Number.NaN]) {
+        const error = yield* Effect.flip(playbooks({ probeShare }))
+        assert.instanceOf(error, Playbook.InvalidPlaybookSettings, String(probeShare))
+      }
+      for (const probeShare of [0, 0.25, 1]) yield* playbooks({ probeShare })
     }).pipe(Effect.scoped))
 
   // A model of what the Playbook keeps: each Mode's latest 20 attempts.

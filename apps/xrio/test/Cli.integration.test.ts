@@ -64,8 +64,14 @@ const site = Effect.acquireRelease(
   ({ close }) => Effect.sync(close)
 )
 
-/** The flags that point `xrio` at the browser, the location database and the local site. */
+/**
+ * The flags that point `xrio` at the browser, the location database and the
+ * local site, in headless Mode: a request in auto may probe http, which the
+ * command offers no way to turn off, and these tests are not about auto.
+ */
 const settings = (origin: string) => [
+  "--mode",
+  "headless",
   "--browser",
   executablePath ?? "",
   "--location-database",

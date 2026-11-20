@@ -62,7 +62,7 @@ const fetchFlags = {
   mode: Flag.Literals("mode", Mode.literals).pipe(
     Flag.withDefault("auto"),
     Flag.withDescription(
-      "How to fetch: http for the page as the server sent it, without running it; headless to load it; auto, for now the same as headless; headed comes later"
+      "How to fetch: http for the page as the server sent it, without running it; headless to load it; auto, the default, to start in the Mode the Site's Playbook expects to succeed and move to headless when http falls short; headed comes later"
     )
   ),
   waitForSelector: Flag.String("wait-for-selector").pipe(

@@ -14,7 +14,7 @@ import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
-import { type PinnedModesSettings, Playbooks } from "../src/Playbook.ts"
+import { Playbooks, type PlaybookSettingsInput } from "../src/Playbook.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
@@ -157,6 +157,19 @@ const site = makeTextSite({
   ...Object.fromEntries(
     ["/playbook-empty", "/playbook-full"].map((path) => [path, html(200, page(`<p>${paragraph}</p>`))])
   ),
+  // A page whose script writes its content, which http Mode, running no
+  // script, reads as empty; its response sets a cookie, which the Session
+  // keeps. One for each test that reads its requests.
+  ...Object.fromEntries(["/written-by-script", "/written-by-script-diagnosed"].map((path) => [
+    path,
+    html(
+      200,
+      page(
+        `<script>document.body.innerHTML = "<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>"</script>`
+      ),
+      { "set-cookie": "visited=1" }
+    )
+  ])),
   // Read only by the test of the cache, which counts its requests.
   "/cached": html(200, page(`<article><h1>Kept</h1><p>${paragraph}</p></article>`)),
   // A refusal without a body, which the Fetch does not wait on.
@@ -304,18 +317,18 @@ const unlimited: SiteLimitsSettings = {
 /**
  * The Engine on `browser`, the browser under test unless given, with the IP
  * echo endpoint `echoEndpoint`, through `proxySource` or else Direct, and
- * `siteLimits`, or else none, and `pinnedModes`, or else none, keeping its
- * state in `stateDirectory`, or else a new directory, and taking cached
- * results only when a request asks. Its Guard opens loopback, where local
- * sites stand in for the web, and its location database places
- * 93.184.216.0/24 in Berlin.
+ * `siteLimits`, or else none, and Playbooks with `playbooks`, which probe no
+ * cheaper Mode unless they say, keeping its state in `stateDirectory`, or else
+ * a new directory, and taking cached results only when a request asks. Its
+ * Guard opens loopback, where local sites stand in for the web, and its
+ * location database places 93.184.216.0/24 in Berlin.
  */
 const engineLayer = (options: {
   readonly echoEndpoint: string
   readonly browser?: string
   readonly proxySource?: ProxySource
   readonly siteLimits?: SiteLimitsSettings
-  readonly pinnedModes?: PinnedModesSettings
+  readonly playbooks?: PlaybookSettingsInput
   readonly stateDirectory?: string
   readonly rates?: Cost.RatesSettings
 }) =>
@@ -338,27 +351,28 @@ const engineLayer = (options: {
       ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
       allow: ["127.0.0.1", "localhost"],
       siteLimits: options.siteLimits ?? unlimited,
-      ...(options.pinnedModes === undefined ? {} : { playbooks: { pinnedModes: options.pinnedModes } }),
+      // Unless a test asks for probes, no request in auto probes http, so
+      // that each loads in headless, as most tests read it.
+      playbooks: { probeShare: 0, ...options.playbooks },
       ...(options.rates === undefined ? {} : { rates: options.rates })
     })
   }))
 
 /**
  * The Engine with the local site beside it, which stands in for the web.
- * `echo` gives the IP echo endpoint; the Engine pins `pinnedModes`.
+ * `echo` gives the IP echo endpoint; the Engine has `siteLimits`, or else
+ * none, and Playbooks with `playbooks`, as `engineLayer` takes them.
  */
 const fetcherLayer = (
   echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>,
-  siteLimits?: SiteLimitsSettings,
-  pinnedModes?: PinnedModesSettings
+  options: { readonly siteLimits?: SiteLimitsSettings; readonly playbooks?: PlaybookSettingsInput } = {}
 ) =>
   Layer.unwrap(Effect.gen(function*() {
     const { origin, received } = yield* site
     return Layer.mergeAll(
       engineLayer({
         echoEndpoint: yield* echo(origin),
-        ...(siteLimits === undefined ? {} : { siteLimits }),
-        ...(pinnedModes === undefined ? {} : { pinnedModes })
+        ...options
       }),
       Layer.succeed(LocalSite)(LocalSite.of({ origin, received }))
     )
@@ -519,6 +533,15 @@ const headersOf = (received: ReadonlyArray<Received>, path: string) => {
   return sent[0]?.headers.map((header) => header.toLowerCase()) ?? []
 }
 
+/** The notes of a diagnosis on the attempts before its last, which the Retry Rules acted on. */
+const retried = (notes: ReadonlyArray<string>) => notes.filter((note) => note.startsWith("attempt "))
+
+/** The cookie header, in lower case, each request the site received for `path` carried, in order. */
+const cookiesOf = (received: ReadonlyArray<Received>, path: string) =>
+  received.filter(({ line }) => line.startsWith(`GET ${path} `)).map(({ headers }) =>
+    headers.map((header) => header.toLowerCase()).find((header) => header.startsWith("cookie:"))
+  )
+
 /** The client hints among a request's headers, in lower case, and its other headers, each in order. */
 const hints = (headers: ReadonlyArray<string>) => headers.filter((header) => header.startsWith("sec-ch-ua"))
 const rest = (headers: ReadonlyArray<string>) => headers.filter((header) => !header.startsWith("sec-ch-ua"))
@@ -534,13 +557,15 @@ const refusalNeverQuiet = (stalled: string) =>
   )
 
 /**
- * A site that refuses its first request for its page with `refusal`, as a
- * site may refuse a Session, and serves the article to every request after
- * it; with the statuses it answered the page's requests with.
+ * A site that refuses its first request for its page with `refusal`, of `type`,
+ * setting a cookie, as a site may refuse a Session, and serves the article to
+ * every request after it; with the statuses it answered the page's requests
+ * with, and the cookies each request carried.
  */
-const refusingFirst = (refusal = page("<h1>Access denied</h1>")) =>
+const refusingFirst = (refusal: string | Buffer = page("<h1>Access denied</h1>"), type = "text/html; charset=utf-8") =>
   Effect.gen(function*() {
     const statuses: Array<number> = []
+    const cookies: Array<string | undefined> = []
     const server = createServer((incoming, response) => {
       // The browser's own requests, such as for a favicon, are not the page's.
       if (incoming.url !== "/") {
@@ -549,10 +574,14 @@ const refusingFirst = (refusal = page("<h1>Access denied</h1>")) =>
       }
       const status = statuses.length === 0 ? 403 : 200
       statuses.push(status)
-      response.writeHead(status, { "content-type": "text/html; charset=utf-8" })
+      cookies.push(incoming.headers.cookie)
+      response.writeHead(status, {
+        "content-type": status === 403 ? type : "text/html; charset=utf-8",
+        ...(status === 403 ? { "set-cookie": "refused=1" } : {})
+      })
       response.end(status === 403 ? refusal : page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))
     })
-    return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, statuses }
+    return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, statuses, cookies }
   })
 
 /** How long after its load event a page of the waiting site changes: well past its default wait. */
@@ -1977,7 +2006,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   )
 
   layer(
-    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), unlimited, { "pinned-only.example": "http" }),
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+      playbooks: { pinnedModes: { "pinned-only.example": "http" } }
+    }),
     { excludeTestServices: true }
   )("and its Playbooks", (it) => {
     it.effect("teaches the Site's Playbook how each attempt in http Mode ended, under http", () =>
@@ -2084,6 +2115,28 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.isBelow(checks?.longestMs ?? Infinity, callerWaitMs)
       }))
 
+    it.effect("starts a request in auto in headless until 18 of its Site's latest 20 http attempts succeeded, then in http", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const modeOf = Effect.map(fetchPath("/article"), ({ meta }) => [meta.mode, meta.verdict, meta.attempts])
+        assert.deepStrictEqual(yield* modeOf, ["headless", "ok", 1])
+        for (let attempt = 0; attempt < 17; attempt++) {
+          yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
+        }
+        assert.deepStrictEqual(yield* modeOf, ["headless", "ok", 1])
+        yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
+        assert.deepStrictEqual(yield* modeOf, ["http", "ok", 1])
+        yield* playbooks.reset(local)
+      }))
+
+    it.effect("never escalates a request that names its Mode", () =>
+      Effect.gen(function*() {
+        const { meta } = yield* fetchPath("/written-by-script", { mode: "http" })
+        assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["http", "empty", 1])
+      }))
+
     it.effect("sends the same requests, naming no Site of a Playbook, whatever the Playbooks hold", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
@@ -2114,19 +2167,150 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { playbooks: { probeShare: 1 } }), {
+    excludeTestServices: true
+  })("and a probe of http in every request in auto", (it) => {
+    it.effect("escalates a page http reads as empty to headless in the same Session, and says it came from headless", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const { received } = yield* LocalSite
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const { data, meta } = yield* fetchPath("/written-by-script")
+        assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["headless", "ok", 2])
+        assert.include(data.markdown ?? "", "old stone bridges")
+        // The headless attempt carried the cookie the http attempt's response set.
+        assert.deepStrictEqual(cookiesOf(received, "/written-by-script"), [undefined, "cookie: visited=1"])
+        assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+          http: { attempts: 1, succeeded: 0, successRate: 0 },
+          headless: { attempts: 1, succeeded: 1, successRate: 1 }
+        })
+      }))
+
+    it.effect("escalates a refused page to headless in a new Session, after a new Session in http by default", () =>
+      Effect.gen(function*() {
+        // A rule that escalates at once: a new Session, which never had the refusal's cookie.
+        const escalating = yield* refusingFirst()
+        const fetcher = yield* Fetcher.Fetcher
+        const { meta } = yield* fetcher.fetch(
+          yield* request({ url: `${escalating.origin}/`, retryRules: { blocked: ["escalate"] } })
+        )
+        assert.deepStrictEqual(
+          [meta.mode, meta.verdict, meta.attempts, escalating.statuses, escalating.cookies],
+          ["headless", "ok", 2, [403, 200], [undefined, undefined]]
+        )
+        // The default rule takes a new Session first, in which http loads the page.
+        const byDefault = yield* refusingFirst()
+        const loaded = yield* fetcher.fetch(yield* request({ url: `${byDefault.origin}/` }))
+        assert.deepStrictEqual(
+          [loaded.meta.mode, loaded.meta.attempts, byDefault.statuses, byDefault.cookies],
+          ["http", 2, [403, 200], [undefined, undefined]]
+        )
+      }))
+
+    it.effect("loads a request with a wait condition in headless alone, even where the Site's Playbook starts in http", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const { received } = yield* LocalSite
+        const local = Site.Site.make("127.0.0.1")
+        const sent = () => received.filter(({ line }) => line.startsWith("GET /article ")).length
+        yield* playbooks.reset(local)
+        const waitFor = { type: "time", ms: 100 } as const
+        // A request without one would start in http: first as a probe, then
+        // as the Playbook expects, after 18 successes there.
+        for (const why of ["probed", "learned"] as const) {
+          assert.strictEqual(yield* playbooks.startingMode(local), "http", why)
+          const before = sent()
+          const { meta } = yield* fetchPath("/article", { waitFor })
+          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts, sent() - before], ["headless", "ok", 1, 1])
+          for (let attempt = 0; attempt < 18; attempt++) {
+            yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
+          }
+        }
+        yield* playbooks.reset(local)
+      }))
+
+    it.effect("escalates a check http reads as a refusal to headless under the default rules, after one new Session", () =>
+      Effect.gen(function*() {
+        const { received } = yield* LocalSite
+        const sent = () => received.filter(({ line }) => line.startsWith("GET /checked-twice ")).length
+        const before = sent()
+        // A 403 whose script lets the page through in a browser, which http,
+        // running no script, reads as a refusal every time.
+        const { data, meta } = yield* fetchPath("/checked-twice", { timeoutMs: 30_000 * timeScale })
+        assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts, sent() - before], ["headless", "ok", 3, 3])
+        assert.include(data.markdown ?? "", "Visible destination content")
+      }))
+
+    it.effect("escalates a response http cannot read as a page to headless, as a request in headless loads it", () =>
+      Effect.gen(function*() {
+        const { received } = yield* LocalSite
+        const before = received.filter(({ line }) => line.startsWith("GET /held-image ")).length
+        const headless = yield* ended(fetchPath("/held-image", { mode: "headless" }))
+        const auto = yield* ended(fetchPath("/held-image"))
+        // In http Mode alone, it is an error that names its type.
+        const named = yield* Effect.flip(fetchPath("/held-image", { mode: "http" }))
+        assert.deepStrictEqual([auto, named._tag], [headless, "InvalidRequest"])
+        assert.include(named.message, "is image/png, not a page")
+        // headless once, auto in http and then headless, http once.
+        assert.strictEqual(received.filter(({ line }) => line.startsWith("GET /held-image ")).length - before, 4)
+      }))
+
+    it.effect("meets a refusal served as an image as a block, escalating it in a new Session", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const refusing = yield* refusingFirst(onePixel, "image/png")
+        const { meta } = yield* fetcher.fetch(
+          yield* request({ url: `${refusing.origin}/`, retryRules: { blocked: ["escalate"] } })
+        )
+        assert.deepStrictEqual(
+          [meta.mode, meta.verdict, meta.attempts, refusing.statuses, refusing.cookies],
+          ["headless", "ok", 2, [403, 200], [undefined, undefined]]
+        )
+        // In http Mode alone, the refusal is Blocked, not a response that is no page.
+        const named = yield* refusingFirst(onePixel, "image/png")
+        const error = yield* Effect.flip(
+          fetcher.fetch(yield* request({ url: `${named.origin}/`, mode: "http", retryRules: { blocked: [] } }))
+        )
+        assert.deepStrictEqual([error._tag, error._tag === "Blocked" ? error.verdict : ""], ["Blocked", "blocked"])
+      }))
+
+    it.effect("loads a diagnostic attempt in headless, neither probing http nor escalating", () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* LocalSite
+        const { data, meta } = yield* fetchPath("/article")
+        // A Fetch in this Engine starts in http.
+        assert.deepStrictEqual([meta.mode, data.markdown?.includes("old stone bridges")], ["http", true])
+        // The page's script wrote its content, so the browser loaded it, once.
+        const written = yield* fetcherDiagnose(`${origin}/written-by-script-diagnosed`)
+        assert.deepStrictEqual([written.verdict, retried(written.notes)], ["ok", []])
+        assert.include(written.html, "old stone bridges")
+        assert.lengthOf(cookiesOf(received, "/written-by-script-diagnosed"), 1)
+        // An empty page, which a Fetch would escalate, ends its one attempt.
+        const empty = yield* fetcherDiagnose(`${origin}/blank`)
+        assert.deepStrictEqual([empty.verdict, retried(empty.notes)], ["empty", []])
+      }))
+  })
+
   layer(NodeServices.layer, { excludeTestServices: true })("and a Playbook it cannot write, or a crash", (it) => {
-    it.effect("logs a Playbook it cannot write, and returns the page", () =>
+    it.effect("logs a Playbook it cannot read or write, and returns the page, loaded in headless", () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const stateDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-        const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, stateDirectory }))
+        // Pinned to http, where a Playbook that could be read would start it.
+        const engine = yield* Layer.build(engineLayer({
+          echoEndpoint: `${origin}/trace`,
+          stateDirectory,
+          playbooks: { pinnedModes: { "127.0.0.1": "http" } }
+        }))
         // Another connection to the Engine's database takes the Playbooks' table away.
         const other = yield* Storage.layer(stateDirectory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         yield* other.sql`DROP TABLE playbook_attempts`
         const { value: { meta }, messages } = yield* logging(
           Context.get(engine, Fetcher.Fetcher).fetch(yield* request({ url: `${origin}/article` }))
         )
-        assert.strictEqual(meta.verdict, "ok")
+        assert.deepStrictEqual([meta.verdict, meta.mode], ["ok", "headless"])
+        assert.include(messages, "The Site's Playbook could not be read, so the Fetch starts in headless")
         assert.include(messages, "The Site's Playbook could not learn from the attempt")
       }))
 
@@ -2154,7 +2338,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
   })
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { ...unlimited, maxInFlight: 1 }), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: { ...unlimited, maxInFlight: 1 } }), {
     excludeTestServices: true
   })("and one request of a Site in flight at a time", (it) => {
     it.effect(
@@ -2187,7 +2371,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   // its own, since each holds the Site 127.0.0.1.
   const honoringRetryAfter = { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
   })("and a Site that answers 429 with a page that never ends", (it) => {
     it.effect("holds the Site from the moment a 429's Retry-After arrives, while its page still loads", () =>
@@ -2208,7 +2392,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
   })("and a Site whose page sends itself on to a 429 that never ends", (it) => {
     it.effect("holds the Site for the 429's Retry-After as it arrives, though the first document answered 200", () =>
@@ -2229,7 +2413,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
   })("and a Site whose refusal replaces itself with a 429 after its navigation", (it) => {
     it.effect("holds the Site for a 429 the page reaches while the Fetch waits for it to replace itself", () =>
@@ -2253,7 +2437,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
   })("and a Site that answers a held navigation with a 429", (it) => {
     it.effect("holds the Site for the Retry-After of a response held in http Mode", () =>
@@ -2272,7 +2456,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
   })("and a Site that answers a held navigation with a 429 that never ends", (it) => {
     it.effect("holds the Site from the moment a held 429's Retry-After arrives, while its body still comes", () =>
@@ -2290,7 +2474,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
   })("and a Site that answers a held navigation with a 429 whose body never comes in time", (it) => {
     it.effect("holds the Site for a held 429's Retry-After after its Fetch has run out of time", () =>
@@ -2307,7 +2491,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
-  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), honoringRetryAfter), {
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: honoringRetryAfter }), {
     excludeTestServices: true
   })("and a Site that answers 429 with a short Retry-After", (it) => {
     it.effect("fails with SiteHeld, which says when the hold ends, for a caller that may wait so long", () =>
@@ -2360,9 +2544,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
   layer(
     fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
-      ...unlimited,
-      backoffMs: 600_000,
-      maxBackoffMs: 600_000
+      siteLimits: {
+        ...unlimited,
+        backoffMs: 600_000,
+        maxBackoffMs: 600_000
+      }
     }),
     { excludeTestServices: true }
   )("and a backoff, and a held navigation the network refuses", (it) => {
@@ -2381,9 +2567,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
   layer(
     fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
-      ...unlimited,
-      backoffMs: 2_000 * timeScale,
-      maxBackoffMs: 600_000
+      siteLimits: {
+        ...unlimited,
+        backoffMs: 2_000 * timeScale,
+        maxBackoffMs: 600_000
+      }
     }),
     { excludeTestServices: true }
   )("and a backoff that doubles", (it) => {
@@ -2410,9 +2598,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
   layer(
     fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
-      ...unlimited,
-      backoffMs: 600_000,
-      maxBackoffMs: 600_000
+      siteLimits: {
+        ...unlimited,
+        backoffMs: 600_000,
+        maxBackoffMs: 600_000
+      }
     }),
     { excludeTestServices: true }
   )("and a backoff", (it) => {
