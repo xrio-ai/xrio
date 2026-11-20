@@ -8,6 +8,13 @@ import * as JobQueue from "../src/JobQueue.ts"
 import * as Storage from "../src/Storage.ts"
 import { start, Words } from "./JobQueueProcess.ts"
 
+/** Every item of a job, which the tests' jobs are few enough to read in one part. */
+const everyItem = <Item, Result, Failure>(
+  queue: JobQueue.JobQueue["Service"],
+  kind: JobQueue.JobKind<Item, Result, Failure>,
+  job: JobQueue.JobId
+) => Effect.map(queue.items(kind, job, { limit: 1_000 }), (part) => part.items)
+
 /** The job queue in `directory`, as an Engine without handlers sees it, open until the scope closes. */
 const openQueue = (directory: string) =>
   JobQueue.layer({ handlers: [], concurrency: 1 }).pipe(
@@ -50,7 +57,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, across Engin
 
       const queue = yield* openQueue(directory)
       assert.deepStrictEqual(
-        (yield* queue.items(Words, job)).map(({ input, status, attempts, outcome }) => ({
+        (yield* everyItem(queue, Words, job)).map(({ input, status, attempts, outcome }) => ({
           input,
           status,
           attempts,
@@ -104,7 +111,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, across Engin
       assert.deepStrictEqual(runs.map(({ exit }) => exit._tag), ["Failure", "Failure", "Failure", "Success"])
 
       const queue = yield* openQueue(directory)
-      const [one, stop, three] = yield* queue.items(Words, job)
+      const [one, stop, three] = yield* everyItem(queue, Words, job)
       assert.deepStrictEqual(one?.outcome, { _tag: "Succeeded", result: "ONE" })
       assert.deepStrictEqual(stop?.outcome, {
         _tag: "Abandoned",

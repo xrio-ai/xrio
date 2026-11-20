@@ -64,7 +64,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
           // Each page's event as it ended, numbered in that order.
           assert.deepStrictEqual(events.map((event) => event.sequence), [1, 2, 3, 4, 5, 6])
 
-          const pages = yield* batcher.pages(batch)
+          const pages = (yield* batcher.pages(batch)).pages
           assert.deepStrictEqual(pages.map((page) => page.url), urls)
           assert.deepStrictEqual(pages.map((page) => page.status), [
             "succeeded",
@@ -115,7 +115,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
           const [first] = yield* Stream.runCollect(Stream.take(batcher.events(batch), 1))
           assert.strictEqual(first?.type === "pageEnded" ? first.position : -1, 1)
           // The slow page had not ended when the quick one was reported.
-          assert.strictEqual((yield* batcher.pages(batch))[0]?.status, "running")
+          assert.strictEqual((yield* batcher.pages(batch)).pages[0]?.status, "running")
           assert.deepStrictEqual(endedPositions(yield* eventsOf(batch)), [1, 0])
         }))
 
@@ -132,7 +132,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
           })
           const batch = yield* batcher.submit(request)
           yield* eventsOf(batch)
-          const pages = yield* batcher.pages(batch)
+          const pages = (yield* batcher.pages(batch)).pages
           assert.deepStrictEqual(pages.map((page) => page.url), urls)
           // A page not clicked never shows the paragraph, and one read without
           // waiting for it is read as soon as the click ends, well within the
@@ -178,7 +178,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
             failed: 0,
             cancelled: 4
           })
-          assert.deepStrictEqual((yield* batcher.pages(batch)).map((batchPage) => batchPage.status), [
+          assert.deepStrictEqual((yield* batcher.pages(batch)).pages.map((batchPage) => batchPage.status), [
             "cancelled",
             "cancelled",
             "cancelled",
@@ -261,7 +261,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
         const batch = yield* batcher.submit(batchOf(urls, timeoutMs))
         yield* eventsOf(batch)
 
-        const pages = yield* batcher.pages(batch)
+        const pages = (yield* batcher.pages(batch)).pages
         assert.deepStrictEqual(pages.map((page) => page.status), ["failed", "succeeded", "succeeded", "succeeded"])
         assert.strictEqual(pages[0]?.status === "failed" ? pages[0].error.type : "", "blocked")
         const limited = site.visits.find((visit) => visit.path === "/limited")
@@ -302,7 +302,10 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
         yield* eventsOf(batch)
         yield* Fiber.join(limiting)
 
-        assert.deepStrictEqual((yield* batcher.pages(batch)).map((page) => page.status), ["succeeded", "succeeded"])
+        assert.deepStrictEqual((yield* batcher.pages(batch)).pages.map((page) => page.status), [
+          "succeeded",
+          "succeeded"
+        ])
         const refused = site.visits.find((visit) => visit.path === "/limited")
         const near = site.visits.filter((visit) => visit.path === "/article/near")
         const far = site.visits.find((visit) => visit.path === "/article/far")
@@ -330,7 +333,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
         assert.deepStrictEqual((yield* batcher.get(batch)).pages.queued, 3)
         yield* batcher.cancel(batch)
 
-        assert.deepStrictEqual((yield* batcher.pages(batch)).map((page) => page.status), [
+        assert.deepStrictEqual((yield* batcher.pages(batch)).pages.map((page) => page.status), [
           "failed",
           "cancelled",
           "cancelled",

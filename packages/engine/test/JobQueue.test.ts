@@ -30,6 +30,16 @@ import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 
+/** `count` positions from `first` on. */
+const positionsFrom = (first: number, count: number) => Array.from({ length: count }, (_, index) => first + index)
+
+/** Every item of a job, which the tests' jobs are few enough to read in one part. */
+const everyItem = <Item, Result, Failure>(
+  queue: JobQueue.JobQueue["Service"],
+  kind: JobQueue.JobKind<Item, Result, Failure>,
+  job: JobQueue.JobId
+) => Effect.map(queue.items(kind, job, { limit: 1_000 }), (part) => part.items)
+
 // Items are words: `fail <word>` fails with the word and `die` dies; any
 // other word succeeds in capitals.
 const Echo = JobQueue.makeKind("echo", {
@@ -81,7 +91,7 @@ const eventsOf = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId, afte
 
 /** The items of a job of echo items, each as its status and outcome. */
 const outcomesOf = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId) =>
-  Effect.map(queue.items(Echo, job), (items) => items.map(({ status, outcome }) => ({ status, outcome })))
+  Effect.map(everyItem(queue, Echo, job), (items) => items.map(({ status, outcome }) => ({ status, outcome })))
 
 /**
  * A handler of echo items that waits, for each, until the test lets it end,
@@ -123,6 +133,43 @@ const heldHandler = Effect.gen(function*() {
 const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
 
 describe("JobQueue", () => {
+  it.live("reads a range of a job's items, and decodes no outcome outside it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 4 })
+      const words = Array.from({ length: 25 }, (_, index) => `word${index}`)
+      const job = yield* queue.submit(Echo, words)
+      yield* eventsOf(queue, job)
+      const positions = (range: JobQueue.ItemRange) =>
+        Effect.map(queue.items(Echo, job, range), ({ items, next }) => ({
+          positions: items.map(({ position }) => position),
+          next
+        }))
+      assert.deepStrictEqual(yield* positions({ limit: 10 }), { positions: positionsFrom(0, 10), next: 9 })
+      assert.deepStrictEqual(yield* positions({ after: 9, limit: 10 }), { positions: positionsFrom(10, 10), next: 19 })
+      assert.deepStrictEqual(yield* positions({ after: 19, limit: 10 }), {
+        positions: positionsFrom(20, 5),
+        next: undefined
+      })
+      assert.deepStrictEqual(yield* positions({ after: 14, limit: 10 }), {
+        positions: positionsFrom(15, 10),
+        next: undefined
+      })
+      assert.deepStrictEqual(yield* positions({ after: 24, limit: 10 }), { positions: [], next: undefined })
+      // SQLite reads a negative limit as none, which would read every outcome:
+      // refused for what it is, on a job every outcome of which still reads.
+      for (const limit of [0, -1, 1.5]) {
+        assert.deepStrictEqual(
+          yield* Effect.flip(queue.items(Echo, job, { limit })),
+          new JobQueue.JobQueueFailed({ reason: `a range's limit must be a whole number above 0, not ${limit}` })
+        )
+      }
+      // An outcome past the range that no longer reads as the kind's is not read.
+      yield* storage.sql`UPDATE job_items SET outcome = 'not JSON' WHERE job_id = ${job} AND position = 24`
+      assert.deepStrictEqual(yield* positions({ limit: 10 }), { positions: positionsFrom(0, 10), next: 9 })
+      assert.strictEqual((yield* Effect.flip(queue.items(Echo, job, { limit: 25 })))._tag, "JobQueueFailed")
+    }))
+
   it.live("runs each item of a job once and records how it ended, with an event for each and one for the job", () =>
     Effect.gen(function*() {
       const queue = yield* echoQueue()
@@ -133,7 +180,7 @@ describe("JobQueue", () => {
         { _tag: "ItemEnded", sequence: 3, position: 2, outcome: { _tag: "Succeeded", result: "THREE" } },
         { _tag: "JobEnded", sequence: 4, status: "completed" }
       ])
-      assert.deepStrictEqual(yield* queue.items(Echo, job), [
+      assert.deepStrictEqual(yield* everyItem(queue, Echo, job), [
         { position: 0, input: "one", status: "succeeded", attempts: 1, outcome: { _tag: "Succeeded", result: "ONE" } },
         {
           position: 1,
@@ -286,7 +333,7 @@ describe("JobQueue", () => {
 
       const job = yield* queue.submit(Echo, ["one"])
       const Other = JobQueue.makeKind("other", { item: Schema.String, result: Schema.String, error: Schema.String })
-      assert.deepStrictEqual(yield* Effect.flip(queue.items(Other, job)), new JobQueue.JobNotFound({ job }))
+      assert.deepStrictEqual(yield* Effect.flip(everyItem(queue, Other, job)), new JobQueue.JobNotFound({ job }))
       assert.deepStrictEqual(
         yield* Effect.flip(Stream.runCollect(queue.events(Other, job))),
         new JobQueue.JobNotFound({ job })
@@ -378,7 +425,7 @@ describe("JobQueue", () => {
       yield* held.release("two")
       yield* eventsOf(queue, job).pipe(Effect.timeout("4 seconds"))
       assert.deepStrictEqual(
-        (yield* queue.items(Echo, job)).map(({ status, attempts }) => ({ status, attempts })),
+        (yield* everyItem(queue, Echo, job)).map(({ status, attempts }) => ({ status, attempts })),
         [{ status: "succeeded", attempts: 1 }, { status: "succeeded", attempts: 1 }]
       )
     }).pipe(Effect.scoped))
@@ -447,7 +494,7 @@ describe("JobQueue", () => {
       yield* eventsOf(queue, after).pipe(Effect.timeout("4 seconds"))
       yield* eventsOf(queue, broken).pipe(Effect.timeout("4 seconds"))
       assert.deepStrictEqual(
-        (yield* queue.items(Echo, broken)).map(({ status, attempts }) => ({ status, attempts })),
+        (yield* everyItem(queue, Echo, broken)).map(({ status, attempts }) => ({ status, attempts })),
         [{ status: "succeeded", attempts: 2 }]
       )
     }).pipe(Effect.scoped))
@@ -529,7 +576,7 @@ describe("JobQueue", () => {
       const [rows] = yield* storage.sql<{ readonly items: number }>`SELECT COUNT(*) AS items FROM job_items`
       assert.strictEqual(rows?.items, 2)
       assert.strictEqual((yield* Effect.flip(queue.get(job)))._tag, "JobNotFound")
-      assert.strictEqual((yield* Effect.flip(queue.items(Echo, job)))._tag, "JobNotFound")
+      assert.strictEqual((yield* Effect.flip(everyItem(queue, Echo, job)))._tag, "JobNotFound")
       assert.deepStrictEqual(yield* queue.list, [])
     }).pipe(Effect.scoped))
 
@@ -570,7 +617,7 @@ describe("JobQueue", () => {
       const sizes: Array<number> = []
       const watching = yield* Effect.forkChild(Effect.gen(function*() {
         while (true) {
-          const read = yield* Effect.exit(reading.items(Echo, job))
+          const read = yield* Effect.exit(everyItem(reading, Echo, job))
           if (Exit.isFailure(read)) return
           sizes.push(read.value.length)
           yield* Effect.yieldNow
@@ -608,14 +655,20 @@ describe("JobQueue", () => {
       const sql = new Proxy(storage.sql, {
         apply: (target, self, args: Parameters<typeof storage.sql>) => {
           const [strings] = args
-          if (Array.isArray(strings) && strings.join("").includes("FROM job_items")) startRemoving()
+          // A statement, not a fragment built for one, such as a column list.
+          if (
+            Array.isArray(strings) && strings[0]?.trimStart().startsWith("SELECT") &&
+            strings.join("").includes("FROM job_items")
+          ) {
+            startRemoving()
+          }
           return Reflect.apply(target, self, args)
         }
       })
       const reading = yield* openQueue<never>({ ...storage, sql }, { handlers: [], concurrency: 0 })
       job = yield* reading.submit(Echo, Array.from({ length: 250 }, (_, index) => `word ${index}`))
       yield* reading.cancel(job)
-      const read = yield* Effect.exit(reading.items(Echo, job))
+      const read = yield* Effect.exit(everyItem(reading, Echo, job))
       assert.isTrue(removing)
       if (Exit.isSuccess(read)) {
         assert.strictEqual(read.value.length, 250)
@@ -624,6 +677,72 @@ describe("JobQueue", () => {
           Exit.findErrorOption(read).pipe(Option.map((error) => error._tag)),
           Option.some("JobNotFound")
         )
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives a reader a part of a job, with where it goes on, or nothing, when a removal commits as it reads", () =>
+    Effect.gen(function*() {
+      const path = yield* Path.Path
+      // The removal commits before the reader's first statement, which finds
+      // the job; before its second, which reads the part; or before any
+      // statement after that, of which there is none: the part gives, in its
+      // own statement under the job's check, the position to read the next
+      // part after. Each case checks the statement it removed before, so that
+      // one of the queue's own, as its removal loop's, cannot take its place.
+      for (
+        const { before, statement } of [
+          { before: 1, statement: "FROM jobs j WHERE id" },
+          { before: 2, statement: "FROM job_items i" },
+          { before: 3, statement: undefined }
+        ]
+      ) {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* diskStorage(directory)
+        // Another Engine's connection, which starts removing the job: its time
+        // set to the epoch, and the items after the part, so that a read
+        // without the job's check would find the part and no item after it.
+        const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
+        yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
+        let job: JobQueue.JobId | undefined
+        let statements = 0
+        let removedBefore: string | undefined
+        const sql = new Proxy(storage.sql, {
+          apply: (target, self, args: Parameters<typeof storage.sql>) => {
+            const [strings] = args
+            // A statement, not a fragment built for one, such as a column list.
+            if (job !== undefined && Array.isArray(strings) && strings[0]?.trimStart().startsWith("SELECT")) {
+              statements++
+              if (statements === before) {
+                removedBefore = strings.join("?")
+                other.exec("BEGIN IMMEDIATE")
+                other.prepare("UPDATE jobs SET expires_at = 0 WHERE id = ?").run(job)
+                other.prepare("DELETE FROM job_items WHERE job_id = ? AND position >= 10").run(job)
+                other.exec("COMMIT")
+              }
+            }
+            return Reflect.apply(target, self, args)
+          }
+        })
+        const reading = yield* openQueue<never>({ ...storage, sql }, { handlers: [], concurrency: 0 })
+        const submitted = yield* reading.submit(Echo, Array.from({ length: 15 }, (_, index) => `word ${index}`))
+        yield* reading.cancel(submitted)
+        job = submitted
+        const read = yield* Effect.exit(reading.items(Echo, submitted, { limit: 10 }))
+        if (statement === undefined) assert.isUndefined(removedBefore, `removed before statement ${before}`)
+        else assert.include(removedBefore ?? "", statement, `removed before statement ${before}`)
+        if (Exit.isSuccess(read)) {
+          assert.deepStrictEqual(
+            { positions: read.value.items.map(({ position }) => position), next: read.value.next },
+            { positions: positionsFrom(0, 10), next: 9 },
+            `removed before statement ${before}`
+          )
+        } else {
+          assert.deepStrictEqual(
+            Exit.findErrorOption(read).pipe(Option.map((error) => error._tag)),
+            Option.some("JobNotFound"),
+            `removed before statement ${before}`
+          )
+        }
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -822,7 +941,7 @@ const visitQueue = (options: {
 
 /** The status of each item of `job`, in order. */
 const statusesOf = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId) =>
-  Effect.map(queue.items(Visit, job), (items) => items.map((item) => item.status))
+  Effect.map(everyItem(queue, Visit, job), (items) => items.map((item) => item.status))
 
 describe("JobQueue with its Sites' politeness limits", () => {
   it.effect("starts other Sites' items while a Site's wait for their places", () =>
@@ -899,7 +1018,7 @@ describe("JobQueue with its Sites' politeness limits", () => {
           "news/2": 11_000,
           "shop/late": startsAt
         })
-        const items = yield* queue.items(Visit, job)
+        const items = yield* everyItem(queue, Visit, job)
         assert.deepStrictEqual(items.map((item) => [item.status, item.attempts]), [
           ["succeeded", 1],
           ["succeeded", 1],
@@ -1023,7 +1142,7 @@ describe("JobQueue with its Sites' politeness limits", () => {
       assert.deepStrictEqual(Object.fromEntries(starts), { "shop/limited": 0, "shop/after": 130_000 })
       yield* later("15 seconds")
       const job = JobQueue.JobId.make("old")
-      assert.deepStrictEqual((yield* queue.items(Visit, job)).map((item) => [item.status, item.attempts]), [
+      assert.deepStrictEqual((yield* everyItem(queue, Visit, job)).map((item) => [item.status, item.attempts]), [
         ["succeeded", 1],
         ["succeeded", 1]
       ])
@@ -1073,7 +1192,7 @@ describe("JobQueue with its Sites' politeness limits", () => {
       // Taken up as soon as the Site's place is free.
       yield* Deferred.succeed(release, undefined)
       yield* Stream.runDrain(queue.events(OneSite, job))
-      assert.deepStrictEqual((yield* queue.items(OneSite, job)).map((item) => [item.status, item.attempts]), [
+      assert.deepStrictEqual((yield* everyItem(queue, OneSite, job)).map((item) => [item.status, item.attempts]), [
         ["succeeded", 1],
         ["succeeded", 2]
       ])

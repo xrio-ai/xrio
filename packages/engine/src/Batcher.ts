@@ -10,6 +10,7 @@ import {
   type HttpUrl,
   Internal,
   type JobId,
+  maxFetchUrls,
   NotFound,
   toErrorReport,
   XrioError
@@ -43,8 +44,19 @@ export class Batcher extends Context.Service<Batcher, {
   readonly submit: (request: BatchRequest) => Effect.Effect<JobId, Internal>
   /** A Batch, and how many of its pages are where. */
   readonly get: (batch: JobId) => Effect.Effect<Batch, NotFound | Internal>
-  /** A Batch's pages, in the order of its URLs, with the result or error of each that ended. */
-  readonly pages: (batch: JobId) => Effect.Effect<ReadonlyArray<BatchPage>, NotFound | Internal>
+  /**
+   * A part of a Batch's pages, in the order of its URLs, with the result or
+   * error of each that ended: at most `maxFetchUrls`, after the position
+   * `after`, from the first without it, so that one read holds at most as
+   * many pages' results as one Fetch gives. `next` is the position of the
+   * last page given, to read the part after it, while more remain. This is
+   * the Engine's own interface: how an interface over HTTP pages a Batch's
+   * results is for the contract to settle when that interface is built.
+   */
+  readonly pages: (
+    batch: JobId,
+    options?: { readonly after?: number }
+  ) => Effect.Effect<BatchPages, NotFound | Internal>
   /**
    * A Batch's progress events after the one numbered `after` (from the
    * first without it): those already recorded, then each as it happens,
@@ -73,6 +85,12 @@ export interface HandlerOptions {
    * out, in its place, a hold that ends within its own time, as a Fetch does.
    */
   readonly maxSiteWaitMs: number
+}
+
+/** A part of a Batch's pages, and the position to read the next part after, while more remain. */
+export interface BatchPages {
+  readonly pages: ReadonlyArray<BatchPage>
+  readonly next?: number
 }
 
 /**
@@ -144,9 +162,11 @@ export const make = Effect.fn("Batcher.make")(function*() {
     } satisfies Batch
   })
 
-  const pages = Effect.fn("Batcher.pages")(function*(batch: JobId) {
-    const items = yield* queue.items(kind, batch).pipe(Effect.mapError(asContractError(batch)))
-    return items.map(({ input, status, outcome }): BatchPage => {
+  const pages = Effect.fn("Batcher.pages")(function*(batch: JobId, options: { readonly after?: number } = {}) {
+    const { items, next } = yield* queue.items(kind, batch, { after: options.after, limit: maxFetchUrls }).pipe(
+      Effect.mapError(asContractError(batch))
+    )
+    const part = items.map(({ input, status, outcome }): BatchPage => {
       if (outcome !== undefined) return endedPage(input.url, outcome)
       // An item ends with an outcome unless a cancel stopped it.
       return {
@@ -154,6 +174,7 @@ export const make = Effect.fn("Batcher.make")(function*() {
         status: status === "cancelled" ? "cancelled" : status === "queued" ? "queued" : "running"
       }
     })
+    return next === undefined ? { pages: part } : { pages: part, next }
   })
 
   const events = (

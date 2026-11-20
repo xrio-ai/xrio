@@ -29,8 +29,9 @@ export class JobNotFound extends Schema.TaggedError<JobNotFound>()("JobNotFound"
 }) {}
 
 /**
- * The queue could not do what was asked: its storage failed, or an item or
- * outcome could not be written or read as its kind's schemas say.
+ * The queue could not do what was asked: its storage failed, an item or
+ * outcome could not be written or read as its kind's schemas say, or a range
+ * of items it was asked for is not one.
  */
 export class JobQueueFailed extends Schema.TaggedError<JobQueueFailed>()("JobQueueFailed", {
   reason: Schema.String
@@ -128,6 +129,18 @@ export interface ItemState<Item, Result, Failure> {
   readonly outcome: ItemOutcome<Result, Failure> | undefined
 }
 
+/** Which of a job's items to read: at most `limit` of them, after the position `after`, from the first without it. */
+export interface ItemRange {
+  readonly after?: number | undefined
+  readonly limit: number
+}
+
+/** A part of a job's items, and while more follow, the position to read the next part after. */
+export interface ItemsPart<Item, Result, Failure> {
+  readonly items: ReadonlyArray<ItemState<Item, Result, Failure>>
+  readonly next?: number
+}
+
 /**
  * A step in a job's progress, numbered from 1 within the job, so that a
  * follower can go on after the last one it saw. A job ends with exactly one
@@ -165,11 +178,19 @@ export class JobQueue extends Context.Service<JobQueue, {
   readonly get: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
   /** Every job, of any kind, oldest first. */
   readonly list: Effect.Effect<ReadonlyArray<JobSummary>, JobQueueFailed>
-  /** A job's items, in order, with the outcome of each that ended. */
+  /**
+   * A part of a job's items, in order, with the outcome of each that ended:
+   * at most `range.limit` of them after the position `range.after`, from the
+   * first without it, and while more follow, the position to read the next
+   * part after. Only the items given are read and decoded, so that a reader
+   * of a job of many large outcomes holds no more of them than it asks for.
+   * A limit that is not a whole number above 0 fails with `JobQueueFailed`.
+   */
   readonly items: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
-    job: JobId
-  ) => Effect.Effect<ReadonlyArray<ItemState<Item, Result, Failure>>, JobNotFound | JobQueueFailed>
+    job: JobId,
+    range: ItemRange
+  ) => Effect.Effect<ItemsPart<Item, Result, Failure>, JobNotFound | JobQueueFailed>
   /**
    * A job's items' inputs, in order, without their outcomes: for a reader
    * that needs only what each item was, such as a follower of its events.
@@ -380,6 +401,8 @@ const SummaryRows = Schema.Array(Schema.Struct({
 
 const ItemRows = Schema.Array(Schema.Struct({
   position: Count,
+  // Whether any item of the job follows this one, as `EXISTS` gives it.
+  more: Schema.Literals([0, 1]),
   input: Schema.String,
   status: ItemStatusSchema,
   attempts: Count,
@@ -603,21 +626,25 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const jobStillKept = (now: number) => sql`(j.expires_at IS NULL OR j.expires_at > ${now})`
 
       // The `columns` of a job's items, in order, read in one statement with
-      // `jobStillKept`, so that they are all its items, or none once its
-      // removal has begun. Reads the job again when there are none, which
-      // fails if it is gone.
+      // `jobStillKept`, so that they are all its items, or all of those in
+      // `range`, or none once its removal has begun. Reads the job again when
+      // there are none, which fails if it is gone.
       const itemsOfKeptJob = <Row, Encoded>(
         job: JobId,
         kind: string,
         columns: Statement.Fragment,
-        rows: Schema.Codec<ReadonlyArray<Row>, Encoded>
+        rows: Schema.Codec<ReadonlyArray<Row>, Encoded>,
+        range?: ItemRange
       ) =>
         Effect.gen(function*() {
           yield* findJob(job, kind)
           const now = yield* Clock.currentTimeMillis
+          const after = range?.after === undefined ? sql.literal("") : sql`AND i.position > ${range.after}`
+          const limit = range === undefined ? sql.literal("") : sql`LIMIT ${range.limit}`
           const found = yield* sql`SELECT ${columns} FROM job_items i
-            WHERE i.job_id = ${job} AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${jobStillKept(now)})
-            ORDER BY i.position`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
+            WHERE i.job_id = ${job} ${after}
+              AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${jobStillKept(now)})
+            ORDER BY i.position ${limit}`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
           if (found.length === 0) yield* findJob(job, kind)
           return found
         })
@@ -708,17 +735,29 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       const items = Effect.fn("JobQueue.items")(function*<Item, Result, Failure>(
         kind: JobKind<Item, Result, Failure>,
-        job: JobId
+        job: JobId,
+        range: ItemRange
       ) {
+        // SQLite reads a negative limit as none, so one is refused here.
+        if (!Number.isSafeInteger(range.limit) || range.limit < 1) {
+          return yield* new JobQueueFailed({
+            reason: `a range's limit must be a whole number above 0, not ${range.limit}`
+          })
+        }
         const rows = yield* itemsOfKeptJob(
           job,
           kind.name,
-          sql`i.position, i.input, i.status, i.attempts, i.outcome`,
-          ItemRows
+          // Whether an item follows each, by the job's key, without reading it,
+          // in the same statement, so that it agrees with the part read.
+          sql`i.position, i.input, i.status, i.attempts, i.outcome,
+            EXISTS (SELECT 1 FROM job_items n WHERE n.job_id = i.job_id AND n.position > i.position) AS more`,
+          ItemRows,
+          range
         )
+        const last = rows.at(-1)
         const decodeInput = decode(kind.itemJson)
         const decodeOutcome = decode(kind.outcomeJson)
-        return yield* Effect.forEach(rows, (row) =>
+        const decoded = yield* Effect.forEach(rows, (row) =>
           Effect.all({
             input: decodeInput(row.input),
             outcome: row.outcome === null ? Effect.succeed(undefined) : decodeOutcome(row.outcome)
@@ -729,6 +768,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             attempts: row.attempts,
             outcome
           }))))
+        return last !== undefined && last.more === 1 ? { items: decoded, next: last.position } : { items: decoded }
       })
 
       const inputs = Effect.fn("JobQueue.inputs")(function*<Item, Result, Failure>(
