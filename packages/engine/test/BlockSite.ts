@@ -26,12 +26,11 @@ export interface BlockPage {
 /** A page of the fixtures, with `head` in its head. */
 export const page = (body: string, head = "") => `<!DOCTYPE html><html><head>${head}</head><body>${body}</body></html>`
 
-const article = page(
-  `<article><h1>Rivers of Europe</h1>${
-    "<p>The river runs from the mountains to the sea, past farms, towns and old stone bridges.</p>".repeat(20)
-  }</article>`,
-  "<title>Rivers</title>"
-)
+const rivers = `<article><h1>Rivers of Europe</h1>${
+  "<p>The river runs from the mountains to the sea, past farms, towns and old stone bridges.</p>".repeat(20)
+}</article>`
+
+const article = page(rivers, "<title>Rivers</title>")
 
 /**
  * A site's menu, which leads on into the site, as a site's own page does and
@@ -51,6 +50,20 @@ const refusalExplanation = "<p>We could not show you the page you asked for. Our
   "Please wait a little and come back later. If the page still does not open, our help desk can look into it " +
   "with the number below, which names this request and nothing else.</p>" +
   "<p>Request number 8f2c41a9</p><p><a href=\"/\">Go to the home page</a></p>"
+
+// A site's own page: an article, and a menu that leads on into the site.
+const sitesOwnPage = (more: string) => page(`${siteMenu}${rivers}${more}`, "<title>Rivers</title>")
+
+/**
+ * A script that lays `element` over the whole page, as a CAPTCHA's script
+ * does: in a layer that covers the viewport. It runs as the page is parsed,
+ * not once it has loaded, so that the layer is there whenever the page is
+ * judged.
+ */
+const laidOver = (element: string) =>
+  `<script>const layer = document.createElement("div"); layer.style.cssText = "position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.5)"; layer.innerHTML = ${
+    JSON.stringify(element)
+  }; document.body.append(layer)</script>`
 
 // The cookie with which the check a browser passes lets it through.
 const checked = "xrio-fixture-checked=1"
@@ -350,6 +363,66 @@ export const blockPages: ReadonlyArray<BlockPage> = [
         200,
         page(
           "<h1>Access is restricted to members</h1><form><input name=\"user\"><input name=\"password\" type=\"password\"><button>Sign in</button></form>"
+        )
+      )
+  },
+  {
+    path: "/captcha-over-the-page",
+    about: "the site's own page with a CAPTCHA laid over it by a script, as a box",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        sitesOwnPage(
+          laidOver("<div id=\"overlay-captcha\" style=\"width: 360px; height: 100px; background: white\"></div>")
+        )
+      )
+  },
+  {
+    path: "/captcha-frame-over-the-page",
+    about: "the site's own page with a CAPTCHA laid over it by a script, as a frame over the whole viewport",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        sitesOwnPage(
+          laidOver("<iframe src=\"/captcha-frame\" style=\"width: 100%; height: 100%; border: 0\"></iframe>")
+        )
+      )
+  },
+  {
+    path: "/unseen-captcha",
+    about:
+      "the site's own page with a CAPTCHA that runs unseen: its badge mostly past the viewport's edge, its challenge hidden, and a frame of it over the page, fully transparent",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        sitesOwnPage(
+          "<div class=\"captcha-badge\" style=\"position: fixed; bottom: 10px; right: -180px; width: 250px; height: 60px\"></div>" +
+            "<div class=\"captcha-challenge\" style=\"visibility: hidden; position: absolute; top: -10000px\"><iframe src=\"/captcha-challenge\" width=\"400\" height=\"600\"></iframe></div>" +
+            "<iframe src=\"/captcha-frame\" style=\"position: fixed; top: 0; left: 0; width: 300px; height: 120px; opacity: 0; pointer-events: none\"></iframe>"
+        )
+      )
+  },
+  {
+    path: "/captchas-in-forms",
+    about:
+      "the site's own page whose forms, in the first screen, hold CAPTCHAs as pages embed them: a checkbox's and a compact one's box in wrappers as wide as their form, and a picture to read with its field",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          `${siteMenu}<form class="has-captcha"><input name="email"><div class="captcha"><div style="width: 300px; height: 80px"></div></div><button>Send</button></form>` +
+            "<form><div class=\"captcha-compact\"><div style=\"width: 160px; height: 140px\"></div></div><button>Send</button></form>" +
+            "<form><fieldset class=\"captcha\"><legend>Type the letters</legend><img src=\"/captcha-image\" width=\"240\" height=\"80\" alt=\"Letters\"><input name=\"captcha\"></fieldset></form>" +
+            rivers,
+          "<title>Rivers</title>"
         )
       )
   },

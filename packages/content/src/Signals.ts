@@ -11,8 +11,10 @@ export const PageSignals = Schema.Struct({
   /** The words of text the whole page shows, in any language. */
   words: Schema.Int,
   /**
-   * Whether a visible element is named for a CAPTCHA: an id, class or name, or
-   * a frame's address, containing "captcha". Hidden form fields do not count.
+   * Whether an element is named for a CAPTCHA, as `captchaSelector` names
+   * one: an id, class or name, or the address of a frame or of an element
+   * with one of those, containing "captcha". Hidden form fields do not
+   * count. Read from the HTML alone, so an element nobody sees counts too.
    */
   captcha: Schema.Boolean,
   /**
@@ -74,13 +76,16 @@ const wordsIn = (root: Node): number => {
   return words
 }
 
-const namesCaptcha = (elements: ReadonlyArray<Element>): boolean =>
-  elements.some((element) =>
-    (["id", "class", "name"].some((name) => element.hasAttribute(name)) ||
-      (element.localName === "iframe" && element.hasAttribute("src"))) &&
-    !(element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "hidden") &&
-    ["id", "class", "name", "src"].some((name) => /captcha/i.test(element.getAttribute(name) ?? ""))
-  )
+/**
+ * The elements named for a CAPTCHA, as a CSS selector: an id, class or name
+ * containing "captcha", in any case, or the address of a frame, or of an
+ * element with an id, class or name, containing it; but not a hidden form
+ * field. `PageSignals.captcha` reads a page's HTML with it, and a browser can
+ * be asked with it where it draws them.
+ */
+export const captchaSelector =
+  ":is([id*=captcha i], [class*=captcha i], [name*=captcha i], iframe[src*=captcha i], :is([id], [class], [name])[src*=captcha i])" +
+  ":not(input[type=hidden i])"
 
 // What a page served in place of a site's says of itself, in the words such
 // pages use. Each phrase is general: none names a site or a vendor, and each
@@ -167,10 +172,13 @@ export const signalsOf = (document: Document): PageSignals => {
   const shown = shownUnder(document)
   const elements = shown.filter(isElement)
   const text = statedTextOf(shown.filter(isText))
+  // The selector is compiled once, for the whole document: linkedom's
+  // `matches` would compile it again for every element.
+  const named = new Set(document.querySelectorAll(captchaSelector))
   return {
     // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
     words: wordsIn(document.querySelector("body") ?? document.documentElement),
-    captcha: namesCaptcha(elements),
+    captcha: elements.some((element) => named.has(element)),
     refreshAfter: refreshAfterOf(elements),
     // An input's type is matched in any case, but with nothing around it: a
     // browser makes `type=" password "` a text field.

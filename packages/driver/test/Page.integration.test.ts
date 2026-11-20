@@ -530,12 +530,56 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "measures how much of the viewport each element a selector matches is drawn over, through the DOM domain",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        yield* Page.navigate(page, `${server.origin}/drawn`, { maxWait })
+        const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
+        const full = { width: viewport.clientWidth, height: viewport.clientHeight }
+        // In document order: #top, #full, the part of #partly left of the
+        // viewport cut off, and #covered under the white box; not #hidden,
+        // #none, #flat, #transparent, #in-transparent, or #below, which lies
+        // under the first screen.
+        assert.deepStrictEqual(yield* Page.drawnSizes(page, ".mark"), [
+          { width: 300, height: 120 },
+          full,
+          { width: 200, height: 100 },
+          { width: 250, height: 90 }
+        ])
+        // With a minimum size, an element smaller in either dimension is left
+        // out; one exactly as large is kept.
+        assert.deepStrictEqual(yield* Page.drawnSizes(page, "#top, #partly, #covered", { width: 250, height: 100 }), [
+          { width: 300, height: 120 }
+        ])
+        assert.deepStrictEqual(yield* Page.drawnSizes(page, "#top, #partly, #covered", { width: 200, height: 100 }), [
+          { width: 300, height: 120 },
+          { width: 200, height: 100 }
+        ])
+        // Measured from the viewport, wherever the page has scrolled to: a
+        // page loaded at a fragment opens scrolled to it.
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        yield* Page.navigate(page, `${server.origin}/drawn#below`, { maxWait })
+        assert.deepStrictEqual(yield* Page.drawnSizes(page, "#top, #full, #below"), [full, {
+          width: 320,
+          height: 140
+        }])
+        assert.deepStrictEqual(yield* Page.drawnSizes(page, "#absent"), [])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "fails a selector the browser cannot read with InvalidSelector",
     () =>
       Effect.gen(function*() {
         const page = yield* openPage()
-        for (const check of [Page.hasSelector, Page.isVisible]) {
-          const error = yield* Effect.flip(check(page, "div[["))
+        const errors = [
+          yield* Effect.flip(Page.hasSelector(page, "div[[")),
+          yield* Effect.flip(Page.isVisible(page, "div[[")),
+          yield* Effect.flip(Page.drawnSizes(page, "div[["))
+        ]
+        for (const error of errors) {
           assert.deepStrictEqual([error._tag, error._tag === "InvalidSelector" ? error.selector : ""], [
             "InvalidSelector",
             "div[["

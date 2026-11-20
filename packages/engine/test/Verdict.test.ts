@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Content } from "@xrio/content"
+import type { Page } from "@xrio/driver"
 import { judge } from "../src/Verdict.ts"
 
 const thin = 30
@@ -13,7 +14,8 @@ const loaded = (
   status: number,
   signals: Partial<Content.PageSignals> = {},
   refreshHeaderAfter?: number,
-  asksForAuthentication = false
+  asksForAuthentication = false,
+  captchasDrawn?: ReadonlyArray<Page.DrawnSize>
 ) =>
   judge({
     _tag: "Loaded",
@@ -29,7 +31,8 @@ const loaded = (
       ...signals
     },
     refreshHeaderAfter,
-    asksForAuthentication
+    asksForAuthentication,
+    ...(captchasDrawn === undefined ? {} : { captchasDrawn })
   })
 
 describe("judge", () => {
@@ -42,6 +45,36 @@ describe("judge", () => {
       assert.strictEqual(loaded(status, { words: thin }), "ok", String(status))
       assert.strictEqual(loaded(status, { words: thin, links: few }), "ok", String(status))
     }
+  })
+
+  it("calls a page that draws a CAPTCHA over a large part of the viewport captcha, whatever else it shows", () => {
+    // Laid over a site's own page, which leads everywhere and has a sign-in
+    // form, and over a page that asks for HTTP authentication.
+    const sitesOwn = { links: many, passwordField: true, captcha: true }
+    for (const drawn of [{ width: 200, height: 90 }, { width: 352, height: 102 }, { width: 1920, height: 912 }]) {
+      assert.strictEqual(loaded(200, sitesOwn, undefined, false, [drawn]), "captcha", JSON.stringify(drawn))
+      assert.strictEqual(loaded(401, sitesOwn, undefined, true, [drawn]), "captcha", JSON.stringify(drawn))
+    }
+    // Smaller in one of the two: just under either bound, a checkbox, its
+    // compact form, an unseen CAPTCHA's badge, and the badge as it sits
+    // mostly off the edge.
+    const small = [
+      { width: 199, height: 90 },
+      { width: 200, height: 89 },
+      { width: 300, height: 80 },
+      { width: 160, height: 140 },
+      { width: 250, height: 60 },
+      { width: 70, height: 60 }
+    ]
+    assert.strictEqual(loaded(200, sitesOwn, undefined, false, small), "ok")
+    // Drawn nowhere, as where no browser laid the page out: the HTML alone.
+    assert.strictEqual(loaded(200, sitesOwn), "ok")
+  })
+
+  it("judges a page given no drawn sizes from its HTML alone, as a caller that reads no layout gives it", () => {
+    assert.strictEqual(loaded(200, { captcha: true }), "ok")
+    assert.strictEqual(loaded(200, { captcha: true }, undefined, false, []), "ok")
+    assert.strictEqual(loaded(403, { captcha: true, words: thin }), "captcha")
   })
 
   it("calls a page that could not load an error, and one that never answered a timeout", () => {

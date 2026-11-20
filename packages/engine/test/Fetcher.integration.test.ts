@@ -1304,6 +1304,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
         }))
 
+      it.effect("reads a page with a CAPTCHA laid over it as captcha in a diagnostic attempt too", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* makeBlockSite
+          const result = yield* fetcherDiagnose(`${origin}/captcha-over-the-page`, { networkIdleTimeoutMs: 1_000 }, {
+            timeoutMs: 6_000 * timeScale,
+            retryRules: { maxAttempts: 1 }
+          })
+          assert.deepStrictEqual([result.status, result.verdict], [200, "captcha"])
+        }))
+
       it.effect("reads the page a check served with 200 lets through, at the same address", () =>
         Effect.gen(function*() {
           const { origin, served } = yield* makeBlockSite
@@ -2787,6 +2797,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         Effect.gen(function*() {
           const error = yield* Effect.flip(fetchPath("/held-refusal", { mode: "http" }))
           assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+        }))
+
+      it.effect("reads a page in http Mode from its HTML alone: a CAPTCHA a script lays over it is never drawn", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeBlockSite
+          const fetched = yield* fetcher.fetch(
+            yield* request({ url: `${origin}/captcha-over-the-page`, mode: "http", retryRules: { maxAttempts: 1 } })
+          )
+          assert.deepStrictEqual([fetched.meta.status, fetched.meta.verdict], [200, "ok"])
         }))
 
       it.effect("returns text in http Mode as sent, and names each response that is no page", () =>

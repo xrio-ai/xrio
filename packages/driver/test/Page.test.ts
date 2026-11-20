@@ -58,6 +58,8 @@ const answers = (script: Script) => {
           : { result: { frameTree: { frame: { id: "F1", ...script.document } } } }
       case "DOM.getDocument":
         return { result: { root: { nodeId: 1 } } }
+      case "DOM.querySelectorAll":
+        return { result: { nodeIds: [] } }
       case "DOM.getOuterHTML":
         if (staleReads > 0) {
           staleReads -= 1
@@ -647,7 +649,7 @@ describe("Page", () => {
       const { browser, page, committed, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
       const snapshot = yield* Page.observeDocument(page)
       yield* responded(document.url, 200, "L1")
-      const read = yield* Effect.forkChild(Page.readDocument(page, snapshot))
+      const read = yield* Effect.forkChild(Page.readDocument(page, snapshot, { drawnSelector: "iframe" }))
       // The second document commits while the first one's HTML is read.
       const first = yield* browser.waitFor("DOM.getOuterHTML")
       yield* committed("https://a.test/second", "L2")
@@ -656,16 +658,25 @@ describe("Page", () => {
       yield* browser.reply({ id: first.id, result: { outerHTML: "<p>First</p>" }, sessionId: "S1" })
       const second = yield* browser.waitFor("DOM.getOuterHTML")
       yield* browser.reply({ id: second.id, result: { outerHTML: "<p>Second</p>" }, sessionId: "S1" })
-      const { navigation, html } = yield* Fiber.join(read)
-      assert.deepStrictEqual([navigation.url, navigation.response?.status, navigation.loaderId, html], [
+      const { drawnSizes, html, navigation } = yield* Fiber.join(read)
+      assert.deepStrictEqual([navigation.url, navigation.response?.status, navigation.loaderId, html, drawnSizes], [
         "https://a.test/second",
         203,
         "L2",
-        "<p>Second</p>"
+        "<p>Second</p>",
+        []
+      ])
+      // The second document's sizes are read after its HTML, as the first's
+      // were, before the read ends.
+      yield* page.send("Browser.getVersion")
+      const sent = yield* sentUntil(browser, "Browser.getVersion")
+      assert.deepStrictEqual(sent.filter((method) => method.startsWith("DOM.")), [
+        "DOM.getDocument",
+        "DOM.querySelectorAll"
       ])
     }))
 
-  it.live("reads no HTML of Chrome's PDF viewer, whose page holds none of the PDF's text", () =>
+  it.live("reads no HTML, and no drawn sizes, of Chrome's PDF viewer, whose page holds none of the PDF's text", () =>
     Effect.gen(function*() {
       const document = { loaderId: "L1", url: "https://a.test/report.pdf" }
       const { browser, page } = yield* openPage({ document })
@@ -679,10 +690,12 @@ describe("Page", () => {
         hasExtraInfo: false,
         frameId: "F1"
       }, "S1")
-      const { navigation, html } = yield* Page.readDocument(page, snapshot)
-      assert.deepStrictEqual([navigation.response?.mimeType, html], ["application/pdf", ""])
+      const { drawnSizes, html, navigation } = yield* Page.readDocument(page, snapshot, { drawnSelector: "iframe" })
+      assert.deepStrictEqual([navigation.response?.mimeType, html, drawnSizes], ["application/pdf", "", []])
       yield* page.send("Browser.getVersion")
-      assert.notInclude(yield* sentUntil(browser, "Browser.getVersion"), "DOM.getOuterHTML")
+      const sent = yield* sentUntil(browser, "Browser.getVersion")
+      assert.notInclude(sent, "DOM.getOuterHTML")
+      assert.notInclude(sent, "DOM.querySelectorAll")
     }))
 
   it.live("fails with DocumentKeptChanging when the page goes on to another document on each of three reads", () =>

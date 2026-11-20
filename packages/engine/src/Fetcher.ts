@@ -775,6 +775,17 @@ const pdfReading = (response: Pick<Page.HeldResponse, "headers">): Page.BodyRead
   return pdf === "shown" ? "read" : pdf === "saved" ? "held" : "unread"
 }
 
+/**
+ * Reads the page's current document for its Verdict: its HTML, and where it
+ * draws the elements named for a CAPTCHA outside its forms, of those drawn at
+ * least as large as the Verdict reads.
+ */
+const readJudged = (page: Page.Page, snapshot: Page.CurrentDocument) =>
+  Page.readDocument(page, snapshot, {
+    drawnSelector: Verdict.drawnCaptchaSelector,
+    drawnAtLeast: Verdict.drawnCaptchaAtLeast
+  })
+
 /** A page a `headless` attempt opened: what follows its document, and what reads its PDFs' bodies. */
 interface OpenedPage {
   readonly page: Page.Page
@@ -1032,13 +1043,17 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   const playbooks = yield* Playbooks
 
   /**
-   * Judges a page read in `mode`, and gives it as inspected, to render from
-   * the same parse while the scope stays open.
+   * Judges a page read in `mode`, from its HTML and, where a browser laid
+   * it out, the sizes at which it draws the elements named for a CAPTCHA, of
+   * those drawn at least as large as the Verdict reads (`captchasDrawn`),
+   * and gives it as inspected, to render from the same parse while the scope
+   * stays open.
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
-    mode: ResolvedMode
+    mode: ResolvedMode,
+    captchasDrawn: ReadonlyArray<Page.DrawnSize>
   ) {
     const refreshHeader = headerOf(response.headers, "refresh")
     const inspected = yield* content.inspect(source, { mode })
@@ -1047,7 +1062,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       status: response.status,
       signals: inspected.signals,
       refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader),
-      asksForAuthentication: headerOf(response.headers, "www-authenticate") !== undefined
+      asksForAuthentication: headerOf(response.headers, "www-authenticate") !== undefined,
+      captchasDrawn
     })
     return { verdict, inspected }
   })
@@ -1056,8 +1072,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   const judge = (
     source: Content.Source,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
-    mode: ResolvedMode
-  ) => Effect.scoped(Effect.map(inspect(source, response, mode), ({ verdict }) => verdict))
+    mode: ResolvedMode,
+    captchasDrawn: ReadonlyArray<Page.DrawnSize>
+  ) => Effect.scoped(Effect.map(inspect(source, response, mode, captchasDrawn), ({ verdict }) => verdict))
 
   /**
    * Reads the page's current document and judges it: for a PDF, the HTML
@@ -1067,7 +1084,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    */
   const judged = Effect.fn("Fetcher.judged")(
     function*(request: FetchRequest, { bodies, page, snapshot }: OpenedPage, keep: KeepRead) {
-      const { navigation, html } = yield* Page.readDocument(page, snapshot)
+      const { drawnSizes, html, navigation } = yield* readJudged(page, snapshot)
       const { networkError, response } = navigation
       if (networkError !== undefined) {
         return yield* new NavigationFailed({
@@ -1082,7 +1099,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       }
       const pdf = Page.showsPdf(navigation)
       const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
-      return { navigation, response, source, pdf, ...yield* keep(inspect(source, response, "headless")) }
+      return {
+        navigation,
+        response,
+        source,
+        pdf,
+        ...yield* keep(inspect(source, response, "headless", drawnSizes))
+      }
     }
   )
 
@@ -1682,7 +1705,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         ? ""
         : served.html
       const source = { html, url }
-      const { verdict, inspected } = yield* keep(inspect(source, { status, headers }, "http"))
+      // `http` Mode lays nothing out, so nothing is drawn.
+      const { verdict, inspected } = yield* keep(inspect(source, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) {
         return yield* new Blocked({
@@ -2075,18 +2099,20 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           loaderId: Protocol.Network.LoaderId | undefined
         }
         html: string
+        drawnSizes: ReadonlyArray<Page.DrawnSize>
       } = {
         navigation: {
           ...(navigated.navigation ?? { url: request.url, loaded: false, networkQuiet: false, errorPage: false }),
           networkError: undefined,
           loaderId: undefined
         },
-        html: ""
+        html: "",
+        drawnSizes: []
       }
       // Retain an initial document before optional waits. Later failures can
       // then return that evidence with an error and an explicit stale note.
       const capture = Effect.fn("Fetcher.captureDiagnostic")(function*() {
-        return yield* Page.readDocument(page, snapshot).pipe(
+        return yield* readJudged(page, snapshot).pipe(
           Effect.map((read) => {
             retained = read
             return true
@@ -2117,9 +2143,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // whatever its status. A failed inspection waits for nothing; the final
       // inspection, of the document the attempt then reads, records its error.
       const retainedBlock = Effect.fn("Fetcher.retainedBlock")(function*() {
-        const { navigation, html } = retained
+        const { drawnSizes, html, navigation } = retained
         if (navigation.response === undefined) return undefined
-        return yield* judge({ html, url: navigation.url }, navigation.response, "headless").pipe(
+        return yield* judge({ html, url: navigation.url }, navigation.response, "headless", drawnSizes).pipe(
           Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
           Effect.orElseSucceed(() => undefined)
         )
@@ -2198,7 +2224,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       }
       yield* capture()
       const capturedAfterMs = yield* elapsed
-      const { navigation, html } = retained
+      const { drawnSizes, html, navigation } = retained
       const url = navigation.url === "about:blank" ? request.url : navigation.url
       if (navigation.networkError !== undefined) {
         operationError = { type: "NavigationFailed", message: errorName(navigation.networkError) }
@@ -2211,7 +2237,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       }
       const verdict = operationError !== undefined ? "error" : navigation.response === undefined
         ? "timeout"
-        : yield* judge({ html, url }, navigation.response, "headless").pipe(Effect.catch((error) => {
+        : yield* judge({ html, url }, navigation.response, "headless", drawnSizes).pipe(Effect.catch((error) => {
           operationError = diagnosticError(error)
           return Effect.succeed("error" as const)
         }))

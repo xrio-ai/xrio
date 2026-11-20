@@ -126,7 +126,7 @@ describe("Content.inspect", () => {
       assert.strictEqual((yield* inspect(`<body><div id="app"></div><script>start()</script></body>`)).words, 0)
     }))
 
-  it.effect("notices an element named for a CAPTCHA, by id, class, name or frame address", () =>
+  it.effect("notices an element named for a CAPTCHA, in any case, by id, class, name or the address of a frame or of a named element", () =>
     Effect.gen(function*() {
       for (
         const marker of [
@@ -134,7 +134,9 @@ describe("Content.inspect", () => {
           `<div class="g-xcaptcha"></div>`,
           `<input name="captcha_answer">`,
           `<iframe src="https://challenges.example/xcaptcha/frame"></iframe>`,
-          `<div><span><iframe src="/captcha/frame"></iframe></span></div>`
+          `<div><span><iframe src="/captcha/frame"></iframe></span></div>`,
+          `<div id="CaptchaImage"></div>`,
+          `<img id="code" src="/captcha.php" alt="Letters">`
         ]
       ) {
         assert.isTrue((yield* inspect(`<body><p>Prove you are a person.</p>${marker}</body>`)).captcha, marker)
@@ -142,6 +144,9 @@ describe("Content.inspect", () => {
       assert.isFalse((yield* inspect(`<body><p>Captcha is a word in the text only.</p></body>`)).captcha)
       // A hidden form field is never something a person solves.
       assert.isFalse((yield* inspect(`<body><form><input type="hidden" name="captcha_token"></form></body>`)).captcha)
+      assert.isFalse((yield* inspect(`<body><form><input type="HIDDEN" name="captcha_token"></form></body>`)).captcha)
+      // An image's address counts only when the image is named; a frame's counts whether or not it is named.
+      assert.isFalse((yield* inspect(`<body><p>Hello</p><img src="/captcha.php" alt="Letters"></body>`)).captcha)
     }))
 
   it.effect("never takes the page's own address for a CAPTCHA", () =>

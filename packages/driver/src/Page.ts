@@ -1005,25 +1005,45 @@ export class DocumentKeptChanging extends Schema.TaggedError<DocumentKeptChangin
   message: Schema.String
 }) {}
 
+/** What `readDocument` reads besides the HTML. */
+export interface ReadDocumentOptions {
+  /**
+   * A selector whose elements' drawn sizes, as `drawnSizes` measures them,
+   * to read of the same document: none are read without one.
+   */
+  readonly drawnSelector?: string
+  /** The minimum size to read, as `drawnSizes`' `atLeast`; only with `drawnSelector`. */
+  readonly drawnAtLeast?: DrawnSize
+}
+
 /**
  * Reads the page's HTML between two calls of `current`, from
  * `observeDocument`, and returns it with the second when both name the same
  * document, so that the HTML and the document's response are of one document.
- * A page that went on to another document meanwhile is read again, up to
- * `documentReads` times, and then fails with `DocumentKeptChanging`. When the
- * page holds one of Chrome's own error pages, as for an HTTP error without a
- * body, or its PDF viewer, whose page holds none of the PDF's text, its HTML
- * is empty: nothing of it is the site's.
+ * With `drawnSelector`, it also reads the sizes at which that document draws
+ * the selector's elements. A page that went on to another document meanwhile is
+ * read again, up to `documentReads` times, and then fails with
+ * `DocumentKeptChanging`. When the page holds one of Chrome's own error
+ * pages, as for an HTTP error without a body, or its PDF viewer, whose page
+ * holds none of the PDF's text, its HTML is empty and nothing is drawn:
+ * nothing of it is the site's. Fails with `InvalidSelector` for a
+ * `drawnSelector` the browser cannot read.
  */
-export const readDocument = Effect.fn("Page.readDocument")(function*(page: Page, current: CurrentDocument) {
-  for (let read = 0; read < documentReads; read++) {
-    const before = yield* current()
-    const html = before.errorPage || showsPdf(before) ? "" : yield* content(page)
-    const after = yield* current()
-    if (before.loaderId === after.loaderId) return { navigation: after, html }
+export const readDocument = Effect.fn("Page.readDocument")(
+  function*(page: Page, current: CurrentDocument, { drawnAtLeast, drawnSelector }: ReadDocumentOptions = {}) {
+    for (let read = 0; read < documentReads; read++) {
+      const before = yield* current()
+      const sitesOwn = !before.errorPage && !showsPdf(before)
+      const html = sitesOwn ? yield* content(page) : ""
+      const sizes = sitesOwn && drawnSelector !== undefined
+        ? yield* drawnSizes(page, drawnSelector, drawnAtLeast)
+        : []
+      const after = yield* current()
+      if (before.loaderId === after.loaderId) return { navigation: after, html, drawnSizes: sizes }
+    }
+    return yield* new DocumentKeptChanging({ message: "The document kept changing while it was read" })
   }
-  return yield* new DocumentKeptChanging({ message: "The document kept changing while it was read" })
-})
+)
 
 /**
  * The responses to the page's documents, from now until the calling scope
@@ -1160,34 +1180,131 @@ export const hasSelector = Effect.fn("Page.hasSelector")(function*(page: Page, s
 })
 
 /**
+ * The box model of an element that is shown: rendered, with a box, and its
+ * computed `visibility` neither `hidden` nor `collapse`. Read through the DOM
+ * domain alone: the CSS domain, which would read the computed style more
+ * directly, loads the page's style sheets again as it is enabled.
+ */
+const shownBox = Effect.fn("Page.shownBox")(function*(page: Page, nodeId: DOM.NodeId) {
+  const box = yield* page.send("DOM.getBoxModel", { nodeId }).pipe(
+    Effect.map(({ model }) => Option.some(model)),
+    Effect.catchIf(
+      (error) => error._tag === "CdpProtocolError" && error.message === noBoxModel,
+      () => Effect.succeedNone
+    )
+  )
+  if (Option.isNone(box)) return box
+  // The element and those within it whose `visibility` hides them. It
+  // inherits, so the element's own computed value is the one that counts.
+  const { nodeIds } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
+    nodeId,
+    computedStyles: [{ name: "visibility", value: "hidden" }, { name: "visibility", value: "collapse" }]
+  })
+  return nodeIds.includes(nodeId) ? Option.none() : box
+})
+
+/** The left, top, right and bottom of a quad's bounding rectangle. */
+const boundsOf = (quad: DOM.Quad) => {
+  const xs = quad.filter((_, at) => at % 2 === 0)
+  const ys = quad.filter((_, at) => at % 2 === 1)
+  return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }
+}
+
+/**
  * Whether the first element a selector matches in the current document is
  * visible: rendered, with a box of some width and height, and its computed
  * `visibility` neither `hidden` nor `collapse`. An element outside the
  * viewport, covered by another, or transparent counts as visible. Read
- * through the DOM domain alone: the CSS domain, which would read the
- * computed style more directly, loads the page's style sheets again as it is
- * enabled. Fails with `InvalidSelector` for a selector the browser cannot
- * read.
+ * through the DOM domain alone, so no script runs. Fails with
+ * `InvalidSelector` for a selector the browser cannot read.
  */
 export const isVisible = Effect.fn("Page.isVisible")(function*(page: Page, selector: string) {
   const read = Effect.gen(function*() {
     const nodeId = yield* firstMatch(page, selector)
     if (nodeId === 0) return false
-    const rendered = yield* page.send("DOM.getBoxModel", { nodeId }).pipe(
-      Effect.map(({ model }) => model.width > 0 && model.height > 0),
+    const box = yield* shownBox(page, nodeId)
+    return Option.isSome(box) && box.value.width > 0 && box.value.height > 0
+  })
+  return yield* onCurrentDocument(read)
+})
+
+/**
+ * The elements whose computed `opacity` is 0, and those `selector` matches
+ * within one: they are drawn, but nothing of them shows. Opacity does not
+ * inherit, so each fully transparent element's own matches are found under
+ * it.
+ */
+const transparentAmong = Effect.fn("Page.transparentAmong")(
+  function*(page: Page, root: DOM.NodeId, selector: string) {
+    const { nodeIds: transparent } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
+      nodeId: root,
+      computedStyles: [{ name: "opacity", value: "0" }]
+    })
+    // The queries go out together, so that none waits for the answer to the
+    // one before it: in Chrome 156, 3,001 of them took 23 to 33 ms so, and
+    // 178 to 357 ms one after another.
+    const within = yield* Effect.forEach(
+      transparent,
+      (nodeId) => page.send("DOM.querySelectorAll", { nodeId, selector }),
+      { concurrency: "unbounded" }
+    )
+    return new Set([...transparent, ...within.flatMap(({ nodeIds }) => nodeIds)])
+  }
+)
+
+/** How much of the viewport an element is drawn over, in CSS pixels. */
+export interface DrawnSize {
+  readonly width: number
+  readonly height: number
+}
+
+/**
+ * The sizes at which the current document draws the elements `selector`
+ * matches, in document order: of each element shown (rendered, with a box,
+ * and not hidden by `visibility`), the part of its border box within the
+ * viewport, leaving out those with no part there. Elements in frames and
+ * shadow roots are not matched. Unlike `isVisible`, an element whose
+ * computed `opacity` is 0, or that is within one, does not count: nothing of
+ * it shows. As with `isVisible`, an element covered by another, partly
+ * transparent, or cut off by an ancestor's `overflow` counts as drawn, at
+ * its whole box. With `atLeast`, a minimum size, an element drawn smaller in
+ * either dimension is left out too, before any is checked for transparency,
+ * which takes a command for each fully transparent element of the page, sent
+ * together. Read through the DOM domain alone, so no script runs and the
+ * page cannot tell. Fails with `InvalidSelector` for a selector the browser
+ * cannot read.
+ */
+export const drawnSizes = Effect.fn("Page.drawnSizes")(function*(
+  page: Page,
+  selector: string,
+  atLeast: DrawnSize = { width: 0, height: 0 }
+) {
+  const read = Effect.gen(function*() {
+    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+    const { nodeIds } = yield* page.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector }).pipe(
       Effect.catchIf(
-        (error) => error._tag === "CdpProtocolError" && error.message === noBoxModel,
-        () => Effect.succeed(false)
+        (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
+        () => Effect.fail(new InvalidSelector({ selector }))
       )
     )
-    if (!rendered) return false
-    // The element and those within it whose `visibility` hides them. It
-    // inherits, so the element's own computed value is the one that counts.
-    const { nodeIds } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
-      nodeId,
-      computedStyles: [{ name: "visibility", value: "hidden" }, { name: "visibility", value: "collapse" }]
-    })
-    return !nodeIds.includes(nodeId)
+    if (nodeIds.length === 0) return []
+    const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
+    const drawn: Array<{ readonly nodeId: DOM.NodeId; readonly size: DrawnSize }> = []
+    for (const nodeId of nodeIds) {
+      const box = yield* shownBox(page, nodeId)
+      if (Option.isNone(box)) continue
+      // Its border box, in CSS pixels from the viewport's top left.
+      const { left, top, right, bottom } = boundsOf(box.value.border)
+      const width = Math.min(right, viewport.clientWidth) - Math.max(left, 0)
+      const height = Math.min(bottom, viewport.clientHeight) - Math.max(top, 0)
+      if (width > 0 && height > 0 && width >= atLeast.width && height >= atLeast.height) {
+        drawn.push({ nodeId, size: { width, height } })
+      }
+    }
+    const transparent = drawn.length === 0
+      ? new Set<DOM.NodeId>()
+      : yield* transparentAmong(page, root.nodeId, selector)
+    return drawn.filter(({ nodeId }) => !transparent.has(nodeId)).map(({ size }) => size)
   })
   return yield* onCurrentDocument(read)
 })

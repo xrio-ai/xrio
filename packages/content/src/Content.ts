@@ -21,7 +21,7 @@ export { UnreadablePdf } from "./Pdf.ts"
 export type { FormatOptions, Rendered, RenderOptions, Source } from "./Reading.ts"
 export { isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"
-export { refreshDelayOf } from "./Signals.ts"
+export { captchaSelector, refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"
 
 /**

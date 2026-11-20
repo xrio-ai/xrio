@@ -243,6 +243,24 @@ const visibility = `<style>div { height: 20px }</style>
 <div id="empty" style="height: 0"></div>`
 
 /**
+ * Elements of the class `mark`, each drawn, or not, in one way: their sizes
+ * within the viewport are what `drawnSizes` should find. `#below` lies under
+ * the first screen, and `#top` scrolls away when the page goes to `#below`.
+ */
+const drawn = `<style>body { margin: 0; height: 5000px } .mark { position: absolute; left: 0 }</style>
+<div class="mark" id="top" style="top: 0; width: 300px; height: 120px"></div>
+<div class="mark" id="full" style="position: fixed; top: 0; width: 100%; height: 100%"></div>
+<div class="mark" id="partly" style="top: 200px; left: -100px; width: 300px; height: 100px"></div>
+<div class="mark" id="covered" style="top: 400px; width: 250px; height: 90px"></div>
+<div style="position: absolute; top: 380px; left: 0; width: 400px; height: 200px; background: white"></div>
+<div class="mark" id="hidden" style="top: 600px; width: 300px; height: 100px; visibility: hidden"></div>
+<div class="mark" id="none" style="top: 600px; width: 300px; height: 100px; display: none"></div>
+<div class="mark" id="flat" style="top: 600px; width: 300px; height: 0"></div>
+<div class="mark" id="transparent" style="top: 700px; width: 300px; height: 100px; opacity: 0"></div>
+<div style="position: absolute; top: 700px; left: 0; opacity: 0"><div class="mark" id="in-transparent" style="width: 300px; height: 100px"></div></div>
+<div class="mark" id="below" style="top: 3000px; width: 320px; height: 140px"></div>`
+
+/**
  * A page for input: elements to click, type into and scroll, a frame of its
  * own site, a sandboxed one and one of the other site, and links and a
  * button that navigate. It logs each input event it sees, with its target,
@@ -369,6 +387,8 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       )
     case "/visibility":
       return send(response, 200, visibility)
+    case "/drawn":
+      return send(response, 200, drawn)
     case "/input":
       return send(response, 200, input)
     case "/input-frame":
