@@ -12,6 +12,7 @@ import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
+import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browserWith, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
@@ -362,8 +363,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         // Its Exit IP's check took a page of its own, within the time it was asked for.
         assert.isAbove(ready, 0)
         assert.isAtMost(ready, (yield* Clock.currentTimeMillis) - askedAt)
+        // Timed on the clock the Session's browser time is read on: a timer
+        // can end a little early by that clock, since it is due at its start
+        // in whole milliseconds plus its length. The Session's two readings
+        // come before and after the sleep's, and two readings rounded down are
+        // never closer than the time between them rounded down, so its browser
+        // time grows by at least the sleep's.
+        const sleeping = yield* Stopwatch.start
         yield* Effect.sleep("200 millis")
-        assert.isAtLeast(yield* session.browserMs, ready + 200)
+        const slept = yield* sleeping
+        assert.isAtLeast(yield* session.browserMs, ready + slept)
         yield* Scope.close(scope, Exit.void)
         const closed = yield* session.browserMs
         yield* Effect.sleep("200 millis")
