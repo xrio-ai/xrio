@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Effect, FileSystem, Option, Ref, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
@@ -133,6 +133,53 @@ const CacheSample = Schema.Struct({
   })
 })
 
+/**
+ * Waits until the page's `#report` holds the fixture's reading for `marker`, which the fixture writes into each
+ * shader's source, and returns it. `Page.navigate` can return before the page has loaded, as when the load takes
+ * longer than its `maxWait`. Until then the report may not be there yet, and node ids just read can be dropped, as
+ * Blink drops a main frame's node ids once its document is parsed. Should `Page.navigate` give up before the
+ * browser answers, it stops the navigation, and the page keeps the previous fixture's document, or keeps it until the
+ * navigation commits anyway; the marker tells the two apart only when their markers differ.
+ */
+const readingOf = Effect.fn("ShaderCache.readingOf")(function*(page: Page.Page, marker: string) {
+  const lastRead = yield* Ref.make("nothing, since no read finished")
+  // Records what this read found, and yields `undefined`, which the loop takes as not yet.
+  const notYet = (found: string) => Ref.set(lastRead, found).pipe(Effect.as(undefined))
+  const read = Effect.gen(function*() {
+    const { root } = yield* page.send("DOM.getDocument", {})
+    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
+    if (nodeId === 0) return yield* notYet("no report")
+    const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
+    const index = attributes.indexOf("data-reading")
+    const json = index === -1 ? undefined : attributes[index + 1]
+    if (json === undefined) return yield* notYet("a report with no reading")
+    const reading = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Reading))(json)
+    if (reading.sources.every((source) => source.includes(`// ${marker}\n`))) return reading
+    return yield* notYet("the reading of another marker")
+  }).pipe(Effect.catchIf(
+    (error) =>
+      error._tag === "CdpProtocolError"
+      && error.code === -32000 && error.message === "Could not find node with given id",
+    () => notYet("dropped node ids")
+  ))
+  return yield* Effect.gen(function*() {
+    while (true) {
+      const reading = yield* read
+      if (reading !== undefined) return reading
+      yield* Effect.sleep("50 millis")
+    }
+  }).pipe(Effect.timeoutOrElse({
+    duration: "10 seconds",
+    orElse: () =>
+      Effect.flatMap(Ref.get(lastRead), (last) =>
+        Effect.fail(
+          new ShaderCacheTestError({
+            message: `No reading for ${marker} within 10 seconds; the last read found ${last}`
+          })
+        ))
+  }))
+})
+
 const measure = Effect.fn("ShaderCache.measure")(
   function*(connection: Connection.Connection, page: Page.Page, url: string) {
     const { result: reading, events } = yield* traceDuring(
@@ -140,15 +187,7 @@ const measure = Effect.fn("ShaderCache.measure")(
       ["disabled-by-default-histogram_samples", "blink.user_timing"],
       Effect.gen(function*() {
         yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
-        const { root } = yield* page.send("DOM.getDocument", {})
-        const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-        assert.isAbove(nodeId, 0, "fixture's native GL result")
-        const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-        const attributeIndex = attributes.indexOf("data-reading")
-        if (attributeIndex === -1) return yield* new ShaderCacheTestError({ message: "No native GL reading" })
-        const jsonReading = attributes[attributeIndex + 1]
-        if (jsonReading === undefined) return yield* new ShaderCacheTestError({ message: "No native GL reading" })
-        return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Reading))(jsonReading)
+        return yield* readingOf(page, new URL(url).searchParams.get("marker") ?? "")
       })
     )
     assert.isTrue(reading.supported)
