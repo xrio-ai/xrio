@@ -2,7 +2,9 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
 import {
+  BatchRequest,
   Cost,
+  FetchData,
   FetchRequest,
   FetchUrlsRequest,
   FetchUrlsResponse,
@@ -151,6 +153,8 @@ describe("FetchRequest", () => {
     ["a timeout below one second", { url: "https://example.com/", timeoutMs: 10 }],
     ["a timeout above five minutes", { url: "https://example.com/", timeoutMs: 300_001 }],
     ["a fractional timeout", { url: "https://example.com/", timeoutMs: 1_500.5 }],
+    ["a Screenshot asked for by a word", { url: "https://example.com/", screenshot: "page" }],
+    ["a Screenshot of an unknown area", { url: "https://example.com/", screenshot: { area: "element" } }],
     ["a wait condition of an unknown type", { url: "https://example.com/", waitFor: { type: "load" } }],
     ["a wait condition without its type", { url: "https://example.com/", waitFor: { selector: "#price" } }],
     ["an empty selector", { url: "https://example.com/", waitFor: { type: "selector", selector: "" } }],
@@ -208,6 +212,56 @@ describe("FetchRequest", () => {
     Effect.gen(function*() {
       const exit = yield* Effect.exit(decode(input))
       assert.isTrue(Exit.isFailure(exit))
+    }))
+})
+
+describe("Screenshots", () => {
+  it.effect("asks for none unless named, and for the viewport alone, and never of a block, unless said", () =>
+    Effect.gen(function*() {
+      assert.isUndefined((yield* decode({ url: "https://example.com/" })).screenshot)
+      assert.deepStrictEqual((yield* decode({ url: "https://example.com/", screenshot: {} })).screenshot, {
+        area: "viewport",
+        whenBlocked: false
+      })
+      const asked = yield* decode({ url: "https://example.com/", screenshot: { area: "page", whenBlocked: true } })
+      assert.deepStrictEqual(asked.screenshot, { area: "page", whenBlocked: true })
+    }))
+
+  it("fills in its defaults when a request that asks for one is constructed in code", () => {
+    const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/"), screenshot: {} })
+    assert.deepStrictEqual(request.screenshot, { area: "viewport", whenBlocked: false })
+  })
+
+  it.effect("accepts as a result's only a PNG in base64 whose size is a whole number of pixels above 0", () =>
+    Effect.gen(function*() {
+      const decodeData = Schema.decodeUnknownEffect(FetchData)
+      const screenshot = { mediaType: "image/png", data: "iVBORw0KGgo=", width: 1920, height: 937 }
+      assert.deepStrictEqual((yield* decodeData({ url: "https://example.com/", screenshot })).screenshot, screenshot)
+      for (const wrong of [{ mediaType: "image/jpeg" }, { data: "not an image" }, { width: 0 }, { height: 10.5 }]) {
+        const exit = yield* Effect.exit(
+          decodeData({ url: "https://example.com/", screenshot: { ...screenshot, ...wrong } })
+        )
+        assert.isTrue(Exit.isFailure(exit), JSON.stringify(wrong))
+      }
+    }))
+
+  it.effect("are asked of a Fetch of several URLs as of one, a field its pages share", () =>
+    Effect.gen(function*() {
+      const request = yield* decodeUrls({
+        urls: ["https://example.com/a", "https://example.com/b"],
+        screenshot: { area: "page" }
+      })
+      assert.deepStrictEqual(request.screenshot, { area: "page", whenBlocked: false })
+    }))
+
+  it.effect("are not taken by a Batch, which decodes a request that names one without it", () =>
+    Effect.gen(function*() {
+      const batch = yield* Schema.decodeUnknownEffect(BatchRequest)({
+        urls: ["https://example.com/"],
+        screenshot: {}
+      })
+      assert.notProperty(batch, "screenshot")
+      assert.strictEqual(batch.fullPage, false)
     }))
 })
 

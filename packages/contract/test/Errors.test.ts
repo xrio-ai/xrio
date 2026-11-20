@@ -55,6 +55,12 @@ describe("Blocked", () => {
     assert.isTrue(Exit.isFailure(decode({ ...blocked, verdict: "ok" })))
   })
 
+  it("carries the refused page's Screenshot when there is one, among its details", () => {
+    const screenshot = { mediaType: "image/png" as const, data: "iVBORw0KGgo=", width: 800, height: 600 }
+    const body = toErrorBody(new Blocked({ message: "m", verdict: "blocked", attempts: 2, screenshot }))
+    assert.deepStrictEqual(body.error.details, { verdict: "blocked", attempts: 2, screenshot })
+  })
+
   it("never names who made the block page", () => {
     const blocked = Schema.decodeUnknownSync(Blocked)({
       _tag: "Blocked",

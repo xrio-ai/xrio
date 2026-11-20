@@ -34,7 +34,9 @@ export type Format = typeof Format.Type
  * it starts in `http` for a Site where enough of its latest requests in
  * `http` succeeded, and otherwise in `headless`, now and then trying `http`
  * to learn whether it does; and the Retry Rules' `escalate` moves it from
- * `http` to `headless`. A request that names another Mode runs in it alone.
+ * `http` to `headless`. A request in `auto` that needs the page rendered,
+ * for a wait condition, actions or a Screenshot, runs in `headless` alone.
+ * A request that names another Mode runs in it alone.
  */
 export const Mode = Schema.Literals(["auto", "http", "headless", "headed"])
 export type Mode = typeof Mode.Type

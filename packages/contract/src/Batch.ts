@@ -7,17 +7,23 @@ import { JobId, JobStatus } from "./Job.ts"
 /** The most URLs one Batch takes. */
 export const maxBatchUrls = 10_000
 
+// Every field a page of a Fetch of several URLs shares, but its Screenshot.
+const { screenshot: _screenshot, ...batchFields } = fetchOptionFields
+
 /**
  * Fetch many URLs as a job. Each URL is fetched as a Fetch of that URL with
  * this request's other fields would be, in a Fresh Session of its own, and is a
  * request of its Site under the politeness limits, so the pages of one Site
  * wait for their turns while those of others go on. `timeoutMs` is each
- * page's own time, which its wait for a turn counts against.
+ * page's own time, which its wait for a turn counts against. A Batch takes no
+ * Screenshot for now: its results are kept in the Engine's database until
+ * the Batch expires, which is no place for images, and keeping a job's
+ * Screenshots as files is still to come.
  */
 export class BatchRequest extends Schema.Class<BatchRequest>("BatchRequest")({
   /** The URLs, each a page of its own, in the order the results give them; up to 10,000. */
   urls: Schema.NonEmptyArray(HttpUrl).check(Schema.isMaxLength(maxBatchUrls)),
-  ...fetchOptionFields
+  ...batchFields
 }) {}
 
 /** The URL of a Batch's page, as its request gave it. */

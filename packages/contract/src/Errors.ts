@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Schema } from "effect"
 import { BlockVerdict } from "./Common.ts"
+import { Screenshot } from "./Screenshot.ts"
 
 /**
  * The request itself is malformed or asks for something unsupported, or its
@@ -42,7 +43,12 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   /** The last attempt's Verdict. */
   verdict: BlockVerdict,
   /** Every attempt the Fetch made, the first included, whatever each ended with. */
-  attempts: Schema.Int
+  attempts: Schema.Int,
+  /**
+   * The last attempt's page as rendered, when the request asked for its
+   * Screenshot `whenBlocked` and the response showed a page.
+   */
+  screenshot: Schema.optionalKey(Screenshot)
 }) {}
 
 /**

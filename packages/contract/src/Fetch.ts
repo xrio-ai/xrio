@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect"
 import { CountryCode, Format, HttpUrl, Mode, PersonaOs, ResolvedMode, Verdict } from "./Common.ts"
 import { ErrorReport } from "./Errors.ts"
 import { RetryRules } from "./RetryRules.ts"
+import { Screenshot, ScreenshotRequest } from "./Screenshot.ts"
 
 // Each default applies when a request is decoded from its wire form, where
 // the field may be left out, and when one is constructed in code.
@@ -231,6 +232,26 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
     Schema.withDecodingDefault(defaultFullPage),
     Schema.withConstructorDefault(defaultFullPage)
   ),
+  /**
+   * An image of the page as rendered, beside the Formats, in
+   * `data.screenshot`: a PNG of the page's viewport, or of the whole page
+   * with `area: "page"` (see `ScreenshotRequest`). It is taken once the page
+   * is read, of the same document as the Formats, in time the request keeps
+   * for it (`screenshotTimeMs`), and is asked for apart from them because it
+   * costs more to make. A page the site refused has one only when the
+   * request asks for it `whenBlocked`. In `http` Mode, where nothing
+   * renders, a Screenshot fails the request with `InvalidRequest`, and
+   * `auto` loads a page asked for one in a browser.
+   *
+   * A PDF the browser shows has the Formats of its text and an image of the
+   * browser's PDF viewer, one screen of it whatever the `area`, since the
+   * viewer scrolls within itself. A PDF the browser would save as a file,
+   * as one sent as `application/octet-stream` or as an attachment is, shows
+   * no page, so its result has its Formats and no `screenshot`: a result
+   * without one, when the request asked for one, is of a response that
+   * showed no page.
+   */
+  screenshot: Schema.optionalKey(ScreenshotRequest),
   timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).pipe(
     Schema.withDecodingDefault(defaultTimeoutMs),
     Schema.withConstructorDefault(defaultTimeoutMs)
@@ -246,11 +267,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * block is judged, and the Retry Rules act on it, as without one; the page
    * is then judged again as it is read. It must hold within the time the
    * request gives the page, `timeoutMs` less a tenth kept for reading and
-   * rendering: otherwise the Fetch fails with `Timeout`, and the Retry Rules
-   * try no other attempt, since that time has run out. Only a browser Mode
-   * renders the page, so `auto` then uses one, and `http` fails the request
-   * with `InvalidRequest`. A PDF is read once its body has arrived, without
-   * the condition: its text is never in the page.
+   * rendering, and less the time kept for its Screenshot when it asks for
+   * one (`screenshotTimeMs`): otherwise the Fetch fails with `Timeout`, and
+   * the Retry Rules try no other attempt, since that time has run out. Only
+   * a browser Mode renders the page, so `auto` then uses one, and `http`
+   * fails the request with `InvalidRequest`. A PDF is read once its body has
+   * arrived, without the condition: its text is never in the page.
    */
   waitFor: Schema.optionalKey(WaitCondition),
   /**
@@ -373,7 +395,12 @@ export const FetchData = Schema.Struct({
    * fragments, each once. A PDF's links are not read, so it has none.
    */
   links: Schema.optionalKey(Schema.Array(Schema.String)),
-  metadata: Schema.optionalKey(PageMetadata)
+  metadata: Schema.optionalKey(PageMetadata),
+  /**
+   * The page's Screenshot, when the request asked for one and the response
+   * showed a page; no Format (see `FetchRequest.screenshot`).
+   */
+  screenshot: Schema.optionalKey(Screenshot)
 })
 export type FetchData = typeof FetchData.Type
 
@@ -466,8 +493,8 @@ const { url: _url, ...pageFields } = FetchRequest.fields
 
 /**
  * Every field of a `FetchRequest` but its URL, with the same defaults: what
- * the pages of a request that takes a list of URLs share, a
- * `FetchUrlsRequest`'s or a Batch's.
+ * the pages of a `FetchUrlsRequest` share, and those of a Batch but for its
+ * Screenshot, which a Batch does not take.
  */
 export const fetchOptionFields = pageFields
 
@@ -485,6 +512,12 @@ export const maxFetchUrls = 10
  * the time the cache takes. One page's failure is its own, and leaves the
  * others' results. More URLs, or pages that must outlast the Engine
  * stopping, are a Batch's.
+ *
+ * With `screenshot: { area: "page" }`, one response can be very large:
+ * each of up to ten images can be as large as `ScreenshotRequest.area`
+ * says, about 269 MB of base64 at most, so up to about 2.7 GB in all, more
+ * than one JavaScript string holds. An interface that serves this
+ * combination, which none does yet, must bound the response or refuse it.
  */
 export class FetchUrlsRequest extends Schema.Class<FetchUrlsRequest>("FetchUrlsRequest")({
   /** The URLs, each a page of its own, in the order the response gives them; up to 10. */
