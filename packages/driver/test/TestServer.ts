@@ -210,6 +210,61 @@ const visibility = `<style>div { height: 20px }</style>
 <div id="collapsed" style="visibility: collapse">Collapsed</div>
 <div id="empty" style="height: 0"></div>`
 
+/**
+ * A page for input: elements to click, type into and scroll, a frame of its
+ * own site, a sandboxed one and one of the other site, and links and a
+ * button that navigate. It logs each input event it sees, with its target,
+ * whether it is trusted and its key, to a box laid over the page's right
+ * edge, which takes no room from the rest; its frame of the same site logs
+ * there too.
+ */
+const input =
+  `<style>body { margin: 0 } button, input, a { display: block; margin: 4px } iframe { height: 60px }</style>
+<pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; height: 300px; overflow: hidden; margin: 0"></pre>
+<div id="box" style="width: 200px; height: 100px; overflow: auto"><div style="height: 2000px">Box</div></div>
+<div id="wide" style="width: 200px; height: 50px; overflow: auto"><div style="width: 3000px; height: 10px"></div></div>
+<button id="button">Button</button>
+<input id="field">
+<button id="undisplayed" style="display: none">Not displayed</button>
+<a id="link" href="/input-next">Next</a>
+<a id="no-content" href="/no-content">No content</a>
+<a id="anchor" href="#far">Anchor</a>
+<a id="attachment" href="/download">Attachment</a>
+<a id="download" href="/download" download>Download</a>
+<button id="back" onclick="history.back()">Back</button>
+<form action="/input-next"><input id="search" name="q"></form>
+<iframe id="frame" src="/input-frame"></iframe>
+<iframe id="sandboxed" sandbox src="/input-frame"></iframe>
+<div style="height: 3000px"></div>
+<button id="far">Far</button>
+<script>${otherSite}
+window.logInput = (line) => { document.getElementById("log").textContent += line + "\\n" }
+for (const type of ["mousedown", "mouseup", "click", "keydown", "keypress", "input", "keyup", "wheel"]) {
+  addEventListener(type, (event) => logInput([type, event.target.id, event.isTrusted, event.key, event.code, event.keyCode, event.target.value].join(" ")), true)
+}
+const box = document.getElementById("box")
+box.addEventListener("scroll", () => logInput("scrolled box " + box.scrollTop))
+const wide = document.getElementById("wide")
+wide.addEventListener("scroll", () => logInput("scrolled wide " + wide.scrollLeft))
+const other = document.createElement("iframe")
+other.id = "other"
+other.src = otherSite + "/input-frame"
+document.body.append(other)
+</script>`
+
+/** The frame of `input`, which logs to its parent when it can reach it. */
+const inputFrame =
+  `<button id="inner">Inner</button><input id="inner-field"><a id="inner-link" href="/input-next">Next</a>
+<script>
+for (const type of ["click", "keydown", "input"]) {
+  addEventListener(type, (event) => {
+    try {
+      parent.logInput(["frame", type, event.target.id, event.isTrusted, event.key, event.target.value].join(" "))
+    } catch {}
+  }, true)
+}
+</script>`
+
 /** The pages every integration test can use. */
 const route = (records: Records) => (request: IncomingMessage, response: ServerResponse) => {
   const target = request.url ?? "/"
@@ -231,6 +286,16 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, stores)
     case "/visibility":
       return send(response, 200, visibility)
+    case "/input":
+      return send(response, 200, input)
+    case "/input-frame":
+      return send(response, 200, inputFrame)
+    case "/input-next":
+    case "/input-next?q=rivers":
+      return send(response, 200, "<p id=\"marker\">Next</p>")
+    case "/no-content":
+      response.writeHead(204)
+      return response.end()
     case "/cached":
       response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "max-age=3600" })
       return response.end(Buffer.alloc(2 * 1024 * 1024))

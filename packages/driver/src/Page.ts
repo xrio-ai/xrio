@@ -4,7 +4,7 @@ import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage } from "./Connection.ts"
 import { defaultTimeout } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
-import type { Fetch, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
+import type { DOM, Fetch, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 
 /** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
@@ -219,9 +219,15 @@ const advance = (progress: Progress, item: NavigationEvent): Progress => {
     if (frame.id !== progress.frameId) return progress
     // The browser's own error page has an address of its own,
     // chrome-error://chromewebdata/, and names the site's as unreachable.
-    return frame.unreachableUrl === undefined
+    const reached = frame.unreachableUrl === undefined
       ? toDocument(progress, frame.loaderId, frame.url, false)
       : toDocument(progress, frame.loaderId, frame.unreachableUrl, true)
+    // A document the back-forward cache brings back, as going back in history
+    // can, loaded and went quiet before it was kept, and its lifecycle events
+    // do not come again.
+    return item.params.type === "BackForwardCacheRestore"
+      ? { ...reached, lifecycle: new Set([...reached.lifecycle, "load", "networkAlmostIdle"]) }
+      : reached
   }
   const event = item.params
   if (event.type !== "Document" || event.frameId !== progress.frameId) return progress
@@ -612,19 +618,22 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
   })
   // A navigation between the two commands invalidates the node; reading
   // again gets the new document.
-  return yield* read.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+  return yield* onCurrentDocument(read)
 })
 
 /**
  * Watches the main document until the calling scope closes. Its snapshot
  * pairs the current frame's loader with that loader's response, including
- * redirects that happen after `navigate` returns. No script runs in the page.
+ * redirects that happen after `navigate` returns, and tells whether the main
+ * frame is on its way to another document. No script runs in the page.
  */
 export const observeDocument = Effect.fn("Page.observeDocument")(function*(page: Page) {
   const events = yield* page.listenAll([
     ...navigationEvents,
     "Network.requestWillBeSent",
-    "Network.loadingFailed"
+    "Network.loadingFailed",
+    "Page.frameRequestedNavigation",
+    "Page.frameStoppedLoading"
   ])
   const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
   const progress = yield* Ref.make<Progress>({
@@ -638,8 +647,25 @@ export const observeDocument = Effect.fn("Page.observeDocument")(function*(page:
   })
   const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
   const failures = new Map<Network.LoaderId, string>()
+  // From the page's request to take the main frame to another document, as a
+  // click on a link or a form's submission makes, until a document commits or
+  // the frame stops loading, as it does for a response that is no page, such
+  // as a 204 or a download. A navigation within the document, to an anchor or
+  // by `pushState`, is none, and neither is a link opened in a new tab or
+  // downloaded. Going back in history makes no request: the browser begins
+  // it at once, and holds the snapshot's read until it commits.
+  let navigating = false
   yield* events.pipe(
     Stream.runForEach((item) => {
+      if (item.method === "Page.frameRequestedNavigation") {
+        if (item.params.frameId === frame.id && item.params.disposition === "currentTab") navigating = true
+        return Effect.void
+      }
+      if (item.method === "Page.frameStoppedLoading") {
+        if (item.params.frameId === frame.id) navigating = false
+        return Effect.void
+      }
+      if (item.method === "Page.frameNavigated" && item.params.frame.id === frame.id) navigating = false
       if (item.method === "Network.requestWillBeSent") {
         if (item.params.type === "Document" && item.params.frameId === frame.id) {
           documentRequests.set(item.params.requestId, item.params.loaderId)
@@ -679,7 +705,20 @@ export const observeDocument = Effect.fn("Page.observeDocument")(function*(page:
     return {
       ...toNavigation(reached),
       loaderId: reached.loaderId,
-      networkError: failures.get(reached.loaderId)
+      networkError: failures.get(reached.loaderId),
+      /**
+       * Whether the page has asked to take the main frame to another
+       * document, which has neither committed nor stopped loading yet. The
+       * page asks while it handles the input that leads there, before the
+       * browser answers that input's command, though a form's submission may
+       * start only in a later task; a navigation a script starts later, on a
+       * timer, comes later too. While a navigation to another document is
+       * under way, going back in history included, the browser holds the
+       * commands it passes to the page, this read's included, until the
+       * navigation commits or stops, so the read then gives the new
+       * document.
+       */
+      navigating
     }
   })
 })
@@ -798,8 +837,26 @@ const noBox = "Could not compute box model."
  * them has replaced the document they name. A selector it cannot read is
  * refused every time, so it is not tried again.
  */
-const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: Effect.Effect<A, E>) =>
+export const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: Effect.Effect<A, E>) =>
   read.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+
+/**
+ * The first element `selector` matches within the node `within`, a document
+ * or an element, as `querySelector` finds it: its node's id, or 0 when none
+ * matches. Fails with `InvalidSelector` for a selector the browser cannot
+ * read. A node's id is good until the next `DOM.getDocument`.
+ */
+export const querySelector = Effect.fn("Page.querySelector")(
+  function*(page: Page, within: DOM.NodeId, selector: string) {
+    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: within, selector }).pipe(
+      Effect.catchIf(
+        (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
+        () => Effect.fail(new InvalidSelector({ selector }))
+      )
+    )
+    return nodeId
+  }
+)
 
 /**
  * The first element `selector` matches in the page's current document, as
@@ -807,13 +864,7 @@ const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: Effect.
  */
 const firstMatch = Effect.fn("Page.firstMatch")(function*(page: Page, selector: string) {
   const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-  const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector }).pipe(
-    Effect.catchIf(
-      (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
-      () => Effect.fail(new InvalidSelector({ selector }))
-    )
-  )
-  return nodeId
+  return yield* querySelector(page, root.nodeId, selector)
 })
 
 /**
