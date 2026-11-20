@@ -479,8 +479,12 @@ class LeaseLost extends Schema.TaggedError<LeaseLost>()("LeaseLost", {}) {}
 // Lets an uninterruptible region be interrupted again inside it.
 type Restore = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 
-// How many events one read of a job's events gives at most.
-const eventPage = 500
+// How many events one read of a job's events gives at most: ten, since an
+// item's event brings its whole outcome, and ten outcomes are as many as one
+// Fetch's results. A reader that starts after a large job has ended, or falls
+// behind one, holds no more than that at once: at 500, such a read of a
+// Batch's pages could take more memory than the Engine has.
+const eventPage = 10
 
 // How often an Engine looks for what other Engines on the same database
 // changed: they cannot tell it, as it tells its own followers and item loops.

@@ -133,6 +133,36 @@ const heldHandler = Effect.gen(function*() {
 const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
 
 describe("JobQueue", () => {
+  it.live("reads a job's events at most ten at a time, each with its item's outcome", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 4 })
+      const words = Array.from({ length: 25 }, (_, index) => `word${index}`)
+      const job = yield* queue.submit(Echo, words)
+      // A follower that starts once the job has ended reads its stored
+      // events, each read of them one chunk of the stream.
+      yield* eventsOf(queue, job)
+      const reads = yield* Stream.runCollect(Stream.chunks(queue.events(Echo, job)))
+      assert.deepStrictEqual(reads.map((read) => read.length), [10, 10, 6])
+      const events = reads.flat()
+      // Each item's event carries that item's own outcome.
+      const ended = events.flatMap((event) => event._tag === "ItemEnded" ? [event] : [])
+      assert.deepStrictEqual(
+        ended.map(({ position }) => position).toSorted((a, b) => a - b),
+        words.map((_, index) => index)
+      )
+      for (const { position, outcome } of ended) {
+        assert.deepStrictEqual(outcome, { _tag: "Succeeded", result: `WORD${position}` }, String(position))
+      }
+      assert.deepStrictEqual(events.at(-1), { _tag: "JobEnded", sequence: 26, status: "completed" })
+      // The eleventh event's outcome no longer reads as the kind's: the first
+      // read of ten never decodes it, and the second fails on it.
+      const eleventh = ended[10]?.position
+      yield* storage.sql`UPDATE job_items SET outcome = 'not JSON' WHERE job_id = ${job} AND position = ${eleventh}`
+      assert.strictEqual((yield* Stream.runCollect(Stream.take(queue.events(Echo, job), 10))).length, 10)
+      assert.strictEqual((yield* Effect.flip(Stream.runCollect(queue.events(Echo, job))))._tag, "JobQueueFailed")
+    }))
+
   it.live("reads a range of a job's items, and decodes no outcome outside it", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
