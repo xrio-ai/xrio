@@ -48,6 +48,8 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
 /**
  * The page could not be loaded: DNS, TLS, connection or proxy failure, its
  * renderer crashed, or the browser stopped answering while it set the page up.
+ * A renderer that crashes after the page has loaded, as during an action,
+ * fails the Fetch this way too, with `PAGE_CRASHED`.
  */
 export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("NavigationFailed", {
   message: Schema.String,

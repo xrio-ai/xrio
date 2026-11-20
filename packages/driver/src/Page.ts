@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Duration, Effect, Exit, Fiber, Option, Ref, Schedule, Schema, Scope, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connection.ts"
 import { defaultTimeout } from "./Connection.ts"
@@ -45,7 +45,7 @@ export class NotHeld extends Schema.TaggedError<NotHeld>()("NotHeld", {
   url: Schema.String
 }) {}
 
-/** The page's renderer process crashed while it loaded. */
+/** The page's renderer process crashed, while the page loaded or after. */
 export class PageCrashed extends Schema.TaggedError<PageCrashed>()("PageCrashed", {
   url: Schema.String
 }) {}
@@ -303,6 +303,46 @@ export const untilActive = Effect.fn("Page.untilActive")(function*(page: Page) {
     Effect.timeoutOption("2 seconds"),
     Effect.catchTag("CdpProtocolError", () => Effect.void)
   )
+})
+
+/** A watch for the page's renderer to crash, from `watchCrash`. */
+export interface CrashWatch {
+  /**
+   * Fails with `PageCrashed` once the browser has reported the crash, at
+   * once if it already has; otherwise it never ends.
+   */
+  readonly crashed: Effect.Effect<never, PageCrashed>
+  /** Fails with `PageCrashed` if the browser has reported the crash by now, and otherwise succeeds at once. */
+  readonly check: Effect.Effect<void, PageCrashed>
+}
+
+/**
+ * Watches for the page's renderer to crash, from now until the calling
+ * scope closes. A crashed renderer answers no command passed to it, so a
+ * caller waiting for one, as input waits for its handler, races `crashed`
+ * to end with the crash rather than at its own deadline. The error names
+ * the main frame's latest document, `url` until it first navigates.
+ */
+export const watchCrash: (page: Page, url: string) => Effect.Effect<CrashWatch, never, Scope.Scope> = Effect.fn(
+  "Page.watchCrash"
+)(function*(page: Page, url: string) {
+  const events = yield* page.listenAll(["Inspector.targetCrashed", "Page.frameNavigated"])
+  const crash = yield* Deferred.make<void>()
+  let current = url
+  yield* events.pipe(
+    Stream.runForEach((item) => {
+      if (item.method === "Inspector.targetCrashed") return Deferred.succeed(crash, undefined)
+      const { frame } = item.params
+      if (frame.parentId === undefined) current = frame.unreachableUrl ?? frame.url
+      return Effect.void
+    }),
+    Effect.forkScoped
+  )
+  const failed = Effect.suspend(() => Effect.fail(new PageCrashed({ url: current })))
+  return {
+    crashed: Deferred.await(crash).pipe(Effect.andThen(failed)),
+    check: Effect.flatMap(Deferred.isDone(crash), (done) => done ? failed : Effect.void)
+  }
 })
 
 const isSettled = (progress: Progress, until: "load" | "networkQuiet"): boolean =>

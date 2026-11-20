@@ -77,7 +77,7 @@ const settle = Effect.fn("Action.settle")(
 /**
  * How running an action can fail, besides its time running out: an element
  * it cannot aim at, a check of its condition that fails, or a renderer that
- * crashes while the page it took the frame to settles.
+ * crashes while it runs.
  */
 type StepError = ActionFailed | WaitCondition.CheckError | Page.PageCrashed
 
@@ -99,8 +99,9 @@ export interface Prepared {
    * Runs the actions in order, each by `deadline`, in milliseconds since the
    * epoch. `beforeInput` runs once, before the first action that sends input
    * to the page. Fails with `ActionFailed` for an action whose element is not
-   * there or cannot be aimed at, and with `ActionOutOfTime` for one that does
-   * not end by `deadline`.
+   * there or cannot be aimed at, with `ActionOutOfTime` for one that does not
+   * end by `deadline`, and with `PageCrashed` as soon as the page's renderer
+   * has crashed.
    */
   readonly run: (deadline: number, beforeInput: Effect.Effect<void>) => Effect.Effect<void, StepError | ActionOutOfTime>
 }
@@ -112,8 +113,9 @@ export interface Prepared {
  * `InvalidSelector`, before the page is asked for; and each `wait` starts
  * watching its condition, so that a quiet network counts the page's requests
  * from its first on. `content` reads the page's text, as at `url`, for a
- * `wait` for text. No script runs in the page: input goes through the Input
- * domain, and the page is read through the DOM domain.
+ * `wait` for text. It watches for the renderer's crash from then on. No
+ * script runs in the page: input goes through the Input domain, and the page
+ * is read through the DOM domain.
  */
 // Annotated, since the type TypeScript infers for it names a protocol type of
 // the driver's that no package exports.
@@ -130,6 +132,10 @@ export const prepare: (
   url: string,
   content: Content.Content["Service"]
 ) {
+  // A crashed renderer answers no command passed to it, so an action waiting
+  // for one, an input's or a read's, ends with the crash rather than at the
+  // deadline.
+  const crash = yield* Page.watchCrash(page, url)
   const steps: Array<Step> = []
   for (const [index, action] of actions.entries()) {
     const name = `actions[${index}]`
@@ -202,12 +208,21 @@ export const prepare: (
     run: Effect.fn("Action.run")(function*(deadline: number, beforeInput: Effect.Effect<void>) {
       let inputSent = false
       for (const step of steps) {
+        // A crash already reported comes first, before the first input's bookkeeping and before a step that
+        // would end at once for want of time.
+        yield* crash.check
         if (step.input && !inputSent) {
           inputSent = true
           yield* beforeInput
         }
-        const ended = (yield* Clock.currentTimeMillis) < deadline && (yield* step.run(deadline))
-        if (!ended) return yield* new ActionOutOfTime({ action: step.description })
+        const ended = (yield* Clock.currentTimeMillis) < deadline &&
+          (yield* Effect.raceFirst(step.run(deadline), crash.crashed))
+        if (!ended) {
+          // A crash reported once the check above had passed, while the first input's bookkeeping ran or as the
+          // step gave up for want of time, is still the crash.
+          yield* crash.check
+          return yield* new ActionOutOfTime({ action: step.description })
+        }
       }
       return yield* Effect.void
     })

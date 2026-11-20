@@ -13,6 +13,7 @@ import {
   NoAnswer,
   notSetUp,
   pdfRefused,
+  rendererCrashed,
   retryVerdictOf,
   verdictOf
 } from "../src/Fetcher.ts"
@@ -159,6 +160,33 @@ describe("notSetUp", () => {
     assert.deepStrictEqual(
       [error._tag, error.reason, error.message],
       ["NavigationFailed", "TARGET_NOT_SET_UP", notSetUpFrame.message]
+    )
+  })
+})
+
+/** The message of the error for a page whose renderer crashed at `url`. */
+const crashedAt = (url: string) => rendererCrashed(new Page.PageCrashed({ url })).message
+
+describe("rendererCrashed", () => {
+  it("names the document the page was at, its scheme kept and its query, fragment and credentials left out", () => {
+    assert.deepStrictEqual(
+      [
+        crashedAt("https://user:secret@a.test/next?token=secret#part"),
+        crashedAt("blob:https://a.test/0f6c1d2e?token=secret"),
+        crashedAt("about:blank")
+      ],
+      [
+        "The page's renderer crashed at https://a.test/next",
+        "The page's renderer crashed at blob:https://a.test/0f6c1d2e",
+        "The page's renderer crashed at about:blank"
+      ]
+    )
+    assert.deepStrictEqual(
+      [
+        rendererCrashed(new Page.PageCrashed({ url: "https://a.test/" }))._tag,
+        rendererCrashed(new Page.PageCrashed({ url: "https://a.test/" })).reason
+      ],
+      ["NavigationFailed", "PAGE_CRASHED"]
     )
   })
 })

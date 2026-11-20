@@ -234,12 +234,17 @@ const answerShare = 0.5
 const isBlock = Schema.is(BlockVerdict)
 
 /**
- * A URL without its query and fragment, for messages and traces, which must
- * not record query strings: they can hold tokens.
+ * A URL without its query, fragment and credentials, for messages and traces,
+ * which must not record them: they can hold tokens. Its scheme is kept,
+ * whatever it is, so a `blob:` URL stays one.
  */
 const withoutQuery = (url: string) => {
   const parsed = new URL(url)
-  return `${parsed.origin}${parsed.pathname}`
+  parsed.username = ""
+  parsed.password = ""
+  parsed.search = ""
+  parsed.hash = ""
+  return parsed.href
 }
 
 /** A response header's value, whatever the case of its name. */
@@ -326,6 +331,17 @@ const targetNotSetUp = "TARGET_NOT_SET_UP"
  */
 export const notSetUp = (error: Targets.TargetNotSetUp) =>
   new NavigationFailed({ message: error.message, reason: targetNotSetUp })
+
+/**
+ * The error for a page whose renderer crashed, while it loaded or after, as
+ * during an action: it names the document the page was at, without its
+ * query, fragment or credentials.
+ */
+export const rendererCrashed = (error: Page.PageCrashed) =>
+  new NavigationFailed({
+    message: `The page's renderer crashed at ${withoutQuery(error.url)}`,
+    reason: "PAGE_CRASHED"
+  })
 
 /**
  * Runs `effect` with the Session's page, failing as soon as one of the
@@ -1673,13 +1689,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         )),
       Effect.catchTag(
         "PageCrashed",
-        () =>
-          Effect.fail(
-            new NavigationFailed({
-              message: `The page's renderer crashed while loading ${withoutQuery(url)}`,
-              reason: "PAGE_CRASHED"
-            })
-          )
+        (error) => Effect.fail(rendererCrashed(error))
       ),
       Effect.catchTags({
         NoAnswer: (error) =>

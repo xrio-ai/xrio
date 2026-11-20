@@ -266,7 +266,9 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * Every selector is checked before the page is asked for, and one the
    * browser cannot read fails the request with `InvalidRequest`. The actions
    * run within the time the request gives the page, as `waitFor` does, and
-   * one that does not end by then fails the Fetch with `Timeout`.
+   * one that does not end by then fails the Fetch with `Timeout`. A page
+   * whose renderer crashes while they run fails it at once, with
+   * `NavigationFailed` and `PAGE_CRASHED`.
    *
    * An action can change something on the site, such as a form sent, so a
    * page whose actions have begun takes no other attempt, whatever it ends

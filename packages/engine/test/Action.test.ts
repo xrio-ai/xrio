@@ -85,6 +85,59 @@ const clickedPage = (afterClick: AfterClick) =>
     return page
   })
 
+/**
+ * When a stand-in page's renderer crashes: when the test says; as a click on
+ * it is released; as a second click is released, the first having taken it
+ * to its second document; or this long after it is first read.
+ */
+type CrashAt = "whenTold" | "release" | "secondRelease" | number
+
+/**
+ * A stand-in page at its first document, loaded and quiet, whose renderer
+ * crashes `at` the moment given, or through `crash`. A crashed renderer
+ * answers nothing, so a click's release is never answered once it has
+ * crashed. The browser reports the crash at once.
+ */
+const crashingPage = (at: CrashAt) =>
+  Effect.gen(function*() {
+    let crashed = false
+    const crash = (emit: Emit) =>
+      Effect.andThen(
+        Effect.sync(() => {
+          crashed = true
+        }),
+        emit("Inspector.targetCrashed", {})
+      )
+    let reported = false
+    let releases = 0
+    let emitted: Emit | undefined
+    const answer = (command: Received, emit: Emit) =>
+      Effect.gen(function*() {
+        emitted = emit
+        if (command.method === "Page.getFrameTree") {
+          if (!reported) {
+            reported = true
+            yield* loadedAndQuiet(emit, first)
+            if (typeof at === "number") yield* crash(emit).pipe(Effect.delay(at), Effect.forkDetach)
+          }
+          return { frameTree: { frame: at === "secondRelease" && releases > 0 ? second : first } }
+        }
+        if (command.method === "Input.dispatchMouseEvent" && isReleased(command.params)) {
+          releases++
+          if (at === "release" || (at === "secondRelease" && releases === 2)) yield* crash(emit)
+          if (at === "secondRelease" && releases === 1) {
+            yield* emit("Page.frameNavigated", { frame: second, type: "Navigation" })
+            yield* loadedAndQuiet(emit, second)
+          }
+          if (crashed) return undefined
+        }
+        return elementAnswers[command.method] ?? {}
+      })
+    const { page } = yield* makeStandIn(answer)
+    // The page has been read, by the snapshot, before a test tells it to crash.
+    return { page, crash: Effect.suspend(() => emitted === undefined ? Effect.void : crash(emitted)) }
+  })
+
 /** Prepares `actions` on the page, its document read through the driver's snapshot of it. */
 const prepared = (page: Page.Page, actions: ReadonlyArray<ActionRequest>) =>
   Effect.gen(function*() {
@@ -120,5 +173,72 @@ describe("Action", () => {
         )
         assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 1_000)
       }
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("ends with PageCrashed as soon as the renderer crashes, during a click's input or a wait", () =>
+    Effect.gen(function*() {
+      const cases: ReadonlyArray<readonly [string, ReadonlyArray<ActionRequest>, CrashAt]> = [
+        ["a click", [click], "release"],
+        ["a wait", [{ type: "wait", for: { type: "time", ms: 2_000 } }], 100]
+      ]
+      for (const [name, actions, at] of cases) {
+        const { page } = yield* crashingPage(at)
+        const run = yield* prepared(page, actions)
+        const startedAt = yield* Clock.currentTimeMillis
+        const error = yield* Effect.flip(run.run(startedAt + 3_000, Effect.void))
+        assert.deepStrictEqual(
+          [error._tag, error._tag === "PageCrashed" ? error.url : ""],
+          ["PageCrashed", first.url],
+          name
+        )
+        // Not the deadline's three seconds, which a crashed renderer's silence would otherwise take.
+        assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 1_000, name)
+      }
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("ends with PageCrashed, before any input's bookkeeping, when the renderer crashed before the actions run", () =>
+    Effect.gen(function*() {
+      // A click, and a wait longer than the time left, which would end at once for want of it.
+      const cases: ReadonlyArray<readonly [string, ReadonlyArray<ActionRequest>]> = [
+        ["a click", [click]],
+        ["a wait", [{ type: "wait", for: { type: "time", ms: 5_000 } }]]
+      ]
+      for (const [name, actions] of cases) {
+        const { crash, page } = yield* crashingPage("whenTold")
+        const run = yield* prepared(page, actions)
+        yield* crash
+        // The browser's report of the crash reaches the watch.
+        yield* Effect.sleep("50 millis")
+        let inputBegun = false
+        const error = yield* Effect.flip(
+          run.run(
+            (yield* Clock.currentTimeMillis) + 1_000,
+            Effect.sync(() => {
+              inputBegun = true
+            })
+          )
+        )
+        assert.deepStrictEqual([error._tag, inputBegun], ["PageCrashed", false], name)
+      }
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("ends with PageCrashed when the renderer crashes as input begins, though the deadline passes before the step", () =>
+    Effect.gen(function*() {
+      const { crash, page } = yield* crashingPage("whenTold")
+      const run = yield* prepared(page, [click])
+      const deadline = (yield* Clock.currentTimeMillis) + 500
+      // The crash comes after the check before the step, and the deadline passes before the step begins.
+      const error = yield* Effect.flip(
+        run.run(deadline, Effect.andThen(crash, Effect.sleep("700 millis")))
+      )
+      assert.strictEqual(error._tag, "PageCrashed")
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("names the document the page was at when it crashed, after an earlier click took it on", () =>
+    Effect.gen(function*() {
+      const { page } = yield* crashingPage("secondRelease")
+      const run = yield* prepared(page, [click, click])
+      const error = yield* Effect.flip(run.run((yield* Clock.currentTimeMillis) + 3_000, Effect.void))
+      assert.deepStrictEqual([error._tag, error._tag === "PageCrashed" ? error.url : ""], ["PageCrashed", second.url])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 })

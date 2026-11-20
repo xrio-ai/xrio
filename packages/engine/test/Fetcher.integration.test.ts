@@ -175,6 +175,14 @@ const site = makeTextSite({
     200,
     page("<script>const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random()))</script>")
   ),
+  // A page whose button's click takes memory until the renderer's V8 heap
+  // runs out, which crashes the renderer while the click is being sent.
+  "/out-of-memory-on-click": html(
+    200,
+    page(
+      `<h1>Grow</h1><p>${paragraph}</p><button id="grow" style="width: 200px; height: 60px">Grow</button><script>document.getElementById("grow").addEventListener("click", () => { const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random())) })</script>`
+    )
+  ),
   // One for each Fetch that reads what its requests carried.
   ...Object.fromEntries(
     ["/playbook-empty", "/playbook-full"].map((path) => [path, html(200, page(`<p>${paragraph}</p>`))])
@@ -3043,6 +3051,43 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual(
             (yield* Context.get(engine, Playbooks).show(Site.Site.make("127.0.0.1"))).modes,
             { headless: { attempts: 1, succeeded: 0, successRate: 0 } }
+          )
+        })
+    )
+
+    it.effect.skipIf(!crashingTakesHeapLimit)(
+      "fails with PAGE_CRASHED as soon as the renderer crashes while an action's input is sent, and teaches the Verdict before it",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const engine = yield* Layer.build(engineLayer({
+            browser: yield* browserWith(crashingPath ?? "", ["--js-flags=--max-old-space-size=32"]),
+            echoEndpoint: `${origin}/trace`
+          }))
+          const timeoutMs = 60_000 * timeScale
+          const took = yield* Stopwatch.start
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${origin}/out-of-memory-on-click`,
+                timeoutMs,
+                actions: [{ type: "click", selector: "#grow" }],
+                // A rule that could run here, Direct, where the default `new-exit` cannot: no attempt follows input.
+                retryRules: { error: ["new-session"] }
+              })
+            )
+          )
+          const tookMs = yield* took
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : error.message, error.message],
+            ["NavigationFailed", "PAGE_CRASHED", `The page's renderer crashed at ${origin}/out-of-memory-on-click`]
+          )
+          // The crash ends it, well before the page's time: a crashed renderer never answers the click.
+          assert.isBelow(tookMs, timeoutMs / 2)
+          // Its page was ok before the click, which is what the Playbook learns once input has begun.
+          assert.deepStrictEqual(
+            (yield* Context.get(engine, Playbooks).show(Site.Site.make("127.0.0.1"))).modes,
+            { headless: { attempts: 1, succeeded: 1, successRate: 1 } }
           )
         })
     )
