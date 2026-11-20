@@ -60,7 +60,10 @@ const direct: Relay.Route = { _tag: "Direct" }
 /** The Relay's own UDP sockets bind these in tests, so that nothing listens on the machine's network. */
 const loopback = { v4: "127.0.0.1", v6: "::1" }
 
-/** A Relay with the given allow-list, which resolves names only from `names`, and UDP sockets on the loopback. */
+/**
+ * A Relay with the given allow-list, which resolves names only from `names`, but a Proxy Source's own name
+ * with the machine's resolver, and UDP sockets on the loopback.
+ */
 const makeRelay = (
   allow: ReadonlyArray<string> = [],
   names: Readonly<Record<string, ReadonlyArray<string>>> = {},
@@ -417,10 +420,13 @@ describe("Relay's count of the Proxy Source's failures", () => {
       const plain = ["Host", "example.com"]
       // A source whose port is closed, one whose name does not resolve, and
       // one whose name has two addresses, ::1 and 127.0.0.1 where localhost
-      // has both, as on macOS, each tried in turn.
+      // has both, as on macOS, each tried in turn. The Relay looks up a Proxy
+      // Source's name with the machine's resolver. A label longer than DNS's
+      // 63 octets makes the lookup fail before any name server is asked, so
+      // the case waits on nothing off the machine.
       const unreachableSources: ReadonlyArray<Relay.Route> = [
         proxySource(1),
-        { _tag: "ProxySource", url: "http://user-session-1:pass@proxy.invalid:8080" },
+        { _tag: "ProxySource", url: `http://user-session-1:pass@${"a".repeat(64)}.invalid:8080` },
         { _tag: "ProxySource", url: "http://user-session-1:pass@localhost:1" }
       ]
       for (const source of unreachableSources) {
