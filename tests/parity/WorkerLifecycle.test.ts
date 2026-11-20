@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect } from "effect"
 import { createServer } from "node:http"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 
 /** A shared worker that becomes a service worker's client before its Session is discarded. */
 const serve = Effect.fn("WorkerLifecycle.serve")(function*() {
@@ -67,7 +67,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Worker lifecycle", (it
         yield* Effect.scoped(Effect.gen(function*() {
           const browserContext = yield* BrowserContext.make(connection)
           const page = yield* Page.open(browserContext)
-          yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+          yield* Page.navigate(page, url, { maxWait: browserEventBound })
           const reading = yield* page.send("Runtime.evaluate", {
             expression: "window.ready",
             awaitPromise: true,

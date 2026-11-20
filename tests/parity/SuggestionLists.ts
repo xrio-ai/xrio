@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Connection, Page } from "@xrio/driver"
 import { Effect, Option } from "effect"
+import { browserEventBound } from "./Launch.ts"
 
 /** A trusted click at a page's point, which also counts as the person's gesture. */
 export const click = Effect.fn("SuggestionLists.click")(function*(page: Page.Page, x: number, y: number) {
@@ -112,5 +113,5 @@ export const openList = Effect.fn("SuggestionLists.openList")(
       if (yield* moved.pipe(Effect.timeoutOption("500 millis"), Effect.map(Option.isSome))) return
     }
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )

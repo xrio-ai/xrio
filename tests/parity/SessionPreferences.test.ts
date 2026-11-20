@@ -5,7 +5,7 @@ import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 const Reading = Schema.Struct({
@@ -64,7 +64,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preferences", 
       const { product } = yield* connection.send("Browser.getVersion", {})
       const session = windowsSession(product.replace(/^[^/]*\//, ""))
       const regular = yield* Page.open(yield* BrowserContext.make(connection))
-      yield* Page.navigate(regular, url, { maxWait: "10 seconds" })
+      yield* Page.navigate(regular, url, { maxWait: browserEventBound })
       const host = yield* read(regular)
       const context = yield* BrowserContext.make(connection, {
         session: {
@@ -77,7 +77,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preferences", 
         }
       })
       const page = yield* Page.open(context)
-      yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+      yield* Page.navigate(page, url, { maxWait: browserEventBound })
       const assigned = {
         pointers: ["fine"],
         anyPointers: ["coarse", "fine"],
@@ -115,7 +115,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preferences", 
       assert.strictEqual(emulated.opacity, "0.5")
       yield* page.send("Emulation.setEmulatedMedia", { features: [] })
       assert.deepEqual(yield* read(page), assigned)
-      yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+      yield* Page.navigate(page, url, { maxWait: browserEventBound })
       assert.deepEqual(yield* read(page), assigned)
       assert.deepEqual(yield* read(regular), host)
     }))

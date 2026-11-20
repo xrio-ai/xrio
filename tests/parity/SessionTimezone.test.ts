@@ -6,7 +6,7 @@ import { Duration, Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 const DateReading = Schema.Struct({
@@ -182,7 +182,7 @@ const close = Effect.fn("SessionTimezone.close")(function*(
   connection: Effect.Success<ReturnType<typeof launch>>
 ) {
   yield* connection.send("Browser.close", {})
-  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it) => {

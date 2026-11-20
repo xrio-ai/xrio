@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { found, notYet, pollElement } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
@@ -31,6 +31,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native speech connecti
           /^<p id="voices">[1-9][0-9]*<\/p>$/.test(outerHTML) ? found(outerHTML) : notYet<string>("no voices listed")
         )))
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode, 0)
-    }).pipe(Effect.scoped), { timeout: 30_000 })
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+    }).pipe(Effect.scoped))
 })

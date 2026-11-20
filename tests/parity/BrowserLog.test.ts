@@ -5,7 +5,7 @@ import { Browser, BrowserContext, Connection, Page } from "@xrio/driver"
 import { Effect, FileSystem, Stream } from "effect"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 
 const variant = process.env["XRIO_BROWSER_VARIANT"]
 const checker = fileURLToPath(new URL("../../infra/ci-runner/check-browser-logs.sh", import.meta.url))
@@ -20,8 +20,8 @@ const endRenderer = (connection: Connection.Connection, url: string) =>
   Effect.scoped(Effect.gen(function*() {
     const page = yield* Page.open(yield* BrowserContext.make(connection))
     const crashed = yield* page.listen("Inspector.targetCrashed")
-    yield* page.send("Page.navigate", { url }, { timeout: "10 seconds" }).pipe(Effect.ignore, Effect.forkScoped)
-    yield* crashed.pipe(Stream.runHead, Effect.timeout("10 seconds"))
+    yield* page.send("Page.navigate", { url }, { timeout: browserEventBound }).pipe(Effect.ignore, Effect.forkScoped)
+    yield* crashed.pipe(Stream.runHead, Effect.timeout(browserEventBound))
   }))
 
 /**

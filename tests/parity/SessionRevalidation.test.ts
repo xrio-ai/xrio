@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { found, pollElement } from "./Report.ts"
 import { headerValue, listen } from "./Server.ts"
 
@@ -82,7 +82,7 @@ const names = (raw: ReadonlyArray<string>) =>
   raw.filter((_, index) => index % 2 === 0).map((name) => name.toLowerCase())
 
 const navigate = (opened: Page.Page, url: string) =>
-  Page.navigate(opened, url, { until: "load", maxWait: "10 seconds" })
+  Page.navigate(opened, url, { until: "load", maxWait: browserEventBound })
 
 /** Waits until the element `selector` is in the page, and returns its text. */
 const textOf = Effect.fn("SessionRevalidation.textOf")(function*(opened: Page.Page, selector: string) {

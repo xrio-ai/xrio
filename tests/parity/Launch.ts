@@ -143,16 +143,37 @@ export const launch = Effect.fn("Launch.launch")(function*(
 /** A browser `launch` started: its connection, and its exit code once it ends. */
 export type Launched = Effect.Success<ReturnType<typeof launch>>
 
+/**
+ * How long a parity test waits for an event that should come: a page to
+ * load, a report to appear, a process to end, a request to arrive, or one of
+ * the test's own daemons, such as the speech service, to start. Use it for
+ * every such wait, rather than a duration of the test's own, so that one
+ * number holds what a loaded runner needs. In CI's runner image in November
+ * 2026, beside a browser build at load averages near 120 to 143, waits of 10
+ * seconds ran out in eight cases of six files. How late those events came was
+ * not measured: 30 seconds is a chosen margin of three times the bound that
+ * ran out, to change on evidence. A wait meant to run out, where its end is
+ * the answer, as in "no event within", is not a bound on an event and keeps a
+ * named duration of its own. A browser's exit has its own bound,
+ * `browserExitBound`.
+ */
+export const browserEventBound = "30 seconds"
+
+/**
+ * How long a parity test waits for a browser to exit once it is told to
+ * close. An exit takes a median of 100 to 400 ms, but a loaded host slows it
+ * far more than it slows a page. Measured in SessionPermissions' browsers in
+ * CI's runner image in November 2026, an exit passed 10 seconds from a host
+ * load of 50, on about 9 of 100 exits at loads above 100, and took up to 85
+ * seconds, so this allows 90. A case with less than 90 seconds of its limit
+ * left fails on that limit instead.
+ */
+export const browserExitBound = "90 seconds"
+
 /** Closes a browser `launch` started, which must then exit cleanly. */
 export const closeBrowser = Effect.fn("Launch.closeBrowser")(function*(browser: Launched) {
   yield* browser.send("Browser.close", {}).pipe(Effect.ignore)
-  // An exit takes a median of 100 to 400 ms, but a loaded host slows it far more
-  // than it slows a page. Measured in SessionPermissions' browsers in CI's runner
-  // image in November 2026, an exit passed 10 seconds from a host load of 50, on
-  // about 9 of 100 exits at loads above 100, and took up to 85 seconds, so this
-  // allows 90. A case with less than 90 seconds of its limit left fails on that
-  // limit instead.
-  assert.strictEqual(yield* browser.exitCode.pipe(Effect.timeout("90 seconds")), 0)
+  assert.strictEqual(yield* browser.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
 })
 
 /**

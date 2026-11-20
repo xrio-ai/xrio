@@ -7,7 +7,7 @@ import { graphicsSessionsFor } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { evaluate, openWindowsSession } from "./GraphicsPages.ts"
 import { assertUnmarked } from "./IdentityMarker.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { serveBlankPage } from "./Server.ts"
 
 // A Session whose Persona has a WebGPU adapter is given the host's, behind the
@@ -543,7 +543,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
       for (const settings of graphicsSessionsFor(product.slice(product.indexOf("/") + 1))) {
         if (settings.persona.graphics.webgpu === null) continue
         const page = yield* Page.open(yield* BrowserContext.make(connection, { session: settings }))
-        yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+        yield* Page.navigate(page, url, { maxWait: browserEventBound })
         const shown = yield* evaluate(page, readShown, Shown)
         const where = settings.persona.id
         assert.isTrue(shown.some((item) => item.where === "compilation message"), where)

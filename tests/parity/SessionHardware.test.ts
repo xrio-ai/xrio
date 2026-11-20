@@ -7,7 +7,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http"
 import { laptopPhysicalMemory, linuxHeapLimit } from "../persona/MeasuredLinux.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 const HardwareReading = Schema.Struct({
@@ -550,6 +550,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       }
       assert.deepStrictEqual(yield* readPageHardware(regular), before, "regular profile keeps its native hardware")
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))
 })

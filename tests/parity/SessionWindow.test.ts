@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import { measuredWindows } from "../persona/Measured.ts"
 import { linuxSessionsFor, measuredWindowSession, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 
@@ -238,7 +238,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           schedule: Schedule.spaced("50 millis"),
           until: (geometry) => geometry.innerWidth !== overridden.innerWidth
         }),
-        Effect.timeout("10 seconds")
+        Effect.timeout(browserEventBound)
       )
       assert.deepStrictEqual(restored, window.geometry)
     }).pipe(Effect.scoped))

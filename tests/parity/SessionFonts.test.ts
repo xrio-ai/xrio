@@ -5,7 +5,7 @@ import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 const generics = ["serif", "sans-serif", "monospace", "system-ui"] as const
@@ -313,7 +313,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) =
       const page = yield* Page.open(
         yield* BrowserContext.make(connection, { session: windowsSession(product.replace(/^[^/]*\//, "")) })
       )
-      yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+      yield* Page.navigate(page, url, { maxWait: browserEventBound })
       const session = yield* read(page)
       for (const where of ["canvas", "element"] as const) {
         for (const [key, expected] of Object.entries(windows[where])) {
@@ -344,7 +344,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) =
       // The host has no font with Consolas' advance, so a regular profile's
       // monospace text cannot measure as Windows'.
       const regular = yield* Page.open(yield* BrowserContext.make(connection))
-      yield* Page.navigate(regular, url, { maxWait: "10 seconds" })
+      yield* Page.navigate(regular, url, { maxWait: browserEventBound })
       const host = yield* read(regular)
       assert.notStrictEqual(host.canvas["regular probe"]?.monospace, windows.canvas["regular probe"]?.monospace)
     }))
@@ -357,7 +357,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) =
       const page = yield* Page.open(
         yield* BrowserContext.make(connection, { session: windowsSession(product.replace(/^[^/]*\//, "")) })
       )
-      yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+      yield* Page.navigate(page, url, { maxWait: browserEventBound })
       const { result, exceptionDetails } = yield* page.send("Runtime.evaluate", {
         expression: "window.readNames()",
         awaitPromise: true,
@@ -407,7 +407,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) =
           browserContextId: context.id
         })
         const page = yield* Page.open(context)
-        yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+        yield* Page.navigate(page, url, { maxWait: browserEventBound })
         const { result, exceptionDetails } = yield* page.send("Runtime.evaluate", {
           expression: `queryLocalFonts().then((fonts) => fonts.map(
             ({ family, style, fullName, postscriptName }) => ({ family, style, fullName, postscriptName })))`,

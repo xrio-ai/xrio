@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, type Connection, type Page } from "@xrio/driver"
+import { BrowserContext, type Page } from "@xrio/driver"
 import { ByteSize, Effect, FileSystem } from "effect"
 import { randomUUID } from "node:crypto"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn, openSessionPage } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 /** A response larger than an HTTP cache kept in memory holds, which one on disk keeps. */
@@ -107,8 +107,9 @@ const storageDirectories = ["IndexedDB", "Service Worker/CacheStorage", "File Sy
 
 /**
  * Waits until a file in each of the storage directories under `directory`
- * holds `marker`, which fails after ten seconds. Some are written just after
- * the page's promise settles, as the HTTP cache closes its entry.
+ * holds `marker`, which fails after the suite's `browserEventBound`. Some are
+ * written just after the page's promise settles, as the HTTP cache closes its
+ * entry.
  */
 const untilStored = Effect.fn("SessionStorage.untilStored")(function*(directory: string, marker: string) {
   while (true) {
@@ -116,7 +117,7 @@ const untilStored = Effect.fn("SessionStorage.untilStored")(function*(directory:
     if (storageDirectories.every((storage) => files.some((file) => file.startsWith(`${storage}/`)))) return
     yield* Effect.sleep("100 millis")
   }
-}, Effect.timeout("10 seconds"))
+}, Effect.timeout(browserEventBound))
 
 /** Whether a Session's directory has ended: deleted, with an empty file left at its path. */
 const ended = Effect.fn("SessionStorage.ended")(function*(directory: string) {
@@ -125,25 +126,17 @@ const ended = Effect.fn("SessionStorage.ended")(function*(directory: string) {
 })
 
 /**
- * Waits until a Session's directory has ended, which fails after ten
- * seconds: the browser deletes it once the BrowserContext is gone, which
- * `Target.disposeBrowserContext` does not wait for.
+ * Waits until a Session's directory has ended, which fails after the suite's
+ * `browserEventBound`: the browser deletes it once the BrowserContext is
+ * gone, which `Target.disposeBrowserContext` does not wait for.
  */
 const untilEnded = Effect.fn("SessionStorage.untilEnded")(function*(directory: string) {
   while (!(yield* ended(directory))) yield* Effect.sleep("50 millis")
-}, Effect.timeout("10 seconds"))
+}, Effect.timeout(browserEventBound))
 
 /** The quota the browser enforces for the page's origin, which can differ from what the page is told. */
 const quotaOf = Effect.fn("SessionStorage.quotaOf")(function*(page: Page.Page, url: string) {
   return (yield* page.send("Storage.getUsageAndQuota", { origin: new URL(url).origin })).quota
-})
-
-/** Closes the browser, which must exit cleanly. */
-const closeBrowser = Effect.fn("SessionStorage.closeBrowser")(function*(
-  connection: Connection.Connection & { readonly exitCode: Effect.Effect<number, unknown> }
-) {
-  yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session storage", (it) => {

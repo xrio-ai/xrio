@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import { createServer as createTcpServer } from "node:net"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { NetLog, resolvers } from "./NetLog.ts"
 import { listen } from "./Server.ts"
 
@@ -238,7 +238,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (
         yield* Effect.sleep("2 seconds")
       }))
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
       // A page's hinted name is resolved once for each hint: for the
       // preconnect hint's https URL, and for the page's scheme for the
@@ -273,6 +273,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (
         assert.strictEqual(yield* settled(never.connections, 2), 2)
       }))
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }))
 })

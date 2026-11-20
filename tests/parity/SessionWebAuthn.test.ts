@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { crossSite, serveBlankPage } from "./Server.ts"
 
@@ -193,7 +193,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         // Another answer still waits when the browser closes.
         yield* ask()
         yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       })
   )
 

@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs"
 import { createServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { awaitParsedAccountList, parsedAccountLists } from "./AccountLists.ts"
-import { eligibilitySettings, launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, eligibilitySettings, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
@@ -106,7 +106,7 @@ const awaitEligibilityRequest = Effect.fn("Eligibility.awaitEligibilityRequest")
   function*(site: { readonly eligibility: () => number }) {
     while (site.eligibility() === 0) yield* Effect.sleep("20 millis")
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 
 const diagnostic = Effect.fn("Eligibility.diagnostic")(
@@ -124,7 +124,7 @@ const diagnostic = Effect.fn("Eligibility.diagnostic")(
       yield* Effect.sleep("50 millis")
     }
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 
 const inputValues = Effect.fn("Eligibility.inputValues")(function*(page: Page.Page) {
@@ -152,7 +152,7 @@ const followLink = Effect.fn("Eligibility.followLink")(
       yield* Effect.sleep("20 millis")
     }
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 
 const openEligibilityDiagnostic = Effect.fn("Eligibility.openEligibilityDiagnostic")(
@@ -171,13 +171,13 @@ const openEligibilityDiagnostic = Effect.fn("Eligibility.openEligibilityDiagnost
       yield* Effect.sleep("50 millis")
     }
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 const awaitResponse = Effect.fn("Eligibility.awaitResponse")(
   function*(page: Page.Page, expected: string) {
     while (!(yield* inputValues(page)).includes(expected)) yield* Effect.sleep("50 millis")
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 const requestEligibility = Effect.fn("Eligibility.requestEligibility")(function*(
   page: Page.Page,
@@ -275,7 +275,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
               page = yield* Page.open(yield* BrowserContext.make(connection))
               const navigation = yield* Page.navigate(page, `${site.url}/ordinary`, {
                 until: "load",
-                maxWait: "10 seconds"
+                maxWait: browserEventBound
               })
               assert.strictEqual(navigation.response?.status, 200)
               assert.isFalse(navigation.errorPage)
@@ -295,7 +295,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
               assert.isAbove(site.eligibility(), before, "native diagnostic demand returns the changed true response")
             }
             yield* connection.send("Browser.close").pipe(Effect.ignore)
-            assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+            assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
             if (candidate) assert.strictEqual(site.eligibility(), regular ? 1 : 0)
           }),
         { timeout: 180_000 }
@@ -330,7 +330,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           const beforeParsed = yield* parsedAccountLists(connection)
           const navigation = yield* Page.navigate(page, `${site.url}/set-${account}`, {
             until: "load",
-            maxWait: "10 seconds"
+            maxWait: browserEventBound
           })
           assert.strictEqual(navigation.response?.status, 200)
           assert.isFalse(navigation.errorPage)
@@ -379,7 +379,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           "cookie-only identities remain stable"
         )
         yield* connection.send("Browser.close").pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       }), { timeout: 300_000 })
   }
   for (const variant of ["matched", "navigation-off", "french"]) {
@@ -407,7 +407,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           variant === "french" ? "fr" : "en-US"
         )
         yield* connection.send("Browser.close").pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
         const restarted = yield* launch(switches, userData, environment, requestSettings)
         yield* awaitParsedAccountList(restarted, 0)
         const cachedPage = yield* openRegularPage(restarted, `${site.url}/ordinary`)
@@ -418,7 +418,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         yield* diagnostic(cachedPage, "chrome://omnibox/aim-eligibility", eligibleRule.toString("base64"))
         const links = yield* Page.navigate(cachedPage, `${site.url}/ordinary`, {
           until: "load",
-          maxWait: "10 seconds"
+          maxWait: browserEventBound
         })
         assert.strictEqual(links.response?.status, 200)
         yield* followLink(cachedPage, "#unmatched", `${site.url}/search?udm=51`)
@@ -445,7 +445,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         )
         yield* Effect.logDebug(JSON.stringify({ variant, requests: site.requests, eligibility: site.eligibility() }))
         yield* restarted.send("Browser.close").pipe(Effect.ignore)
-        assert.strictEqual(yield* restarted.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+        assert.strictEqual(yield* restarted.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       }), { timeout: 300_000 })
   }
   // The OAuth-enabled case exercises the optional no-primary cookie branch.
@@ -472,7 +472,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           const beforeAccount = yield* parsedAccountLists(connection)
           const firstAccount = yield* Page.navigate(page, `${site.url}/set-a`, {
             until: "load",
-            maxWait: "10 seconds"
+            maxWait: browserEventBound
           })
           assert.strictEqual(firstAccount.response?.status, 200)
           yield* awaitParsedAccountList(connection, beforeAccount)
@@ -491,7 +491,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           const beforeChange = yield* parsedAccountLists(connection)
           const changed = yield* Page.navigate(page, `${site.url}/set-${control.account}`, {
             until: "load",
-            maxWait: "10 seconds"
+            maxWait: browserEventBound
           })
           assert.strictEqual(changed.response?.status, 200)
           yield* awaitParsedAccountList(connection, beforeChange)
@@ -554,7 +554,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
             })
           )
           yield* connection.send("Browser.close").pipe(Effect.ignore)
-          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
         }),
       { timeout: 180_000 }
     )

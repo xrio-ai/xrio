@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
@@ -176,7 +176,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
                 ? regularPage.navigation
                 : yield* Page.navigate(page, `${site.url}/${route}`, {
                   until: "load",
-                  maxWait: "10 seconds"
+                  maxWait: browserEventBound
                 })
               assert.strictEqual(navigation.response?.status, 200)
               assert.isFalse(navigation.errorPage)
@@ -187,7 +187,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
             yield* spelling(page, cached)
             assert.deepEqual(site.requests, [], "dictionary requests after typing")
             yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-            assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+            assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
             assert.deepEqual(site.requests, [], "dictionary requests by shutdown")
           }))
       }

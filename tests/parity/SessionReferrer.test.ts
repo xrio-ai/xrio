@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { crossSite, headerValue, listen } from "./Server.ts"
 
 // The referring page: one link, where a click lands, to the page its query
@@ -205,7 +205,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
           historyLength: "3",
           navigationType: "push"
         })
-        yield* Page.navigate(page, served.fromAnotherSite("onward").target, { until: "load", maxWait: "10 seconds" })
+        yield* Page.navigate(page, served.fromAnotherSite("onward").target, {
+          until: "load",
+          maxWait: browserEventBound
+        })
         const { currentIndex, entries } = yield* page.send("Page.getNavigationHistory")
         const back = entries[currentIndex - 1]
         assert.strictEqual(back?.url, later.target)
@@ -250,7 +253,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session referrer", (it
       const { target } = served.fromAnotherSite("typed")
       yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), target, {
         until: "load",
-        maxWait: "10 seconds"
+        maxWait: browserEventBound
       })
       const [request = []] = yield* served.arrivals("typed", 1)
       assert.strictEqual(headerValue(request, "sec-fetch-site"), "none")

@@ -2,6 +2,7 @@
 import { assert } from "@effect/vitest"
 import type { Connection } from "@xrio/driver"
 import { Effect } from "effect"
+import { browserEventBound } from "./Launch.ts"
 
 /**
  * Opens the browser's own settings page `url` in the regular profile, waits
@@ -34,5 +35,5 @@ export const callSettings = Effect.fn("SettingsPage.callSettings")(
     assert.isUndefined(exceptionDetails, exceptionDetails?.exception?.description)
     return result.value
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )

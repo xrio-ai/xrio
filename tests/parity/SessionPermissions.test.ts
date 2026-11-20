@@ -6,7 +6,7 @@ import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
-import { chromiumTime, closeBrowser, launch, launchWithPreferences } from "./Launch.ts"
+import { browserEventBound, chromiumTime, closeBrowser, launch, launchWithPreferences } from "./Launch.ts"
 import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 
@@ -433,11 +433,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
       const regular = yield* openRegularPage(connection, url)
       assert.strictEqual(yield* attribute(regular, "data-state"), "prompt")
       yield* requestDenial(connection, regular)
-      yield* Page.navigate(regular, url, { until: "load", maxWait: "10 seconds" })
+      yield* Page.navigate(regular, url, { until: "load", maxWait: browserEventBound })
       assert.strictEqual(yield* attribute(regular, "data-state"), "denied", "regular denial is stored")
       const fresh = yield* openSessionPage(connection, url)
       const freshState = yield* attribute(fresh, "data-state")
-      yield* Page.navigate(live, url, { until: "load", maxWait: "10 seconds" })
+      yield* Page.navigate(live, url, { until: "load", maxWait: browserEventBound })
       const liveState = yield* attribute(live, "data-state")
       yield* closeBrowser(connection)
       assert.deepEqual({ freshState, liveState }, { freshState: "prompt", liveState: "prompt" })
@@ -518,12 +518,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
         const owner = yield* openSessionPage(connection, url)
         assert.strictEqual(yield* attribute(owner, "data-state"), "prompt")
         yield* requestDenial(connection, owner)
-        yield* Page.navigate(owner, url, { until: "load", maxWait: "10 seconds" })
+        yield* Page.navigate(owner, url, { until: "load", maxWait: browserEventBound })
         assert.strictEqual(yield* attribute(owner, "data-state"), "denied", "Session-local denial survives navigation")
         const fresh = yield* openSessionPage(connection, url)
         assert.strictEqual(yield* attribute(fresh, "data-state"), "prompt")
       }))
-      yield* Page.navigate(other, url, { until: "load", maxWait: "10 seconds" })
+      yield* Page.navigate(other, url, { until: "load", maxWait: browserEventBound })
       assert.strictEqual(yield* attribute(other, "data-state"), "prompt", "another Session stays blank after disposal")
       const regular = yield* openRegularPage(connection, url)
       assert.strictEqual(yield* attribute(regular, "data-state"), "prompt", "Session writes do not reach the parent")

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Connection } from "@xrio/driver"
 import { Effect } from "effect"
+import { browserEventBound } from "./Launch.ts"
 
 /**
  * The number of account lists the regular profile has completed with a parsed
@@ -24,5 +25,5 @@ export const awaitParsedAccountList = Effect.fn("AccountLists.awaitParsedAccount
   function*(connection: Connection.Connection, before: number) {
     while ((yield* parsedAccountLists(connection)) <= before) yield* Effect.sleep("20 millis")
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type CdpError, CdpProtocolError, type Page } from "@xrio/driver"
 import { Effect, Option, Ref, Schema } from "effect"
-
-/** How long a poll waits for its element. */
-const bound = "10 seconds"
+import { browserEventBound } from "./Launch.ts"
 
 /** A poll that ended without finding its element as its caller needs it; the message says what the last read found. */
 class ReportTimeout extends Schema.TaggedError<ReportTimeout>()("ReportTimeout", {
@@ -35,7 +33,7 @@ const isDroppedNode = (error: unknown): boolean =>
  * loaded may not have the element yet, may have it without what the caller
  * waits for, or may drop the node ids just read: each of these, and nothing
  * else, means not yet. Fails with `ReportTimeout`, naming what the last read
- * found, after ten seconds.
+ * found, after the suite's `browserEventBound`.
  */
 export const pollElement = Effect.fn("Report.pollElement")(function*<A, E>(
   page: Page.Page,
@@ -59,11 +57,13 @@ export const pollElement = Effect.fn("Report.pollElement")(function*<A, E>(
       yield* Effect.sleep("20 millis")
     }
   }).pipe(Effect.timeoutOrElse({
-    duration: bound,
+    duration: browserEventBound,
     orElse: () =>
       Effect.flatMap(Ref.get(lastRead), (last) =>
         Effect.fail(
-          new ReportTimeout({ message: `No ${selector} as needed within ${bound}; the last read found ${last}` })
+          new ReportTimeout({
+            message: `No ${selector} as needed within ${browserEventBound}; the last read found ${last}`
+          })
         ))
   }))
 })

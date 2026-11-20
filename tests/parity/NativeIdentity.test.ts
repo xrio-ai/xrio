@@ -9,7 +9,7 @@ import { createServer as createHttpServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { assertUnmarked } from "./IdentityMarker.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 
 class NativeIdentityFixtureError extends Schema.TaggedError<NativeIdentityFixtureError>()(
@@ -163,7 +163,7 @@ const documentContaining = Effect.fn("NativeIdentity.documentContaining")(
       yield* Effect.sleep("20 millis")
     }
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 
 layer(NodeServices.layer, { excludeTestServices: true })("Native identity", (it) => {
@@ -176,11 +176,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native identity", (it)
           yield* openRegularPage(connection, `${site.httpUrl}/graphics`)
           : yield* Page.open(yield* BrowserContext.make(connection))
         if (!regularProfile) {
-          yield* Page.navigate(page, `${site.httpUrl}/graphics`, { maxWait: "10 seconds", until: "load" })
+          yield* Page.navigate(page, `${site.httpUrl}/graphics`, { maxWait: browserEventBound, until: "load" })
         }
         const report = yield* graphics(page)
         yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
         assert.strictEqual(report.state, "complete", report.message)
         assert.deepEqual(report.readings.map((reading) => reading.mode), ["webgl", "webgl2"])
         for (const reading of report.readings) {
@@ -216,7 +216,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native identity", (it)
             yield* openRegularPage(connection, `${site.httpUrl}/blank`)
             : yield* Page.open(yield* BrowserContext.make(connection))
           const url = certificateError ? `${site.httpsUrl}/certificate-error` : `${site.httpUrl}/empty-error`
-          const navigation = yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" }).pipe(
+          const navigation = yield* Page.navigate(page, url, { maxWait: browserEventBound, until: "load" }).pipe(
             Effect.catchTag("NavigationError", (error) => Effect.succeed(error))
           )
           if (certificateError) {
@@ -236,7 +236,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native identity", (it)
           assert.strictEqual(frameTree.frame.unreachableUrl, url)
           if (!certificateError) assert.include(site.httpRequests, "/empty-error")
           yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
           assertUnmarked(withoutTemplateMarkers(html), "native error document")
           if (certificateError) {
             assert.lengthOf(site.httpsRequests, 0, "certificate error never loaded the fixture body")
@@ -254,7 +254,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native identity", (it)
       assert.isFalse(page.navigation.errorPage)
       const html = yield* documentContaining(page, "Xrio fixture control", "body")
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       assert.include(site.httpsRequests, "/control")
       assert.throws(() => assertUnmarked(withoutTemplateMarkers(html), "fixture page control"))
     }))

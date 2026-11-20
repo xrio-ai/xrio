@@ -6,7 +6,7 @@ import { Effect, Option, Schema, type Scope } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { traceDuring } from "./Trace.ts"
@@ -91,7 +91,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Code cache", (it) => {
       const session = yield* BrowserContext.make(connection)
       const sessionConsumed = yield* consumedLoads(connection, openPageIn(session, url), 3)
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       // V8 stores compiled code after the second run and consumes it from the
       // third. Off the record, Chromium kept none, so a Session compiled the
       // script again in every tab, which a page can time.
@@ -119,7 +119,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Code cache", (it) => {
         firstAgain: yield* consumedLoads(connection, openPageIn(first, url), 1)
       }
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       assert.deepEqual(consumed, { regular: 1, first: 1, second: 0, regularAgain: 1, firstAgain: 1 })
     }))
 })

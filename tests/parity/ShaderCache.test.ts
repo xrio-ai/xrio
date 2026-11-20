@@ -5,7 +5,7 @@ import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { crossSite } from "./Server.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
@@ -140,7 +140,7 @@ const measure = Effect.fn("ShaderCache.measure")(
       connection,
       ["disabled-by-default-histogram_samples", "blink.user_timing"],
       Effect.gen(function*() {
-        yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
+        yield* Page.navigate(page, url, { maxWait: browserEventBound, until: "load" })
         // The fixture writes the URL's marker into each shader's source, which
         // tells this page's reading from the previous fixture's, which the page
         // keeps should `Page.navigate` give up before the browser answers; it
@@ -192,7 +192,7 @@ const untilRenderersEnd = Effect.fn("ShaderCache.untilRenderersEnd")(
       yield* Effect.sleep("50 millis")
     }
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 
 const Release = Schema.Struct({
@@ -207,13 +207,6 @@ const releases = (events: ReadonlyArray<unknown>) =>
     const release = Schema.decodeUnknownOption(Release)(event)
     return Option.isSome(release) ? [release.value.args] : []
   })
-
-const close = Effect.fn("ShaderCache.close")(
-  function*<Failure>(connection: Connection.Connection & { readonly exitCode: Effect.Effect<number, Failure> }) {
-    yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-    assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
-  }
-)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) => {
   for (const mode of ["webgl", "webgl2"]) {
@@ -250,7 +243,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
           assert.deepEqual(result.gpuPids, cold.gpuPids, "the same GPU process remains alive")
         }
         for (const result of [warm, other, local, afterDisposal]) assert.deepEqual(result.reading, cold.reading)
-        yield* close(connection)
+        yield* closeBrowser(connection)
         // Check clean shutdown before reporting the shared-cache failure.
         assert.strictEqual(other.hits, 0, "a different Session cannot read A's blob")
         assert.strictEqual(other.programs, 0, "a different Session cannot load A's program")
@@ -293,7 +286,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.deepEqual(shared.reading, cold.reading)
         assert.deepEqual(isolated.reading, cold.reading)
         assert.deepEqual(regularShared.reading, regularCold.reading)
-        yield* close(connection)
+        yield* closeBrowser(connection)
         assert.isAbove(shared.hits, 0, "another renderer of the Session reads the page's blob")
         assert.isAbove(shared.programs, 0, "another renderer of the Session loads the page's program")
         assert.strictEqual(isolated.hits, 0, "another Session's renderer of the same site cannot read it")
@@ -318,7 +311,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         for (const result of [ownCold, own, keptAgain]) {
           assert.deepEqual(result.gpuPids, keptCold.gpuPids, "the same GPU process remains alive")
         }
-        yield* close(connection)
+        yield* closeBrowser(connection)
         assert.strictEqual(own.programs, 0, "a BrowserContext's own programs evict its earlier ones")
         assert.isAbove(keptAgain.programs, 0, "another BrowserContext's programs evict none of its")
       }))
@@ -335,14 +328,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         // the spare renderer Chrome keeps for the last BrowserContext that
         // navigated, so none of this Session's renderers remains.
         yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
-          maxWait: "10 seconds",
+          maxWait: browserEventBound,
           until: "load"
         })
         yield* untilRenderersEnd(connection, first.rendererPids)
         const later = yield* measure(connection, yield* Page.open(session), url)
         assert.deepEqual(later.gpuPids, first.gpuPids, "the same GPU process remains alive")
         assert.deepEqual(later.reading, first.reading)
-        yield* close(connection)
+        yield* closeBrowser(connection)
         assert.isAbove(later.programs, 0, "a later page of the Session loads its program")
       }))
 
@@ -364,7 +357,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
             yield* Effect.sleep("2 seconds")
           })
         )
-        yield* close(connection)
+        yield* closeBrowser(connection)
         // Measured, the Session's channels end before the browser ends it, so
         // the release comes at its end: ended_by "browser context".
         assert.isTrue(
@@ -391,7 +384,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.deepEqual(other.reading, cold.reading)
         assert.deepEqual(other.gpuPids, cold.gpuPids)
         assert.lengthOf(other.gpuPids, 1)
-        yield* close(connection)
+        yield* closeBrowser(connection)
         // Check clean shutdown before reporting the shared-cache failure.
         assert.strictEqual(other.hits, 0, "disposing a Session cannot publish its blobs to the regular cache")
         assert.strictEqual(other.programs, 0)
@@ -409,11 +402,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         assert.isAbove(cold.misses, 0)
         assert.strictEqual(cold.programs, 0)
         // Navigation releases the bound program through native teardown.
-        yield* Page.navigate(a, `${base}blank`, { maxWait: "10 seconds", until: "load" })
+        yield* Page.navigate(a, `${base}blank`, { maxWait: browserEventBound, until: "load" })
         const warm = yield* measure(first, a, url)
         assert.deepEqual(warm.gpuPids, cold.gpuPids)
         assert.lengthOf(warm.gpuPids, 1)
-        yield* close(first)
+        yield* closeBrowser(first)
         const second = yield* launch([], userDataDir)
         const b = yield* openRegularPage(second, `${base}blank`)
         const persisted = yield* measure(second, b, url)
@@ -421,7 +414,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Shader cache", (it) =>
         const isolated = yield* measure(second, session, url)
         assert.lengthOf(persisted.gpuPids, 1)
         assert.deepEqual(isolated.gpuPids, persisted.gpuPids)
-        yield* close(second)
+        yield* closeBrowser(second)
         assert.isAbove(warm.programs, 0, "regular teardown preserves the cached program")
         assert.deepEqual(persisted.reading, cold.reading)
         assert.deepEqual(isolated.reading, cold.reading)

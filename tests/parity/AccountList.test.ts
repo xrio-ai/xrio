@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs"
 import { createServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { awaitParsedAccountList, parsedAccountLists } from "./AccountLists.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
@@ -147,7 +147,6 @@ const serve = Effect.fn("AccountList.serve")(function*(held: boolean = false) {
 })
 
 type Fixture = Effect.Success<ReturnType<typeof serve>>
-type Launched = Effect.Success<ReturnType<typeof launch>>
 
 /** Starts the browser with the fixture as its account origin, once it has its first account list. */
 const start = Effect.fn("AccountList.start")(function*(fixture: Fixture) {
@@ -156,17 +155,11 @@ const start = Effect.fn("AccountList.start")(function*(fixture: Fixture) {
   return connection
 })
 
-/** Closes the browser, which must exit cleanly. */
-const close = Effect.fn("AccountList.close")(function*(browser: Launched) {
-  yield* browser.send("Browser.close").pipe(Effect.ignore)
-  assert.strictEqual(yield* browser.exitCode.pipe(Effect.timeout("10 seconds")), 0)
-})
-
 const read = Effect.fn("AccountList.read")(function*(page: Page.Page) {
   return yield* reportOf(page, Result, { attribute: "data-result" })
 })
 
-const visit = (page: Page.Page, url: string) => Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
+const visit = (page: Page.Page, url: string) => Page.navigate(page, url, { maxWait: browserEventBound, until: "load" })
 
 /** Asks for a credential from the account origin's provider on the other site, and reads the result. */
 const requestCredential = Effect.fn("AccountList.requestCredential")(function*(page: Page.Page, fixture: Fixture) {
@@ -210,9 +203,8 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         yield* Fiber.join(dialogs).pipe(Effect.timeout("5 seconds"))
 
         assert.lengthOf(fixture.listAccounts(), 0)
-        yield* close(connection)
-      }),
-    { timeout: 60_000 }
+        yield* closeBrowser(connection)
+      })
   )
 
   it.effect("a Google cookie a page sets sends the account list, carrying it", () =>
@@ -226,8 +218,8 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const sent = fixture.listAccounts()
       assert.lengthOf(sent, 1)
       assert.strictEqual(sent[0]?.cookie, "SAPISID=fixture")
-      yield* close(connection)
-    }), { timeout: 60_000 })
+      yield* closeBrowser(connection)
+    }))
 
   it.effect("cookies the account list would not carry leave its answer to the browser", () =>
     Effect.gen(function*() {
@@ -249,8 +241,8 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         fixture.requests.findLast((request) => request.path === "/elsewhere")?.cookie,
         "other-path=fixture"
       )
-      yield* close(connection)
-    }), { timeout: 60_000 })
+      yield* closeBrowser(connection)
+    }))
 
   it.effect("a cookie the account list would carry sends it", () =>
     Effect.gen(function*() {
@@ -264,8 +256,8 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const sent = fixture.listAccounts()
       assert.lengthOf(sent, 1)
       assert.strictEqual(sent[0]?.cookie, "carried=fixture")
-      yield* close(connection)
-    }), { timeout: 60_000 })
+      yield* closeBrowser(connection)
+    }))
 
   it.effect("a Session's sign-in never reaches the regular profile's account list", () =>
     Effect.gen(function*() {
@@ -291,8 +283,8 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const page = yield* openRegularPage(connection, `${fixture.site}/`)
       yield* page.send("FedCm.enable", { disableRejectionDelay: true })
       assert.deepStrictEqual(yield* requestCredential(page, fixture), { state: "rejected", error: "NetworkError" })
-      yield* close(connection)
-    }), { timeout: 60_000 })
+      yield* closeBrowser(connection)
+    }))
 
   // The regular profile's account list sets FedCM's status for its own
   // profile, so a Session's passive request fetches accounts whether the list
@@ -315,8 +307,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         assert.deepStrictEqual(yield* requestCredential(page, fixture), { state: "success", token: "fixture-token" })
         assert.strictEqual(fixture.accountFetches(), 2)
         yield* Fiber.join(dialogs).pipe(Effect.timeout("5 seconds"))
-        yield* close(connection)
-      }),
-    { timeout: 60_000 }
+        yield* closeBrowser(connection)
+      })
   )
 })

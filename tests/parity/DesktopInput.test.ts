@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { serve } from "./Server.ts"
 
 const Input = Schema.Struct({
@@ -24,7 +24,7 @@ const probe = Effect.fn("DesktopInput.probe")(function*() {
   const site = yield* serve()
   const connection = yield* launch()
   const page = yield* Page.open(yield* BrowserContext.make(connection))
-  yield* Page.navigate(page, site.url, { maxWait: "10 seconds" })
+  yield* Page.navigate(page, site.url, { maxWait: browserEventBound })
   return { connection, page }
 })
 

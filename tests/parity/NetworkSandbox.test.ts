@@ -6,7 +6,7 @@ import { Effect, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:http"
 import { openPageIn } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { sandboxedThreads } from "./Seccomp.ts"
 import { listen, serveBlankPage } from "./Server.ts"
 
@@ -97,7 +97,7 @@ const loadThroughSandboxedReplacement = Effect.fn("NetworkSandbox.loadThroughSan
   killedProcessId: number
 ) {
   const page = yield* Page.open(session)
-  const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: "10 seconds" }).pipe(
+  const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: browserEventBound }).pipe(
     Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 25 })
   )
   assert.isTrue(navigation.loaded, "the page loaded through the new network service")

@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import { operatingSystemRefusal } from "../persona/Expected.ts"
 import { implemented } from "../persona/implemented.ts"
 import { windowsSession } from "../persona/Sessions.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 // Drawing 10,000 translucent rectangles keeps SVG setup within an instrumented
@@ -110,7 +110,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session cursors", (it)
       const { product } = yield* connection.send("Browser.getVersion", {})
       const session = cursorSession(product.replace(/^[^/]*\//, ""), "windows")
       const page = yield* Page.open(yield* BrowserContext.make(connection, { session }))
-      yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+      yield* Page.navigate(page, url, { maxWait: browserEventBound })
       const sized: Array<number> = []
       const unsized: Array<number> = []
       for (let round = 0; round < 2; round++) {

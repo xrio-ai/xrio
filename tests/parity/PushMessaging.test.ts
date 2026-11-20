@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import { createServer as createTcpServer } from "node:net"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 
 // Chromium's endpoint overrides let the real GCM client reach a local service.
 // A valid AndroidCheckinResponse needs stats_ok (field 1), android_id (field 7)
@@ -143,7 +143,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Push messaging", (it) 
       assert.strictEqual(fixture.connections(), 0, "no MCS connection was attempted")
       assert.include(fixture.requests, "/", "the local page reached its server")
       yield* connection.send("Browser.close").pipe(Effect.ignore)
-      const exitCode = yield* connection.exitCode.pipe(Effect.timeout("10 seconds"))
+      const exitCode = yield* connection.exitCode.pipe(Effect.timeout(browserExitBound))
       assert.strictEqual(exitCode, 0, "a policy listener that never started shuts down cleanly")
     }))
   it.effect("a page can still subscribe with notification permission", () =>

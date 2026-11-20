@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, FileSystem } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { browserEventBound } from "./Launch.ts"
 
 /** Starts scoped native speech with a clocked silent sink and returns its runtime directory. */
 export const startSpeechDispatcher = Effect.fn("Speech.startSpeechDispatcher")(
@@ -53,7 +54,7 @@ load-module module-native-protocol-unix socket=${pulseSocket} auth-anonymous=1 a
     }))
     yield* Effect.gen(function*() {
       while (!(yield* fileSystem.exists(pulseSocket))) yield* Effect.sleep("10 millis")
-    }).pipe(Effect.timeout("10 seconds"))
+    }).pipe(Effect.timeout(browserEventBound))
     const configuration = `${speechDirectory}/speechd.conf`
     yield* fileSystem.writeFileString(
       configuration,
@@ -92,7 +93,7 @@ AudioPulseDevice "parity"
       while (!(yield* fileSystem.exists(`${runtimeDirectory}/speech-dispatcher/speechd.sock`))) {
         yield* Effect.sleep("10 millis")
       }
-    }).pipe(Effect.timeout("10 seconds"))
+    }).pipe(Effect.timeout(browserEventBound))
     return runtimeDirectory
   }
 )

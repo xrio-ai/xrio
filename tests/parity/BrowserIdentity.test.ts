@@ -2,11 +2,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio/driver"
-import { Duration, Effect, FileSystem, Schema } from "effect"
+import { Effect, FileSystem, Schema } from "effect"
 import { fileURLToPath } from "node:url"
 import { openRegularPage } from "../RegularPage.ts"
 import { assertUnmarked } from "./IdentityMarker.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { headerValue, serve } from "./Server.ts"
 
 const Brand = Schema.Struct({ brand: Schema.String, version: Schema.String })
@@ -34,7 +34,7 @@ const probe = Effect.fn("BrowserIdentity.probe")(function*(
     ? yield* openRegularPage(connection, site.url)
     : yield* Page.open(yield* BrowserContext.make(connection)).pipe(
       Effect.flatMap((openedPage) =>
-        Page.navigate(openedPage, site.url, { maxWait: "10 seconds", until: "load" }).pipe(
+        Page.navigate(openedPage, site.url, { maxWait: browserEventBound, until: "load" }).pipe(
           Effect.map((navigation) => ({ ...openedPage, navigation }))
         )
       )
@@ -44,7 +44,7 @@ const probe = Effect.fn("BrowserIdentity.probe")(function*(
     expression: "window.report",
     awaitPromise: true,
     returnByValue: true
-  }, { timeout: Duration.seconds(10) })
+  }, { timeout: browserEventBound })
   assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
   const report = yield* Schema.decodeUnknownEffect(Report)(evaluation.result.value)
   const { targetInfos } = yield* connection.send("Target.getTargets", {})
@@ -63,7 +63,7 @@ const probe = Effect.fn("BrowserIdentity.probe")(function*(
     return { where, rawHeaders: received }
   })
   yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
   return { report, hintHeaders }
 })
 

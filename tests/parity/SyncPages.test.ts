@@ -5,7 +5,7 @@ import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { headerValue, listen } from "./Server.ts"
 
 class SyncPageFixtureError extends Schema.TaggedError<SyncPageFixtureError>()("SyncPageFixtureError", {
@@ -89,7 +89,7 @@ const read = Effect.fn("SyncPages.read")(function*(page: Page.Page, path: string
     }
     yield* Effect.sleep("20 millis")
   }
-}, Effect.timeout("10 seconds"))
+}, Effect.timeout(browserEventBound))
 
 const insert = Effect.fn("SyncPages.insert")(function*(page: Page.Page, name: string, text: string) {
   const { root } = yield* page.send("DOM.getDocument", {})
@@ -110,7 +110,7 @@ const controls = Effect.fn("SyncPages.controls")(function*(regular: boolean, dis
   const regularPage = regular ? yield* openRegularPage(connection, `${site.url}/`) : undefined
   const page = regularPage ?? (yield* Page.open(yield* BrowserContext.make(connection)))
   const initialNavigation = regularPage?.navigation
-    ?? (yield* Page.navigate(page, `${site.url}/`, { until: "load", maxWait: "10 seconds" }))
+    ?? (yield* Page.navigate(page, `${site.url}/`, { until: "load", maxWait: browserEventBound }))
   assert.strictEqual(initialNavigation.response?.status, 200)
   assert.isFalse(initialNavigation.errorPage)
   const first = yield* read(page, "/")
@@ -151,7 +151,7 @@ const controls = Effect.fn("SyncPages.controls")(function*(regular: boolean, dis
   const { entries, currentIndex } = yield* page.send("Page.getNavigationHistory", {})
   const submittedEntry = entries[currentIndex]
   if (submittedEntry === undefined) return yield* new SyncPageFixtureError({ message: "No submitted history entry" })
-  const navigation = yield* Page.navigate(page, `${site.url}/second`, { until: "load", maxWait: "10 seconds" })
+  const navigation = yield* Page.navigate(page, `${site.url}/second`, { until: "load", maxWait: browserEventBound })
   assert.strictEqual(navigation.response?.status, 200)
   yield* read(page, "/second")
   yield* page.send("Page.navigateToHistoryEntry", { entryId: submittedEntry.id })
@@ -160,7 +160,7 @@ const controls = Effect.fn("SyncPages.controls")(function*(regular: boolean, dis
   const { frameTree } = yield* page.send("Page.getFrameTree", {})
   assert.strictEqual(frameTree.frame.url, submittedEntry.url)
   yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
   return { language: first.language, languages: first.languages }
 })
 

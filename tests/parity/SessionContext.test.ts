@@ -5,7 +5,7 @@ import { BrowserContext, Page } from "@xrio/driver"
 import { Effect } from "effect"
 import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 const fixture = Effect.fn("SessionContext.fixture")(function*() {
@@ -74,7 +74,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session context creati
       assert.include(site.proxyRequests, `${site.origin}/after-disposal`)
       assert.notInclude(site.directRequests, "/after-disposal")
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode, 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))
 
   it.effect("a Session without a proxy does not inherit the browser's proxy", () =>
@@ -95,6 +95,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session context creati
       assert.include(site.directRequests, "/session-direct")
       assert.notInclude(site.proxyRequests, `${site.origin}/session-direct`)
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode, 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))
 })

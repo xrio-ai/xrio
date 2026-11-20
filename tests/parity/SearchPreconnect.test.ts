@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
-import { eligibilitySettings, launch } from "./Launch.ts"
+import { browserExitBound, eligibilitySettings, launch } from "./Launch.ts"
 import { NetLog, resolvers } from "./NetLog.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
@@ -64,7 +64,7 @@ const capture = Effect.fn("SearchPreconnect.capture")(function*(disabled: boolea
       yield* connection.send("Browser.getVersion")
       const closeTime = Date.now()
       yield* connection.send("Browser.close").pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
       const timeOffset = Number(log.constants.timeTickOffset)
       assert.isTrue(Number.isSafeInteger(timeOffset))

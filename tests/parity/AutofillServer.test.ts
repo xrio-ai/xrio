@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 
@@ -88,7 +88,7 @@ const openPage = Effect.fn("AutofillServer.openPage")(
       return page
     }
     const page = yield* Page.open(yield* BrowserContext.make(connection))
-    const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: "10 seconds" })
+    const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: browserEventBound })
     assert.strictEqual(navigation.response?.status, 200)
     return page
   }
@@ -117,10 +117,10 @@ const fill = Effect.fn("AutofillServer.fill")(function*(connection: Connection.C
   )
 })
 
-/** Waits until `ready` returns true, for at most ten seconds. */
+/** Waits until `ready` returns true, for at most the suite's `browserEventBound`. */
 const until = Effect.fn("AutofillServer.until")(function*(ready: () => boolean) {
   while (!ready()) yield* Effect.sleep("100 millis")
-}, Effect.timeout("10 seconds"))
+}, Effect.timeout(browserEventBound))
 
 // The controls turn server communication back on, keeping the other settings.
 const communicatingSettings: Browser.RequestSettings = {
@@ -171,7 +171,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
             yield* Effect.sleep("5 seconds")
           }
           yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
           yield* Effect.logInfo(
             JSON.stringify({
               communicating,

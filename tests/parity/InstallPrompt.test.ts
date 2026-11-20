@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import { installableIcon, installableManifest } from "../Installable.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 
@@ -67,7 +67,8 @@ const Answer = Schema.fromJsonString(Schema.Struct({
 
 /**
  * The platforms the page's `beforeinstallprompt` event offered, or "never"
- * when it has not fired within ten seconds.
+ * when it has not fired within the report poll's bound, so that a case that
+ * expects an offer fails naming what it got.
  */
 const offer = Effect.fn("InstallPrompt.offer")(function*(page: Page.Page) {
   const event = yield* attribute(page, "data-event").pipe(
@@ -109,7 +110,7 @@ const promptAlone = Effect.fn("InstallPrompt.promptAlone")(function*<E, R>(
   assert.deepEqual(yield* offer(page), ["web"])
   const answer = yield* prompt(connection, page)
   yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
   return answer
 }, Effect.scoped)
 

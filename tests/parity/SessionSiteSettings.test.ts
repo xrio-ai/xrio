@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
-import { chromiumTime, closeBrowser, launchWithPreferences } from "./Launch.ts"
+import { browserEventBound, chromiumTime, closeBrowser, launchWithPreferences } from "./Launch.ts"
 import { crossSite, listen } from "./Server.ts"
 
 /** A tenth of a second of silent 16-bit mono PCM, as a WAV file. */
@@ -77,8 +77,9 @@ interface Load {
  * Serves `/?run=<name>`: a page with an image, a noscript image, and a frame
  * on another site, `localhost`. Its script sets a cookie, plays sound without
  * a gesture, asks for persistent storage, opens a pop-up without a gesture,
- * and reports with its frame's readings. `load(run)` waits up to ten seconds
- * for the report or the noscript image, whichever the page sends.
+ * and reports with its frame's readings. `load(run)` waits up to the suite's
+ * `browserEventBound` for the report or the noscript image, whichever the
+ * page sends.
  */
 const siteFixture = Effect.fn("SessionSiteSettings.siteFixture")(function*() {
   const paths = new Map<string, Array<string>>()
@@ -143,7 +144,7 @@ const siteFixture = Effect.fn("SessionSiteSettings.siteFixture")(function*() {
       report: data === undefined ? undefined : yield* Schema.decodeEffect(Schema.fromJsonString(Report))(data)
     }
     return loaded
-  }, Effect.timeout("10 seconds"))
+  }, Effect.timeout(browserEventBound))
   return { url, origin: new URL(url).origin, frameOrigin, load }
 })
 
@@ -324,7 +325,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session site settings"
       let loads = 1
       while (!reported(yield* served.load(`session-${loads}`)).persist && loads < 15) {
         loads += 1
-        yield* Page.navigate(page, `${served.url}?run=session-${loads}`, { until: "load", maxWait: "10 seconds" })
+        yield* Page.navigate(page, `${served.url}?run=session-${loads}`, { until: "load", maxWait: browserEventBound })
       }
       assert.isTrue(reported(yield* served.load(`session-${loads}`)).persist, "the Session's own engagement counts")
       yield* closeBrowser(connection)

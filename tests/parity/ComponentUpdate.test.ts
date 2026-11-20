@@ -7,7 +7,7 @@ import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
@@ -104,7 +104,7 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         if (first !== undefined) return first
         yield* Effect.sleep("100 millis")
       }
-    }, Effect.timeout("10 seconds")),
+    }, Effect.timeout(browserEventBound)),
     pageRequests: () => pageRequests
   }
 })
@@ -123,7 +123,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.isAbove(fixture.pageRequests(), 0, "the local page reached its server")
       assert.deepEqual(yield* fixture.manifestRequests(), [], "manifest request times in ms after the fixture started")
       yield* connection.send("Browser.close").pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       // Keep this check meaningful when run alone: the same updater fixture
       // must accept a real demand request, after checking shutdown before use.
       const demandConnection = yield* launch(fixture.switches)
@@ -143,7 +143,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       // The unsigned error response leaves initialization pending. Closing
       // here also checks that its callbacks do not keep the browser alive.
       yield* connection.send("Browser.close").pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }))
   it.effect("an installed manifest still resolves page AI availability", () =>
     Effect.gen(function*() {
@@ -172,13 +172,13 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const first = yield* fixture.firstManifestRequest()
       assert.strictEqual(first.version, "1.0.0.0", "the real installer retained the selected cached version")
       yield* connection.send("Browser.close").pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }))
   it.effect("configured speech recognition can request a missing manifest synchronously", () =>
     Effect.gen(function*() {
       // Leaving lang unassigned skips the asynchronous availability preflight.
-      // Removing only the synchronous hook made this wait fail after 10 seconds
-      // without a manifest request; the full patch reaches the fixture.
+      // Removing only the synchronous hook made this wait run out without a
+      // manifest request; the full patch reaches the fixture.
       const fixture = yield* serve()
       const connection = yield* launch(fixture.switches, undefined, {}, {
         ...Browser.requestSettings,
@@ -202,10 +202,10 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         expression: "window.speechResult",
         awaitPromise: true,
         returnByValue: true
-      }).pipe(Effect.timeout("10 seconds"))
+      }).pipe(Effect.timeout(browserEventBound))
       const speech = yield* Schema.decodeUnknownEffect(Schema.Struct({ error: Schema.String }))(result.result.value)
       assert.strictEqual(speech.error, "language-not-supported", "no usable local model is installed")
       yield* connection.send("Browser.close").pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }))
 })

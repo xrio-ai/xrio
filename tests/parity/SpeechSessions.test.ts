@@ -6,7 +6,7 @@ import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
@@ -50,7 +50,7 @@ const fixture = `<!doctype html>
   function submit(pauseAtStart) {
     const id = ++nextId;
     // Three sentences ran about eight seconds unpaused on the clocked sink,
-    // within the ten-second end wait.
+    // within the end wait, the suite's \`browserEventBound\`.
     const utterance = new SpeechSynthesisUtterance(pauseAtStart ? 'A native speech ownership control. '.repeat(3) : 'A local speech ownership control.');
     for (const type of ['start', 'end', 'error', 'pause', 'resume'])
       utterance.addEventListener(type, event => { events.push({id, type: event.type, error: event.error || ''}); publish(); });
@@ -131,7 +131,7 @@ const openSessionPage = Effect.fn("SpeechSessions.openSessionPage")(function*(
   url: string
 ) {
   const page = yield* Page.open(context)
-  const navigation = yield* Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
+  const navigation = yield* Page.navigate(page, url, { maxWait: browserEventBound, until: "load" })
   assert.strictEqual(navigation.response?.status, 200)
   return page
 })
@@ -142,7 +142,7 @@ type Launched = Effect.Success<ReturnType<typeof launch>>
 const close = Effect.fn("SpeechSessions.close")(function*(connection: Launched) {
   yield* connection.send("Browser.getVersion", {})
   yield* connection.send("Browser.close", {})
-  assert.strictEqual(yield* connection.exitCode, 0)
+  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Speech in the Engine's launch", (it) => {
@@ -170,7 +170,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech in the Engine's
       yield* click(connection, a, "resume")
       yield* failed(a, 1)
       yield* close(connection)
-    }).pipe(Effect.scoped), { timeout: 60_000 })
+    }).pipe(Effect.scoped))
 
   it.effect("a Session's cancel leaves another Session's held speech", () =>
     Effect.gen(function*() {
@@ -182,7 +182,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech in the Engine's
       yield* click(connection, b, "resume")
       yield* failed(b, 1)
       yield* close(connection)
-    }).pipe(Effect.scoped), { timeout: 60_000 })
+    }).pipe(Effect.scoped))
 
   it.effect("a Session's resume leaves another Session paused", () =>
     Effect.gen(function*() {
@@ -198,7 +198,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech in the Engine's
       yield* click(connection, b, "resume")
       yield* failed(b, 1)
       yield* close(connection)
-    }).pipe(Effect.scoped), { timeout: 60_000 })
+    }).pipe(Effect.scoped))
 
   it.effect("ending a Session leaves another Session's held speech", () =>
     Effect.gen(function*() {
@@ -212,7 +212,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech in the Engine's
       yield* click(connection, b, "resume")
       yield* failed(b, 1)
       yield* close(connection)
-    }).pipe(Effect.scoped), { timeout: 60_000 })
+    }).pipe(Effect.scoped))
 
   it.effect(
     "control: the pages of one Session share its speech, as a browser's pages do",
@@ -232,8 +232,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech in the Engine's
         yield* failed(first, 1)
         yield* failed(second, 1)
         yield* close(connection)
-      }).pipe(Effect.scoped),
-    { timeout: 60_000 }
+      }).pipe(Effect.scoped)
   )
 })
 
@@ -259,8 +258,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech s
         yield* click(connection, session, "speak")
         yield* failed(session, 1)
         yield* close(connection)
-      }).pipe(Effect.scoped),
-    { timeout: 60_000 }
+      }).pipe(Effect.scoped)
   )
 
   it.effect("the regular profile's paused native speech holds no Session's speech", () =>
@@ -283,7 +281,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech s
       const resumed = yield* waitFor(regular, (reading) => terminal(reading, 1))
       assert.deepStrictEqual(eventsOf(resumed, 1).map((event) => event.type), ["start", "pause", "resume", "end"])
       yield* close(connection)
-    }).pipe(Effect.scoped), { timeout: 60_000 })
+    }).pipe(Effect.scoped))
 
   it.effect("a Session's first speech fires no voiceschanged in another Session's pages", () =>
     Effect.gen(function*() {
@@ -303,5 +301,5 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech s
       yield* Effect.sleep("1 second")
       assert.strictEqual((yield* read(b)).voicesChanged, listed.voicesChanged)
       yield* close(connection)
-    }).pipe(Effect.scoped), { timeout: 60_000 })
+    }).pipe(Effect.scoped))
 })

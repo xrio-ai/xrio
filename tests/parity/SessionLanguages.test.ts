@@ -11,7 +11,7 @@ import { createServer as createHttpsServer } from "node:https"
 import { dirname } from "node:path"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
@@ -343,7 +343,7 @@ const nativeText = Effect.fn("SessionLanguages.nativeText")(function*(locale: st
     assert.deepStrictEqual(report[scope], report.page, scope)
   }
   yield* connection.send("Browser.close", {})
-  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean native browser exit")
+  assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean native browser exit")
   return report
 }, Effect.scoped)
 
@@ -411,7 +411,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         }, scope)
       }
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("navigator preserves language preferences while Intl resolves locales and native headers expand and deduplicate", () =>
     Effect.gen(function*() {
@@ -449,7 +449,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         )
       }
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("native language packs localize ordinary contexts", () =>
     Effect.gen(function*() {
@@ -484,7 +484,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       const regular = yield* openRegularPage(connection, site.url)
       assert.deepStrictEqual(yield* readText(regular), nativeEnglish, "the browser keeps its language")
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("Spanish regions and Unicode extensions retain their exact native default locale", () =>
     Effect.gen(function*() {
@@ -508,7 +508,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         }
       }
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("clearing and detaching temporary overrides restore the Session locale", () =>
     Effect.gen(function*() {
@@ -537,7 +537,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       assert.deepStrictEqual(yield* read(peerPage), peerBefore, "the peer keeps its language")
       assert.deepStrictEqual(yield* readPage(regular), regularBefore, "the browser keeps its language")
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("refuses empty lists and malformed language tags before allocating a context", () =>
     Effect.gen(function*() {
@@ -565,7 +565,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         assert.deepStrictEqual([...browserContextIds], [peer.id], JSON.stringify(languages))
       }
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("generated unsupported and malformed tags are refused without allocating contexts", () =>
     Effect.gen(function*() {
@@ -592,7 +592,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         }), { runs: 100 })
       assert.isUndefined(Arbitrary.formatCheckFailure(result))
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("ordinary contexts retain the configured native language count", () =>
     Effect.gen(function*() {
@@ -601,7 +601,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       const regular = yield* openRegularPage(connection, site.url)
       assert.deepStrictEqual((yield* readPage(regular)).languages, ["de-DE", "de"])
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean native browser exit")
+      assert.strictEqual(
+        yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)),
+        0,
+        "clean native browser exit"
+      )
     }).pipe(Effect.scoped))
   it.effect("refuses languages that the configured native count would truncate", () =>
     Effect.gen(function*() {
@@ -619,7 +623,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       const site = yield* serve()
       assert.deepStrictEqual((yield* readContext(peer, site)).report.page.languages, ["de-DE", "de"])
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("ordinary language reduction retains native page and header behavior", () =>
     Effect.gen(function*() {
@@ -636,7 +640,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         assert.strictEqual(site.requests.get(`${first.host}${first.pathname}`), "de-DE,de;q=0.9", feature)
         yield* connection.send("Browser.close", {})
         assert.strictEqual(
-          yield* connection.exitCode.pipe(Effect.timeout("10 seconds")),
+          yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)),
           0,
           "clean native browser exit"
         )
@@ -658,7 +662,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         const { browserContextIds } = yield* connection.send("Target.getBrowserContexts", {})
         assert.deepStrictEqual([...browserContextIds], [peer.id], feature)
         yield* connection.send("Browser.close", {})
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
       }
     }).pipe(Effect.scoped))
   it.effect("refuses missing, malformed and binary locale packs before allocating a context", () =>
@@ -705,7 +709,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       const { page: peerPage } = yield* readContext(peer, site)
       assert.strictEqual((yield* readText(peerPage)).page.required, "Please fill out this field.")
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("the browser stays responsive while a Session's locale file is blocked", () =>
     Effect.gen(function*() {
@@ -752,7 +756,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       const { browserContextIds } = yield* connection.send("Target.getBrowserContexts", {})
       assert.deepStrictEqual([...browserContextIds], [peer.id], "the refused request allocated nothing")
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("Session headers reach first and later navigations and every fetch scope", () =>
     Effect.gen(function*() {
@@ -795,7 +799,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
         readHeaders(unassigned, "unassigned", "en-US,en;q=0.9")
       ], { concurrency: "unbounded" })
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
   it.effect("a Session's same-site and cross-site prefetches send its languages", () =>
     Effect.gen(function*() {
@@ -833,6 +837,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
       const browserHeader = "en-US,en;q=0.9"
       assert.deepStrictEqual(regular, { page: browserHeader, same: browserHeader, cross: browserHeader })
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0, "clean browser exit")
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0, "clean browser exit")
     }).pipe(Effect.scoped))
 })

@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
-import { closeBrowser, launch, type Launched } from "./Launch.ts"
+import { browserEventBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { crossSite } from "./Server.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
@@ -226,7 +226,7 @@ const untilRenderersEnd = Effect.fn("GpuRoutines.untilRenderersEnd")(
       yield* Effect.sleep("50 millis")
     }
   },
-  Effect.timeout("10 seconds")
+  Effect.timeout(browserEventBound)
 )
 
 const median = (values: ReadonlyArray<number>): number => {
@@ -359,7 +359,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
           // spare renderer Chrome keeps for the last BrowserContext that navigated,
           // so none of this Session's renderers remains.
           yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
-            maxWait: "10 seconds",
+            maxWait: browserEventBound,
             until: "load"
           })
           yield* untilRenderersEnd(connection, first.rendererPids)

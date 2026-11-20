@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, type Server, type Socket } from "node:net"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 
 const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
 const publicKey = new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" })
@@ -179,7 +179,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
             yield* page.send("Page.enable")
             yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
             yield* page.send("Preload.enable")
-            const navigation = yield* Page.navigate(page, fixture.pageUrl, { until: "load", maxWait: "10 seconds" })
+            const navigation = yield* Page.navigate(page, fixture.pageUrl, {
+              until: "load",
+              maxWait: browserEventBound
+            })
             assert.strictEqual(navigation.loaded, true)
             yield* connection.send("Target.activateTarget", { targetId })
             if (mode === "disconnect") {
@@ -206,7 +209,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
               while (!statuses.some((event) => event.status === "Ready" || event.status === "Failure")) {
                 yield* Effect.sleep("20 millis")
               }
-            }).pipe(Effect.timeout("10 seconds"))
+            }).pipe(Effect.timeout(browserEventBound))
             const terminal = statuses.findLast((event) => event.status === "Ready" || event.status === "Failure")
             const prefetchTunnels = fixture.tunnels.filter((url) => url.startsWith("target.test:"))
             assert.isAbove(fixture.pacRequests(), 0)
@@ -225,11 +228,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
                   while (!fixture.requests.some((request) => request.url === "/manual")) {
                     yield* Effect.sleep("20 millis")
                   }
-                }).pipe(Effect.timeout("10 seconds"))
+                }).pipe(Effect.timeout(browserEventBound))
               }
             }
             yield* connection.send("Browser.close").pipe(Effect.ignore)
-            assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+            assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
             const prefetched = fixture.requests.filter((request) => request.url === "/prefetch")
             assert.isDefined(terminal, "eligibility finished instead of silently timing out")
             assert.strictEqual(terminal?.prefetchStatus, lookupCase.status)
@@ -244,8 +247,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
               assert.isTrue(prefetched[0]?.host.startsWith(`${host}.test:`))
             }
             return yield* Effect.void
-          }),
-        { timeout: 40_000 }
+          })
       )
     }
   }

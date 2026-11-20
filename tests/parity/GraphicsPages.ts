@@ -3,6 +3,7 @@ import { assert } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Duration, Effect, Schema } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
+import { browserEventBound } from "./Launch.ts"
 
 /**
  * Evaluates a page expression, awaiting a promise it returns, and decodes the
@@ -42,7 +43,7 @@ export const openPage = Effect.fn("GraphicsPages.openPage")(function*(
   url: string
 ) {
   const page = yield* Page.open(session)
-  yield* Page.navigate(page, url, { maxWait: "10 seconds" })
+  yield* Page.navigate(page, url, { maxWait: browserEventBound })
   return page
 })
 

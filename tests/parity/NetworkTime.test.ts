@@ -9,7 +9,7 @@ import { createServer as createHttpServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { performance } from "node:perf_hooks"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
@@ -96,7 +96,7 @@ const openPage = Effect.fn("NetworkTime.openPage")(
       return page
     }
     const page = yield* Page.open(yield* BrowserContext.make(connection))
-    const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: "10 seconds" })
+    const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: browserEventBound })
     assert.strictEqual(navigation.response?.status, 200)
     assert.isFalse(navigation.errorPage)
     return page
@@ -104,7 +104,7 @@ const openPage = Effect.fn("NetworkTime.openPage")(
 )
 
 const dateError = Effect.fn("NetworkTime.dateError")(function*(page: Page.Page, url: string) {
-  const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: "10 seconds" }).pipe(
+  const navigation = yield* Page.navigate(page, url, { until: "load", maxWait: browserEventBound }).pipe(
     Effect.catchTag("NavigationError", (error) => Effect.succeed(error))
   )
   assert.instanceOf(navigation, Page.NavigationError)
@@ -160,7 +160,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
           yield* dateError(page, site.expiredUrl)
           assert.strictEqual(site.timeRequests(), querying ? 1 : 0, "date-error time requests")
           yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+          assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
           assert.include(site.validRequests, "/valid")
           assert.isEmpty(site.expiredRequests)
           assert.strictEqual(site.timeRequests(), querying ? 1 : 0, "shutdown time requests")
@@ -200,7 +200,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         yield* Effect.sleep("15 seconds")
         assert.strictEqual(site.timeRequests(), querying ? 1 : 0, "local-page time requests")
         yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
         assert.strictEqual(site.timeRequests(), querying ? 1 : 0, "shutdown time requests")
         yield* Effect.logInfo(
           JSON.stringify({ querying, startupRequests: site.timeRequests(), timeRequestMillis: site.timeRequestMillis })
@@ -220,13 +220,13 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         queryingSettings(true)
       )
       const page = yield* openRegularPage(connection, `${site.httpUrl}/blank`)
-      const navigation = yield* Page.navigate(page, site.validUrl, { until: "load", maxWait: "10 seconds" }).pipe(
+      const navigation = yield* Page.navigate(page, site.validUrl, { until: "load", maxWait: browserEventBound }).pipe(
         Effect.catchTag("NavigationError", (error) => Effect.succeed(error))
       )
       assert.instanceOf(navigation, Page.NavigationError)
       assert.strictEqual(navigation.reason, "net::ERR_CERT_AUTHORITY_INVALID")
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       assert.isEmpty(site.validRequests)
       assert.strictEqual(site.timeRequests(), 0)
     }))

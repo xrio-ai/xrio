@@ -11,7 +11,7 @@ import { expectedPlatform, operatingSystemRefusal } from "../persona/Expected.ts
 import { implemented } from "../persona/implemented.ts"
 import { linuxHardwareSessionsFor, linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { launch } from "./Launch.ts"
+import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
 
 class FixtureFailure extends Schema.TaggedError<FixtureFailure>()("FixtureFailure", { cause: Schema.Unknown }) {}
@@ -340,10 +340,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             assert.strictEqual(resource.netError, -2, JSON.stringify(resource))
             yield* Effect.sleep("20 millis")
           }
-        }).pipe(Effect.timeout("10 seconds"))
+        }).pipe(Effect.timeout(browserEventBound))
       }
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))
 
   it.effect("temporary native overrides retain Session defaults for omitted metadata and restore assigned identity", () =>
@@ -467,9 +467,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
           for (const hint of hintNames.slice(3)) assert.isUndefined(cross?.[hint.toLowerCase()], hint)
         }
         yield* connection.send("Browser.close", {})
-        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
-      }).pipe(Effect.scoped),
-    { timeout: 50_000 }
+        assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+      }).pipe(Effect.scoped)
   )
 
   it.effect("cross-site redirects and subsequent navigations retain assigned identity", () =>
@@ -494,7 +493,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       assert.strictEqual(subsequent?.["sec-ch-ua-arch"], "\"x86\"")
       assert.strictEqual(subsequent?.["sec-ch-ua-full-version"], JSON.stringify(version))
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))
 
   it.effect.skipIf(!implemented.has("operatingSystemAdmission"))(
@@ -743,6 +742,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
         }).pipe(Effect.scoped), { concurrency: "unbounded" })
       assert.deepStrictEqual(yield* readIdentity(regular), before)
       yield* connection.send("Browser.close", {})
-      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout("10 seconds")), 0)
+      assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))
 })
