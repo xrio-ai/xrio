@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
 import { Browser, type Connection, type Page } from "@xrio/driver"
-import { Effect, FileSystem, type PlatformError, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, type PlatformError, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, createPublicKey } from "node:crypto"
 import { createSocket } from "node:dgram"
@@ -163,15 +163,26 @@ export const evaluate = Effect.fn("Fixtures.evaluate")(
   }
 )
 
-/** Waits until `ready` returns true, for at most ten seconds. */
-export const until = Effect.fn("Fixtures.until")(function*(ready: () => boolean, what: string) {
-  yield* Effect.sleep("100 millis").pipe(
-    Effect.repeat({ until: ready }),
-    Effect.timeoutOrElse({
-      duration: "10 seconds",
-      orElse: () => Effect.sync(() => assert.fail(`Not within 10 seconds: ${what}`))
-    })
+/** How long `readUntil` and `until` wait for what they read to hold. */
+const untilBound = Duration.seconds(10)
+
+/**
+ * Reads `ready` every 100 milliseconds until it gives true, for at most
+ * `untilBound`, and says whether it did. It does not fail on its own, so that
+ * the checks after it say what was missing.
+ */
+export const readUntil = Effect.fn("Fixtures.readUntil")(function*<E, R>(ready: Effect.Effect<boolean, E, R>) {
+  return yield* Effect.sleep("100 millis").pipe(
+    Effect.andThen(ready),
+    Effect.repeat({ until: (done) => done }),
+    Effect.timeoutOption(untilBound),
+    Effect.map(Option.isSome)
   )
+})
+
+/** Waits until `ready` returns true, for at most `untilBound`, and fails naming `what` should it not. */
+export const until = Effect.fn("Fixtures.until")(function*(ready: () => boolean, what: string) {
+  if (!(yield* readUntil(Effect.sync(ready)))) assert.fail(`Not within ${Duration.format(untilBound)}: ${what}`)
 })
 
 const Query = Schema.Struct({ name: Schema.NullOr(Schema.String) })

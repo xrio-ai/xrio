@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Guard, Relay } from "@xrio/engine"
-import { Cause, Duration, Effect, Fiber, FileSystem, Layer, Schedule, Schema } from "effect"
+import { Cause, Duration, Effect, Fiber, FileSystem, Layer, type PlatformError, Schedule, Schema } from "effect"
 import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -19,6 +19,7 @@ import {
   evaluate,
   listenOn,
   nameservers,
+  readUntil,
   resolverQueries,
   resolversListen,
   searchDomains,
@@ -270,8 +271,9 @@ const failLoads = Effect.fn("PhoneHome.failLoads")(function*<E, R>(
 
 /**
  * Reads `read` every 250 milliseconds until `stop`, which gives every line
- * any reading returned. A reading that fails gives a line saying why, so the
- * check it serves fails rather than miss what it could not read.
+ * any reading returned; `seen` gives the lines so far. A reading that fails
+ * gives a line saying why, so the check it serves fails rather than miss what
+ * it could not read.
  */
 const poll = Effect.fn("PhoneHome.poll")(function*<R>(read: Effect.Effect<ReadonlyArray<string>, unknown, R>) {
   const seen = new Set<string>()
@@ -281,7 +283,8 @@ const poll = Effect.fn("PhoneHome.poll")(function*<R>(read: Effect.Effect<Readon
     Effect.repeat(Schedule.spaced("250 millis")),
     Effect.forkScoped
   )
-  return { stop: Effect.andThen(Fiber.interrupt(fiber), Effect.sync(() => [...seen])) }
+  const seenSoFar = Effect.sync(() => [...seen])
+  return { seen: seenSoFar, stop: Effect.andThen(Fiber.interrupt(fiber), seenSoFar) }
 })
 
 /** The histogram in which Chromium counts main-frame navigations to another page, by scheme. */
@@ -306,12 +309,21 @@ const httpsNavigations = Effect.fn("PhoneHome.httpsNavigations")(function*(conne
   return { all: counted(navigationsByScheme), nonUnique: counted(`${navigationsByScheme}NonUniqueHostname`) }
 })
 
-/** How a control's browser differs from the Engine's. */
+/** How a control's browser differs from the Engine's, and how long it is watched or what for. */
 interface Control {
   readonly settings?: Browser.RequestSettings
   readonly webRtcPolicy?: Browser.WebRtcPolicy
-  /** How long to watch the browser after `use`; `watchedFor` by default. */
-  readonly watch?: Duration.Input
+  /**
+   * How long to watch the browser after `use`, `watchedFor` by default, or
+   * what to watch for, given the sockets the browser has listened on so far:
+   * waited for within a bound, after which the control's checks say what is
+   * missing.
+   */
+  readonly watch?:
+    | Duration.Input
+    | ((
+      listened: Effect.Effect<ReadonlyArray<string>>
+    ) => Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem>)
 }
 
 /**
@@ -349,7 +361,8 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
       )
     )
     const used = yield* use(browser)
-    yield* Effect.sleep(control.watch ?? watchedFor)
+    if (typeof control.watch === "function") yield* readUntil(control.watch(listening.seen))
+    else yield* Effect.sleep(control.watch ?? watchedFor)
     const listened = yield* listening.stop
     const navigated = yield* httpsNavigations(browser.connection)
     yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
@@ -623,7 +636,14 @@ layer(
         Effect.flatMap(
           openRegularPage(connection, regularUrl),
           (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
-        ), { webRtcPolicy: "default", watch: "3 seconds" })
+        ), {
+        webRtcPolicy: "default",
+        watch: (listened) =>
+          Effect.gen(function*() {
+            const sent = sentBetween(sentBefore, yield* sentOffLoopback())
+            return sent.length > 0 && (yield* listened).length > 0 && (yield* joined.seen).length > 0
+          })
+      })
       assert.isNotEmpty(sentBetween(sentBefore, yield* sentOffLoopback()), "No packet left the machine")
       assert.isNotEmpty(peer.listened, "No socket listened off the loopback")
       assert.isNotEmpty(yield* joined.stop, "No multicast group was joined")

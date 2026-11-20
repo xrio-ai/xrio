@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
 import { Guard, Relay } from "@xrio/engine"
-import { Duration, Effect, Layer, Schema, Stream } from "effect"
+import { Duration, Effect, type FileSystem, Layer, type PlatformError, Schema, Stream } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
 import {
@@ -15,6 +15,7 @@ import {
   counts,
   type EchoRequest,
   machineAddresses,
+  readUntil,
   resolverQueries,
   resolversListen,
   serveEcho,
@@ -58,6 +59,13 @@ const turnServers = [
   { name: "turn.leak.test", url: "turn:turn.leak.test:3478?transport=tcp", target: "turn.leak.test:3478" },
   { name: "turns.leak.test", url: "turns:turns.leak.test:5349?transport=tcp", target: "turns.leak.test:5349" }
 ]
+
+/**
+ * How long the leak page waits, after adding the remote candidates, for what a
+ * browser might still send or resolve. A wait meant to run out: in the
+ * protected Session, nothing should come within it.
+ */
+const leakWindow = Duration.seconds(3)
 
 /**
  * The leak page for `session`, served by the echo server on `port`. With
@@ -130,9 +138,10 @@ window.leaks = async () => {
     remoteCandidateOutcomes.push(await peer.addIceCandidate({ candidate, sdpMid: "0", sdpMLineIndex: 0 })
       .then(() => "added", (error) => error.name))
   }
-  // A few more seconds for STUN packets a browser might still send, and for
-  // the candidates' names to be resolved.
-  await new Promise((resolve) => setTimeout(resolve, 3000))
+  // The window in which a browser might still send STUN packets or resolve
+  // the candidates' names, which the protected Session's checks read: meant
+  // to run out. A control then waits for its own evidence.
+  await new Promise((resolve) => setTimeout(resolve, ${Duration.toMillis(leakWindow)}))
   // Left open for the test to read the browser's sockets, then closed.
   window.closePeer = () => { peer.close(); answerer.close() }
   return {
@@ -160,11 +169,17 @@ const LeakReading = Schema.Struct({
   presentation: Schema.Struct({ available: Schema.Boolean, start: Schema.String })
 })
 
-/** How a control's browser differs from the Engine's. */
+/** How a control's browser differs from the Engine's, and what it must show before its peer closes. */
 interface Control {
   readonly webRtcPolicy: Browser.WebRtcPolicy
   /** Whether Chromium hides local addresses behind `.local` names, as it does by default. */
   readonly hideLocalIps: boolean
+  /**
+   * What the control's browser must show, given its process, before its page
+   * closes the peer connection: waited for within a bound, after which the
+   * control's checks say what is missing.
+   */
+  readonly evidence?: (pid: number) => Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem>
 }
 
 const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLocalIps: true }
@@ -176,7 +191,7 @@ const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLoca
  * and starts a presentation first. Returns what WebRTC gathered, the browser's
  * UDP sockets off the loopback and the multicast groups joined while the
  * page's peer connection was open, and how Chromium handled the page's
- * prefetch.
+ * prefetch. A control's evidence is waited for before the peer closes.
  */
 const visit = Effect.fn("Leaks.visit")(
   function*(
@@ -245,6 +260,9 @@ const visit = Effect.fn("Leaks.visit")(
     })
     assert.isUndefined(evaluated.exceptionDetails, `${session}: the leak page failed`)
     const reading = yield* Schema.decodeUnknownEffect(LeakReading)(evaluated.result.value)
+    // A control's evidence comes while its peer connection is open, so it is
+    // waited for here, past the page's window, which a loaded machine outlasts.
+    if (control.evidence !== undefined) yield* readUntil(control.evidence(pid))
     // A socket off the loopback listens on the machine's network, and a group
     // joined there brings its traffic in: with no firewall, on a public
     // address too. The kernel lists groups by device, for the namespace.
@@ -377,9 +395,16 @@ layer(
         assert.lengthOf(direct, 2)
         assert.isTrue(direct.every((request) => !isExit(request)), "The Direct control's requests came from the exit")
         const queriedBefore = resolverQueries().length
+        const resolvedSince = () => resolverQueries().slice(queriedBefore).map((query) => query.name)
+        const resolvable = [...remoteCandidateNames, ...turnServers.map((server) => server.name)]
         const unprotected = yield* visit("unprotected", "Direct", echo, proxy.port, {
           webRtcPolicy: "default",
-          hideLocalIps: false
+          hideLocalIps: false,
+          evidence: () =>
+            Effect.sync(() => {
+              const resolved = resolvedSince()
+              return resolvable.every((name) => resolved.includes(name)) && stun.v4 > 0 && stun.v6 > 0
+            })
         })
         // The page's candidates by name are ones WebRTC resolves where nothing
         // stops it: without its hiding of local addresses, by DNS alone.
@@ -389,8 +414,8 @@ layer(
           "The control did not add the candidates"
         )
         assert.includeMembers(
-          resolverQueries().slice(queriedBefore).map((query) => query.name),
-          [...remoteCandidateNames, ...turnServers.map((server) => server.name)],
+          resolvedSince(),
+          resolvable,
           "The control without the WebRTC policy did not resolve the candidates' and TURN servers' names"
         )
         assert.isAbove(stun.v4, 0, "The control without the WebRTC policy sent no IPv4 STUN packet")
@@ -401,7 +426,8 @@ layer(
         // Chromium's mDNS responder, which names the local addresses it hides.
         const hidden = yield* visit("hidden", "Direct", echo, proxy.port, {
           webRtcPolicy: "default",
-          hideLocalIps: true
+          hideLocalIps: true,
+          evidence: (pid) => Effect.map(multicastGroups(pid), (groups) => groups.length > 0)
         })
         yield* Effect.logInfo(`The hidden control's multicast groups: ${JSON.stringify(hidden.groups)}`)
         yield* Effect.logInfo(`The hidden control's UDP sockets: ${JSON.stringify(hidden.udp)}`)
