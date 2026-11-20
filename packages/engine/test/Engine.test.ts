@@ -4,8 +4,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio/driver"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Option } from "effect"
 import * as Engine from "../src/Engine.ts"
+import * as CacheKeyProcess from "./CacheKeyProcess.ts"
 
 /**
  * Starts the Engine with `jobs` and gives why it could not: its job settings,
@@ -92,7 +93,33 @@ const options = (changes: Partial<Engine.EngineOptions> = {}): Engine.EngineOpti
 /** The partition of an Engine whose Sessions leave through the Proxy Source `url`. */
 const through = (url: string) => Engine.cachePartition(options({ proxySource: { url } }))
 
+describe("cacheSettings", () => {
+  it("gives the cache the Engine's maximum age, its time to keep results under the same name, and its partition", () => {
+    assert.deepStrictEqual(Engine.cacheSettings(options({ maxAgeMs: 60_000, keepCachedForMs: 3_600_000 })), {
+      maxAgeMs: 60_000,
+      keepCachedForMs: 3_600_000,
+      partition: Engine.cachePartition(options())
+    })
+    assert.deepStrictEqual(Engine.cacheSettings(options()), { partition: Engine.cachePartition(options()) })
+  })
+})
+
 describe("cachePartition", () => {
+  it.effect("gives the same key whatever the process's locale", () =>
+    Effect.gen(function*() {
+      const keyIn = Effect.fnUntraced(function*(locale: string) {
+        const { printed, exitCode, stderr } = yield* CacheKeyProcess.run(locale)
+        assert.strictEqual(exitCode, 0, stderr)
+        assert.isTrue(Option.isSome(printed), stderr)
+        return Option.getOrThrow(printed)
+      })
+      const english = yield* keyIn("en_US.UTF-8")
+      const estonian = yield* keyIn("et_EE.UTF-8")
+      // The two locales do order the names differently in these processes.
+      assert.notStrictEqual(english.order, estonian.order)
+      assert.strictEqual(english.key, estonian.key)
+    }).pipe(Effect.provide(NodeServices.layer)), 30_000)
+
   it("differs by browser, by route and by the private destinations allowed, in any order", () => {
     const base = Engine.cachePartition(options())
     assert.strictEqual(Engine.cachePartition(options({ allow: ["wiki.internal", "10.0.0.0/8"] })), base)
@@ -121,6 +148,13 @@ describe("cachePartition", () => {
         browser: { ...options().browser, startTimeout: "30 seconds", stderrFile: "/tmp/stderr" }
       })),
       base
+    )
+    // The page variables in either order.
+    const inOrder = (environment: Readonly<Record<string, string>>) =>
+      Engine.cachePartition(options({ browser: { ...options().browser, environment } }))
+    assert.strictEqual(
+      inOrder({ TZ: "UTC", LANG: "en_US.UTF-8", LC_ALL: "C" }),
+      inOrder({ LC_ALL: "C", LANG: "en_US.UTF-8", TZ: "UTC" })
     )
     for (
       const changed of [

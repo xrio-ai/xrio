@@ -110,6 +110,12 @@ export interface EngineOptions {
    * names none takes: 0 unless given, so that every page is fetched live.
    */
   readonly maxAgeMs?: number
+  /**
+   * How long, in milliseconds, a cached result is kept before it is
+   * removed: 7 days unless given, at most a century, and never less than
+   * `maxAgeMs`. A request that allows an older result takes none older.
+   */
+  readonly keepCachedForMs?: number
   /** How the Engine runs jobs; each setting left out takes its default, as `JobSettings` gives it. */
   readonly jobs?: JobSettingsInput
 }
@@ -151,15 +157,24 @@ export const cachePartition = (options: EngineOptions): string => {
       executablePath: options.browser.executablePath,
       headless: options.browser.headless,
       screen: options.browser.screen,
+      // By code unit, as `allow` is: an order by the process's locale would
+      // change the key, and lose every result kept, with the locale alone.
       environment: Object.entries(options.browser.environment)
         .filter(([name]) => pageVariable(name))
-        .toSorted(([a], [b]) => a.localeCompare(b))
+        .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     },
     locationDatabase: options.locationDatabase,
     route: source === undefined ? "direct" : `${parsed?.protocol}//${parsed?.username}@${parsed?.host}`,
     allow: options.allow.toSorted()
   })
 }
+
+/** The cache's settings, from the Engine's: its maximum age, how long it keeps results, and its partition. */
+export const cacheSettings = (options: EngineOptions): Cache.CacheSettings => ({
+  ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
+  ...(options.keepCachedForMs === undefined ? {} : { keepCachedForMs: options.keepCachedForMs }),
+  partition: cachePartition(options)
+})
 
 /**
  * Why the Engine could not start: its settings, its state, the browser, the
@@ -218,10 +233,7 @@ export const layer = (
   // database.
   const storage = Storage.layer(options.stateDirectory)
   const playbooks = Playbook.layer(options.pinnedModes)
-  const cache = Cache.layer(options.stateDirectory, {
-    ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
-    partition: cachePartition(options)
-  })
+  const cache = Cache.layer(options.stateDirectory, cacheSettings(options))
   const fetcher = Fetcher.layer.pipe(
     Layer.provide(Layer.mergeAll(pool, Content.layer, guard, Politeness.layer(options.siteLimits), cache)),
     Layer.provideMerge(playbooks),

@@ -16,6 +16,16 @@ const defaultTimeoutMs = Effect.succeed(60_000)
 export const MaxAgeMs = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export type MaxAgeMs = typeof MaxAgeMs.Type
 
+/**
+ * How long the Engine keeps a cached result, unless its settings say
+ * otherwise: 7 days, or the Engine's own maximum age when that is longer.
+ * Then the result is no longer returned, and a request that would allow it
+ * older fetches the page live. Its file is removed within about an hour
+ * after, while an Engine runs on the same state directory, or as the next
+ * one starts.
+ */
+export const defaultCacheRetentionMs = 7 * 24 * 60 * 60 * 1_000
+
 /** What a request asks its Session to present. */
 export const PersonaRequest = Schema.Struct({
   /**
@@ -88,6 +98,10 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * browser and screen, where Sessions learn their location, how they
    * leave, and the private destinations it lets through, so that a page it
    * no longer lets through is never returned.
+   *
+   * The Engine keeps a cached result for a time of its own, 7 days unless
+   * its settings say otherwise (`defaultCacheRetentionMs`), and returns it
+   * no longer than that, so a request that allows more takes none older.
    */
   maxAgeMs: Schema.optionalKey(MaxAgeMs)
 }) {}

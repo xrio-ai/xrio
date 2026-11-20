@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type FetchRequest, FetchResponse, MaxAgeMs } from "@xrio/contract"
-import { Clock, Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { defaultCacheRetentionMs, type FetchRequest, FetchResponse, MaxAgeMs } from "@xrio/contract"
+import { Clock, Context, Duration, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import { makePrivateDirectory, privateFile, reasonOf, Storage } from "./Storage.ts"
 
@@ -22,6 +22,14 @@ export interface CacheSettings {
    */
   readonly maxAgeMs?: number
   /**
+   * How long, in milliseconds, a result is kept once it is cached: 7 days
+   * unless given (`defaultCacheRetentionMs`), at most a century, and never
+   * less than `maxAgeMs`. Each result keeps the time it was given as it was
+   * cached, so another Engine on the same state directory never removes it
+   * sooner.
+   */
+  readonly keepCachedForMs?: number
+  /**
    * The Engine's own settings that change what a Fetch returns, as text,
    * such as the private destinations it allows and how its Sessions leave.
    * A result kept under other settings is never taken, so that a page the
@@ -38,8 +46,9 @@ export interface CacheFetch {
 
 /**
  * The results of earlier Fetches, kept for requests that allow a maximum age
- * above 0. Each result is a file in the state directory's `cache` folder,
- * and the index of what is kept, by request, is in Storage.
+ * above 0, for as long as the settings keep them. Each result is a file in
+ * the state directory's `cache` folder, and the index of what is kept, by
+ * request, is in Storage.
  */
 export class Cache extends Context.Service<Cache, {
   /**
@@ -83,9 +92,46 @@ const Entry = Schema.Struct({ storedAt: Schema.Int, response: FetchResponse })
 const EntryJson = Schema.fromJsonString(Entry)
 
 const StoredAt = Schema.Array(Schema.Struct({ stored_at: Schema.Int }))
+const Expired = Schema.Array(Schema.Struct({ key: Schema.String, expires_at: Schema.Int }))
+const Keys = Schema.Array(Schema.Struct({ key: Schema.String }))
 
 /** The folder of the state directory that holds the cached results. */
 export const cacheFolder = "cache"
+
+// The longest a result is kept: a century, which keeps the time it is
+// removed, when it was kept plus this, well inside what a date can hold.
+const maxKeepCachedForMs = 100 * 365 * 24 * 60 * 60 * 1_000
+
+const KeepCachedForMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxKeepCachedForMs }))
+
+/**
+ * How often the cache removes the results it no longer keeps, beside once
+ * as it opens. A result past its time is never taken in between, so this
+ * bounds only how long its file outlives it.
+ */
+const removeEvery = Duration.hours(1)
+
+/** How many expired results one step of a removal takes from the index. */
+const removalBatch = 500
+
+/**
+ * How long a write may take before what it is making may be removed: far
+ * longer than any write takes, so that one in progress, in this Engine or
+ * in another on the same state directory, keeps its row and its unfinished
+ * file. A write stalled longer may lose its row or its unfinished file, and
+ * then keeps nothing, or a file no row names, which a later pass removes.
+ */
+const writeTimeLimitMs = 60 * 60 * 1_000
+
+/** The end of a result's file's name: `<key>.json`. */
+const resultSuffix = ".json"
+
+/** The end of the name a write gives its file until it is complete: `<key>.json.<id>.partial`. */
+const unfinishedSuffix = ".partial"
+
+// What the cache logs as each removal ends, with how many results and stray
+// files it removed.
+const removedMessage = "The cache removed what it no longer keeps"
 
 const unavailable = (error: { readonly message: string }) => new CacheUnavailable({ reason: reasonOf(error) })
 
@@ -105,22 +151,37 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
   const defaultMaxAgeMs = yield* Schema.decodeEffect(MaxAgeMs)(settings.maxAgeMs ?? 0).pipe(
     Effect.mapError((error) => new InvalidCacheSettings({ reason: `maxAgeMs: ${error.message}` }))
   )
+  const keepCachedForMs = yield* Schema.decodeEffect(KeepCachedForMs)(
+    settings.keepCachedForMs ?? defaultCacheRetentionMs
+  ).pipe(
+    Effect.mapError((error) => new InvalidCacheSettings({ reason: `keepCachedForMs: ${error.message}` }))
+  )
+  // A result the Engine's own maximum age allows is never removed before it
+  // is that old. The sum stays an integer a number holds exactly.
+  const retentionMs = Math.max(keepCachedForMs, defaultMaxAgeMs)
+  const expiresAtFor = (storedAt: number) => Math.min(storedAt + retentionMs, Number.MAX_SAFE_INTEGER)
   const folder = path.join(directory, cacheFolder)
-  const fileOf = (key: string) => path.join(folder, `${key}.json`)
+  const fileOf = (key: string) => path.join(folder, `${key}${resultSuffix}`)
 
   /**
    * The result kept for `key`, with its age, if it is no older than
-   * `maxAgeMs` once its file has been read. The age comes from the file,
-   * which another Fetch may have replaced since the index was read. A file
-   * that is missing, as after a crash, is no result.
+   * `maxAgeMs` once its file has been read and has not expired. The age
+   * comes from the file, which another Fetch may have replaced since the
+   * index was read. A file that is missing, as after a crash or once it has
+   * been removed, is no result, and so is one older than its row, which a
+   * write that failed after indexing its result left, or one that renamed
+   * its file into place after a later write had: the row's time to be
+   * removed is not that file's.
    */
   const lookup = Effect.fn("Cache.lookup")(function*(key: string, maxAgeMs: number) {
-    const oldest = (yield* Clock.currentTimeMillis) - maxAgeMs
-    const rows = yield* sql`SELECT stored_at FROM cache_entries WHERE key = ${key} AND stored_at >= ${oldest}`.pipe(
+    const now = yield* Clock.currentTimeMillis
+    const rows = yield* sql`SELECT stored_at FROM cache_entries
+      WHERE key = ${key} AND stored_at >= ${now - maxAgeMs} AND expires_at > ${now}`.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(StoredAt)),
       Effect.mapError(unavailable)
     )
-    if (rows.length === 0) return Option.none()
+    const [row] = rows
+    if (row === undefined) return Option.none()
     const text = yield* fileSystem.readFileString(fileOf(key)).pipe(
       Effect.asSome,
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
@@ -130,25 +191,38 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     const { storedAt, response } = yield* Schema.decodeEffect(EntryJson)(text.value).pipe(
       Effect.mapError((error) => new CacheUnavailable({ reason: `A cached result cannot be read: ${error.message}` }))
     )
+    if (storedAt < row.stored_at) return Option.none()
     // Read once the file has been: a result never comes out older than the request allows.
-    const now = yield* Clock.currentTimeMillis
-    const ageMs = Math.max(0, now - storedAt)
-    return ageMs <= maxAgeMs ? Option.some({ response, ageMs, now }) : Option.none()
+    const readAt = yield* Clock.currentTimeMillis
+    const ageMs = Math.max(0, readAt - storedAt)
+    return ageMs <= maxAgeMs ? Option.some({ response, ageMs, now: readAt }) : Option.none()
   })
 
   /**
-   * Keeps `response` as the result for `key`, replacing the one before. Its
-   * file is written in full under a name of its own and then renamed, so that
-   * a reader never sees part of it, and only then indexed.
+   * Keeps `response` as the result for `key`, replacing the one before. It
+   * is indexed first, with the time it is to be removed, so that a write
+   * that fails or is killed leaves no result's file that no row names: a
+   * row whose file is missing or older is no result, and is removed as it
+   * expires. Only a write that outlasts its row leaves a result's file no
+   * row names, which a later pass removes (`removeStrays`), as it does the
+   * unfinished file of a killed write. Its file is written in full under a
+   * name of its own and then renamed, so that a reader never sees part of
+   * it.
    */
   const store = Effect.fn("Cache.store")(function*(key: string, response: FetchResponse) {
     const storedAt = yield* Clock.currentTimeMillis
     const text = yield* Schema.encodeEffect(EntryJson)({ storedAt, response }).pipe(
       Effect.mapError((error) => new CacheUnavailable({ reason: `The result cannot be kept: ${error.message}` }))
     )
+    yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, ${storedAt}, ${
+      expiresAtFor(storedAt)
+    })
+      ON CONFLICT (key) DO UPDATE SET stored_at = excluded.stored_at, expires_at = excluded.expires_at`.pipe(
+      Effect.mapError(unavailable)
+    )
     const file = fileOf(key)
     // A new file, so its mode is its permissions, whatever the umask leaves.
-    const partial = `${file}.${randomUUID()}.partial`
+    const partial = `${file}.${randomUUID()}${unfinishedSuffix}`
     yield* makePrivateDirectory(folder).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.andThen(fileSystem.writeFileString(partial, text, { mode: privateFile })),
@@ -156,9 +230,131 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
       Effect.onError(() => fileSystem.remove(partial, { force: true }).pipe(Effect.ignore)),
       Effect.mapError(unavailable)
     )
-    yield* sql`INSERT INTO cache_entries (key, stored_at) VALUES (${key}, ${storedAt})
-      ON CONFLICT (key) DO UPDATE SET stored_at = excluded.stored_at`.pipe(Effect.mapError(unavailable))
   })
+
+  /** Whether the cache's folder is there, as a folder: without it, no result has a file to remove. */
+  const hasFolder = fileSystem.stat(folder).pipe(
+    Effect.map((info) => info.type === "Directory"),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false))
+  )
+
+  /**
+   * Removes the results that expired by `now`, a batch at a time, in the
+   * order they expired: each file first, then its row, unless another Fetch
+   * has kept a result for the same request since, whose row then stays
+   * though the pass may have removed its file, so that the next Fetch loads
+   * it live. A row indexed within the time a write may take is left, though
+   * it has expired, so that only a write that takes longer renames a file
+   * into place after its row is gone. A file that cannot be removed keeps
+   * its row for the next pass, and the pass goes on past it. Stopped
+   * halfway, a pass leaves rows whose files are gone, which are no results
+   * and are removed next time, never a result's file without a row. Gives
+   * how many results it removed, and the reasons of the files it could not.
+   */
+  const removeExpired = Effect.fn("Cache.removeExpired")(function*(now: number, withFiles: boolean) {
+    const indexedBefore = now - writeTimeLimitMs
+    let removed = 0
+    const failures: Array<string> = []
+    // Where the last batch ended, in the order the rows are taken.
+    let after = { expiresAt: Number.MIN_SAFE_INTEGER, key: "" }
+    while (true) {
+      const rows = yield* sql`SELECT key, expires_at FROM cache_entries
+        WHERE expires_at <= ${now} AND stored_at <= ${indexedBefore}
+          AND (expires_at, key) > (${after.expiresAt}, ${after.key})
+        ORDER BY expires_at, key LIMIT ${removalBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Expired)))
+      const last = rows.at(-1)
+      if (last === undefined) return { removed, failures }
+      after = { expiresAt: last.expires_at, key: last.key }
+      // The keys whose files are gone.
+      const keys: Array<string> = []
+      for (const { key } of rows) {
+        const gone = withFiles ? yield* Effect.result(fileSystem.remove(fileOf(key), { force: true })) : undefined
+        if (gone === undefined || Result.isSuccess(gone)) keys.push(key)
+        else failures.push(reasonOf(gone.failure))
+      }
+      if (keys.length > 0) {
+        const deleted = yield* sql`DELETE FROM cache_entries WHERE ${sql.in("key", keys)}
+          AND expires_at <= ${now} AND stored_at <= ${indexedBefore} RETURNING key`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Keys))
+        )
+        removed += deleted.length
+      }
+      if (rows.length < removalBatch) return { removed, failures }
+    }
+  })
+
+  /**
+   * Removes the files in the cache's folder that no row names, once they are
+   * old enough that no write can still be making them: the unfinished files
+   * of writes killed partway, and the files of results whose writes outlasted
+   * their rows. A file whose row was written before the pass read the index
+   * stays. One renamed into place by a write whose row came after may be
+   * removed, and then its row stays without it, so that the next Fetch loads
+   * it live. Gives how many it removed, and the reasons of the files it could
+   * not.
+   */
+  const removeStrays = Effect.fn("Cache.removeStrays")(function*(now: number) {
+    const names = yield* fileSystem.readDirectory(folder).pipe(
+      // Removed during the pass.
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed<ReadonlyArray<string>>([]))
+    )
+    const strayNames = names.filter((name) => name.endsWith(unfinishedSuffix))
+    const resultNames = names.filter((name) => name.endsWith(resultSuffix))
+    for (let start = 0; start < resultNames.length; start += removalBatch) {
+      const batch = resultNames.slice(start, start + removalBatch).map((name) => name.slice(0, -resultSuffix.length))
+      const rows = yield* sql`SELECT key FROM cache_entries WHERE ${sql.in("key", batch)}`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Keys))
+      )
+      const indexed = new Set(rows.map((row) => row.key))
+      strayNames.push(...batch.filter((key) => !indexed.has(key)).map((key) => `${key}${resultSuffix}`))
+    }
+    let removed = 0
+    const failures: Array<string> = []
+    for (const name of strayNames) {
+      const file = path.join(folder, name)
+      const outcome = yield* fileSystem.stat(file).pipe(
+        Effect.flatMap((info) =>
+          Option.exists(info.mtime, (modified) => modified.getTime() <= now - writeTimeLimitMs)
+            ? Effect.as(fileSystem.remove(file, { force: true }), true)
+            : Effect.succeed(false)
+        ),
+        // Removed meanwhile, by its write's end or by another Engine.
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+        Effect.result
+      )
+      if (Result.isFailure(outcome)) failures.push(reasonOf(outcome.failure))
+      else if (outcome.success) removed++
+    }
+    return { removed, failures }
+  })
+
+  /**
+   * Removes what the cache no longer keeps: the results that have expired,
+   * and the files no row names. It runs beside the Fetches, which never
+   * wait for it, and what it cannot do, it says and tries again next time.
+   */
+  const removeStale = Effect.gen(function*() {
+    const now = yield* Clock.currentTimeMillis
+    const withFiles = yield* hasFolder
+    const expired = yield* removeExpired(now, withFiles)
+    const strays = withFiles ? yield* removeStrays(now) : { removed: 0, failures: [] }
+    const failures = [...expired.failures, ...strays.failures]
+    if (failures.length > 0) {
+      yield* Effect.logWarning("The cache could not remove some of the files it no longer keeps").pipe(
+        Effect.annotateLogs({ files: failures.length, reason: failures[0] })
+      )
+    }
+    const results = expired.removed
+    const strayFiles = strays.removed
+    // Each pass is logged, but one that removed nothing only for debugging.
+    yield* Effect.logWithLevel(results + strayFiles > 0 ? "Info" : "Debug")(removedMessage).pipe(
+      Effect.annotateLogs({ results, strayFiles })
+    )
+  }).pipe(
+    Effect.mapError(unavailable),
+    Effect.catch(warn("The cache could not remove what it no longer keeps")),
+    Effect.withSpan("Cache.removeStale")
+  )
 
   const through = Effect.fn("Cache.through")(
     function*<E, R>(request: FetchRequest, fetch: CacheFetch, live: Effect.Effect<FetchResponse, E, R>) {
@@ -186,20 +382,26 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
         return cached
       }
       const response = yield* live
-      if (response.meta.verdict === "ok") {
+      // A result kept for no time could never be taken.
+      if (response.meta.verdict === "ok" && retentionMs > 0) {
         yield* store(key, response).pipe(Effect.catch(warn("The result could not be cached")))
       }
       return response
     }
   )
 
+  yield* Effect.forkScoped(removeStale.pipe(Effect.andThen(Effect.sleep(removeEvery)), Effect.forever))
+
   return Cache.of({ through })
 })
 
 /**
  * The cache in `directory`, the state directory, as a Layer, with `settings`.
- * Removing the state directory, with the Engine stopped, removes the cache
- * with the rest of the Engine's state.
+ * While it is open, it removes each result once its time to be kept has
+ * passed, as it opens and every hour. Removing the state directory's
+ * `cache` folder, whether or not the Engine runs, empties the cache and
+ * leaves the rest of the Engine's state: the rows that named its files are
+ * no results then, and are removed as they expire.
  */
 export const layer = (
   directory: string,

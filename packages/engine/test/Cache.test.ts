@@ -4,7 +4,24 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Blocked, FetchRequest, type FetchResponse, type Verdict } from "@xrio/contract"
-import { Clock, Context, Effect, FileSystem, Layer, Logger, type Path, Ref, Schema, type Scope } from "effect"
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  type Path,
+  PlatformError,
+  Queue,
+  Ref,
+  References,
+  Schema,
+  type Scope
+} from "effect"
+import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import * as Cache from "../src/Cache.ts"
 import * as Storage from "../src/Storage.ts"
@@ -88,6 +105,61 @@ const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const value = yield* effect.pipe(Effect.provide(Logger.layer([logger])))
     return { value, messages }
   })
+
+/**
+ * Each removal the cache ends, as it logs it, with how many results and
+ * stray files it removed: `logging` gives the cache, as it opens, the
+ * logger that sees them, `next` waits for the next removal to end, and
+ * `warning` for the next warning a removal logs.
+ */
+const removals = Effect.gen(function*() {
+  const ended = yield* Queue.unbounded<{ readonly results: unknown; readonly strayFiles: unknown }>()
+  const warnings = yield* Queue.unbounded<string>()
+  const logger = Logger.make((options) => {
+    const message = String(options.message)
+    if (message === "The cache removed what it no longer keeps") {
+      const { results, strayFiles } = options.fiber.getRef(References.CurrentLogAnnotations)
+      Queue.offerUnsafe(ended, { results, strayFiles })
+    } else if (message.startsWith("The cache could not remove")) {
+      Queue.offerUnsafe(warnings, message)
+    }
+  })
+  return {
+    warning: Queue.take(warnings),
+    logging: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provide(Logger.layer([logger])),
+        Effect.provideService(References.MinimumLogLevel, "Debug")
+      ),
+    next: Queue.take(ended)
+  }
+})
+
+/** What the cache keeps in `directory`: the files in its folder and the keys in its index, each sorted. */
+const keptIn = (directory: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const files = (yield* fileSystem.exists(`${directory}/cache`))
+      ? (yield* fileSystem.readDirectory(`${directory}/cache`)).toSorted()
+      : []
+    const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+    const rows = yield* sql<{ readonly key: string }>`SELECT key FROM cache_entries ORDER BY key`
+    return { files, keys: rows.map((row) => row.key) }
+  }).pipe(Effect.scoped)
+
+/** The key and file of a request with these `fields`, which the cache keeps as `<key>.json`. */
+const named = (fields: Readonly<Record<string, unknown>> = {}) => {
+  const key = Cache.keyOf(request(fields))
+  return { key, file: `${key}.json` }
+}
+
+const hour = 60 * minute
+
+/** This machine's file system, with `changes` made to some of its operations. */
+const changedFileSystem = (
+  changes: (fileSystem: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>
+) =>
+  Effect.map(FileSystem.FileSystem, (fileSystem) => FileSystem.FileSystem.of({ ...fileSystem, ...changes(fileSystem) }))
 
 /** Runs a test with this machine's file system, closing what it opened. */
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>) =>
@@ -182,6 +254,462 @@ describe("Cache", () => {
         assert.strictEqual(error._tag, "InvalidCacheSettings", String(maxAgeMs))
       }
     })))
+
+  it.effect("refuses a time to keep results that is not a whole number of milliseconds from 0 to a century", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const century = 100 * 365 * 24 * hour
+      for (const keepCachedForMs of [-1, 1.5, Number.NaN, Infinity, century + 1]) {
+        const error = yield* Effect.flip(open(directory, { keepCachedForMs }))
+        assert.strictEqual(error._tag, "InvalidCacheSettings", String(keepCachedForMs))
+        assert.include(error.reason, "keepCachedForMs")
+      }
+      for (const keepCachedForMs of [0, century]) {
+        yield* Effect.scoped(open(directory, { keepCachedForMs }))
+      }
+    })))
+
+  it.effect("keeps a result for its time, then removes its file and its row, as it opens and every hour", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const removed = yield* removals
+      const { fetch, loads } = yield* fetchingThrough(
+        yield* removed.logging(open(directory, { keepCachedForMs: 90 * minute }))
+      )
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
+      const first = named({ url: "https://example.com/first" })
+      const second = named({ url: "https://example.com/second" })
+      yield* fetch({ url: "https://example.com/first", maxAgeMs: 24 * hour })
+
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
+      yield* fetch({ url: "https://example.com/second", maxAgeMs: 24 * hour })
+      assert.isTrue((yield* fetch({ url: "https://example.com/first", maxAgeMs: 24 * hour })).meta.cached)
+      assert.deepStrictEqual(yield* keptIn(directory), {
+        files: [first.file, second.file].toSorted(),
+        keys: [first.key, second.key].toSorted()
+      })
+
+      // The first expired at 90 minutes, the second expires at 150.
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [second.file], keys: [second.key] })
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+      assert.strictEqual(yield* loads, 2)
+    })))
+
+  it.effect("takes no result past its time, though its file is still there until the next removal", () =>
+    run(Effect.gen(function*() {
+      const { directory, fetch, loads } = yield* setUp({ keepCachedForMs: 30 * minute })
+      yield* fetch({ maxAgeMs: hour })
+      yield* TestClock.adjust(30 * minute - 1)
+      assert.isTrue((yield* fetch({ maxAgeMs: hour })).meta.cached)
+      assert.deepStrictEqual((yield* keptIn(directory)).files, [named().file])
+      yield* TestClock.adjust(1)
+      assert.isFalse((yield* fetch({ maxAgeMs: hour })).meta.cached)
+      assert.strictEqual(yield* loads, 2)
+    })))
+
+  it.effect("keeps a result at least as long as the Engine's own maximum age allows it", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const removed = yield* removals
+      const cache = yield* removed.logging(open(directory, { maxAgeMs: 3 * hour, keepCachedForMs: hour }))
+      const { fetch, loads } = yield* fetchingThrough(cache)
+      yield* removed.next
+      yield* fetch()
+      for (let passed = 1; passed <= 2; passed++) {
+        yield* TestClock.adjust(hour)
+        assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
+      }
+      yield* TestClock.adjust(hour - 1)
+      assert.isTrue((yield* fetch()).meta.cached)
+      yield* TestClock.adjust(1)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      assert.strictEqual(yield* loads, 1)
+    })))
+
+  it.effect("keeps each result for the time its Engine gave it, whatever another Engine's setting", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const removed = yield* removals
+      const keeping = yield* fetchingThrough(yield* removed.logging(open(directory, { keepCachedForMs: 10 * hour })))
+      // Another Engine on the same state directory, which keeps its own results for an hour.
+      const brief = yield* fetchingThrough(yield* removed.logging(open(directory, { keepCachedForMs: hour })))
+      // Each Engine removes what has expired, and either may be first.
+      const bothPasses = Effect.map(
+        Effect.all([removed.next, removed.next]),
+        (passes) => passes.reduce((sum, pass) => sum + Number(pass.results), 0)
+      )
+      assert.strictEqual(yield* bothPasses, 0)
+      const kept = named({ url: "https://example.com/kept" })
+      yield* keeping.fetch({ url: "https://example.com/kept", maxAgeMs: 24 * hour })
+      yield* brief.fetch({ url: "https://example.com/brief", maxAgeMs: 24 * hour })
+
+      yield* TestClock.adjust(hour)
+      assert.strictEqual(yield* bothPasses, 1)
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [kept.file], keys: [kept.key] })
+      assert.isTrue((yield* brief.fetch({ url: "https://example.com/kept", maxAgeMs: 24 * hour })).meta.cached)
+    })))
+
+  it.effect("removes the unfinished files of writes killed partway once no write can still be making them", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const now = Date.UTC(2026, 10, 20)
+      yield* TestClock.setTime(now)
+      yield* fileSystem.makeDirectory(`${directory}/cache`)
+      const { file } = named()
+      // As a write leaves its file when its process is killed before renaming it.
+      const killed = `${file}.0b6a9d4e-5d1c-4f0e-9a51-6f2b7c3e8d10.partial`
+      const writing = `${file}.7e1f3c2a-9b8d-4e6f-a0c5-1d2e3f4a5b6c.partial`
+      yield* fileSystem.writeFileString(`${directory}/cache/${killed}`, "{\"storedAt\": 0, \"resp")
+      // Dates: a number is a time in seconds.
+      const twoHoursAgo = new Date(now - 2 * hour)
+      yield* fileSystem.utimes(`${directory}/cache/${killed}`, twoHoursAgo, twoHoursAgo)
+      yield* fileSystem.writeFileString(`${directory}/cache/${writing}`, "{\"storedAt\": 0")
+      const minuteAgo = new Date(now - minute)
+      yield* fileSystem.utimes(`${directory}/cache/${writing}`, minuteAgo, minuteAgo)
+
+      const removed = yield* removals
+      yield* removed.logging(open(directory))
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 1 })
+      assert.deepStrictEqual((yield* keptIn(directory)).files, [writing])
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 1 })
+      assert.deepStrictEqual((yield* keptIn(directory)).files, [])
+    })))
+
+  it.effect("never keeps a Fetch waiting for a removal, or fails one, whether removing hangs or fails", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      for (
+        const removing of [
+          Effect.never,
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "stat",
+              pathOrDescriptor: "cache"
+            })
+          )
+        ]
+      ) {
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const changed = yield* changedFileSystem((real) => ({
+          stat: (path) => (path.endsWith("/cache") ? removing : real.stat(path))
+        }))
+        const removed = yield* removals
+        const cache = yield* removed.logging(open(directory)).pipe(
+          Effect.provideService(FileSystem.FileSystem, changed)
+        )
+        const { fetch, loads } = yield* fetchingThrough(cache)
+        assert.isFalse((yield* fetch()).meta.cached)
+        yield* fetch({ maxAgeMs: minute })
+        assert.isTrue((yield* fetch({ maxAgeMs: minute })).meta.cached)
+        assert.strictEqual(yield* loads, 2)
+        if (removing !== Effect.never) {
+          assert.strictEqual(yield* removed.warning, "The cache could not remove what it no longer keeps")
+        }
+      }
+    })))
+
+  it.effect("gives a Fetch reading a result as it is removed either that result or a live one", () =>
+    run(Effect.gen(function*() {
+      for (const readFirst of [false, true]) {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const reading = yield* Deferred.make<void>()
+        const resume = yield* Deferred.make<void>()
+        // Holds the read of the result's file, before reading it or once it has.
+        const held = <A, E>(read: Effect.Effect<A, E>) => {
+          const hold = Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+          return readFirst ? Effect.tap(read, () => hold) : Effect.andThen(hold, read)
+        }
+        let holding = false
+        const changed = yield* changedFileSystem((real) => ({
+          readFileString: (path, encoding) =>
+            holding && path.endsWith(named().file)
+              ? held(real.readFileString(path, encoding))
+              : real.readFileString(path, encoding)
+        }))
+        const removed = yield* removals
+        const cache = yield* removed.logging(open(directory, { keepCachedForMs: hour })).pipe(
+          Effect.provideService(FileSystem.FileSystem, changed)
+        )
+        const { fetch, loads } = yield* fetchingThrough(cache)
+        yield* removed.next
+        yield* fetch({ maxAgeMs: 24 * hour })
+
+        yield* TestClock.adjust(hour - 1)
+        holding = true
+        const fetching = yield* Effect.forkChild(fetch({ maxAgeMs: 24 * hour }))
+        yield* Deferred.await(reading)
+        yield* TestClock.adjust(1)
+        assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+        assert.deepStrictEqual((yield* keptIn(directory)).files, [])
+        yield* Deferred.succeed(resume, undefined)
+        const response = yield* Fiber.join(fetching)
+        assert.strictEqual(response.meta.cached, readFirst, String(readFirst))
+        assert.strictEqual(yield* loads, readFirst ? 1 : 2)
+      }
+    })))
+
+  it.effect("takes no file older than its row, such as one a write that failed after indexing its result left", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      let failing = false
+      const changed = yield* changedFileSystem((real) => ({
+        rename: (from, to) =>
+          failing
+            ? Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "rename",
+                pathOrDescriptor: to
+              })
+            )
+            : real.rename(from, to)
+      }))
+      const cache = yield* open(directory).pipe(Effect.provideService(FileSystem.FileSystem, changed))
+      const { fetch, loads } = yield* fetchingThrough(cache)
+      const day = 24 * hour
+      yield* fetch({ maxAgeMs: 30 * day })
+
+      // Too old for this request: loaded live, indexed anew, and its file never written.
+      yield* TestClock.adjust(6 * day)
+      failing = true
+      const failed = yield* logging(fetch({ maxAgeMs: hour }))
+      assert.deepStrictEqual(failed.messages, ["The result could not be cached"])
+      failing = false
+
+      // The file kept 8 days ago outlives the 7 days results are kept, under the row of 2 days ago.
+      yield* TestClock.adjust(2 * day)
+      assert.isFalse((yield* fetch({ maxAgeMs: 30 * day })).meta.cached)
+      assert.strictEqual(yield* loads, 3)
+      assert.strictEqual((yield* fetch({ maxAgeMs: 30 * day })).meta.ageMs, 0)
+    })))
+
+  it.effect("leaves a row that expired as it was indexed until its write has had time to end", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const renaming = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      const changed = yield* changedFileSystem((real) => ({
+        rename: (from, to) =>
+          Deferred.succeed(renaming, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.andThen(real.rename(from, to))
+          )
+      }))
+      const removed = yield* removals
+      // Kept for a millisecond, so expired as soon as it is indexed.
+      const cache = yield* removed.logging(open(directory, { keepCachedForMs: 1 })).pipe(
+        Effect.provideService(FileSystem.FileSystem, changed)
+      )
+      const { fetch } = yield* fetchingThrough(cache)
+      yield* removed.next
+      // Indexed half an hour before the next removal, which finds it expired and leaves it.
+      yield* TestClock.adjust(30 * minute)
+      const writing = yield* Effect.forkChild(fetch({ maxAgeMs: hour }))
+      yield* Deferred.await(renaming)
+      yield* TestClock.adjust(30 * minute)
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(writing)
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [named().file], keys: [named().key] })
+
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+    })))
+
+  it.effect("removes a result's file whose write outlasted its row, once no write can still be making it", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // The time of this machine's clock, which dates the files the test makes.
+      yield* TestClock.setTime(Date.now())
+      const writing = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      const changed = yield* changedFileSystem((real) => ({
+        writeFileString: (path, data, options) =>
+          Deferred.succeed(writing, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.andThen(real.writeFileString(path, data, options))
+          )
+      }))
+      const removed = yield* removals
+      const cache = yield* removed.logging(open(directory, { keepCachedForMs: 1 })).pipe(
+        Effect.provideService(FileSystem.FileSystem, changed)
+      )
+      const { fetch } = yield* fetchingThrough(cache)
+      yield* removed.next
+      // Indexed, then stalled for over an hour before it makes its file.
+      const stalled = yield* Effect.forkChild(fetch({ maxAgeMs: hour }))
+      yield* Deferred.await(writing)
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(stalled)
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [named().file], keys: [] })
+
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 1 })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+    })))
+
+  it.effect("removes the other stray files past one it cannot remove, and that one later", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const now = Date.UTC(2026, 10, 20)
+      yield* TestClock.setTime(now)
+      yield* fileSystem.makeDirectory(`${directory}/cache`)
+      const strays = [
+        `${named().file}.1.partial`,
+        `${named().file}.2.partial`,
+        named({ url: "https://example.com/b" }).file
+      ]
+      const old = new Date(now - 2 * hour)
+      for (const stray of strays) {
+        yield* fileSystem.writeFileString(`${directory}/cache/${stray}`, "{}")
+        yield* fileSystem.utimes(`${directory}/cache/${stray}`, old, old)
+      }
+      let stuck = true
+      const changed = yield* changedFileSystem((real) => ({
+        remove: (path, options) =>
+          stuck && path.endsWith(`/${strays[0]}`)
+            ? Effect.fail(
+              PlatformError.systemError({
+                _tag: "Busy",
+                module: "FileSystem",
+                method: "remove",
+                pathOrDescriptor: path
+              })
+            )
+            : real.remove(path, options)
+      }))
+      const removed = yield* removals
+      yield* removed.logging(open(directory)).pipe(Effect.provideService(FileSystem.FileSystem, changed))
+      assert.strictEqual(yield* removed.warning, "The cache could not remove some of the files it no longer keeps")
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 2 })
+      assert.deepStrictEqual((yield* keptIn(directory)).files, [strays[0]])
+      stuck = false
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 1 })
+      assert.deepStrictEqual((yield* keptIn(directory)).files, [])
+    })))
+
+  it.effect("takes no write lock when there is nothing to remove, so another Engine's never holds it up", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storageIn = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // Opened first: opening migrates the database, which takes the write lock.
+      const storage = yield* storageIn
+      // Another Engine on the same state directory, in the middle of a write.
+      const other = yield* storageIn
+      yield* other.sql`BEGIN IMMEDIATE`
+      const removed = yield* removals
+      yield* removed.logging(
+        Cache.layer(directory).pipe(
+          Layer.provide(Layer.succeed(Storage.Storage, storage)),
+          Layer.build
+        )
+      )
+      // A pass that waited for the lock would end in a warning after SQLite's busy timeout instead.
+      assert.deepStrictEqual(yield* Effect.raceFirst(removed.next, removed.warning), { results: 0, strayFiles: 0 })
+      yield* other.sql`ROLLBACK`
+    })))
+
+  it.effect("with no time to keep results beyond a maximum age of 0, keeps nothing", () =>
+    run(Effect.gen(function*() {
+      const { directory, fetch, loads } = yield* setUp({ keepCachedForMs: 0 })
+      yield* fetch({ maxAgeMs: hour })
+      assert.isFalse((yield* fetch({ maxAgeMs: hour })).meta.cached)
+      assert.strictEqual(yield* loads, 2)
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+    })))
+
+  it.effect("removes the rest of what expired, in batches, past a file it cannot remove, and that file later", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      // 501 results, expired an hour ago, one more than a batch.
+      const keys = Array.from({ length: 501 }, (_, index) => `expired-${String(index).padStart(3, "0")}`)
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        for (const key of keys) {
+          yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, 0, ${hour})`
+        }
+      }))
+      yield* fileSystem.makeDirectory(`${directory}/cache`)
+      for (const key of keys) yield* fileSystem.writeFileString(`${directory}/cache/${key}.json`, "{}")
+      yield* TestClock.setTime(2 * hour)
+
+      // The first result in the order they are removed has a file that cannot be removed for now.
+      let stuck = true
+      const changed = yield* changedFileSystem((real) => ({
+        remove: (path, options) =>
+          stuck && path.endsWith(`/${keys[0]}.json`)
+            ? Effect.fail(
+              PlatformError.systemError({
+                _tag: "Busy",
+                module: "FileSystem",
+                method: "remove",
+                pathOrDescriptor: path
+              })
+            )
+            : real.remove(path, options)
+      }))
+      const removed = yield* removals
+      yield* removed.logging(open(directory)).pipe(Effect.provideService(FileSystem.FileSystem, changed))
+      assert.strictEqual(
+        yield* removed.warning,
+        "The cache could not remove some of the files it no longer keeps"
+      )
+      assert.deepStrictEqual(yield* removed.next, { results: 500, strayFiles: 0 })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [`${keys[0]}.json`], keys: [keys[0]] })
+
+      stuck = false
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+    })))
+
+  it.effect("empties when its folder is removed while it is open, and removes the rows as they expire", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const removed = yield* removals
+      const { fetch, loads } = yield* fetchingThrough(
+        yield* removed.logging(open(directory, { keepCachedForMs: 90 * minute }))
+      )
+      yield* removed.next
+      yield* fetch({ maxAgeMs: 24 * hour })
+      yield* fileSystem.remove(`${directory}/cache`, { recursive: true })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [named().key] })
+
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
+      yield* TestClock.adjust(hour)
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+      assert.isFalse((yield* fetch({ maxAgeMs: 24 * hour })).meta.cached)
+      assert.strictEqual(yield* loads, 2)
+    })))
+
+  it.effect("gives a result kept before its database had expiries 7 days from when it was stored", () =>
+    Effect.gen(function*() {
+      // A database at the version before the step that gives results their expiry.
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 4))
+      yield* storage.sql`INSERT INTO cache_entries (key, stored_at) VALUES ('old', 2000)`
+      yield* Storage.migrate(Storage.migrations).pipe(Effect.provideService(SqlClient.SqlClient, storage.sql))
+      const rows = yield* storage.sql<{ readonly expires_at: number }>`SELECT expires_at FROM cache_entries`
+      assert.deepStrictEqual(rows, [{ expires_at: 2000 + 7 * 24 * hour }])
+    }).pipe(Effect.scoped))
 
   it.effect("caches only results whose Verdict is ok, never an empty page or a block", () =>
     run(Effect.gen(function*() {
