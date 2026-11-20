@@ -16,6 +16,7 @@ import {
   pdfRefused,
   rendererCrashed,
   retryVerdictOf,
+  screenshotRefused,
   verdictOf
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
@@ -152,6 +153,19 @@ describe("pdfRefused", () => {
       pdfRefused(url, new Content.UnreadablePdf({ reason: "damaged", detail: "" }))._tag,
       "InvalidRequest"
     )
+  })
+})
+
+describe("screenshotRefused", () => {
+  it("refuses the request for a page that keeps going on during its captures, naming a whole page's resize event", () => {
+    const url = "https://a.test/feed?token=secret"
+    const page = screenshotRefused(url, "page")
+    const viewport = screenshotRefused(url, "viewport")
+    assert.deepStrictEqual([page._tag, viewport._tag], ["InvalidRequest", "InvalidRequest"])
+    assert.deepStrictEqual([page.message, viewport.message], [
+      "https://a.test/feed went on to another document during each capture of its Screenshot: drawing the whole page fires a resize event at it, which a viewport Screenshot does not",
+      "https://a.test/feed went on to another document during each capture of its Screenshot"
+    ])
   })
 })
 

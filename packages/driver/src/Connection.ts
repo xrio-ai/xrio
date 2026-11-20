@@ -8,6 +8,7 @@ import {
   CdpTargetGone,
   CdpTimeout
 } from "./Errors.ts"
+import * as Frames from "./Frames.ts"
 import type { Commands, Events } from "./generated/protocol.ts"
 
 /** The name of a protocol command, such as `"Page.navigate"`. */
@@ -133,27 +134,6 @@ export interface Connection extends Channel<CdpBrowserError> {
 /** How long a command waits for the browser's answer unless it says otherwise. */
 export const defaultTimeout = Duration.seconds(30)
 
-// Messages from the browser are validated as protocol frames. Their payloads
-// are typed by the generated protocol rather than validated field by field:
-// the browser is our own build of the protocol they are generated from.
-const ResponseFrame = Schema.Struct({
-  id: Schema.Int,
-  result: Schema.optionalKey(Schema.Unknown),
-  error: Schema.optionalKey(Schema.Struct({
-    code: Schema.Int,
-    message: Schema.String,
-    data: Schema.optionalKey(Schema.String)
-  }))
-})
-
-const EventFrame = Schema.Struct({
-  method: Schema.String,
-  params: Schema.optionalKey(Schema.Unknown),
-  sessionId: Schema.optionalKey(Schema.String)
-})
-
-const decodeFrame = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Union([ResponseFrame, EventFrame])))
-
 /** A command waiting for its answer. */
 interface Pending {
   readonly method: string
@@ -209,7 +189,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   let nextId = 1
   let closedReason: string | undefined
 
-  const answer = (frame: typeof ResponseFrame.Type) => {
+  const answer = (frame: Frames.Response) => {
     const request = pending.get(frame.id)
     // Absent when the command has already timed out.
     if (request === undefined) return
@@ -241,7 +221,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   // Keeps the channels the browser opens and ends, and fails at once the
   // commands waiting on a channel that ended, which the browser never
   // answers.
-  const track = (frame: typeof EventFrame.Type) => {
+  const track = (frame: Frames.Event) => {
     if (frame.method !== "Target.attachedToTarget" && frame.method !== "Target.detachedFromTarget") return
     const event = decodeChannelEvent(frame.params)
     if (Option.isNone(event)) return
@@ -260,7 +240,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
     }
   }
 
-  const dispatch = (frame: typeof EventFrame.Type) => {
+  const dispatch = (frame: Frames.Event) => {
     for (const listener of listeners.get(frame.method) ?? []) {
       if (listener.channel === everyChannel || listener.channel === frame.sessionId) {
         listener.deliver({ method: frame.method, params: frame.params ?? {}, cdpSessionId: frame.sessionId })
@@ -269,17 +249,16 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   }
 
   const receive = (message: string): Effect.Effect<void> => {
-    const frame = decodeFrame(message)
-    if (Exit.isFailure(frame)) {
+    const frame = Frames.readFrame(message)
+    if (frame === undefined) {
       return Effect.logWarning("Ignored a malformed message from the browser", message.slice(0, 200))
     }
-    const value = frame.value
     return Effect.sync(() => {
-      if ("id" in value) {
-        answer(value)
+      if ("response" in frame) {
+        answer(frame.response)
       } else {
-        track(value)
-        dispatch(value)
+        track(frame.event)
+        dispatch(frame.event)
       }
     })
   }

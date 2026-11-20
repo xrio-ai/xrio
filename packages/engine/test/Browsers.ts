@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
 import { Browser, type Connection } from "@xrio/driver"
 import { Effect, FileSystem, Path, Schedule } from "effect"
+import { pathToFileURL } from "node:url"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 
 /**
@@ -116,4 +117,164 @@ export const browserDirectory = (connection: Connection.Connection) =>
     assert.isTrue(path.isAbsolute(profile), "the browser reports an absolute profile path")
     yield* connection.send("Target.closeTarget", { targetId })
     return path.dirname(profile)
+  })
+
+/**
+ * The browser at `executablePath` behind a relay of its DevTools pipes that
+ * holds the browser's answer to each capture beyond the viewport, which a
+ * whole-page Screenshot is, until the page's main frame has committed another
+ * document since the capture was asked for, before the answer or after it, and
+ * then for `settleMs` more, so that whoever asked has read that document's
+ * events before it reads the answer. The main frame is the one the driver's
+ * `Page.getFrameTree` names; another document is a `Page.frameNavigated` of
+ * that frame whose loader differs from the one it had when the capture began. A
+ * capture of a page whose main frame the relay has not yet seen named is passed
+ * on unheld. Only a successful answer, a result with the image's data and no
+ * error, is held. The relay reads a frame from the browser with the driver's
+ * own `Frames.readFrame`, from the same bytes in the same order, which it
+ * passes on as they came. A frame tree asked before a commit the relay has
+ * since seen keeps that commit's loader. Only a successful answer to
+ * `Page.getFrameTree` names the main frame, and only a commit of the frame a
+ * capture began in releases it. Everything else, frames that are no message
+ * among it, is passed on as it is, for the driver to judge.
+ */
+export const holdingWholePageCaptures = (executablePath: string, settleMs = 200) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const relay = path.join(directory, "relay.mjs")
+    // The driver's own reading of the browser's messages, which Node runs from its TypeScript.
+    const frames = pathToFileURL(path.join(import.meta.dirname, "..", "..", "driver", "src", "Frames.ts")).href
+    // The relay's splitting of a pipe into its messages, tested in `PipeMessages.test.ts`.
+    const pipeMessages = pathToFileURL(path.join(import.meta.dirname, "PipeMessages.ts")).href
+    const wrapper = path.join(directory, "browser")
+    // Messages on the pipes end with a NUL byte. The relay passes every one on
+    // at once but a held answer, which it passes on once the main frame of the
+    // page it was asked of has committed another document since it was asked,
+    // whether that commit comes before the answer or after.
+    yield* fileSystem.writeFileString(
+      relay,
+      `import { spawn } from "node:child_process"
+import { readFrame } from ${JSON.stringify(frames)}
+import { pipeMessages } from ${JSON.stringify(pipeMessages)}
+import { createReadStream, createWriteStream } from "node:fs"
+const browser = spawn(${JSON.stringify(executablePath)}, process.argv.slice(2), {
+  stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"]
+})
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => browser.kill(signal))
+browser.on("exit", (code, signal) => process.exit(code ?? (signal === null ? 1 : 128)))
+const toDriver = createWriteStream(null, { fd: 4 })
+const toBrowser = browser.stdio[3]
+// Each session's main frame and the loader of its document: the frame the
+// driver's \`Page.getFrameTree\` names, and the loader of its last commit.
+const documents = new Map()
+// The \`Page.getFrameTree\` commands asked, by id, each with its session and
+// how many main-frame commits that session had then.
+const frameTrees = new Map()
+// Each session's count of commits in its main frame.
+const commits = new Map()
+// Each capture beyond the viewport asked for, by its id: the session it was
+// asked of, its main frame and document then, whether that frame has since
+// committed another document, and the browser's answer, once it has come.
+// The answer is passed on once both have come, in whichever order.
+const captures = new Map()
+const release = (id) => {
+  const capture = captures.get(id)
+  if (capture.committed && capture.answer !== undefined) {
+    captures.delete(id)
+    setTimeout(() => toDriver.write(capture.answer), ${settleMs})
+  }
+}
+// A message's text as an object, or nothing for a frame that is not one.
+const parsed = (text) => {
+  try {
+    const message = JSON.parse(text)
+    return message !== null && typeof message === "object" ? message : undefined
+  } catch {
+    return undefined
+  }
+}
+// Each pipe's messages, each with its own bytes and its text.
+const messages = (stream, each) => stream.on("data", pipeMessages(each))
+messages(createReadStream(null, { fd: 3 }), (raw, text) => {
+  const message = parsed(text)
+  if (message?.method === "Page.getFrameTree" && Number.isSafeInteger(message.id)) {
+    frameTrees.set(message.id, { sessionId: message.sessionId, commits: commits.get(message.sessionId) ?? 0 })
+  }
+  // A capture of a page whose main frame is not yet known is not held.
+  const shown = documents.get(message?.sessionId)
+  if (
+    message?.method === "Page.captureScreenshot" && message.params?.captureBeyondViewport === true &&
+    Number.isSafeInteger(message.id) && shown !== undefined
+  ) {
+    captures.set(message.id, { sessionId: message.sessionId, shown: { ...shown }, committed: false, answer: undefined })
+  }
+  toBrowser.write(raw)
+})
+// The browser's output goes on to the driver byte for byte, each message as
+// it came, but a held answer, which goes on later. The relay reads it as the
+// driver does: its text as \`pipeMessages\` gives it, read by the driver's own
+// \`readFrame\`. An empty message is passed on and not read, as the driver
+// leaves it out.
+const fromBrowser = (each) => messages(browser.stdio[4], (raw, text) => {
+  if (text === "") toDriver.write(raw)
+  else each(readFrame(text), raw)
+})
+fromBrowser((read, raw) => {
+  const response = read !== undefined && "response" in read ? read.response : undefined
+  const event = read !== undefined && "event" in read ? read.event : undefined
+  if (response !== undefined && frameTrees.has(response.id)) {
+    const { sessionId, commits: then } = frameTrees.get(response.id)
+    frameTrees.delete(response.id)
+    // Only a successful answer, which the driver takes as one, names the frame.
+    const frame = response.error === undefined ? response.result?.frameTree?.frame : undefined
+    const known = documents.get(sessionId)
+    // An answer asked before a commit the relay has since seen names the
+    // frame, but its loader is older than that commit's, which stands.
+    const stale = (commits.get(sessionId) ?? 0) !== then && known?.frameId === frame?.id
+    if (typeof frame?.id === "string" && typeof frame.loaderId === "string" && !stale) {
+      documents.set(sessionId, { frameId: frame.id, loaderId: frame.loaderId })
+    }
+  }
+  if (response !== undefined && captures.has(response.id)) {
+    // Only a successful answer, a result with the image's data and no error,
+    // is held; any other goes on as it is, for the driver to judge.
+    if (response.error === undefined && typeof response.result?.data === "string") {
+      captures.get(response.id).answer = raw
+      release(response.id)
+      return
+    }
+    captures.delete(response.id)
+  }
+  toDriver.write(raw)
+  // A commit in the session's main frame. It is another document for a capture
+  // whose loader differs from the one the frame had when the capture began.
+  const frame = event?.method === "Page.frameNavigated" ? event.params?.frame : undefined
+  const known = documents.get(event?.sessionId)
+  if (known !== undefined && frame?.id === known.frameId && typeof frame.loaderId === "string") {
+    known.loaderId = frame.loaderId
+    commits.set(event.sessionId, (commits.get(event.sessionId) ?? 0) + 1)
+  }
+  if (typeof frame?.id === "string" && typeof frame.loaderId === "string") {
+    // A capture is released only by its own frame, as it was when it began.
+    for (const [id, capture] of captures) {
+      if (
+        capture.sessionId === event.sessionId && !capture.committed &&
+        frame.id === capture.shown.frameId && frame.loaderId !== capture.shown.loaderId
+      ) {
+        capture.committed = true
+        release(id)
+      }
+    }
+  }
+})
+`
+    )
+    yield* fileSystem.writeFileString(
+      wrapper,
+      `#!/bin/sh\nexec ${shellQuoted(process.execPath)} ${shellQuoted(relay)} "$@"\n`
+    )
+    yield* fileSystem.chmod(wrapper, 0o755)
+    return wrapper
   })

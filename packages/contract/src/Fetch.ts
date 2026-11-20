@@ -243,6 +243,16 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * renders, a Screenshot fails the request with `InvalidRequest`, and
    * `auto` loads a page asked for one in a browser.
    *
+   * A page that goes on to another document while its Screenshot is drawn
+   * is waited for, read again and drawn again, in three captures at most.
+   * One that goes on during all three fails the request with
+   * `InvalidRequest`, which Xrio does not try again: the page did it. A page
+   * that loads another document at the `resize` event each draw of a whole
+   * page fires at it (see `ScreenshotRequest.area`) commonly does so, and
+   * the error's message then says why; a viewport Screenshot fires no such
+   * event. A capture is kept when the page is still on the document it drew
+   * once the capture is done.
+   *
    * A PDF the browser shows has the Formats of its text and an image of the
    * browser's PDF viewer, one screen of it whatever the `area`, since the
    * viewer scrolls within itself. A PDF the browser would save as a file,

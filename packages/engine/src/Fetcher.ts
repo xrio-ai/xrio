@@ -17,6 +17,7 @@ import {
   type ResolvedMode,
   type RetryAction,
   type Screenshot as ScreenshotData,
+  type ScreenshotArea,
   Timeout,
   toErrorReport,
   type Verdict as VerdictName
@@ -377,6 +378,24 @@ export const pdfRefused = (url: string, error: Content.UnreadablePdf) => {
   }[error.reason]
   return new InvalidRequest({ message: `${withoutQuery(url)} is a PDF ${why}` })
 }
+
+/**
+ * The error for a page that went on to another document during each of its
+ * Screenshot's three captures in one Fetch, which the page did, not the
+ * Engine, so the Fetch is not tried again. Each draw of a whole page fires a
+ * `resize` event at the page, so a page that loads another document at that
+ * event commonly does so during each capture, where a viewport Screenshot,
+ * which fires none, can be taken. A capture is kept when the page is still on
+ * the document it drew once the capture is done.
+ */
+export const screenshotRefused = (url: string, area: ScreenshotArea) =>
+  new InvalidRequest({
+    message: `${withoutQuery(url)} went on to another document during each capture of its Screenshot${
+      area === "page"
+        ? ": drawing the whole page fires a resize event at it, which a viewport Screenshot does not"
+        : ""
+    }`
+  })
 
 /**
  * What a page closed because one of its targets was not set up reports: the
@@ -1242,7 +1261,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // The first document that cleared the block times its clearance; a later one would count the caller's wait.
       clearedAfterMs ??= taken.clearedAfterMs
     }
-    return yield* new Internal({ message: "The document kept changing while its Screenshot was taken" })
+    return yield* screenshotRefused(request.url, asked?.area ?? "viewport")
   })
 
   /**

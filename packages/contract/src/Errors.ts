@@ -6,7 +6,8 @@ import { Screenshot } from "./Screenshot.ts"
 /**
  * The request itself is malformed or asks for something unsupported, or its
  * URL answers with something Xrio cannot make Formats of, such as a file to
- * download or a PDF it cannot read.
+ * download or a PDF it cannot read, or its page does not stay on one
+ * document while its Screenshot is taken.
  */
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
   message: Schema.String

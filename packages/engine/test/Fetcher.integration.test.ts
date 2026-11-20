@@ -36,7 +36,13 @@ import * as Site from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
-import { browserWith, headedOutOfSight, isXrioBrowserAt, recordingLaunches } from "./Browsers.ts"
+import {
+  browserWith,
+  headedOutOfSight,
+  holdingWholePageCaptures,
+  isXrioBrowserAt,
+  recordingLaunches
+} from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { pageRendersOf } from "./Renders.ts"
@@ -202,6 +208,15 @@ const site = makeTextSite({
     )
   ),
   "/screenshot-moved": html(200, tallPage(2_000).replace("<title>Tall</title>", "<title>Moved</title>")),
+  // A page that loads itself again at the `resize` event each whole-page
+  // capture fires, so during every one.
+  "/screenshot-reloads": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>Reloads</title><script>addEventListener('resize', () => location.reload())</script>"
+    )
+  ),
   // A thin refusal that goes on to an ordinary page at the `resize` event a
   // whole-page capture fires, so during a capture of the block.
   "/screenshot-refusal-moves": html(
@@ -3693,6 +3708,39 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual([empty.verdict, retried(empty.notes)], ["empty", []])
       }))
   })
+
+  layer(NodeServices.layer, { excludeTestServices: true })(
+    "and a browser that answers a whole-page capture after its page goes on",
+    (it) => {
+      // The relay is a POSIX script, which Windows does not run.
+      it.effect.skipIf(process.platform === "win32")(
+        "refuses a whole page of a page that loads another document at each capture's resize, but not its viewport",
+        () =>
+          Effect.gen(function*() {
+            const { origin } = yield* site
+            // A capture is kept when the page is still on the document it drew
+            // once the capture is done, which a capture the browser answers
+            // before the page's reload commits can be. The browser here answers
+            // each only once the reload has come, so that each Fetch gives up
+            // its three captures, as it would were each reload quicker.
+            const browser = yield* holdingWholePageCaptures(executablePath ?? "")
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, browser }))
+            const fetcher = Context.get(engine, Fetcher.Fetcher)
+            const fetchReloads = (screenshot: Readonly<Record<string, unknown>>) =>
+              Effect.flatMap(
+                request({ url: `${origin}/screenshot-reloads`, formats: ["metadata"], screenshot }),
+                fetcher.fetch
+              )
+            const whole = yield* Effect.flip(fetchReloads({ area: "page" }))
+            assert.strictEqual(whole._tag, "InvalidRequest")
+            assert.include(whole.message, "drawing the whole page fires a resize event at it")
+            // The viewport fires no event, so the same page has one.
+            const { data } = yield* fetchReloads({})
+            assert.deepStrictEqual([data.metadata?.title, data.screenshot?.mediaType], ["Reloads", "image/png"])
+          })
+      )
+    }
+  )
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a headed browser", (it) => {
     const local = Site.Site.make("127.0.0.1")
