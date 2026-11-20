@@ -9,6 +9,7 @@ import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logge
 import { existsSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
+import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -246,6 +247,7 @@ const engineLayer = (options: {
   readonly siteLimits?: SiteLimitsSettings
   readonly pinnedModes?: PinnedModesSettings
   readonly stateDirectory?: string
+  readonly rates?: Cost.RatesSettings
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     const berlin = {
@@ -266,7 +268,8 @@ const engineLayer = (options: {
       ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
       allow: ["127.0.0.1", "localhost"],
       siteLimits: options.siteLimits ?? unlimited,
-      ...(options.pinnedModes === undefined ? {} : { playbooks: { pinnedModes: options.pinnedModes } })
+      ...(options.pinnedModes === undefined ? {} : { playbooks: { pinnedModes: options.pinnedModes } }),
+      ...(options.rates === undefined ? {} : { rates: options.rates })
     })
   }))
 
@@ -297,9 +300,13 @@ const fetcherLayer = (
  * and a site, each over HTTPS on a port of its own, which the browser trusts
  * by their certificates. The endpoint answers with 93.184.216.34. `nowhere`
  * is a URL the proxy opens no tunnel to, where the site's `/away` redirects.
- * The Engine has `siteLimits`, or else none.
+ * The Engine has `siteLimits`, or else none, and `rates`, or else none.
  */
-const throughProxy = (failingExits: ReadonlyArray<FailingExit> = [], siteLimits?: SiteLimitsSettings) =>
+const throughProxy = (
+  failingExits: ReadonlyArray<FailingExit> = [],
+  siteLimits?: SiteLimitsSettings,
+  rates?: Cost.RatesSettings
+) =>
   Effect.gen(function*() {
     const nowhere = `https://127.0.0.1:${unusedPort}/`
     const echo = yield* makeTlsTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
@@ -324,7 +331,8 @@ const throughProxy = (failingExits: ReadonlyArray<FailingExit> = [], siteLimits?
       ]),
       echoEndpoint: `${echo.origin}/trace`,
       proxySource: { url: `http://user-session-abc123:secret@127.0.0.1:${proxy.port}` },
-      ...(siteLimits === undefined ? {} : { siteLimits })
+      ...(siteLimits === undefined ? {} : { siteLimits }),
+      ...(rates === undefined ? {} : { rates })
     }))
     return { fetcher: Context.get(engine, Fetcher.Fetcher), proxy, httpsSite, refusingSite, nowhere }
   })
@@ -987,6 +995,38 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
           assert.isAbove(meta.cost.bytes, data.markdown?.length ?? 0)
           assert.isAbove(meta.timingsMs.total, 0)
+          // One Session, opened and read within the Fetch, and no rates to price it.
+          assert.isAbove(meta.cost.browserMs, 0)
+          assert.isAtMost(meta.cost.browserMs, meta.timingsMs.total)
+          assert.notProperty(meta.cost, "price")
+        }))
+
+      it.effect("prices a Direct result's browser time alone under the Engine's rates, and a cached one at 0", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const rates = { perGigabyte: 8, perBrowserHour: 0.09 }
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, rates }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const cacheable = yield* request({ url: `${origin}/article`, maxAgeMs: 60_000 })
+          const live = yield* fetcher.fetch(cacheable)
+          const { price, ...counts } = live.meta.cost
+          // Its bytes went through no Proxy Source, so the rate for a gigabyte prices none of them.
+          assert.isAbove(counts.bytes, 0)
+          assert.isAbove(price ?? 0, 0)
+          assert.strictEqual(
+            price,
+            Cost.priced(counts, rates, { direct: true }).price
+          )
+          const cached = yield* fetcher.fetch(cacheable)
+          assert.isTrue(cached.meta.cached)
+          assert.strictEqual(cached.meta.cost.price, 0)
+          // With the rate for a gigabyte alone, a Direct result's price is 0, which shows the rate was read.
+          const trafficOnly = yield* Layer.build(
+            engineLayer({ echoEndpoint: `${origin}/trace`, rates: { perGigabyte: 8 } })
+          )
+          const { meta } = yield* Context.get(trafficOnly, Fetcher.Fetcher).fetch(cacheable)
+          assert.isAbove(meta.cost.bytes, 0)
+          assert.strictEqual(meta.cost.price, 0)
         }))
 
       it.effect("returns a page cached within the request's maximum age without loading it, and only an ok one", () =>
@@ -1007,7 +1047,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow(cached.meta.ageMs ?? Infinity, 30_000)
           assert.deepStrictEqual(cached.data, live.data)
           assert.deepStrictEqual(cached.meta.session, live.meta.session)
-          assert.strictEqual(cached.meta.cost.bytes, 0)
+          assert.deepStrictEqual([cached.meta.cost.bytes, cached.meta.cost.browserMs], [0, 0])
           assert.notStrictEqual(cached.meta.requestId, live.meta.requestId)
           // Without a maximum age, the Engine's is 0: the page loads live.
           assert.isFalse((yield* fetchPath("/cached")).meta.cached)
@@ -2218,6 +2258,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([meta.status, meta.verdict, meta.attempts, proxy.exits().length], [200, "ok", 2, 2])
           // The first page waited for its answer for half the time it had, not all of it.
           assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs * 0.9)
+          // The first Session's check and its wait count, and the second's time adds to them.
+          // The check takes at most 30% of the time; the page has 90%, a tenth being kept for
+          // rendering, so the wait is at least half of the rest, 30%. Together, at least 45%,
+          // where the second Session alone takes a few seconds at most.
+          assert.isAtLeast(meta.cost.browserMs, timeoutMs * 0.35)
+          assert.isAtMost(meta.cost.browserMs, meta.timingsMs.total)
         })
     )
 
@@ -2250,6 +2296,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             })
           )
           assert.deepStrictEqual([shortLoad.status, shortLoad.verdict, again.proxy.exits().length], [200, "ok", 2])
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "prices a result's bytes through the Proxy Source and its browser time under the Engine's rates",
+      () =>
+        Effect.gen(function*() {
+          const rates = { perGigabyte: 8, perBrowserHour: 0.09 }
+          const { fetcher, httpsSite } = yield* throughProxy([], undefined, rates)
+          const { meta } = yield* fetcher.fetch(yield* request({ url: `${httpsSite.origin}/article` }))
+          const { price, ...counts } = meta.cost
+          assert.strictEqual(price, Cost.priced(counts, rates, { direct: false }).price)
+          assert.isAbove(price ?? 0, Cost.priced(counts, rates, { direct: true }).price ?? 0)
         })
     )
 

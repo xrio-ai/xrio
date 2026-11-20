@@ -148,6 +148,8 @@ export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchI
       return `The state directory's database cannot be used: ${error.reason}`
     case "InvalidCacheSettings":
       return `The cache's settings cannot be used: ${error.reason}`
+    case "InvalidRates":
+      return `The rates cannot be used: ${error.reason}`
     // Both come from the proxy's URL: its form, or the country its user name names.
     case "InvalidProxySource":
     case "CountryUnavailable":

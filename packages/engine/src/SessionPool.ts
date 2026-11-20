@@ -99,6 +99,15 @@ export interface Session {
    */
   readonly transferred: Effect.Effect<number>
   /**
+   * The Session's browser time: how long, in milliseconds, it has held a
+   * place in the browser, from when it began preparing, the checks of its
+   * exits included, until it closed, or until now while it is open. A wait
+   * for the browser to start is not counted, since every Session the browser
+   * runs shares its start. Measured on the monotonic clock, so that a change
+   * to the system's clock leaves it as it was.
+   */
+  readonly browserMs: Effect.Effect<number>
+  /**
    * The Session's targets now: its pages, pop-ups included, their frames in
    * processes apart from their parents', as frames from other sites are,
    * and the dedicated workers any of them starts, a worker's own included,
@@ -659,9 +668,19 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
+      const openedAt = yield* Clock.monotonicTimeNanos
       const deadline = (yield* Clock.currentTimeMillis) +
         Duration.toMillis(freshOptions.checkMaxWait ?? ExitIp.defaultMaxWait)
       const sessionScope = yield* Scope.Scope
+      // Added before anything of the Session's, so that it runs after all of
+      // them have closed, and the browser time covers their closing.
+      let closedAt: bigint | undefined
+      yield* Scope.addFinalizer(
+        sessionScope,
+        Effect.map(Clock.monotonicTimeNanos, (now) => {
+          closedAt = now
+        })
+      )
 
       // A route on a new exit, in a scope of its own so that it can be closed
       // for the next, and the check of its Exit IP in a BrowserContext of its
@@ -808,6 +827,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         location,
         exitCountry,
         transferred: Effect.map(relayPort.transferred, (bytes) => bytes + carriedByClosed),
+        // In whole milliseconds, rounded down, so that Sessions one after
+        // another never add up to more than the time around them.
+        browserMs: Effect.map(Clock.monotonicTimeNanos, (now) => Number(((closedAt ?? now) - openedAt) / 1_000_000n)),
         targets: followed.targets,
         failed: followed.failed,
         openPage

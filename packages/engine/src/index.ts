@@ -2,6 +2,7 @@
 export * as Batcher from "./Batcher.ts"
 export * as BrowserHealth from "./BrowserHealth.ts"
 export * as Cache from "./Cache.ts"
+export * as Cost from "./Cost.ts"
 export * as Diagnostic from "./Diagnostic.ts"
 export * as Engine from "./Engine.ts"
 export * as ExitIp from "./ExitIp.ts"

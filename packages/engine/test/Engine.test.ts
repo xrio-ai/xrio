@@ -9,11 +9,11 @@ import * as Engine from "../src/Engine.ts"
 import * as CacheKeyProcess from "./CacheKeyProcess.ts"
 
 /**
- * Starts the Engine with `jobs` and gives why it could not: its job settings,
- * which it reads first, or else its state directory, which is a file, and
- * which it opens before the browser starts.
+ * Starts the Engine with `jobs` and `rates` and gives why it could not: its
+ * job settings or its rates, which it reads first, or else its state
+ * directory, which is a file, and which it opens before the browser starts.
  */
-const startWith = (jobs: Engine.JobSettingsInput) =>
+const startWith = (jobs: Engine.JobSettingsInput, rates: Engine.EngineOptions["rates"] = {}) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
@@ -30,7 +30,8 @@ const startWith = (jobs: Engine.JobSettingsInput) =>
         locationDatabase: "/nonexistent/location.mmdb",
         stateDirectory,
         allow: [],
-        jobs
+        jobs,
+        rates
       })
     ))
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -59,6 +60,25 @@ describe("Engine.layer", () => {
         const error = yield* startWith(jobs)
         assert.strictEqual(error._tag, "InvalidJobSettings", JSON.stringify(jobs))
       }
+    }))
+
+  it.effect("refuses rates it cannot use before it starts anything", () =>
+    Effect.gen(function*() {
+      for (
+        const rates of [
+          { perGigabyte: -1 },
+          { perGigabyte: Number.NaN },
+          { perBrowserHour: Infinity },
+          { perGigabyte: 1e308 },
+          { perGigabyte: 4, perBrowserHour: -0.5 }
+        ]
+      ) {
+        const error = yield* startWith({}, rates)
+        assert.strictEqual(error._tag, "InvalidRates", JSON.stringify(rates))
+      }
+      // Rates it can use leave the state directory, a file, as what stops it.
+      const error = yield* startWith({}, { perGigabyte: 0, perBrowserHour: Number.MAX_SAFE_INTEGER })
+      assert.strictEqual(error._tag, "StorageUnavailable")
     }))
 
   it("gives each job setting left out its default", () => {

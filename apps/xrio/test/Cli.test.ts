@@ -131,6 +131,11 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["https://example.com/", "--timeout", "0"], usageError],
         [["https://example.com/", "--max-age", "-1"], usageError],
         [["https://example.com/", "--max-age", "60"], engineUnavailable],
+        [["https://example.com/", "--price-per-gigabyte", "-1"], usageError],
+        [["https://example.com/", "--price-per-browser-hour", "an hour"], usageError],
+        [["https://example.com/", "--price-per-gigabyte", "4.5", "--price-per-browser-hour", "0"], engineUnavailable],
+        // Beyond 2^53 - 1, a rate could make a price overflow.
+        [["https://example.com/", "--price-per-gigabyte", "1e308"], usageError],
         [["https://example.com/", "--echo-endpoint", "not a url"], usageError],
         // For several URLs, what their pages share is refused before the
         // browser starts, and a URL the Guard refuses fails its page alone.
@@ -193,6 +198,21 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
       for (const [value, code] of [["600", engineUnavailable], ["-1", usageError], ["soon", usageError]] as const) {
         const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], { env: { XRIO_MAX_AGE: value } })
         assert.strictEqual(ran.code, code, `${value}: ${ran.stderr}`)
+      }
+    }))
+
+  it.effect("reads the rates from XRIO_PRICE_PER_GIGABYTE and XRIO_PRICE_PER_BROWSER_HOUR, each at least 0", () =>
+    Effect.gen(function*() {
+      for (const variable of ["XRIO_PRICE_PER_GIGABYTE", "XRIO_PRICE_PER_BROWSER_HOUR"]) {
+        for (
+          const [value, code] of [["4.5", engineUnavailable], ["0", engineUnavailable], ["-1", usageError], [
+            "cheap",
+            usageError
+          ]] as const
+        ) {
+          const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser], { env: { [variable]: value } })
+          assert.strictEqual(ran.code, code, `${variable}=${value}: ${ran.stderr}`)
+        }
       }
     }))
 

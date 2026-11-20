@@ -8,6 +8,7 @@ import * as Batcher from "./Batcher.ts"
 import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
+import * as Cost from "./Cost.ts"
 import type { NameResolverUrl } from "./DnsOverHttps.ts"
 import * as Fetcher from "./Fetcher.ts"
 import * as Guard from "./Guard.ts"
@@ -141,6 +142,11 @@ export interface EngineOptions {
   readonly keepCachedForMs?: number
   /** How the Engine runs jobs; each setting left out takes its default, as `JobSettings` gives it. */
   readonly jobs?: JobSettingsInput
+  /**
+   * The rates from which each result's `meta.cost` gives an estimated
+   * price: none unless given, and then no result has a price.
+   */
+  readonly rates?: Cost.RatesSettings
 }
 
 /**
@@ -209,6 +215,7 @@ export type EngineUnavailable =
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
   | Cache.InvalidCacheSettings
+  | Cost.InvalidRates
   | Playbook.InvalidPlaybookSettings
   | Storage.StorageUnavailable
   | Storage.MigrationFailed
@@ -281,23 +288,30 @@ export const layer = (
   const cache = Cache.layer(options.stateDirectory, cacheSettings(options))
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
-  const fetcher = Fetcher.layer.pipe(
-    Layer.provide(Layer.mergeAll(pool, Content.layer, guard, cache)),
-    Layer.provideMerge(Layer.merge(playbooks, Politeness.layer(options.siteLimits))),
-    Layer.provide(CoreSizeLimit.layer)
-  )
-  // The job settings are read before anything starts. The job queue is
-  // built after the Fetcher, so closed before it: no page of a job is left
-  // running in a browser that has stopped. Storage is opened first, so that
-  // a state directory it cannot use stops the Engine before the browser
-  // starts, and closed last.
+  const fetcher = (rates: Cost.Rates) =>
+    Fetcher.layer({ rates }).pipe(
+      Layer.provide(Layer.mergeAll(pool, Content.layer, guard, cache)),
+      Layer.provideMerge(Layer.merge(playbooks, Politeness.layer(options.siteLimits))),
+      Layer.provide(CoreSizeLimit.layer)
+    )
+  // The job settings and the rates are read before anything starts. The job
+  // queue is built after the Fetcher, so closed before it: no page of a job
+  // is left running in a browser that has stopped. Storage is opened first,
+  // so that a state directory it cannot use stops the Engine before the
+  // browser starts, and closed last.
   return Layer.unwrap(
-    Schema.decodeEffect(JobSettings)(options.jobs ?? {}).pipe(
-      Effect.mapError((error) => new InvalidJobSettings({ reason: error.message })),
-      Effect.map((settings) =>
+    Effect.all([
+      Schema.decodeEffect(JobSettings)(options.jobs ?? {}).pipe(
+        Effect.mapError((error) => new InvalidJobSettings({ reason: error.message }))
+      ),
+      Schema.decodeEffect(Cost.Rates)(options.rates ?? {}).pipe(
+        Effect.mapError((error) => new Cost.InvalidRates({ reason: error.message }))
+      )
+    ]).pipe(
+      Effect.map(([settings, rates]) =>
         Batcher.layer.pipe(
           Layer.provide(jobQueue(settings)),
-          Layer.provideMerge(fetcher),
+          Layer.provideMerge(fetcher(rates)),
           Layer.provide(storage)
         )
       )

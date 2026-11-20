@@ -223,6 +223,47 @@ export const FetchData = Schema.Struct({
 })
 export type FetchData = typeof FetchData.Type
 
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+/**
+ * What a result cost to obtain. A result from the cache cost nothing, so its
+ * counts are 0, as is its price when the Engine has rates.
+ */
+export const Cost = Schema.Struct({
+  /**
+   * Bytes sent and received through the request's routes, as a metered
+   * Proxy Source counts them: those of every Session the request used, the
+   * ones its Retry Rules closed included. A connection closed while it still
+   * held bytes to send counts them as sent, though they never left, so a
+   * request whose upload was cut off counts more than its route carried: up
+   * to about 64 KiB more on Linux, and on macOS as much as all of the upload
+   * that was left.
+   */
+  bytes: NonNegativeInt,
+  /**
+   * Browser time, in milliseconds: how long the request's Sessions held a
+   * place in the browser, each from when it began preparing, its Exit IP's
+   * check included, until it closed, or until the result was made. Summed
+   * over every Session the request used, the ones its Retry Rules closed
+   * included, in every Mode, since `http` Mode also loads its page in a
+   * Session. A wait for the browser itself to start is not counted.
+   */
+  browserMs: NonNegativeInt,
+  /** Tokens of language models the request used. */
+  llmTokens: NonNegativeInt,
+  /**
+   * An estimate of what the request cost, from the rates the Engine was
+   * given: one for a gigabyte (1,000,000,000 bytes) of its Proxy Source's
+   * traffic, applied to `bytes`, and one for an hour of browser time,
+   * applied to `browserMs`, in whatever currency the rates are in. A rate the
+   * Engine was not given counts nothing. When Sessions go Direct, through no
+   * Proxy Source, the rate for traffic prices none of their bytes, though it
+   * still gives a price. Without either rate, there is no price.
+   */
+  price: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+})
+export type Cost = typeof Cost.Type
+
 /** How a result was obtained. */
 export const Meta = Schema.Struct({
   requestId: Schema.String,
@@ -250,15 +291,7 @@ export const Meta = Schema.Struct({
    */
   attempts: Schema.Int,
   timingsMs: Schema.Struct({ total: Schema.Finite }),
-  cost: Schema.Struct({
-    /**
-     * Bytes sent and received through the request's routes, as a metered
-     * Proxy Source counts them: those of every Session the request used,
-     * the ones its Retry Rules closed included.
-     */
-    bytes: Schema.Int,
-    llmTokens: Schema.Int
-  })
+  cost: Cost
 })
 export type Meta = typeof Meta.Type
 

@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { FetchResponse, FetchUrlsResponse } from "@xrio/contract"
-import { Playbook, Site, Storage } from "@xrio/engine"
+import { Cost, Playbook, Site, Storage } from "@xrio/engine"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer } from "node:http"
 import { exitCodes } from "../src/ExitCode.ts"
@@ -110,7 +110,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.deepStrictEqual([ran.code, ran.stdout], [0, ""])
     }))
 
-  it.effect("writes the whole response as JSON with --json", () =>
+  it.effect("writes the whole response as JSON with --json, its cost priced by the rates given", () =>
     Effect.gen(function*() {
       const { origin } = yield* site
       const ran = yield* xrio([
@@ -121,6 +121,10 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
         "text",
         "-f",
         "metadata",
+        "--price-per-gigabyte",
+        "8",
+        "--price-per-browser-hour",
+        "0.09",
         ...settings(origin)
       ])
       const response = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchResponse))(ran.stdout.trim())
@@ -129,6 +133,11 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
         [`${origin}/article`, "Rivers", 200, "ok"]
       )
       assert.include(response.data.text ?? "", "old stone bridges")
+      const { price, ...counts } = response.meta.cost
+      assert.isAbove(counts.bytes, 0)
+      assert.isAbove(counts.browserMs, 0)
+      // Direct, so its traffic went through no Proxy Source, and only its browser time is priced.
+      assert.strictEqual(price, Cost.priced(counts, { perGigabyte: 8, perBrowserHour: 0.09 }, { direct: true }).price)
     }))
 
   it.effect("exits with the code of a block when the site refuses the page, and says so", () =>

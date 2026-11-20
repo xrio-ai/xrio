@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { HttpUrl } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
-import { type Engine, Relay, type SessionPool, Telemetry } from "@xrio/engine"
+import { Cost, type Engine, Relay, type SessionPool, Telemetry } from "@xrio/engine"
 import { Config, Effect, type Layer, Option, Redacted, Schema } from "effect"
 import { type Command, Flag } from "effect/cli"
 import { homedir } from "node:os"
@@ -114,6 +114,27 @@ export const settingsFlags = {
       "A private destination to let through: a host name, an IP address or a CIDR range; may be repeated"
     )
   ),
+  pricePerGigabyte: Flag.Finite("price-per-gigabyte").pipe(
+    Flag.withSchema(Cost.Rate),
+    Flag.withFallbackConfig(Config.schema(Cost.Rate, "XRIO_PRICE_PER_GIGABYTE")),
+    Flag.optional,
+    Flag.withDescription(
+      "What a gigabyte (1,000,000,000 bytes) of the Proxy Source's traffic costs, in any currency, to estimate "
+        + "each result's price, meta.cost.price, with --price-per-browser-hour in the same currency; without "
+        + "either, no result has a price, and without a Proxy Source, no traffic is priced "
+        + "(or XRIO_PRICE_PER_GIGABYTE)"
+    )
+  ),
+  pricePerBrowserHour: Flag.Finite("price-per-browser-hour").pipe(
+    Flag.withSchema(Cost.Rate),
+    Flag.withFallbackConfig(Config.schema(Cost.Rate, "XRIO_PRICE_PER_BROWSER_HOUR")),
+    Flag.optional,
+    Flag.withDescription(
+      "What an hour of browser time costs, in any currency, to estimate each result's price, meta.cost.price, "
+        + "with --price-per-gigabyte in the same currency; without either, no result has a price "
+        + "(or XRIO_PRICE_PER_BROWSER_HOUR)"
+    )
+  ),
   otlpEndpoint: Flag.String("otlp-endpoint").pipe(
     Flag.withSchema(HttpUrl),
     Flag.withFallbackConfig(Config.schema(HttpUrl, "XRIO_OTLP_ENDPOINT")),
@@ -157,6 +178,15 @@ export const proxySource = Effect.gen(function*() {
 export const telemetry = (settings: Settings): Layer.Layer<never> =>
   Telemetry.layer(Option.getOrUndefined(settings.otlpEndpoint))
 
+/** The rates the settings give, each one left out unset. */
+const ratesOf = (settings: Settings): Cost.RatesSettings => ({
+  ...Option.match(settings.pricePerGigabyte, { onNone: () => ({}), onSome: (perGigabyte) => ({ perGigabyte }) }),
+  ...Option.match(settings.pricePerBrowserHour, {
+    onNone: () => ({}),
+    onSome: (perBrowserHour) => ({ perBrowserHour })
+  })
+})
+
 /** How to run the Engine for one command, from the settings and the Proxy Source. */
 export const engineOptions = (
   settings: Settings,
@@ -176,5 +206,6 @@ export const engineOptions = (
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),
   ...Option.match(settings.echoEndpoint, { onNone: () => ({}), onSome: (echoEndpoint) => ({ echoEndpoint }) }),
   ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),
-  allow: settings.allow
+  allow: settings.allow,
+  rates: ratesOf(settings)
 })

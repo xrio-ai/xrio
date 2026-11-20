@@ -71,6 +71,8 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       XRIO_PROXY: undefined,
       XRIO_MAX_AGE: undefined,
       XRIO_OTLP_ENDPOINT: undefined,
+      XRIO_PRICE_PER_GIGABYTE: undefined,
+      XRIO_PRICE_PER_BROWSER_HOUR: undefined,
       XRIO_STATE_DIRECTORY: yield* FileSystem.FileSystem.pipe(
         Effect.flatMap((fileSystem) => fileSystem.makeTempDirectoryScoped()),
         Effect.provide(NodeServices.layer)

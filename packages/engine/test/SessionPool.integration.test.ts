@@ -348,6 +348,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "counts a Session's browser time from when it began preparing until it closed",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        // Started once the browser has, so that only the Session's own time is between.
+        yield* Effect.scoped(pool.fresh())
+        const scope = yield* Scope.make()
+        const askedAt = yield* Clock.currentTimeMillis
+        const session = yield* pool.fresh().pipe(Scope.provide(scope))
+        const ready = yield* session.browserMs
+        // Its Exit IP's check took a page of its own, within the time it was asked for.
+        assert.isAbove(ready, 0)
+        assert.isAtMost(ready, (yield* Clock.currentTimeMillis) - askedAt)
+        yield* Effect.sleep("200 millis")
+        assert.isAtLeast(yield* session.browserMs, ready + 200)
+        yield* Scope.close(scope, Exit.void)
+        const closed = yield* session.browserMs
+        yield* Effect.sleep("200 millis")
+        assert.strictEqual(yield* session.browserMs, closed)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "tells Xrio Browser apart, and presents a Windows Persona in it on Linux and the machine in any other browser",
     () =>
       Effect.gen(function*() {

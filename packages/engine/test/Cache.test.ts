@@ -43,7 +43,7 @@ const loaded = (verdict: Verdict, requestId: string): FetchResponse => ({
     cached: false,
     attempts: 1,
     timingsMs: { total: 1_200 },
-    cost: { bytes: 52_000, llmTokens: 0 }
+    cost: { bytes: 52_000, browserMs: 1_100, llmTokens: 0 }
   }
 })
 
@@ -237,7 +237,7 @@ describe("Cache", () => {
       // This Fetch's id and time; the load's status, Verdict, Mode and Session; and no cost.
       assert.strictEqual(second.meta.requestId, "request-2")
       assert.strictEqual(second.meta.timingsMs.total, 0)
-      assert.deepStrictEqual(second.meta.cost, { bytes: 0, llmTokens: 0 })
+      assert.deepStrictEqual(second.meta.cost, { bytes: 0, browserMs: 0, llmTokens: 0 })
       assert.deepStrictEqual(
         [second.meta.status, second.meta.verdict, second.meta.mode, second.meta.session],
         [first.meta.status, first.meta.verdict, first.meta.mode, first.meta.session]

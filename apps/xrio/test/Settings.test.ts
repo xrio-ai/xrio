@@ -14,6 +14,8 @@ const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings 
   echoEndpoint: Option.none(),
   nameResolver,
   allow: [],
+  pricePerGigabyte: Option.none(),
+  pricePerBrowserHour: Option.none(),
   otlpEndpoint: Option.none()
 })
 
@@ -29,6 +31,18 @@ describe("engineOptions", () => {
     assert.strictEqual(options.stateDirectory, "/var/xrio/state")
     assert.strictEqual(options.maxAgeMs, 90_000)
     assert.strictEqual(options.jobs?.concurrency, 0)
+  })
+
+  it("gives the Engine each rate the settings set, and none they leave out", () => {
+    const both = {
+      ...settings(Option.none()),
+      pricePerGigabyte: Option.some(4.5),
+      pricePerBrowserHour: Option.some(0.02)
+    }
+    assert.deepStrictEqual(engineOptions(both, Option.none()).rates, { perGigabyte: 4.5, perBrowserHour: 0.02 })
+    const one = { ...settings(Option.none()), pricePerBrowserHour: Option.some(0) }
+    assert.deepStrictEqual(engineOptions(one, Option.none()).rates, { perBrowserHour: 0 })
+    assert.deepStrictEqual(engineOptions(settings(Option.none()), Option.none()).rates, {})
   })
 })
 

@@ -438,7 +438,7 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
             cached: true,
             ageMs,
             timingsMs: { total: now - fetch.startedAt },
-            cost: { bytes: 0, llmTokens: 0 }
+            cost: { bytes: 0, browserMs: 0, llmTokens: 0 }
           }
         }
         return cached

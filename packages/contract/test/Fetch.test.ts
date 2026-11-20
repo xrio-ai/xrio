@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
 import {
+  Cost,
   FetchRequest,
   FetchUrlsRequest,
   FetchUrlsResponse,
@@ -197,7 +198,7 @@ describe("FetchUrlsResponse", () => {
         cached: false,
         attempts: 1,
         timingsMs: { total: 1_200 },
-        cost: { bytes: 2_048, llmTokens: 0 }
+        cost: { bytes: 2_048, browserMs: 1_150, llmTokens: 0, price: 0.000336 }
       }
       const wire = {
         pages: [
@@ -216,5 +217,28 @@ describe("FetchUrlsResponse", () => {
       for (const pages of [[], Array.from({ length: maxFetchUrls + 1 }, () => wire.pages[1])]) {
         assert.isTrue(Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)({ pages }))))
       }
+    }))
+})
+
+describe("Cost", () => {
+  const decodeCost = Schema.decodeUnknownEffect(Cost)
+
+  it.effect("has a price only when the Engine gave one", () =>
+    Effect.gen(function*() {
+      const counts = { bytes: 52_000, browserMs: 1_100, llmTokens: 0 }
+      assert.deepStrictEqual(yield* decodeCost(counts), counts)
+      assert.deepStrictEqual(yield* decodeCost({ ...counts, price: 0 }), { ...counts, price: 0 })
+    }))
+
+  it.effect.each([
+    ["negative bytes", { bytes: -1, browserMs: 0, llmTokens: 0 }],
+    ["negative browser time", { bytes: 0, browserMs: -1, llmTokens: 0 }],
+    ["a fraction of a millisecond", { bytes: 0, browserMs: 0.5, llmTokens: 0 }],
+    ["no browser time", { bytes: 0, llmTokens: 0 }],
+    ["a negative price", { bytes: 0, browserMs: 0, llmTokens: 0, price: -0.01 }],
+    ["an infinite price", { bytes: 0, browserMs: 0, llmTokens: 0, price: Number.POSITIVE_INFINITY }]
+  ])("rejects %s", ([, input]) =>
+    Effect.gen(function*() {
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(decodeCost(input))))
     }))
 })
