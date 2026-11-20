@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Effect, Exit, Fiber, Scope, Stream } from "effect"
+import { Clock, Effect, Exit, Fiber, Scheduler, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
@@ -674,6 +674,164 @@ describe("Page", () => {
         "DOM.getDocument",
         "DOM.querySelectorAll"
       ])
+    }))
+
+  it.effect("fails as UnreadableEvent on an event from before its first read it cannot take, and observes no more", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({ unanswered: ["Page.getFrameTree"] })
+      // The events that reach the snapshot's observer.
+      let delivered = 0
+      const counted: Page.Page = {
+        ...page,
+        observe: (events, handle) =>
+          page.observe(events, (event) => {
+            delivered++
+            handle(event)
+          })
+      }
+      const observing = yield* Effect.forkChild(Effect.flip(Page.observeDocument(counted)))
+      const read = yield* browser.waitFor("Page.getFrameTree")
+      // A commit with no frame, before the frame's answer.
+      yield* browser.emit("Page.frameNavigated", {}, "S1")
+      yield* browser.reply({
+        id: read.id,
+        result: { frameTree: { frame: { id: "F1", loaderId: "L1", url: "https://a.test/" } } },
+        sessionId: "S1"
+      })
+      const error = yield* Fiber.join(observing)
+      assert.deepStrictEqual([error._tag, error._tag === "UnreadableEvent" ? error.method : ""], [
+        "UnreadableEvent",
+        "Page.frameNavigated"
+      ])
+      // Its observer is gone, though the calling scope is open: another such event never reaches it.
+      yield* browser.emit("Page.frameNavigated", {}, "S1")
+      yield* page.send("Page.enable")
+      assert.strictEqual(delivered, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves nothing in the calling scope when setting up fails or is interrupted", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({ unanswered: ["Page.getFrameTree"] })
+      const calling = yield* Scope.make()
+      // A setup that fails, on an event from before its first read it cannot take.
+      const failing = yield* Effect.forkChild(Effect.flip(Page.observeDocument(page).pipe(Scope.provide(calling))))
+      const read = yield* browser.waitFor("Page.getFrameTree")
+      yield* browser.emit("Page.frameNavigated", {}, "S1")
+      yield* browser.reply({
+        id: read.id,
+        result: { frameTree: { frame: { id: "F1", loaderId: "L1", url: "https://a.test/" } } },
+        sessionId: "S1"
+      })
+      assert.strictEqual((yield* Fiber.join(failing))._tag, "UnreadableEvent")
+      // Setups interrupted at every point of a range, with a yield after every operation, so that one comes
+      // between the child scope's making and the step that closes it.
+      for (let yields = 0; yields < 30; yields++) {
+        const setting = yield* Effect.forkChild(
+          Page.observeDocument(page).pipe(
+            Scope.provide(calling),
+            Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+          )
+        )
+        for (let yielded = 0; yielded < yields; yielded++) yield* Effect.yieldNow
+        yield* Fiber.interrupt(setting)
+      }
+      assert.strictEqual(calling.state._tag, "Empty")
+      yield* Scope.close(calling, Exit.void)
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves no observer past the calling scope when interrupted at any point after the frame's answer", () =>
+    Effect.gen(function*() {
+      // A setup interrupted at each point of a range after its read of the frame is answered, with a yield after
+      // every operation. One interrupted before its snapshot was made leaves nothing; one interrupted after leaves
+      // the snapshot to the calling scope that owns it, as any resource acquired in a scope is. Either way, once
+      // that scope closes, no observer is left: a malformed event then reaches none, and the connection reads on.
+      for (let yields = 0; yields < 150; yields++) {
+        yield* Effect.gen(function*() {
+          const { browser, page } = yield* openPage({ unanswered: ["Page.getFrameTree"] })
+          const calling = yield* Scope.make()
+          const setting = yield* Effect.forkChild(
+            Page.observeDocument(page).pipe(
+              Scope.provide(calling),
+              Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)
+            )
+          )
+          const read = yield* browser.waitFor("Page.getFrameTree")
+          yield* browser.reply({
+            id: read.id,
+            result: { frameTree: { frame: { id: "F1", loaderId: "L1", url: "about:blank" } } },
+            sessionId: "S1"
+          })
+          for (let yielded = 0; yielded < yields; yielded++) yield* Effect.yieldNow
+          yield* Fiber.interrupt(setting)
+          yield* Scope.close(calling, Exit.void)
+          assert.strictEqual(calling.state._tag, "Closed", `${yields} yields`)
+          yield* browser.emit("Page.frameNavigated", {}, "S1")
+          yield* page.send("Page.enable")
+        }).pipe(Effect.scoped)
+      }
+    }))
+
+  // Live, as the snapshot waits a real moment for a document's response.
+  it.live("takes a navigation's request from before its first read and the stop after it, in that order", () =>
+    Effect.gen(function*() {
+      // Where setting up pauses is the scheduler's: with a yield after every operation, the stop is sent after each
+      // of a range of yields, so that one of them comes while the early events are still to be taken.
+      const unordered: Array<number> = []
+      for (let yields = 0; yields < 90; yields++) {
+        yield* Effect.gen(function*() {
+          const { browser, page } = yield* openPage({ unanswered: ["Page.getFrameTree"] })
+          const observing = yield* Effect.forkChild(
+            Page.observeDocument(page).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+          )
+          const read = yield* browser.waitFor("Page.getFrameTree")
+          // The page asks for another document before the frame's answer, and it stops after.
+          yield* browser.emit("Page.frameRequestedNavigation", {
+            frameId: "F1",
+            reason: "anchorClick",
+            url: "https://a.test/data.csv",
+            disposition: "currentTab"
+          }, "S1")
+          // A frame with no web document, whose read waits for no response.
+          const frame = { frameTree: { frame: { id: "F1", loaderId: "L1", url: "about:blank" } } }
+          yield* browser.reply({ id: read.id, result: frame, sessionId: "S1" })
+          for (let yielded = 0; yielded < yields; yielded++) yield* Effect.yieldNow
+          yield* browser.emit("Page.frameStoppedLoading", { frameId: "F1" }, "S1")
+          const snapshot = yield* Fiber.join(observing)
+          const reading = yield* Effect.forkChild(snapshot())
+          const next = yield* browser.waitFor("Page.getFrameTree")
+          yield* browser.reply({ id: next.id, result: frame, sessionId: "S1" })
+          if ((yield* Fiber.join(reading)).navigating) unordered.push(yields)
+        }).pipe(Effect.scoped)
+      }
+      assert.deepStrictEqual(unordered, [])
+    }))
+
+  // Live, as a snapshot gives the browser's report of a new document's response a moment to arrive.
+  it.live("tells that a navigation stopped when the browser said so before answering the read, behind many events", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/" }
+      const { browser, page, responded } = yield* openPage({ document })
+      const emit = (method: string, params: object) => browser.emit(method, params, "S1")
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      // As a link to a file to download does: the page asks for another document, which stops without one. The
+      // stop, and the events of the page's other frames before it, reach the connection before the read's answer.
+      for (let round = 0; round < 5; round++) {
+        yield* emit("Page.frameRequestedNavigation", {
+          frameId: "F1",
+          reason: "anchorClick",
+          url: "https://a.test/data.csv",
+          disposition: "currentTab"
+        })
+        const asked = yield* snapshot()
+        assert.deepStrictEqual([asked.loaderId, asked.navigating], ["L1", true], `round ${round}, asked`)
+        for (let event = 0; event < 2_000; event++) {
+          yield* emit("Page.lifecycleEvent", { frameId: "F2", loaderId: "L2", name: "networkAlmostIdle", timestamp: 1 })
+        }
+        yield* emit("Page.frameStoppedLoading", { frameId: "F1" })
+        const after = yield* snapshot()
+        assert.deepStrictEqual([after.loaderId, after.navigating], ["L1", false], `round ${round}`)
+      }
     }))
 
   it.live("reads no HTML, and no drawn sizes, of Chrome's PDF viewer, whose page holds none of the PDF's text", () =>

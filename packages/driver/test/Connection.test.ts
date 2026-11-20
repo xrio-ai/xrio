@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Fiber, Scope, Stream } from "effect"
+import { Effect, Exit, Fiber, Logger, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
 import { CdpTargetGone } from "../src/Errors.ts"
@@ -183,6 +183,115 @@ describe("Connection", () => {
         ["Page.domContentEventFired", 2],
         ["Page.loadEventFired", 3]
       ])
+    }))
+
+  it.effect("observes each event as it is read, before the answer that follows it, and none once its scope closes", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Browser.getVersion" ? { result: { product: "Chrome/1" } } : undefined
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const seen: Array<number> = []
+      const scope = yield* Scope.make()
+      yield* connection.observe(["Page.loadEventFired"], (event) => {
+        seen.push(event.params.timestamp)
+      }).pipe(Scope.provide(scope))
+      // Many events ahead of the answer, as a busy page sends them.
+      for (let timestamp = 1; timestamp <= 1_000; timestamp++) {
+        yield* browser.emit("Page.loadEventFired", { timestamp })
+      }
+      yield* connection.send("Browser.getVersion")
+      assert.strictEqual(seen.length, 1_000)
+      assert.strictEqual(seen.at(-1), 1_000)
+      yield* Scope.close(scope, Exit.void)
+      yield* browser.emit("Page.loadEventFired", { timestamp: 1_001 })
+      yield* connection.send("Browser.getVersion")
+      assert.strictEqual(seen.length, 1_000)
+    }))
+
+  it.effect("closes when an observer fails on an event, so that no command waits for an answer it would not read", () =>
+    Effect.gen(function*() {
+      // A handler that reads a field the event lacks, as one reading a malformed event would, and one that throws a
+      // value with no text, which the connection must not need in order to close.
+      const failing: ReadonlyArray<(event: { readonly params: { readonly frame: { readonly id: string } } }) => void> =
+        [
+          (event) => {
+            assert.isString(event.params.frame.id)
+          },
+          () => {
+            // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- a thrown value with no text
+            throw Object.create(null)
+          }
+        ]
+      for (const handle of failing) {
+        const browser = yield* makeFakeBrowser()
+        const connection = yield* Connection.make(browser.transport)
+        yield* connection.observe(["Page.frameNavigated"], handle)
+        const waiting = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+        // The command is in flight before the event comes.
+        yield* browser.waitFor("Browser.getVersion")
+        yield* browser.emit("Page.frameNavigated", {})
+        const error = yield* Fiber.join(waiting)
+        assert.strictEqual(error._tag, "CdpConnectionClosed")
+        yield* connection.closed
+      }
+    }))
+
+  it.effect("logs why it stopped reading, though its scope closes as soon as it has, and closes though logging fails", () =>
+    Effect.gen(function*() {
+      const logged: Array<unknown> = []
+      // A logger that records, and one that fails.
+      const loggers = [
+        Logger.make((options) => void logged.push(options.message)),
+        Logger.make(() => {
+          // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- a logger that fails
+          throw Object.create(null)
+        })
+      ]
+      for (const logger of loggers) {
+        yield* Effect.gen(function*() {
+          const browser = yield* makeFakeBrowser()
+          const scope = yield* Scope.make()
+          const connection = yield* Connection.make(browser.transport).pipe(Scope.provide(scope))
+          yield* connection.observe(["Page.frameNavigated"], (event) => {
+            assert.isString(event.params.frame.id)
+          }).pipe(Scope.provide(scope))
+          const waiting = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+          yield* browser.waitFor("Browser.getVersion")
+          yield* browser.emit("Page.frameNavigated", {})
+          assert.strictEqual((yield* Fiber.join(waiting))._tag, "CdpConnectionClosed")
+          yield* connection.closed
+          // Closed as soon as the connection has.
+          yield* Scope.close(scope, Exit.void)
+        }).pipe(Effect.provide(Logger.layer([logger])))
+      }
+      assert.deepStrictEqual(logged.map((message) => (Array.isArray(message) ? message[0] : message)), [
+        "The connection stopped reading the browser's messages"
+      ])
+    }))
+
+  it.effect("observes in each scope the same observing effect runs in, until that scope alone closes", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Browser.getVersion" ? { result: { product: "Chrome/1" } } : undefined
+      )
+      const connection = yield* Connection.make(browser.transport)
+      let seen = 0
+      const observing = connection.observe(["Page.loadEventFired"], () => {
+        seen++
+      })
+      const first = yield* Scope.make()
+      const second = yield* Scope.make()
+      yield* observing.pipe(Scope.provide(first))
+      yield* observing.pipe(Scope.provide(second))
+      yield* browser.emit("Page.loadEventFired", { timestamp: 1 })
+      yield* connection.send("Browser.getVersion")
+      assert.strictEqual(seen, 2)
+      yield* Scope.close(first, Exit.void)
+      yield* browser.emit("Page.loadEventFired", { timestamp: 2 })
+      yield* connection.send("Browser.getVersion")
+      assert.strictEqual(seen, 3)
+      yield* Scope.close(second, Exit.void)
     }))
 
   it.effect("delivers events from every channel, each with the channel it arrived on", () =>

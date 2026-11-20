@@ -207,6 +207,7 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   CdpTimeout: new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }),
   CdpTargetGone: new CdpTargetGone({ method: "DOM.getDocument" }),
   DocumentKeptChanging: new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
+  UnreadableEvent: new Page.UnreadableEvent({ method: "Page.frameNavigated" }),
   PageCrashed: new Page.PageCrashed({ url: "https://a.test/" }),
   UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" }),
   InvalidSelector: new Page.InvalidSelector({ selector: "p[[" })
@@ -228,6 +229,10 @@ describe("diagnosticError", () => {
         CdpTimeout: { type: "Internal", message: "The browser did not answer DOM.getDocument in time" },
         CdpTargetGone: { type: "Internal", message: "The browser: the page went away during DOM.getDocument" },
         DocumentKeptChanging: { type: "Internal", message: "The document kept changing while it was read" },
+        UnreadableEvent: {
+          type: "Internal",
+          message: "The browser sent an event that could not be read: Page.frameNavigated"
+        },
         PageCrashed: { type: "NavigationFailed", message: "PAGE_CRASHED" },
         UnreadableContent: {
           type: "Internal",

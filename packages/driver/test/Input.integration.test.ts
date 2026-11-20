@@ -56,6 +56,16 @@ const scrolledTo = (page: Page.Page) =>
     Effect.map(({ cssVisualViewport: { pageX, pageY } }) => ({ x: pageX, y: pageY }))
   )
 
+/** The document once no navigation the page asked for is still on its way, within `maxWait`. */
+const settled = (snapshot: Page.CurrentDocument) =>
+  Effect.gen(function*() {
+    while (true) {
+      const current = yield* snapshot()
+      if (!current.navigating) return current
+      yield* Effect.sleep("20 millis")
+    }
+  }).pipe(Effect.timeout(maxWait))
+
 /**
  * The document the page arrives at: the first the snapshot reads loaded,
  * with no navigation under way, within `maxWait`.
@@ -217,20 +227,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
       Effect.gen(function*() {
         const { server, page, snapshot } = yield* inputPage
         const before = yield* snapshot()
-        // A 204, and a response sent as a file to download, each ask for another document and stop without one;
-        // a link that downloads asks for none; an anchor stays within the document; and a link in a frame takes
-        // the frame, not the page.
-        for (const selector of ["#no-content", "#attachment", "#download", "#anchor"]) {
+        // A 204, and a response sent as a file to download, each ask for another document and stop without one. A
+        // read can reach the page before the navigation reaches the browser, as for a link below, so each is waited
+        // for until it stops.
+        for (const selector of ["#no-content", "#attachment"]) {
+          yield* Input.click(page, { selector })
+          const after = yield* settled(snapshot)
+          assert.strictEqual(after.loaderId, before.loaderId, selector)
+        }
+        // A link that downloads asks for no document, and an anchor stays within the document.
+        for (const selector of ["#download", "#anchor"]) {
           yield* Input.click(page, { selector })
           const after = yield* snapshot()
           assert.deepStrictEqual([after.loaderId, after.navigating], [before.loaderId, false], selector)
         }
+        // A link in a frame takes the frame, not the page.
         yield* Input.click(page, { selector: "#inner-link", frame: "#frame" })
         const afterFrame = yield* snapshot()
         assert.deepStrictEqual([afterFrame.loaderId, afterFrame.navigating], [before.loaderId, false])
-        // A link's navigation holds the read until it commits.
+        // A link's navigation is asked for before the click is answered. The browser holds a read until it commits
+        // once the navigation has reached it, but a read can reach the page first, which then is on its way.
         yield* Input.click(page, { selector: "#link" })
-        const after = yield* snapshot()
+        const clicked = yield* snapshot()
+        assert.isTrue(clicked.navigating || clicked.loaderId !== before.loaderId)
+        const after = yield* arrival(snapshot)
         assert.notStrictEqual(after.loaderId, before.loaderId)
         assert.deepStrictEqual([after.url, after.navigating], [`${server.origin}/input-next`, false])
       })

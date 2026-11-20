@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Cause, Deferred, Duration, Effect, Exit, Option, Queue, Schema, Scope, Stream } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Option, Queue, Schema, Scope, Stream } from "effect"
 import {
   type CdpBrowserError,
   CdpConnectionClosed,
@@ -87,6 +87,19 @@ export interface Channel<Failure extends CdpError = CdpError> {
   readonly listenAll: <const E extends EventName>(
     events: ReadonlyArray<E>
   ) => Effect.Effect<Stream.Stream<EventMessage<E>>, never, Scope.Scope>
+  /**
+   * Calls `handle` with each of these events, in the order they arrived, as
+   * the connection reads it, from when this effect runs until the calling
+   * scope closes. It runs before the connection reads its next message, so
+   * what `handle` records of an event is in place before the answer to any
+   * command that the browser sent after the event: a stream's reader runs in
+   * a fiber of its own and can fall behind. `handle` must neither throw nor
+   * take long, since the connection reads nothing else meanwhile.
+   */
+  readonly observe: <const E extends EventName>(
+    events: ReadonlyArray<E>,
+    handle: (event: EventMessage<E>) => void
+  ) => Effect.Effect<void, never, Scope.Scope>
 }
 
 /**
@@ -171,7 +184,10 @@ const everyChannel = Symbol("everyChannel")
 interface Listener {
   /** The channel whose events it receives: a target's, the browser's (none), or every channel. */
   readonly channel: CdpSessionId | undefined | typeof everyChannel
-  readonly queue: Queue.Queue<ReceivedEvent, Cause.Done>
+  /** Takes an event, as the connection reads it. */
+  readonly deliver: (event: ReceivedEvent) => void
+  /** Ends what it delivers to, once no event will follow. */
+  readonly end: () => void
 }
 
 /**
@@ -247,11 +263,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   const dispatch = (frame: typeof EventFrame.Type) => {
     for (const listener of listeners.get(frame.method) ?? []) {
       if (listener.channel === everyChannel || listener.channel === frame.sessionId) {
-        Queue.offerUnsafe(listener.queue, {
-          method: frame.method,
-          params: frame.params ?? {},
-          cdpSessionId: frame.sessionId
-        })
+        listener.deliver({ method: frame.method, params: frame.params ?? {}, cdpSessionId: frame.sessionId })
       }
     }
   }
@@ -282,7 +294,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       }
       pending.clear()
       for (const group of listeners.values()) {
-        for (const listener of group) Queue.endUnsafe(listener.queue)
+        for (const listener of group) listener.end()
       }
       listeners.clear()
       Deferred.doneUnsafe(closed, Exit.void)
@@ -294,6 +306,20 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       onFailure: (error) => shutDown(error.reason),
       onSuccess: () => shutDown("The browser closed the connection")
     }),
+    // A defect ends the reading too, such as an observer's handler that throws on an event it cannot read: the
+    // connection closes first, so that no command waits for an answer it would never read, and only then is the
+    // defect logged, whatever it is.
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        // One step, uninterrupted, so that a scope closing as soon as the
+        // connection has closed does not cut the log short.
+        : Effect.uninterruptible(
+          shutDown("The connection stopped reading the browser's messages").pipe(
+            Effect.andThen(Effect.logError("The connection stopped reading the browser's messages", cause))
+          )
+        )
+    ),
     Effect.forkScoped
   )
   yield* Effect.addFinalizer(() => shutDown("The connection was closed"))
@@ -329,26 +355,34 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       )
     }).pipe(Effect.withSpan("Connection.send", { attributes: { method } }))
 
+  // Registers `listener` for `events` until the calling scope closes.
+  const register = (events: ReadonlyArray<string>, listener: Listener) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        if (closedReason !== undefined) {
+          listener.end()
+          return
+        }
+        for (const event of events) listeners.set(event, (listeners.get(event) ?? new Set()).add(listener))
+      }),
+      // Ended as well as removed, so that a stream still read once its
+      // scope closes ends after the events that came before.
+      () =>
+        Effect.sync(() => {
+          for (const event of events) listeners.get(event)?.delete(listener)
+          listener.end()
+        })
+    )
+
   const subscribe = (events: ReadonlyArray<string>, channel: Listener["channel"]) =>
     Effect.gen(function*() {
-      const listener: Listener = { channel, queue: yield* Queue.unbounded<ReceivedEvent, Cause.Done>() }
-      yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          if (closedReason !== undefined) {
-            Queue.endUnsafe(listener.queue)
-            return
-          }
-          for (const event of events) listeners.set(event, (listeners.get(event) ?? new Set()).add(listener))
-        }),
-        // Ended as well as removed, so that a stream still read once its
-        // scope closes ends after the events that came before.
-        () =>
-          Effect.sync(() => {
-            for (const event of events) listeners.get(event)?.delete(listener)
-            Queue.endUnsafe(listener.queue)
-          })
-      )
-      return Stream.fromQueue(listener.queue)
+      const queue = yield* Queue.unbounded<ReceivedEvent, Cause.Done>()
+      yield* register(events, {
+        channel,
+        deliver: (event) => Queue.offerUnsafe(queue, event),
+        end: () => Queue.endUnsafe(queue)
+      })
+      return Stream.fromQueue(queue)
     })
 
   // Each kind of channel makes its commands' waits with their own failures,
@@ -395,7 +429,19 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         // Trusted like `listen`: the method names an event of the same protocol.
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         Effect.map(Stream.map(({ method, params }) => ({ method, params }) as EventMessage<E>))
-      )
+      ),
+    // A listener of its own each time the effect runs, so that one scope's close removes none of another's.
+    observe: Effect.fn("Connection.observe")(
+      function*<const E extends EventName>(events: ReadonlyArray<E>, handle: (event: EventMessage<E>) => void) {
+        yield* register(events, {
+          channel: cdpSessionId,
+          // Trusted like `listen`: the method names an event of the same protocol.
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          deliver: ({ method, params }) => handle({ method, params } as EventMessage<E>),
+          end: () => {}
+        })
+      }
+    )
   })
 
   const connection: Connection = {

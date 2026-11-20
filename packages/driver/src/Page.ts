@@ -47,6 +47,16 @@ export class NotHeld extends Schema.TaggedError<NotHeld>()("NotHeld", {
   url: Schema.String
 }) {}
 
+/**
+ * The browser sent an event the document snapshot could not take, from
+ * before its first read of the frame: a message of the protocol it was not
+ * built for.
+ */
+export class UnreadableEvent extends Schema.TaggedError<UnreadableEvent>()("UnreadableEvent", {
+  /** The event's method, such as `Page.frameNavigated`. */
+  method: Schema.String
+}) {}
+
 /** The page's renderer process crashed, while the page loaded or after. */
 export class PageCrashed extends Schema.TaggedError<PageCrashed>()("PageCrashed", {
   url: Schema.String
@@ -240,6 +250,16 @@ const navigationEvents = [
   "Inspector.targetCrashed"
 ] as const
 type NavigationEvent = EventMessage<(typeof navigationEvents)[number]>
+
+/** The events the document snapshot takes. */
+const observedEvents = [
+  ...navigationEvents,
+  "Network.requestWillBeSent",
+  "Network.loadingFailed",
+  "Page.frameRequestedNavigation",
+  "Page.frameStoppedLoading"
+] as const
+type Observed = EventMessage<(typeof observedEvents)[number]>
 
 /** What a navigation has reached so far, for the main frame's current document. */
 interface Progress {
@@ -888,103 +908,124 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
  * Watches the main document until the calling scope closes. Its snapshot
  * pairs the current frame's loader with that loader's response, including
  * redirects that happen after `navigate` returns, and tells whether the main
- * frame is on its way to another document. No script runs in the page.
+ * frame is on its way to another document. Each event is taken as the
+ * connection reads it, so a snapshot reflects every event the browser sent
+ * before it answered the snapshot's read. No script runs in the page.
  */
 export const observeDocument = Effect.fn("Page.observeDocument")(function*(page: Page) {
-  const events = yield* page.listenAll([
-    ...navigationEvents,
-    "Network.requestWillBeSent",
-    "Network.loadingFailed",
-    "Page.frameRequestedNavigation",
-    "Page.frameStoppedLoading"
-  ])
-  const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
-  const progress = yield* Ref.make<Progress>({
-    frameId: frame.id,
-    loaderId: frame.loaderId,
-    url: frame.url,
-    lifecycle: new Set(),
-    responses: new Map(),
-    errorPage: frame.unreachableUrl !== undefined,
-    crashed: false
-  })
-  const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
-  const failures = new Map<Network.LoaderId, string>()
-  // From the page's request to take the main frame to another document, as a
-  // click on a link or a form's submission makes, until a document commits or
-  // the frame stops loading, as it does for a response that is no page, such
-  // as a 204 or a download. A navigation within the document, to an anchor or
-  // by `pushState`, is none, and neither is a link opened in a new tab or
-  // downloaded. Going back in history makes no request: the browser begins
-  // it at once, and holds the snapshot's read until it commits.
-  let navigating = false
-  yield* events.pipe(
-    Stream.runForEach((item) => {
+  // Set up in a child of the calling scope, closed at once when setting up
+  // fails or is interrupted, so as to leave neither an observer nor its
+  // finalizer behind.
+  return yield* releaseOnFailure(watchDocument(page))
+})
+
+const watchDocument = (page: Page) =>
+  Effect.gen(function*() {
+    // The events that come before the first read of the frame, taken once it is known.
+    const early: Array<Observed> = []
+    let take: (item: Observed) => void = (item) => {
+      early.push(item)
+    }
+    yield* page.observe(observedEvents, (item) => take(item))
+    const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
+    let progress: Progress = {
+      frameId: frame.id,
+      loaderId: frame.loaderId,
+      url: frame.url,
+      lifecycle: new Set(),
+      responses: new Map(),
+      errorPage: frame.unreachableUrl !== undefined,
+      crashed: false
+    }
+    const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
+    const failures = new Map<Network.LoaderId, string>()
+    // From the page's request to take the main frame to another document, as a
+    // click on a link or a form's submission makes, until a document commits or
+    // the frame stops loading, as it does for a response that is no page, such
+    // as a 204 or a download. A navigation within the document, to an anchor or
+    // by `pushState`, is none, and neither is a link opened in a new tab or
+    // downloaded. Going back in history makes no request: the browser begins
+    // it at once, and holds the snapshot's read until it commits.
+    let navigating = false
+    const live = (item: Observed) => {
       if (item.method === "Page.frameRequestedNavigation") {
         if (item.params.frameId === frame.id && item.params.disposition === "currentTab") navigating = true
-        return Effect.void
+        return
       }
       if (item.method === "Page.frameStoppedLoading") {
         if (item.params.frameId === frame.id) navigating = false
-        return Effect.void
+        return
       }
       if (item.method === "Page.frameNavigated" && item.params.frame.id === frame.id) navigating = false
       if (item.method === "Network.requestWillBeSent") {
         if (item.params.type === "Document" && item.params.frameId === frame.id) {
           documentRequests.set(item.params.requestId, item.params.loaderId)
         }
-        return Effect.void
+        return
       }
       if (item.method === "Network.loadingFailed") {
         const loaderId = documentRequests.get(item.params.requestId)
         if (loaderId !== undefined && !item.params.canceled && item.params.errorText !== emptyHttpError) {
           failures.set(loaderId, item.params.errorText)
         }
-        return Effect.void
+        return
       }
-      return Ref.update(progress, (current) => advance(current, item))
-    }),
-    Effect.forkScoped
-  )
-  return Effect.fn("Page.documentSnapshot")(function*() {
-    const { frameTree: { frame: currentFrame } } = yield* page.send("Page.getFrameTree")
-    // Replies and event reduction run in separate fibers. Give an already
-    // queued response time to reach the observer; absence stays explicit.
-    let current = yield* Ref.get(progress)
-    if (isWebUrl(currentFrame.url)) {
-      for (let pending = 0; pending < 100; pending++) {
-        if (current.responses.has(currentFrame.loaderId) || failures.has(currentFrame.loaderId)) break
-        yield* Effect.sleep("1 millis")
-        current = yield* Ref.get(progress)
+      progress = advance(progress, item)
+    }
+    // The early events are taken, and every later one as the connection reads
+    // it, in one step, so that none the connection reads comes between them.
+    // One it cannot take fails the snapshot as `UnreadableEvent`.
+    let replaying: Observed | undefined
+    yield* Effect.try({
+      try: () => {
+        for (const item of early) {
+          replaying = item
+          live(item)
+        }
+        early.length = 0
+        take = live
+      },
+      catch: () => new UnreadableEvent({ method: replaying?.method ?? "" })
+    })
+    return Effect.fn("Page.documentSnapshot")(function*() {
+      const { frameTree: { frame: currentFrame } } = yield* page.send("Page.getFrameTree")
+      // A document's response can come a moment after the frame's answer, as
+      // the network reports it apart from the page: give it that moment;
+      // absence stays explicit.
+      if (isWebUrl(currentFrame.url)) {
+        for (let pending = 0; pending < 100; pending++) {
+          if (progress.responses.has(currentFrame.loaderId) || failures.has(currentFrame.loaderId)) break
+          yield* Effect.sleep("1 millis")
+        }
       }
-    }
-    if (current.crashed) return yield* new PageCrashed({ url: current.url })
-    const reached = toDocument(
-      current,
-      currentFrame.loaderId,
-      currentFrame.unreachableUrl ?? currentFrame.url,
-      currentFrame.unreachableUrl !== undefined
-    )
-    return {
-      ...toNavigation(reached),
-      loaderId: reached.loaderId,
-      networkError: failures.get(reached.loaderId),
-      /**
-       * Whether the page has asked to take the main frame to another
-       * document, which has neither committed nor stopped loading yet. The
-       * page asks while it handles the input that leads there, before the
-       * browser answers that input's command, though a form's submission may
-       * start only in a later task; a navigation a script starts later, on a
-       * timer, comes later too. While a navigation to another document is
-       * under way, going back in history included, the browser holds the
-       * commands it passes to the page, this read's included, until the
-       * navigation commits or stops, so the read then gives the new
-       * document.
-       */
-      navigating
-    }
+      const current = progress
+      if (current.crashed) return yield* new PageCrashed({ url: current.url })
+      const reached = toDocument(
+        current,
+        currentFrame.loaderId,
+        currentFrame.unreachableUrl ?? currentFrame.url,
+        currentFrame.unreachableUrl !== undefined
+      )
+      return {
+        ...toNavigation(reached),
+        loaderId: reached.loaderId,
+        networkError: failures.get(reached.loaderId),
+        /**
+         * Whether the page has asked to take the main frame to another
+         * document, which has neither committed nor stopped loading yet. The
+         * page asks while it handles the input that leads there, before the
+         * browser answers that input's command, though a form's submission may
+         * start only in a later task; a navigation a script starts later, on a
+         * timer, comes later too. While a navigation to another document is
+         * under way, going back in history included, the browser holds the
+         * commands it passes to the page, this read's included, until the
+         * navigation commits or stops, so the read then gives the new
+         * document.
+         */
+        navigating
+      }
+    })
   })
-})
 
 /**
  * Whether a document is a PDF, which Chrome shows in its PDF viewer, by the

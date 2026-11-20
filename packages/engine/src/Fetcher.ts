@@ -836,6 +836,7 @@ const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
 export type DiagnosisFailure =
   | CdpError
   | Page.DocumentKeptChanging
+  | Page.UnreadableEvent
   | Page.PageCrashed
   | Content.UnreadableContent
   | Page.InvalidSelector
@@ -860,6 +861,7 @@ const internalMessage = (error: InternalFailure): string =>
     CdpTimeout: (timeout) => `The browser did not answer ${timeout.method} in time`,
     CdpTargetGone: (gone) => `The browser: the page went away during ${gone.method}`,
     DocumentKeptChanging: (changing) => changing.message,
+    UnreadableEvent: (unreadable) => `The browser sent an event that could not be read: ${unreadable.method}`,
     UnreadableContent: (unreadable) => `The page could not be read: ${unreadable.reason}`
   })
 
@@ -879,6 +881,7 @@ const failures = () => ({
   CdpConnectionClosed: internal,
   CdpTimeout: internal,
   CdpTargetGone: internal,
+  UnreadableEvent: internal,
   TargetNotSetUp: (error: Targets.TargetNotSetUp) => Effect.fail(notSetUp(error))
 })
 
