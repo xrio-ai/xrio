@@ -1652,7 +1652,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         // The hold ends no sooner than the Retry-After after this.
         const askedAt = Date.now()
         const limited = yield* Effect.flip(
-          fetcher.fetch(yield* request({ url: `${limiting.origin}/limited`, timeoutMs: 2_000 * timeScale }))
+          fetcher.fetch(
+            yield* request({
+              url: `${limiting.origin}/limited`,
+              // More time than a page needs, for its Session and page on a loaded machine.
+              timeoutMs: 10_000 * timeScale,
+              // No action after the refusal: the rule's wait, up to 15 seconds
+              // within the page's time, would use up the hold the steps below need.
+              retryRules: { blocked: [] }
+            })
+          )
         )
         assert.strictEqual(limited._tag, "Blocked")
         // Less time for the page than the hold has left.
