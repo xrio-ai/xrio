@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Timeout } from "@xrio/contract"
-import { Page, Targets } from "@xrio/driver"
+import { CdpConnectionClosed, CdpTimeout, Page, Targets } from "@xrio/driver"
 import { Effect, Exit, Schema } from "effect"
 import {
   checkRequest,
+  diagnosticError,
   diagnosticRetryVerdictOf,
   failedOnItsExit,
   NoAnswer,
@@ -126,6 +127,21 @@ describe("notSetUp", () => {
     assert.deepStrictEqual(
       [error._tag, error.reason, error.message],
       ["NavigationFailed", "TARGET_NOT_SET_UP", notSetUpFrame.message]
+    )
+  })
+})
+
+describe("diagnosticError", () => {
+  it("says why the browser failed when its connection closed or it did not answer, as a Fetch's Internal does", () => {
+    assert.deepStrictEqual(
+      [
+        diagnosticError(new CdpConnectionClosed({ reason: "The browser closed the connection" })),
+        diagnosticError(new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }))
+      ],
+      [
+        { type: "Internal", message: "The browser: The browser closed the connection" },
+        { type: "Internal", message: "The browser did not answer DOM.getDocument in time" }
+      ]
     )
   })
 })

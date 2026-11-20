@@ -20,14 +20,7 @@ import {
   toErrorReport,
   type Verdict as VerdictName
 } from "@xrio/contract"
-import {
-  type CdpConnectionClosed,
-  type CdpProtocolError,
-  type CdpTimeout,
-  Page,
-  type Protocol,
-  type Targets
-} from "@xrio/driver"
+import { CdpConnectionClosed, type CdpProtocolError, CdpTimeout, Page, type Protocol, type Targets } from "@xrio/driver"
 import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { Cache } from "./Cache.ts"
@@ -523,6 +516,11 @@ const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
   }
 })
 
+// What a Fetch's error says of a browser whose connection closed, or that did
+// not answer in time: these errors carry no message of their own.
+const closedMessage = (error: CdpConnectionClosed) => `The browser: ${error.reason}`
+const unansweredMessage = (error: CdpTimeout) => `The browser did not answer ${error.method} in time`
+
 const failures = () => ({
   CountryUnavailable: (error: CountryUnavailable) => Effect.fail(countryRefused(error)),
   OsUnavailable: (error: OsUnavailable) => Effect.fail(osRefused(error)),
@@ -533,18 +531,24 @@ const failures = () => ({
     Effect.fail(new Internal({ message: `No Persona for the Session: ${error.reason}` })),
   CdpProtocolError: (error: CdpProtocolError) =>
     Effect.fail(new Internal({ message: `The browser: ${error.message}` })),
-  CdpConnectionClosed: (error: CdpConnectionClosed) =>
-    Effect.fail(new Internal({ message: `The browser: ${error.reason}` })),
-  CdpTimeout: (error: CdpTimeout) =>
-    Effect.fail(new Internal({ message: `The browser did not answer ${error.method} in time` })),
+  CdpConnectionClosed: (error: CdpConnectionClosed) => Effect.fail(new Internal({ message: closedMessage(error) })),
+  CdpTimeout: (error: CdpTimeout) => Effect.fail(new Internal({ message: unansweredMessage(error) })),
   TargetNotSetUp: (error: Targets.TargetNotSetUp) => Effect.fail(notSetUp(error))
 })
 
-/** A typed operation failure, without browser protocol payloads. */
-const diagnosticError = (error: { readonly _tag: string }) => ({
+/**
+ * A typed operation failure, without browser protocol payloads. For a browser
+ * whose connection closed, or that did not answer in time, the message says
+ * so, as a Fetch's `Internal` does: those errors carry no message of their own.
+ */
+export const diagnosticError = (error: { readonly _tag: string }) => ({
   type: error._tag === "PageCrashed" ? "NavigationFailed" as const : "Internal" as const,
   message: error._tag === "PageCrashed" ?
     "PAGE_CRASHED"
+    : error instanceof CdpConnectionClosed ?
+    closedMessage(error)
+    : error instanceof CdpTimeout ?
+    unansweredMessage(error)
     : "message" in error && typeof error.message === "string" ?
     error.message
     : "reason" in error && typeof error.reason === "string" ?
