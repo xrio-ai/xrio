@@ -4340,6 +4340,50 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
 
     it.effect.skipIf(process.platform === "win32")(
+      "warns once, at Warning level, of a held page's Early Hints in a browser that acts on them, and of nothing else",
+      () =>
+        Effect.gen(function*() {
+          // The browser under test, and Chrome for Testing where CI names it,
+          // so that both the warning and its absence are checked there.
+          const browsers = [
+            ...new Set([executablePath ?? "", process.env["XRIO_REFERENCE_PATH"] ?? executablePath ?? ""])
+          ]
+          for (const browserPath of browsers) {
+            const hinting = yield* makeEarlyHintsSite(0)
+            const echo = yield* makeTextSite({ "/trace": { status: 200, body: "ip=93.184.216.34\n" } })
+            const engine = yield* Layer.build(engineLayer({
+              browser: yield* browserWith(browserPath, [`--ignore-certificate-errors-spki-list=${hinting.pin}`]),
+              echoEndpoint: `${echo.origin}/trace`
+            }))
+            const fetcher = Context.get(engine, Fetcher.Fetcher)
+            const xrioBrowser = yield* isXrioBrowserAt(browserPath)
+            // The Engine's warnings of Early Hints while `path` is fetched in
+            // `mode`, with their levels. A held page's listener ends with its
+            // attempt, before the Fetch returns.
+            const warnedIn = (mode: "http" | "headless", path: string) =>
+              Effect.gen(function*() {
+                const levels: Array<string> = []
+                const logger = Logger.make(({ logLevel, message }) => {
+                  const text = String(Array.isArray(message) ? message[0] : message)
+                  if (text.startsWith("The site sent Early Hints")) levels.push(logLevel)
+                })
+                yield* Effect.flatMap(
+                  request({ url: `${hinting.origin}${path}`, mode, formats: ["text"] }),
+                  fetcher.fetch
+                ).pipe(Effect.provide(Logger.layer([logger])))
+                return levels
+              })
+            // A held page whose site sends two 103s: one warning, in any other
+            // Chrome, at Warning level; none in Xrio Browser, which ignores them.
+            assert.deepStrictEqual(yield* warnedIn("http", "/hinted-twice"), xrioBrowser ? [] : ["Warn"], browserPath)
+            // A held page that sends no 103, and a page that is not held: none.
+            assert.deepStrictEqual(yield* warnedIn("http", "/unhinted"), [], browserPath)
+            assert.deepStrictEqual(yield* warnedIn("headless", "/hinted-headless"), [], browserPath)
+          }
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
       "sends the navigation's requests again from its first URL, with the client hints a redirect asks for, during a hold, and nothing else",
       () =>
         Effect.gen(function*() {

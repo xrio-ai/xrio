@@ -770,7 +770,9 @@ export const makeNelSite = (delayMs: number) =>
  * counting the connections it accepts and closing them. Then, `delayMs`
  * later, it answers with a page that names none of them, whose script writes
  * its text when `<name>` starts with "written", so that http Mode reads it as
- * empty. It answers any other path with a 404. `events` holds, in order,
+ * empty. When `<name>` starts with "twice", a second 103 follows the first,
+ * naming `/<name>-<n>-again.css` to preload. It answers `/unhinted` with a
+ * page and no 103, and any other path with a 404. `events` holds, in order,
  * `GET <path>` for each request and `200 <path>` as a hinted page's final
  * headers are sent.
  */
@@ -807,6 +809,9 @@ export const makeEarlyHintsSite = (hinted: number, delayMs = 1_000) =>
             ...(preconnect === undefined ? [] : [`<${preconnect.origin}>; rel=preconnect`])
           ]
         })
+        if (name.startsWith("twice")) {
+          res.writeEarlyHints({ link: [`</${name}-${n}-again.css>; rel=preload; as=style`] })
+        }
         setTimeout(() => {
           events.push(`200 ${path}`)
           res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
@@ -818,6 +823,11 @@ export const makeEarlyHintsSite = (hinted: number, delayMs = 1_000) =>
             : "<p>Rivers</p>"
           res.end(`<!DOCTYPE html><html><head><title>Hinted</title></head><body>${body}</body></html>`)
         }, delayMs)
+        return
+      }
+      if (path === "/unhinted") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        res.end("<!DOCTYPE html><html><head><title>Unhinted</title></head><body><p>Rivers</p></body></html>")
         return
       }
       res.writeHead(404, { "content-type": "text/plain" })

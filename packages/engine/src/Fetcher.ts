@@ -1688,6 +1688,45 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   })
 
   /**
+   * In a browser that is not Xrio Browser, warns when a held page's site
+   * sends a 103 (Early Hints): the browser acts on what it names, outside
+   * DevTools, where the hold cannot stop it, preloading a resource it names
+   * with `rel=preload` or `rel=modulepreload` and opening a connection it
+   * names with `rel=preconnect`. So `http` Mode can send more than the
+   * document's request, or open a connection it did not ask for. It warns once for the page, the
+   * first 103, and so once for its Session, whose only held navigation it is:
+   * a retry in `http` takes a new Session, and an escalation that keeps one
+   * goes to a Mode that holds nothing. It listens from before the navigation
+   * until that first 103, or the end of the page's scope.
+   */
+  const warnOfEarlyHints = Effect.fn("Fetcher.warnOfEarlyHints")(
+    function*(session: Session, page: Page.Page, request: FetchRequest) {
+      if (pool.xrioBrowser) return
+      // A scope of the listener's own, closed at the first 103, so that no
+      // later one is kept for a reader that has gone.
+      const listening = yield* Scope.fork(yield* Scope.Scope)
+      const hints = yield* page.listen("Network.responseReceivedEarlyHints").pipe(Scope.provide(listening))
+      yield* hints.pipe(
+        Stream.take(1),
+        Stream.runForEach(() =>
+          Effect.logWarning(
+            "The site sent Early Hints, which this browser acts on outside DevTools: use Xrio Browser for http Mode to ignore them"
+          ).pipe(
+            Effect.annotateLogs({
+              session: session.id,
+              url: withoutQuery(request.url),
+              reason:
+                "the browser can preload or preconnect what a 103 names before the response the hold stops, and only Xrio Browser can be told not to"
+            })
+          )
+        ),
+        Effect.ensuring(Scope.close(listening, Exit.void)),
+        Effect.forkScoped
+      )
+    }
+  )
+
+  /**
    * Opens the Session's page and navigates it to the request's URL held at
    * its response, in its turn among its Site's requests, by `deadline`:
    * `None` when no response came in time, and `NoAnswer` when none came by
@@ -1710,6 +1749,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // on them as Chrome does. Any other Chrome is not told, and acts on them.
       const toldInTime = yield* setEarlyHintsIgnored(session, true, deadline)
       if (!toldInTime) return yield* noTimeLeft(request)
+      yield* warnOfEarlyHints(session, page, request)
       yield* turn.start
       let answered = false
       // The time left read now, once the page is open and the request has
