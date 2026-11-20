@@ -12,7 +12,6 @@ import {
   Internal,
   InvalidRequest,
   type Meta,
-  type Mode,
   NavigationFailed,
   type ResolvedMode,
   type RetryAction,
@@ -35,6 +34,7 @@ import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool 
 import * as Site from "./Site.ts"
 import * as Telemetry from "./Telemetry.ts"
 import * as Verdict from "./Verdict.ts"
+import * as WaitCondition from "./WaitCondition.ts"
 
 /** The errors a Fetch can end with. */
 export type FetchError = InvalidRequest | ForbiddenTarget | Blocked | NavigationFailed | Timeout | Internal
@@ -88,6 +88,14 @@ export class Fetcher extends Context.Service<Fetcher, {
    * every Session the Fetch used. An attempt that a `timeout`'s action could
    * follow waits for its page's first answer for at most half the page's time
    * left, so that the rest is left for that action.
+   *
+   * A request's wait condition (`waitFor`) is watched from before the page is
+   * asked for, and waited for once the page's Verdict is no block, until the
+   * time the request gives the page runs out; the page is then read and judged
+   * again. One that does not hold by then fails the Fetch with `Timeout`, and
+   * one the browser cannot read, a selector, with `InvalidRequest` before the
+   * page is asked for; the Retry Rules act on neither, and the Site's Playbook
+   * learns nothing from them.
    *
    * Each attempt runs in `headless` Mode, which `auto` means for now, or in
    * `http` Mode when the request asks for it. In `http` Mode the Session's page
@@ -146,7 +154,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * could follow waits for its network and its assertion no longer than the
    * rules' wait, so that its time is left for that action. Each attempt waits
    * for its turn among its Site's requests as a Fetch's does. It loads its
-   * page, so it refuses `http` Mode.
+   * page, so it refuses `http` Mode, and its options say how it waits, so it
+   * refuses a wait condition.
    */
   readonly diagnose: (
     request: FetchRequest,
@@ -182,20 +191,34 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
   return typeof value === "string" ? value : undefined
 }
 
-/** Refuses a Mode not available yet, which every page of a request shares. */
-export const checkMode = (mode: Mode): Effect.Effect<void, InvalidRequest> =>
-  mode === "headed"
-    ? Effect.fail(new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" }))
-    : Effect.void
+/**
+ * Refuses what every page of a request shares and the Fetcher cannot carry
+ * out: a Mode not available yet, or a wait condition in `http` Mode, which
+ * renders nothing to wait for.
+ */
+export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
+  function*(request: Pick<FetchRequest, "mode" | "waitFor">) {
+    if (request.mode === "headed") {
+      return yield* new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" })
+    }
+    if (request.mode === "http" && request.waitFor !== undefined) {
+      return yield* new InvalidRequest({
+        message: "A wait condition needs a Mode that renders the page, and http renders nothing: use auto or headless"
+      })
+    }
+    return yield* Effect.void
+  }
+)
 
 /**
  * Refuses a request the Fetcher cannot carry out, before anything starts for
- * it: a Mode not available yet, or a URL the Guard refuses. The Relay
- * refuses such a URL too, but only as a network error; this says why.
+ * it: a Mode not available yet, a wait condition in `http` Mode, which
+ * renders nothing to wait for, or a URL the Guard refuses. The Relay refuses
+ * such a URL too, but only as a network error; this says why.
  */
 export const checkRequest = Effect.fn("Fetcher.checkRequest")(
   function*(request: FetchRequest, guard: Guard["Service"]) {
-    yield* checkMode(request.mode)
+    yield* checkPageOptions(request)
     return yield* guard.checkHost(new URL(request.url).hostname).pipe(
       Effect.asVoid,
       Effect.mapError((error) =>
@@ -292,6 +315,16 @@ const respondedWith = (response: Protocol.Network.Response): Answer => ({
  */
 export class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
   url: Schema.String
+}) {}
+
+/**
+ * The request's wait condition did not hold by the time the request gives
+ * its page: a Fetch that ends with it reports `Timeout`, with no other
+ * attempt, since that time has run out.
+ */
+class NotReady extends Schema.TaggedError<NotReady>()("NotReady", {
+  url: Schema.String,
+  condition: Schema.String
 }) {}
 
 /**
@@ -519,11 +552,24 @@ const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
 /**
  * The errors a diagnostic attempt records with `diagnosticError` instead of
  * failing with: the browser's, a document that kept changing while it was
- * read, a crashed renderer, and content that could not be read. A failed
- * navigation, a network error and a target not set up are recorded where they
- * are found, each with its own message.
+ * read, a crashed renderer, content that could not be read, and a selector of
+ * its assertion that the browser cannot read. A failed navigation, a network
+ * error and a target not set up are recorded where they are found, each with
+ * its own message.
  */
-export type DiagnosisFailure = CdpError | Page.DocumentKeptChanging | Page.PageCrashed | Content.UnreadableContent
+export type DiagnosisFailure =
+  | CdpError
+  | Page.DocumentKeptChanging
+  | Page.PageCrashed
+  | Content.UnreadableContent
+  | Page.InvalidSelector
+
+/**
+ * The errors of a diagnosis that it, and a Fetch, report as `Internal`: all
+ * but a crashed renderer, which is `NavigationFailed`, and a selector the
+ * browser cannot read, the caller's mistake.
+ */
+type InternalFailure = Exclude<DiagnosisFailure, Page.PageCrashed | Page.InvalidSelector>
 
 /**
  * The message of the `Internal` error a Fetch reports for each of these
@@ -531,7 +577,7 @@ export type DiagnosisFailure = CdpError | Page.DocumentKeptChanging | Page.PageC
  * their own, so each kind says what it is; a kind added to
  * `DiagnosisFailure` does not compile until it has a handler here.
  */
-const internalMessage = (error: Exclude<DiagnosisFailure, Page.PageCrashed>): string =>
+const internalMessage = (error: InternalFailure): string =>
   Match.valueTags(error, {
     CdpProtocolError: (protocolError) => `The browser: ${protocolError.message}`,
     CdpConnectionClosed: (closed) => `The browser: ${closed.reason}`,
@@ -542,8 +588,7 @@ const internalMessage = (error: Exclude<DiagnosisFailure, Page.PageCrashed>): st
   })
 
 // A Fetch's `Internal` error for one of these errors.
-const internal = (error: Exclude<DiagnosisFailure, Page.PageCrashed>) =>
-  Effect.fail(new Internal({ message: internalMessage(error) }))
+const internal = (error: InternalFailure) => Effect.fail(new Internal({ message: internalMessage(error) }))
 
 const failures = () => ({
   CountryUnavailable: (error: CountryUnavailable) => Effect.fail(countryRefused(error)),
@@ -560,14 +605,20 @@ const failures = () => ({
   TargetNotSetUp: (error: Targets.TargetNotSetUp) => Effect.fail(notSetUp(error))
 })
 
+/** The message of a request whose selector the browser cannot read: the caller's mistake, `InvalidRequest`. */
+const selectorRefused = (error: Page.InvalidSelector) => `The browser cannot read the selector ${error.selector}`
+
 /**
  * A typed operation failure, without browser protocol payloads: a crashed
- * renderer is `NavigationFailed` with `PAGE_CRASHED`, and every other error is
- * `Internal`, with the message a Fetch's `Internal` gives it.
+ * renderer is `NavigationFailed` with `PAGE_CRASHED`, a selector the browser
+ * cannot read is the caller's `InvalidRequest`, as in a Fetch, and every other
+ * error is `Internal`, with the message a Fetch's `Internal` gives it.
  */
 export const diagnosticError = (error: DiagnosisFailure): NonNullable<DiagnosticResult["error"]> =>
   error._tag === "PageCrashed"
     ? { type: "NavigationFailed", message: "PAGE_CRASHED" }
+    : error._tag === "InvalidSelector"
+    ? { type: "InvalidRequest", message: selectorRefused(error) }
     : { type: "Internal", message: internalMessage(error) }
 
 /** How an attempt ended: its page, with its Verdict, or its error. */
@@ -579,8 +630,9 @@ type AttemptExit = Exit.Exit<{ readonly verdict: VerdictName }, { readonly _tag:
  * its renderer crashed; `timeout` when it did not answer in time. An attempt
  * that ends the Fetch whatever the rules say has none: a file to download; in
  * `http` Mode, a response that is no page, such as an image or a PDF; a page
- * closed because one of its targets was not set up; a failure of the Engine's
- * own; and an attempt cut short.
+ * closed because one of its targets was not set up; a wait condition the
+ * browser cannot read, or that did not hold in the page's time; a failure of
+ * the Engine's own; and an attempt cut short.
  */
 export const retryVerdictOf = (exit: AttemptExit): VerdictName | undefined => {
   if (Exit.isSuccess(exit)) return exit.value.verdict
@@ -816,13 +868,18 @@ export const make = Effect.fn("Fetcher.make")(function*() {
    * settles are seen too. A navigation the browser could not load at all is
    * returned, for the attempt to fail with, and so are a renderer that
    * crashed while loading it and a page that gave no answer by the time
-   * `plan` gives it.
+   * `plan` gives it. The request's wait condition, if any, is watched from
+   * before the navigation, so that a selector the browser cannot read fails
+   * before the page is asked for.
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
     function*(request: FetchRequest, session: Session, turn: Turn, deadline: number, plan: AttemptPlan) {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
+      const ready = request.waitFor === undefined
+        ? undefined
+        : yield* WaitCondition.watch(page, request.waitFor, request.url, content)
       yield* turn.start
       // The time left read now, once the page is open and the request has
       // started, so that the navigation ends by `deadline`.
@@ -837,7 +894,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
           PageCrashed: (error) => Effect.succeed(error)
         })
       )
-      return { page, snapshot, navigation }
+      return { page, snapshot, navigation, ready }
     }
   )
 
@@ -849,14 +906,19 @@ export const make = Effect.fn("Fetcher.make")(function*() {
    * to replace itself, and each document it brings is judged. A page that was
    * first a block and then replaced itself with one that is not, as a check in
    * the browser does once it passes, gives how long that took, from the block's
-   * Verdict to the new page's.
+   * Verdict to the new page's. A page that is then no block waits for the
+   * request's wait condition, if any (`ready`), until `deadline`, and is read
+   * and judged again once it holds; one whose condition does not hold by then
+   * fails with `NotReady`.
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
     page: Page.Page,
     snapshot: Page.CurrentDocument,
     navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer,
-    plan: AttemptPlan
+    plan: AttemptPlan,
+    ready: WaitCondition.Watched | undefined,
+    deadline: number
   ) {
     const { url } = request
     if (
@@ -888,6 +950,17 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         read = yield* judged(request, page, snapshot)
       }
     }
+    // How long a block took to clear, before any wait of the caller's.
+    const clearedAfterMs = blockedAt === undefined || isBlock(read.verdict)
+      ? undefined
+      : (yield* Clock.currentTimeMillis) - blockedAt
+    if (ready !== undefined && !isBlock(read.verdict)) {
+      if (!(yield* ready.until(deadline))) {
+        return yield* new NotReady({ url: read.navigation.url, condition: ready.description })
+      }
+      // The page may have changed, or gone on to another document, while it was waited for.
+      read = yield* judged(request, page, snapshot)
+    }
     const { response, verdict } = read
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
     if (isBlock(verdict)) {
@@ -899,7 +972,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     }
     return {
       ...read,
-      clearedAfterMs: blockedAt === undefined ? undefined : (yield* Clock.currentTimeMillis) - blockedAt
+      clearedAfterMs
     }
   })
 
@@ -1025,7 +1098,7 @@ export const make = Effect.fn("Fetcher.make")(function*() {
       const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan))
       const { navigation, response, source, verdict } = yield* whileSetUp(
         session,
-        attempt(request, loaded.page, loaded.snapshot, loaded.navigation, plan)
+        attempt(request, loaded.page, loaded.snapshot, loaded.navigation, plan, loaded.ready, deadline)
       ).pipe(Effect.onExit((exit) => learn(request, "headless", exit)))
       const fetched: Fetched = { url: navigation.url, status: response.status, verdict, source, rawHtml: source.html }
       return fetched
@@ -1137,7 +1210,17 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         NoAnswer: (error) =>
           Effect.fail(new Timeout({ message: `${withoutQuery(error.url)} did not answer in time`, timeoutMs })),
         // The first attempt had no time left for its page.
-        NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs }))
+        NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs })),
+        NotReady: (error) =>
+          Effect.fail(
+            new Timeout({
+              message: `${
+                withoutQuery(error.url)
+              } was not ready in time: the wait for ${error.condition} did not end within the page's time`,
+              timeoutMs
+            })
+          ),
+        InvalidSelector: (error) => Effect.fail(new InvalidRequest({ message: selectorRefused(error) }))
       }),
       Effect.catchTag("DocumentKeptChanging", internal),
       Effect.catchTag(
@@ -1191,6 +1274,11 @@ export const make = Effect.fn("Fetcher.make")(function*() {
     if (request.mode !== "auto" && request.mode !== "headless") {
       return yield* new InvalidRequest({
         message: `A diagnostic attempt loads its page in headless Mode, not ${request.mode}: use auto or headless`
+      })
+    }
+    if (request.waitFor !== undefined) {
+      return yield* new InvalidRequest({
+        message: "A diagnostic attempt waits by its options' budgets and assertion, not by a wait condition"
       })
     }
     yield* checkRequest(request, guard)

@@ -301,4 +301,38 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         assert.include(proxy.proxied, loopback)
       })
   )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "finds a selector's first element, and tells whether it is visible, through the DOM domain",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        yield* Page.navigate(page, `${server.origin}/visibility`, { maxWait })
+        const visible = ["#shown", "#away", "#transparent", "#covered", "#visible-again", "div"]
+        const hidden = ["#none", "#in-none", "#hidden", "#in-hidden", "#shown-in-hidden", "#collapsed", "#empty"]
+        for (const selector of [...visible, ...hidden]) {
+          assert.isTrue(yield* Page.hasSelector(page, selector), selector)
+        }
+        for (const selector of visible) assert.isTrue(yield* Page.isVisible(page, selector), selector)
+        for (const selector of hidden) assert.isFalse(yield* Page.isVisible(page, selector), selector)
+        assert.isFalse(yield* Page.hasSelector(page, "#absent"))
+        assert.isFalse(yield* Page.isVisible(page, "#absent"))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "fails a selector the browser cannot read with InvalidSelector",
+    () =>
+      Effect.gen(function*() {
+        const page = yield* openPage()
+        for (const check of [Page.hasSelector, Page.isVisible]) {
+          const error = yield* Effect.flip(check(page, "div[["))
+          assert.deepStrictEqual([error._tag, error._tag === "InvalidSelector" ? error.selector : ""], [
+            "InvalidSelector",
+            "div[["
+          ])
+        }
+      })
+  )
 })

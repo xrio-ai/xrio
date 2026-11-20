@@ -133,6 +133,10 @@ describe("notSetUp", () => {
   })
 })
 
+/** A request in `mode` with a wait condition. */
+const waitingIn = (mode: string) =>
+  Schema.decodeUnknownSync(FetchRequest)({ url: "http://127.0.0.1/", mode, waitFor: { type: "time", ms: 1_000 } })
+
 /**
  * One error of each kind a diagnosis records with `diagnosticError`. A kind
  * added to `DiagnosisFailure` does not compile here until it has an example,
@@ -145,7 +149,8 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   CdpTargetGone: new CdpTargetGone({ method: "DOM.getDocument" }),
   DocumentKeptChanging: new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
   PageCrashed: new Page.PageCrashed({ url: "https://a.test/" }),
-  UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" })
+  UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" }),
+  InvalidSelector: new Page.InvalidSelector({ selector: "p[[" })
 }
 
 describe("diagnosticError", () => {
@@ -168,7 +173,8 @@ describe("diagnosticError", () => {
         UnreadableContent: {
           type: "Internal",
           message: "The page could not be read: the page's URL is not http or https"
-        }
+        },
+        InvalidSelector: { type: "InvalidRequest", message: "The browser cannot read the selector p[[" }
       }
     )
   })
@@ -184,6 +190,17 @@ describe("checkRequest", () => {
       assert.match(error.message, /^The Guard refuses http:\/\/127\.0\.0\.1\/admin: /)
       assert.notInclude(error.message, "s3cret")
       assert.strictEqual(error.url, request.url)
+    }))
+
+  it.effect("refuses a wait condition in http Mode, which renders nothing to wait for", () =>
+    Effect.gen(function*() {
+      const guard = yield* Guard.make({ allow: ["127.0.0.1"] })
+      const error = yield* Effect.flip(checkRequest(waitingIn("http"), guard))
+      assert.deepStrictEqual([error._tag, error.message], [
+        "InvalidRequest",
+        "A wait condition needs a Mode that renders the page, and http renders nothing: use auto or headless"
+      ])
+      for (const mode of ["auto", "headless"]) yield* checkRequest(waitingIn(mode), guard)
     }))
 })
 

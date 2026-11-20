@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { FetchRequest, FetchUrlsRequest, Format, InvalidRequest, Mode, PersonaOs, XrioError } from "@xrio/contract"
+import {
+  FetchRequest,
+  FetchUrlsRequest,
+  Format,
+  InvalidRequest,
+  Mode,
+  PersonaOs,
+  type WaitCondition,
+  XrioError
+} from "@xrio/contract"
 import { Engine, Fetcher, Guard, SessionPool } from "@xrio/engine"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -56,6 +65,27 @@ const fetchFlags = {
       "How to fetch: http for the page as the server sent it, without running it; headless to load it; auto, for now the same as headless; headed comes later"
     )
   ),
+  waitForSelector: Flag.String("wait-for-selector").pipe(
+    Flag.optional,
+    Flag.withDescription("Read the page once an element this CSS selector matches is in it")
+  ),
+  waitForVisible: Flag.String("wait-for-visible").pipe(
+    Flag.optional,
+    Flag.withDescription("Read the page once the first element this CSS selector matches is visible")
+  ),
+  waitForText: Flag.String("wait-for-text").pipe(
+    Flag.optional,
+    Flag.withDescription("Read the page once its text holds this, as written")
+  ),
+  waitForNetworkQuiet: Flag.Boolean("wait-for-network-quiet").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Read the page once none of its own requests has been in flight for half a second")
+  ),
+  waitMs: Flag.Int("wait-ms").pipe(
+    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 }))),
+    Flag.optional,
+    Flag.withDescription("Read the page this many milliseconds after its default wait, from 1 to 300000")
+  ),
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Write the response as JSON, with how it was obtained, or the error as JSON")
@@ -64,6 +94,25 @@ const fetchFlags = {
 }
 
 type FetchInput = Command.Command.Config.Infer<typeof fetchFlags>
+
+/**
+ * The wait conditions the command line names, as the request takes them,
+ * each flag at most one; the request takes one at most.
+ */
+const waitConditions = (
+  input: Pick<
+    FetchInput,
+    "waitForSelector" | "waitForVisible" | "waitForText" | "waitForNetworkQuiet" | "waitMs"
+  >
+): ReadonlyArray<typeof WaitCondition.Encoded> => [
+  ...Option.toArray(Option.map(input.waitForSelector, (selector) => ({ type: "selector" as const, selector }))),
+  ...Option.toArray(
+    Option.map(input.waitForVisible, (selector) => ({ type: "selector" as const, selector, visible: true }))
+  ),
+  ...Option.toArray(Option.map(input.waitForText, (text) => ({ type: "text" as const, text }))),
+  ...(input.waitForNetworkQuiet ? [{ type: "networkQuiet" as const }] : []),
+  ...Option.toArray(Option.map(input.waitMs, (ms) => ({ type: "time" as const, ms })))
+]
 
 const isXrioError = Schema.is(XrioError)
 
@@ -114,12 +163,19 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   if (input.noReferer && Option.isSome(input.referer)) {
     return yield* refuse(new InvalidRequest({ message: "Give --referer or --no-referer, not both" }))
   }
+  const [waitFor, ...moreWaits] = waitConditions(input)
+  if (moreWaits.length > 0) {
+    return yield* refuse(
+      new InvalidRequest({ message: "Give one wait condition at most: one --wait-for-* or --wait-ms" })
+    )
+  }
   // What every page takes, whether one URL is given or several.
   const pageOptions = {
     ...(input.format.length === 0 ? {} : { formats: input.format }),
     mode: input.mode,
     fullPage: input.fullPage,
     timeoutMs: input.timeout * 1000,
+    ...(waitFor === undefined ? {} : { waitFor }),
     ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
     ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) }),
     ...Option.match(input.referer, {
@@ -158,7 +214,9 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
       )
     )
   )
-  yield* (request instanceof FetchUrlsRequest ? Fetcher.checkMode(request.mode) : Fetcher.checkRequest(request, guard))
+  yield* (request instanceof FetchUrlsRequest
+    ? Fetcher.checkPageOptions(request)
+    : Fetcher.checkRequest(request, guard))
     .pipe(Effect.catch(refuse))
   yield* SessionPool.routeFor(Option.getOrUndefined(source), "check", request.country).pipe(
     Effect.catchTags({

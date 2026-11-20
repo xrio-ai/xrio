@@ -118,6 +118,16 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["https://example.com/", "--referer", "https://www.example.org/"], engineUnavailable],
         [["https://example.com/", "--no-referer"], engineUnavailable],
         [["https://example.com/", "--referer", "https://www.example.org/", "--no-referer"], exitCodes.invalid_request],
+        // A wait condition the request can carry gets as far as starting the Engine; two, or one in http Mode, do not.
+        [["https://example.com/", "--wait-for-selector", "#price"], engineUnavailable],
+        [["https://example.com/", "--wait-for-visible", "#price"], engineUnavailable],
+        [["https://example.com/", "--wait-for-text", "In stock"], engineUnavailable],
+        [["https://example.com/", "--wait-for-network-quiet"], engineUnavailable],
+        [["https://example.com/", "--wait-ms", "2000"], engineUnavailable],
+        [["https://example.com/", "--wait-for-selector", "#price", "--wait-ms", "2000"], exitCodes.invalid_request],
+        [["https://example.com/", "--wait-for-network-quiet", "--mode", "http"], exitCodes.invalid_request],
+        [["https://example.com/", "--wait-for-text", ""], exitCodes.invalid_request],
+        [["https://example.com/", "--wait-ms", "0"], usageError],
         [["https://example.com/", "--timeout", "0"], usageError],
         [["https://example.com/", "--max-age", "-1"], usageError],
         [["https://example.com/", "--max-age", "60"], engineUnavailable],
@@ -125,6 +135,10 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         // For several URLs, what their pages share is refused before the
         // browser starts, and a URL the Guard refuses fails its page alone.
         [["https://example.com/", "https://example.org/", "--json", "--mode", "headed"], exitCodes.invalid_request],
+        [
+          ["https://example.com/", "https://example.org/", "--json", "--mode", "http", "--wait-for-network-quiet"],
+          exitCodes.invalid_request
+        ],
         [["https://example.com/", "https://example.org/", "--json", "--country", "de"], exitCodes.invalid_request],
         [["https://example.com/", "not-a-url", "--json"], exitCodes.invalid_request],
         [["https://example.com/", "http://10.0.0.1/", "--json"], engineUnavailable]

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { Content } from "@xrio/content"
+import type { WaitCondition } from "@xrio/contract"
+import { type CdpError, Page } from "@xrio/driver"
+import { Clock, Duration, Effect, Option } from "effect"
+
+/**
+ * The least time between two checks of a condition read from the page's
+ * document. A check that took longer waits as long again, so that a page slow
+ * to read, whose every check reads and parses all of it, is read less often.
+ */
+const checkInterval = 100
+
+/** How checking a condition can fail. */
+type CheckError = CdpError | Page.InvalidSelector | Content.UnreadableContent
+
+/** A condition watched on a page, from before its navigation on. */
+export interface Watched {
+  /** What waiting for it waits for, as a message says it, such as `the element #price to be visible`. */
+  readonly description: string
+  /**
+   * Waits until the condition holds, or until `deadline`, in milliseconds
+   * since the epoch: whether it held by then. A selector, or text, is checked
+   * against the page's document as it is at each check, each check within the
+   * time left; the network is watched from the start of the watch on; a time
+   * counts from the call, and does not hold, at once, if it would end after
+   * `deadline`.
+   */
+  readonly until: (deadline: number) => Effect.Effect<boolean, CheckError>
+}
+
+const describe = (condition: WaitCondition): string => {
+  switch (condition.type) {
+    case "selector":
+      return `the element ${condition.selector}${condition.visible ? " to be visible" : ""}`
+    case "text":
+      return `the text ${JSON.stringify(condition.text)}`
+    case "networkQuiet":
+      return "the network to go quiet"
+    case "time":
+      return `${condition.ms} ms`
+    default:
+      return condition satisfies never
+  }
+}
+
+/**
+ * A condition that holds once `check` is true, checked until it is, each
+ * check within the time left, `checkInterval` apart or as long as the last
+ * check took, if longer. A check still waiting for the browser at the
+ * deadline is given up, and one that ends after it does not count.
+ */
+const polled = (description: string, check: Effect.Effect<boolean, CheckError>): Watched => ({
+  description,
+  until: Effect.fn("WaitCondition.until")(function*(deadline: number) {
+    while (true) {
+      const startedAt = yield* Clock.currentTimeMillis
+      if (startedAt >= deadline) return false
+      const held = yield* check.pipe(Effect.timeoutOption(Duration.millis(deadline - startedAt)))
+      if (Option.isNone(held)) return false
+      const now = yield* Clock.currentTimeMillis
+      // Reading the page's text ends in work on this thread that no timeout
+      // can cut short, so a check may still end past the deadline: it counts
+      // only by then.
+      if (held.value) return now <= deadline
+      const pause = Math.min(Math.max(checkInterval, now - startedAt), deadline - now)
+      if (pause <= 0) return false
+      yield* Effect.sleep(Duration.millis(pause))
+    }
+  })
+})
+
+/**
+ * Starts watching `page` for `condition`, until the calling scope closes.
+ * Start before navigating the page, so that the network is watched from its
+ * first request on; a selector the browser cannot read then fails at once,
+ * with `InvalidSelector`, before the page is asked for. `content` reads the
+ * page's text, as at `url`. No script runs in the page: its document is read
+ * through the DOM domain, and its requests through the Network domain.
+ */
+export const watch = Effect.fn("WaitCondition.watch")(function*(
+  page: Page.Page,
+  condition: WaitCondition,
+  url: string,
+  content: Content.Content["Service"]
+) {
+  const description = describe(condition)
+  switch (condition.type) {
+    case "selector": {
+      const check = condition.visible
+        ? Page.isVisible(page, condition.selector)
+        : Page.hasSelector(page, condition.selector)
+      // On the page's blank document, so that a selector the browser cannot read asks for nothing.
+      yield* check
+      return polled(description, check)
+    }
+    case "text":
+      return polled(
+        description,
+        Effect.gen(function*() {
+          const { text } = yield* content.render({ html: yield* Page.content(page), url }, {
+            formats: ["text"],
+            fullPage: true,
+            mode: "headless"
+          })
+          return text?.includes(condition.text) === true
+        })
+      )
+    case "networkQuiet": {
+      const quiet = yield* Page.observeNetwork(page)
+      const watched: Watched = {
+        description,
+        until: Effect.fn("WaitCondition.until")(function*(deadline: number) {
+          return yield* quiet(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+        })
+      }
+      return watched
+    }
+    case "time": {
+      const watched: Watched = {
+        description,
+        until: Effect.fn("WaitCondition.until")(function*(deadline: number) {
+          // A time that would end after the deadline cannot hold: no need to wait it out.
+          if ((yield* Clock.currentTimeMillis) + condition.ms > deadline) return false
+          yield* Effect.sleep(Duration.millis(condition.ms))
+          return true
+        })
+      }
+      return watched
+    }
+    default:
+      return condition satisfies never
+  }
+})

@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { FetchRequest } from "@xrio/contract"
+import { FetchRequest, FetchUrlsRequest } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Result, Schema, Scope } from "effect"
 import { existsSync, readFileSync } from "node:fs"
@@ -477,6 +477,84 @@ const refusingFirst = (refusal = page("<h1>Access denied</h1>")) =>
     return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, statuses }
   })
 
+/** How long after its load event a page of the waiting site changes: well past its default wait. */
+const lateMs = 1_500 * timeScale
+
+/** A script that runs `script` `ms` milliseconds after the page's load event. */
+const runAfterLoad = (ms: number, script: string) =>
+  `<script>addEventListener("load", () => setTimeout(() => { ${script} }, ${ms}))</script>`
+
+/**
+ * A site whose pages change after their default wait has ended, each in its
+ * own way, so that a wait condition can wait for the change; with the URL of
+ * each request it received, its query included. Their scripts write their
+ * text in parts, so that their HTML holds it only once it is written.
+ */
+const makeWaitingSite = Effect.gen(function*() {
+  const received: Array<string> = []
+  const pages: Readonly<Record<string, readonly [number, string]>> = {
+    "/late": [
+      200,
+      page(
+        `<h1>Waiting</h1><p>${paragraph}</p>${
+          runAfterLoad(
+            lateMs,
+            "document.body.append(Object.assign(document.createElement('p'), { id: 'late', textContent: 'Late ' + 'paragraph' }))"
+          )
+        }`
+      )
+    ],
+    "/shown-late": [
+      200,
+      page(
+        `<h1>Price</h1><p>${paragraph}</p><div id="price" style="display: none">Loading</div>${
+          runAfterLoad(
+            lateMs,
+            "const price = document.getElementById('price'); price.textContent = 'Price: ' + '10 euros'; price.style.display = 'block'"
+          )
+        }`
+      )
+    ],
+    "/hidden": [
+      200,
+      page(`<h1>Price</h1><p>${paragraph}</p><div id="price" style="visibility: hidden">10 euros</div>`)
+    ],
+    // Its data comes in a request that takes `lateMs`, while the default wait allows two open.
+    "/data-late": [
+      200,
+      page(
+        `<h1>Data</h1><p>${paragraph}</p><p id="data">Loading</p><script>fetch("/slow-data").then((response) => response.text()).then((text) => { document.getElementById("data").textContent = text })</script>`
+      )
+    ],
+    "/never-quiet": [200, page(`<h1>Streaming</h1><p>${paragraph}</p><script>fetch("/hang")</script>`)],
+    // A frame whose own request never ends, while the page's own requests are done.
+    "/framed": [200, page(`<h1>Framed</h1><p>${paragraph}</p><iframe src="/frame-never-quiet"></iframe>`)],
+    "/frame-never-quiet": [200, page(`<p>Frame</p><script>fetch("/hang")</script>`)],
+    "/replaced-late": [
+      200,
+      page(`<h1>First document</h1><p>${paragraph}</p>${runAfterLoad(lateMs, "location.replace('/replacement')")}`)
+    ],
+    "/replacement": [203, page(`<h1>Replacement document</h1><p>${paragraph}</p>`)],
+    // Its script stops its renderer's main thread for good, so that the browser answers no read of its document.
+    "/hangs-late": [200, page(`<h1>Hanging</h1><p>${paragraph}</p>${runAfterLoad(lateMs, "for (;;) {}")}`)],
+    "/refused": [403, page("<h1>Access denied</h1>")]
+  }
+  const server = createServer((incoming, response) => {
+    const url = incoming.url ?? "/"
+    received.push(url)
+    const path = new URL(url, "http://127.0.0.1").pathname
+    if (path === "/slow-data") {
+      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).end("Data from the server"), lateMs)
+      return
+    }
+    // Never answered, so that the page keeps a request open.
+    if (path === "/hang") return
+    const [status, body] = pages[path] ?? [404, page("<h1>Not found</h1>")]
+    response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
+  })
+  return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
+})
+
 /**
  * Asserts that each hop of the `http` chain sent what the same hop of the
  * `headless` chain sent, its cookies too: in Xrio Browser header for header.
@@ -581,10 +659,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("retains an observed article and timings when an assertion operation fails", () =>
         Effect.gen(function*() {
+          // A selector the browser cannot read, which is the caller's mistake.
           const result = yield* diagnostic("/article", { selector: "[" })
           assert.include(result.html, "old stone bridges")
           assert.strictEqual(result.status, 200)
-          assert.strictEqual(result.error?.type, "Internal")
+          assert.deepStrictEqual(result.error, {
+            type: "InvalidRequest",
+            message: "The browser cannot read the selector ["
+          })
           assert.strictEqual(result.verdict, "error")
           assert.isAbove(result.timingsMs.page, 0)
         }))
@@ -1100,6 +1182,196 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
         }))
 
+      it.effect("reads a page once each wait condition holds, checked from the end of its default wait", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeWaitingSite
+          // What the page's HTML holds when it is read, with each condition and without one.
+          const cases = [
+            ["/late", undefined, "Waiting", "Late paragraph"],
+            ["/late", { type: "selector", selector: "#late" }, "Late paragraph", undefined],
+            ["/late", { type: "text", text: "Late paragraph" }, "Late paragraph", undefined],
+            ["/late", { type: "time", ms: lateMs + 500 }, "Late paragraph", undefined],
+            ["/data-late", undefined, ">Loading<", "Data from the server"],
+            ["/data-late", { type: "networkQuiet" }, "Data from the server", undefined],
+            // An attached element holds as soon as it is there, hidden or not.
+            ["/shown-late", { type: "selector", selector: "#price" }, ">Loading<", "Price: 10 euros"],
+            ["/shown-late", { type: "selector", selector: "#price", visible: true }, "Price: 10 euros", undefined]
+          ] as const
+          const results = yield* Effect.forEach(cases, ([path, waitFor]) =>
+            fetcher.fetch(
+              Schema.decodeUnknownSync(FetchRequest)({
+                url: `${origin}${path}`,
+                formats: ["rawHtml"],
+                timeoutMs: 15_000 * timeScale,
+                ...(waitFor === undefined ? {} : { waitFor })
+              })
+            ), { concurrency: 4 })
+          for (const [index, [path, waitFor, holds, lacks]] of cases.entries()) {
+            const { data, meta } = results[index] ?? assert.fail("no result")
+            const name = `${path} ${JSON.stringify(waitFor)}`
+            assert.deepStrictEqual([data.url, meta.status, meta.verdict, meta.attempts], [
+              `${origin}${path}`,
+              200,
+              "ok",
+              1
+            ], name)
+            assert.include(data.rawHtml, holds, name)
+            if (lacks !== undefined) assert.notInclude(data.rawHtml, lacks, name)
+          }
+        }))
+
+      it.effect("fails with Timeout, and tries nothing else, when a wait condition does not hold in the page's time", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeWaitingSite
+          const timeoutMs = 3_000 * timeScale
+          const cases = [
+            ["/late?case=selector", { type: "selector", selector: "#never" }, "the element #never"],
+            [
+              "/hidden?case=visible",
+              { type: "selector", selector: "#price", visible: true },
+              "the element #price to be visible"
+            ],
+            ["/late?case=text", { type: "text", text: "Never written" }, "the text \"Never written\""],
+            ["/never-quiet?case=network", { type: "networkQuiet" }, "the network to go quiet"]
+          ] as const
+          yield* Effect.forEach(cases, ([path, waitFor, condition]) =>
+            Effect.gen(function*() {
+              const startedAt = yield* Clock.currentTimeMillis
+              const error = yield* Effect.flip(
+                fetcher.fetch(Schema.decodeUnknownSync(FetchRequest)({ url: `${origin}${path}`, timeoutMs, waitFor }))
+              )
+              const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+              assert.strictEqual(error._tag, "Timeout", path)
+              assert.strictEqual(error._tag === "Timeout" ? error.timeoutMs : 0, timeoutMs, path)
+              assert.include(error.message, `was not ready in time: the wait for ${condition} did not end`, path)
+              // It waits out the page's time, the tenth kept for reading and rendering aside.
+              assert.isAtLeast(tookMs, timeoutMs * 0.85, path)
+              assert.isBelow(tookMs, timeoutMs, path)
+              assert.strictEqual(received.filter((url) => url === path).length, 1, path)
+            }), { concurrency: "unbounded" })
+        }))
+
+      it.effect("gives up a check of its wait condition that the browser has not answered by the page's time", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeWaitingSite
+          // Closing a page whose renderer has stopped takes about half a second, which the tenth kept leaves room for.
+          const timeoutMs = 10_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/hangs-late`,
+                timeoutMs,
+                waitFor: { type: "text", text: "Never written" }
+              })
+            )
+          )
+          assert.strictEqual(error._tag, "Timeout")
+          assert.include(error.message, "the wait for the text \"Never written\" did not end within the page's time")
+          assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs)
+        }))
+
+      it.effect("fails at once with Timeout when the time to wait cannot end within the page's time", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeWaitingSite
+          const timeoutMs = 10_000 * timeScale
+          const startedAt = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({ url: `${origin}/late`, timeoutMs, waitFor: { type: "time", ms: timeoutMs } })
+            )
+          )
+          assert.strictEqual(error._tag, "Timeout")
+          assert.include(error.message, `the wait for ${timeoutMs} ms did not end within the page's time`)
+          // Once the page is loaded and judged, not when its time runs out.
+          assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs / 2)
+        }))
+
+      it.effect("counts no frame's request for the network to go quiet, as the default wait counts none", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeWaitingSite
+          const { meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/framed`,
+              timeoutMs: 15_000 * timeScale,
+              waitFor: { type: "networkQuiet" }
+            })
+          )
+          assert.deepStrictEqual([meta.status, meta.verdict], [200, "ok"])
+          // The frame's request went out before the page loaded, and never ended.
+          assert.include(received, "/hang")
+        }))
+
+      it.effect("waits for the condition on each page of a request of several URLs", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeWaitingSite
+          const urls = [`${origin}/late?page=1`, `${origin}/late?page=2`]
+          const { pages } = yield* fetcher.fetchUrls(
+            Schema.decodeUnknownSync(FetchUrlsRequest)({
+              urls,
+              formats: ["rawHtml"],
+              waitFor: { type: "selector", selector: "#late" }
+            })
+          )
+          assert.deepStrictEqual(pages.map((fetched) => fetched.url), urls)
+          for (const fetched of pages) {
+            assert.strictEqual(fetched.status, "succeeded", fetched.url)
+            assert.include(fetched.status === "succeeded" ? fetched.data.rawHtml : "", "Late paragraph", fetched.url)
+          }
+        }))
+
+      it.effect("refuses a selector the browser cannot read before asking for the page", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeWaitingSite
+          const error = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${origin}/late`, waitFor: { type: "selector", selector: "p[[" } }))
+          )
+          assert.deepStrictEqual([error._tag, error.message], [
+            "InvalidRequest",
+            "The browser cannot read the selector p[["
+          ])
+          assert.deepStrictEqual(received, [])
+        }))
+
+      it.effect("judges a block before its wait condition, as without one", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeWaitingSite
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/refused`,
+                waitFor: { type: "selector", selector: "#never" },
+                retryRules: { blocked: [] }
+              })
+            )
+          )
+          assert.strictEqual(error._tag, "Blocked")
+        }))
+
+      it.effect("reads the document a page goes on to while its wait condition is waited for, with that document's status", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeWaitingSite
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/replaced-late`,
+              formats: ["rawHtml"],
+              waitFor: { type: "time", ms: lateMs + 1_000 }
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/replacement`, 203, "ok"])
+          assert.include(data.rawHtml, "Replacement document")
+          assert.notInclude(data.rawHtml, "First document")
+        }))
+
       it.effect("fails with Timeout when the site does not answer in time", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
@@ -1270,6 +1542,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(error._tag, "InvalidRequest")
         }))
 
+      it.effect("refuses a wait condition for a diagnostic attempt, whose options say how it waits", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const error = yield* Effect.flip(
+            fetcherDiagnose(`${origin}/article`, {}, { waitFor: { type: "selector", selector: "h1" } })
+          )
+          assert.strictEqual(error._tag, "InvalidRequest")
+        }))
+
       it.effect("judges a page in http Mode as sent: a refusal is Blocked at once", () =>
         Effect.gen(function*() {
           const error = yield* Effect.flip(fetchPath("/held-refusal", { mode: "http" }))
@@ -1321,7 +1602,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         }))
 
       it.effect(
-        "refuses a private address, a file to download, a Mode not available yet, a country the route cannot choose and an operating system no Session can present",
+        "refuses a private address, a file to download, a Mode not available yet, a wait condition in http Mode, a country the route cannot choose and an operating system no Session can present",
         () =>
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
@@ -1330,6 +1611,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               [{ url: "http://10.0.0.1/" }, "ForbiddenTarget"],
               [{ url: `${origin}/data.csv` }, "InvalidRequest"],
               [{ url: `${origin}/article`, mode: "headed" }, "InvalidRequest"],
+              [{ url: `${origin}/article`, mode: "http", waitFor: { type: "networkQuiet" } }, "InvalidRequest"],
               [{ url: `${origin}/article`, country: "FR" }, "InvalidRequest"],
               // No Persona library holds macOS devices yet, and Linux is no other machine's own.
               [
@@ -1410,6 +1692,23 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.strictEqual(playbook.checks?.cleared, 1)
         assert.isAbove(playbook.checks?.longestMs ?? 0, 0)
         assert.isBelow(playbook.checks?.longestMs ?? Infinity, 30_000 * timeScale)
+      }))
+
+    it.effect("teaches the Site's Playbook how long a check took to clear, without the caller's wait after it", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        // The check's frame passes 1.5 seconds after it loads; the caller then waits longer.
+        const callerWaitMs = 5_000 * timeScale
+        const { meta } = yield* fetchPath("/diagnostic-challenge", {
+          waitFor: { type: "time", ms: callerWaitMs },
+          timeoutMs: 60_000 * timeScale
+        })
+        assert.strictEqual(meta.verdict, "ok")
+        const { checks } = yield* playbooks.show(local)
+        assert.strictEqual(checks?.cleared, 1)
+        assert.isBelow(checks?.longestMs ?? Infinity, callerWaitMs)
       }))
 
     it.effect("sends the same requests, naming no Site of a Playbook, whatever the Playbooks hold", () =>

@@ -21,7 +21,13 @@ const paragraph = "The river runs from the mountains to the sea, past farms, tow
 const pages: Readonly<Record<string, readonly [status: number, type: string, body: string]>> = {
   "/trace": [200, "text/plain", "ip=93.184.216.34\nloc=de\n"],
   "/article": [200, "text/html", `<!DOCTYPE html><title>Rivers</title><h1>Rivers of Europe</h1><p>${paragraph}</p>`],
-  "/refused": [403, "text/html", "<!DOCTYPE html><h1>Access denied</h1>"]
+  "/refused": [403, "text/html", "<!DOCTYPE html><h1>Access denied</h1>"],
+  // A paragraph its script adds well after the page's default wait, written in parts so that its HTML holds it only then.
+  "/late": [
+    200,
+    "text/html",
+    `<!DOCTYPE html><title>Late</title><h1>Waiting</h1><p>${paragraph}</p><script>addEventListener("load", () => setTimeout(() => { const late = document.createElement("p"); late.textContent = "Late " + "paragraph"; document.body.append(late) }, 1500))</script>`
+  ]
 }
 
 /**
@@ -142,6 +148,23 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       const ran = yield* xrio(["fetch", `${origin}/arrival`, "--no-referer", "-f", "text", ...settings(origin)])
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.include(ran.stdout, "Its request sent no referer.")
+    }))
+
+  it.effect("reads the page once the wait condition it names holds", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const ran = yield* xrio([
+        "fetch",
+        `${origin}/late`,
+        "--wait-for-text",
+        "Late paragraph",
+        "--full-page",
+        "-f",
+        "text",
+        ...settings(origin)
+      ])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, "Late paragraph")
     }))
 
   it.effect("exits with the code of a timeout when the page does not answer in time, and says so", () =>

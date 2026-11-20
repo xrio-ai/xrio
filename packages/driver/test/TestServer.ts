@@ -192,6 +192,24 @@ interface Records {
   readonly received: Array<string>
 }
 
+/**
+ * Elements each shown or hidden in one way, named for what a visibility check
+ * should find of them.
+ */
+const visibility = `<style>div { height: 20px }</style>
+<div id="shown">Shown</div>
+<div id="away" style="position: absolute; left: -10000px">Outside the viewport</div>
+<div id="transparent" style="opacity: 0">Transparent</div>
+<div id="covered">Covered</div>
+<div style="position: absolute; top: 0; left: 0; width: 100%; height: 400px; background: white"></div>
+<div id="shown-in-hidden" style="visibility: hidden"><div id="visible-again" style="visibility: visible">Shown</div></div>
+<div id="none" style="display: none">Not displayed</div>
+<div style="display: none"><div id="in-none">Not displayed</div></div>
+<div id="hidden" style="visibility: hidden">Hidden</div>
+<div style="visibility: hidden"><div id="in-hidden">Hidden</div></div>
+<div id="collapsed" style="visibility: collapse">Collapsed</div>
+<div id="empty" style="height: 0"></div>`
+
 /** The pages every integration test can use. */
 const route = (records: Records) => (request: IncomingMessage, response: ServerResponse) => {
   const target = request.url ?? "/"
@@ -211,6 +229,8 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, "<p id=\"marker\">Home</p>")
     case "/stores":
       return send(response, 200, stores)
+    case "/visibility":
+      return send(response, 200, visibility)
     case "/cached":
       response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "max-age=3600" })
       return response.end(Buffer.alloc(2 * 1024 * 1024))

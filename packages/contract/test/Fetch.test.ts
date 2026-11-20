@@ -62,6 +62,35 @@ describe("FetchRequest", () => {
       assert.strictEqual(request.timeoutMs, 5_000)
     }))
 
+  it.effect("takes each wait condition, an element attached unless it must be visible", () =>
+    Effect.gen(function*() {
+      const waitFor = (condition: unknown) =>
+        decode({ url: "https://example.com/", waitFor: condition }).pipe(Effect.map((request) => request.waitFor))
+      assert.isUndefined((yield* decode({ url: "https://example.com/" })).waitFor)
+      assert.deepStrictEqual(yield* waitFor({ type: "selector", selector: "#price" }), {
+        type: "selector",
+        selector: "#price",
+        visible: false
+      })
+      assert.deepStrictEqual(yield* waitFor({ type: "selector", selector: ".price > span", visible: true }), {
+        type: "selector",
+        selector: ".price > span",
+        visible: true
+      })
+      assert.deepStrictEqual(yield* waitFor({ type: "text", text: "In stock" }), { type: "text", text: "In stock" })
+      assert.deepStrictEqual(yield* waitFor({ type: "networkQuiet" }), { type: "networkQuiet" })
+      assert.deepStrictEqual(yield* waitFor({ type: "time", ms: 1 }), { type: "time", ms: 1 })
+      assert.deepStrictEqual(yield* waitFor({ type: "time", ms: 300_000 }), { type: "time", ms: 300_000 })
+    }))
+
+  it("fills in an attached element's default when a request with a wait condition is constructed in code", () => {
+    const request = new FetchRequest({
+      url: Schema.decodeSync(HttpUrl)("https://example.com/"),
+      waitFor: { type: "selector", selector: "#price" }
+    })
+    assert.deepStrictEqual(request.waitFor, { type: "selector", selector: "#price", visible: false })
+  })
+
   it.effect("takes null for a request that arrives from no page", () =>
     Effect.gen(function*() {
       assert.isNull((yield* decode({ url: "https://example.com/", referer: null })).referer)
@@ -94,7 +123,23 @@ describe("FetchRequest", () => {
     }],
     ["a timeout below one second", { url: "https://example.com/", timeoutMs: 10 }],
     ["a timeout above five minutes", { url: "https://example.com/", timeoutMs: 300_001 }],
-    ["a fractional timeout", { url: "https://example.com/", timeoutMs: 1_500.5 }]
+    ["a fractional timeout", { url: "https://example.com/", timeoutMs: 1_500.5 }],
+    ["a wait condition of an unknown type", { url: "https://example.com/", waitFor: { type: "load" } }],
+    ["a wait condition without its type", { url: "https://example.com/", waitFor: { selector: "#price" } }],
+    ["an empty selector", { url: "https://example.com/", waitFor: { type: "selector", selector: "" } }],
+    ["a selector condition without its selector", { url: "https://example.com/", waitFor: { type: "selector" } }],
+    ["a visibility that is no boolean", {
+      url: "https://example.com/",
+      waitFor: { type: "selector", selector: "#price", visible: "yes" }
+    }],
+    ["empty text", { url: "https://example.com/", waitFor: { type: "text", text: "" } }],
+    ["a wait of no time", { url: "https://example.com/", waitFor: { type: "time", ms: 0 } }],
+    ["a wait above five minutes", { url: "https://example.com/", waitFor: { type: "time", ms: 300_001 } }],
+    ["a fractional wait", { url: "https://example.com/", waitFor: { type: "time", ms: 1.5 } }],
+    ["several wait conditions", {
+      url: "https://example.com/",
+      waitFor: [{ type: "networkQuiet" }, { type: "time", ms: 1_000 }]
+    }]
   ])("rejects %s", ([, input]) =>
     Effect.gen(function*() {
       const exit = yield* Effect.exit(decode(input))

@@ -745,14 +745,80 @@ export const observeNetwork = Effect.fn("Page.observeNetwork")(function*(page: P
   })
 })
 
-/** Whether a selector has an attached node in the current document. */
+/** The browser cannot read a selector, as `querySelector` would throw for it. */
+export class InvalidSelector extends Schema.TaggedError<InvalidSelector>()("InvalidSelector", {
+  selector: Schema.String
+}) {}
+
+/** What the browser answers a query whose selector it cannot read. */
+const unreadableSelector = "DOM Error while querying"
+
+/** What the browser answers for the box of an element it renders no box for. */
+const noBox = "Could not compute box model."
+
+/**
+ * Runs `read` on the page's current document, again up to twice should the
+ * browser refuse one of its commands, as it does when a navigation between
+ * them has replaced the document they name. A selector it cannot read is
+ * refused every time, so it is not tried again.
+ */
+const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: Effect.Effect<A, E>) =>
+  read.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+
+/**
+ * The first element `selector` matches in the page's current document, as
+ * `querySelector` finds it: its node's id, or 0 when none matches.
+ */
+const firstMatch = Effect.fn("Page.firstMatch")(function*(page: Page, selector: string) {
+  const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+  const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector }).pipe(
+    Effect.catchIf(
+      (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
+      () => Effect.fail(new InvalidSelector({ selector }))
+    )
+  )
+  return nodeId
+})
+
+/**
+ * Whether a selector has an attached node in the current document. Fails with
+ * `InvalidSelector` for a selector the browser cannot read.
+ */
 export const hasSelector = Effect.fn("Page.hasSelector")(function*(page: Page, selector: string) {
-  const query = Effect.gen(function*() {
-    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector })
-    return nodeId !== 0
+  return yield* onCurrentDocument(firstMatch(page, selector).pipe(Effect.map((nodeId) => nodeId !== 0)))
+})
+
+/**
+ * Whether the first element a selector matches in the current document is
+ * visible: rendered, with a box of some width and height, and its computed
+ * `visibility` neither `hidden` nor `collapse`. An element outside the
+ * viewport, covered by another, or transparent counts as visible. Read
+ * through the DOM domain alone: the CSS domain, which would read the
+ * computed style more directly, loads the page's style sheets again as it is
+ * enabled. Fails with `InvalidSelector` for a selector the browser cannot
+ * read.
+ */
+export const isVisible = Effect.fn("Page.isVisible")(function*(page: Page, selector: string) {
+  const read = Effect.gen(function*() {
+    const nodeId = yield* firstMatch(page, selector)
+    if (nodeId === 0) return false
+    const rendered = yield* page.send("DOM.getBoxModel", { nodeId }).pipe(
+      Effect.map(({ model }) => model.width > 0 && model.height > 0),
+      Effect.catchIf(
+        (error) => error._tag === "CdpProtocolError" && error.message === noBox,
+        () => Effect.succeed(false)
+      )
+    )
+    if (!rendered) return false
+    // The element and those within it whose `visibility` hides them. It
+    // inherits, so the element's own computed value is the one that counts.
+    const { nodeIds } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
+      nodeId,
+      computedStyles: [{ name: "visibility", value: "hidden" }, { name: "visibility", value: "collapse" }]
+    })
+    return !nodeIds.includes(nodeId)
   })
-  return yield* query.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+  return yield* onCurrentDocument(read)
 })
 
 /** A JPEG of the viewport, as base64; capture is bounded by ten seconds. */

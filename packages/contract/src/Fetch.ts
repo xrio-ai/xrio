@@ -45,6 +45,50 @@ export const PersonaRequest = Schema.Struct({
 })
 export type PersonaRequest = typeof PersonaRequest.Type
 
+const defaultVisible = Effect.succeed(false)
+
+/**
+ * A condition that says when a page is ready to read, beyond the default wait:
+ *
+ * - `selector`: an element that `selector`, a CSS selector, matches in the
+ *   page's document, the first one in document order. With `visible`, it must
+ *   also be rendered, with a box of some width and height, and not hidden by
+ *   `visibility`; one outside the viewport, or covered by another, counts.
+ *   Elements in frames and in shadow roots are not searched. A selector the
+ *   browser cannot read fails the Fetch with `InvalidRequest`, before the page
+ *   is asked for.
+ * - `text`: `text`, as written, case included, within the page's text as the
+ *   `text` Format of the whole page has it (`fullPage`). Frames' text is not
+ *   read.
+ * - `networkQuiet`: none of the requests the page's main document makes, its
+ *   subresources and its scripts' requests, in flight for half a second,
+ *   where the default wait allows two connections open. The requests of its
+ *   frames, of its own site or another, and of its workers are not counted,
+ *   as the default wait counts none either: a page whose content a frame
+ *   brings in, or a worker fetches, can be quiet before it is there, so wait
+ *   for the selector or the text it brings instead. A page that keeps one of
+ *   its own requests open, as one that streams updates may, never goes
+ *   quiet.
+ * - `time`: `ms` milliseconds more.
+ */
+export const WaitCondition = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("selector"),
+    selector: Schema.NonEmptyString,
+    visible: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(defaultVisible),
+      Schema.withConstructorDefault(defaultVisible)
+    )
+  }),
+  Schema.Struct({ type: Schema.Literal("text"), text: Schema.NonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("networkQuiet") }),
+  Schema.Struct({
+    type: Schema.Literal("time"),
+    ms: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 300_000 }))
+  })
+])
+export type WaitCondition = typeof WaitCondition.Type
+
 /**
  * Retrieve one URL and return its content in the requested Formats: a Fetch
  * of one URL. A Fetch of several, up to 10, is a `FetchUrlsRequest`.
@@ -88,6 +132,23 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
     Schema.withConstructorDefault(defaultTimeoutMs)
   ),
   /**
+   * When the page is ready to read (see `WaitCondition`). Without one, it is
+   * read after the default wait: its `load` event and then its network going
+   * quiet as Chrome measures it, at most two connections open for half a
+   * second. With one, it is read once the condition holds, checked from the
+   * end of the default wait on.
+   *
+   * The condition is waited for once the page's Verdict is not a block, so a
+   * block is judged, and the Retry Rules act on it, as without one; the page
+   * is then judged again as it is read. It must hold within the time the
+   * request gives the page, `timeoutMs` less a tenth kept for reading and
+   * rendering: otherwise the Fetch fails with `Timeout`, and the Retry Rules
+   * try no other attempt, since that time has run out. Only a browser Mode
+   * renders the page, so `auto` then uses one, and `http` fails the request
+   * with `InvalidRequest`.
+   */
+  waitFor: Schema.optionalKey(WaitCondition),
+  /**
    * The oldest cached result the request takes, in milliseconds, instead of
    * fetching the page live. Without one, the Engine's own setting, which is 0
    * unless changed: every page is fetched live, and nothing is cached. A
@@ -101,7 +162,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * Two requests are the same for the cache when they have the same `url`,
    * as the URL Standard parses it, so that `HTTP://Example.com` and
    * `http://example.com/` are one; the same `formats`, in any order; and the
-   * same `fullPage`, `mode`, `country`, `persona` and `referer`, where
+   * same `fullPage`, `mode`, `waitFor`, `country`, `persona` and `referer`, where
    * leaving `referer` out, which arrives from the default page, and `null`,
    * which arrives from none, differ, and a named one counts as the URL
    * Standard parses it. `timeoutMs`, `maxAgeMs` and `retryRules` do not
