@@ -717,10 +717,10 @@ addEventListener("scroll", () => log("scrolled " + scrollY))
  * `?slow=<ms>`, a button whose click its handler holds for `?busy=<ms>`, a
  * long task of `?longtask=<ms>` that starts well after its default wait and
  * adds an element two seconds after it ends, a button that opens a pop-up, a
- * frame of its own site, a button its script adds well after the page's
- * default wait, and room to scroll. It logs the input it sees (`logInput`),
- * its frame to it too. With the URL of each request it received, its query
- * included.
+ * frame of its own site and one that holds another, a button its script adds
+ * well after the page's default wait, and room to scroll. It logs the input
+ * it sees (`logInput`), its frame to it too. With the URL of each request it
+ * received, its query included.
  */
 const makeActingSite = Effect.gen(function*() {
   const received: Array<string> = []
@@ -732,7 +732,7 @@ const makeActingSite = Effect.gen(function*() {
 <a id="slow-link" href="/slow-document">Slow</a>
 <button id="busy-click" onclick="const end = Date.now() + Number(new URLSearchParams(location.search).get('busy')); while (Date.now() < end) {} log('busy click done')">Busy</button>
 <form action="/searched"><input id="search" name="q"><button id="submit">Search</button></form>
-<iframe id="frame" src="/acting-frame"></iframe><div style="height: 5000px"></div>${logInput}<script>
+<iframe id="frame" src="/acting-frame"></iframe><iframe id="outer" src="/acting-outer"></iframe><div style="height: 5000px"></div>${logInput}<script>
 // The same page, at the address of the other site: localhost and 127.0.0.1 are two sites.
 document.getElementById("other-site").href = location.origin.replace("127.0.0.1", "localhost") + "/acting?case=moved"
 // A long task, of the length ?longtask= gives, well after the page's default wait.
@@ -773,6 +773,14 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
       ? [200, acting]
       : pathname === "/acting-frame"
       ? [200, frame]
+      : pathname === "/acting-outer"
+      // A frame that holds the frame above, and passes on what it logs to its parent.
+      ? [
+        200,
+        page(
+          `<script>window.log = (line) => parent.log(line)</script><iframe id="nested" src="/acting-frame"></iframe>`
+        )
+      ]
       : pathname === "/next-document"
       ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
       : pathname === "/searched"
@@ -1803,6 +1811,32 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.include(data.rawHtml, holds)
             assert.notInclude(data.rawHtml, "<h1>Acting</h1>")
           }
+        }))
+
+      it.effect("clicks in a frame within a frame of the page's own site, named outermost first", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const { data } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/acting?case=nested`,
+              formats: ["rawHtml"],
+              actions: [{ type: "click", selector: "#inner", frame: ["#outer", "#nested"] }]
+            })
+          )
+          assert.include(loggedIn(data.rawHtml), "frame click inner true")
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/acting?case=nested-absent`,
+                actions: [{ type: "click", selector: "#absent", frame: ["#outer", "#nested"] }]
+              })
+            )
+          )
+          assert.strictEqual(
+            error.message,
+            "actions[0], a click on #absent in the frame #outer, then #nested: No element matches #absent in the frame #outer, then #nested"
+          )
         }))
 
       it.effect("acts on the page of another site that an action takes the page to", () =>

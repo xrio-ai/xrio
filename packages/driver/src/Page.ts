@@ -1057,7 +1057,7 @@ export class InvalidSelector extends Schema.TaggedError<InvalidSelector>()("Inva
 const unreadableSelector = "DOM Error while querying"
 
 /** What the browser answers for the box of an element it renders no box for. */
-const noBox = "Could not compute box model."
+export const noBoxModel = "Could not compute box model."
 
 /**
  * Runs `read` on the page's current document, again up to twice should the
@@ -1121,7 +1121,7 @@ export const isVisible = Effect.fn("Page.isVisible")(function*(page: Page, selec
     const rendered = yield* page.send("DOM.getBoxModel", { nodeId }).pipe(
       Effect.map(({ model }) => model.width > 0 && model.height > 0),
       Effect.catchIf(
-        (error) => error._tag === "CdpProtocolError" && error.message === noBox,
+        (error) => error._tag === "CdpProtocolError" && error.message === noBoxModel,
         () => Effect.succeed(false)
       )
     )

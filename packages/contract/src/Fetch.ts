@@ -89,16 +89,32 @@ export const WaitCondition = Schema.Union([
 ])
 export type WaitCondition = typeof WaitCondition.Type
 
+/** The most frames, one within another, that an action's element may be in. */
+const maxFrameDepth = 10
+
+/**
+ * The frame an action's element is in: a selector of the frame in the
+ * page's document, or a list of selectors, outermost first, for a frame
+ * within a frame, each read in the document of the frame before it; up to
+ * 10.
+ */
+const FrameSelector = Schema.Union([
+  Schema.NonEmptyString,
+  Schema.NonEmptyArray(Schema.NonEmptyString).check(
+    Schema.isMaxLength(maxFrameDepth, { message: `Expected at most ${maxFrameDepth} frames, one within another` })
+  )
+])
+
 /**
  * Where an action's element is: the first one `selector`, a CSS selector,
  * matches in the page's document, or, with `frame`, in the document of the
- * first frame `frame` matches there, which must be of the page's own site
- * and not sandboxed without `allow-same-origin`. Elements in shadow roots are
- * not searched.
+ * first frame `frame` matches there, or of the innermost of the frames it
+ * lists. Each frame must be of the page's own site and not sandboxed without
+ * `allow-same-origin`. Elements in shadow roots are not searched.
  */
 const elementFields = {
   selector: Schema.NonEmptyString,
-  frame: Schema.optionalKey(Schema.NonEmptyString)
+  frame: Schema.optionalKey(FrameSelector)
 }
 
 /** The farthest one scroll goes in each direction, in CSS pixels. */
@@ -142,7 +158,7 @@ export const Action = Schema.Union([
     x: scrollDistance.pipe(Schema.withDecodingDefault(defaultDistance), Schema.withConstructorDefault(defaultDistance)),
     y: scrollDistance.pipe(Schema.withDecodingDefault(defaultDistance), Schema.withConstructorDefault(defaultDistance)),
     selector: Schema.optionalKey(Schema.NonEmptyString),
-    frame: Schema.optionalKey(Schema.NonEmptyString)
+    frame: Schema.optionalKey(FrameSelector)
   }).check(
     Schema.makeFilter((scroll) => scroll.x !== 0 || scroll.y !== 0 ? undefined : "Expected x or y to scroll"),
     Schema.makeFilter((scroll) =>

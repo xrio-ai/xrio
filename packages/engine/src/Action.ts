@@ -15,9 +15,6 @@ class ActionOutOfTime extends Schema.TaggedError<ActionOutOfTime>()("ActionOutOf
   action: Schema.String
 }) {}
 
-/** Where an action's element is, as a message names it. */
-const within = (frame: string | undefined) => frame === undefined ? "" : ` in the frame ${frame}`
-
 /** The page's document, as a snapshot reads it. */
 type Document = Effect.Success<ReturnType<Page.CurrentDocument>>
 
@@ -161,14 +158,14 @@ export const prepare: (
       case "click": {
         yield* Input.checkSelectors(page, action)
         steps.push(
-          inputStep(`${name}, a click on ${action.selector}${within(action.frame)}`, Input.click(page, action))
+          inputStep(`${name}, a click on ${Input.describe(action)}`, Input.click(page, action))
         )
         break
       }
       case "type": {
         yield* Input.checkSelectors(page, action)
         steps.push(inputStep(
-          `${name}, typing into ${action.selector}${within(action.frame)}`,
+          `${name}, typing into ${Input.describe(action)}`,
           Input.click(page, action).pipe(Effect.andThen(Input.typeText(page, action.text)))
         ))
         break
@@ -182,7 +179,7 @@ export const prepare: (
           : { selector, frame }
         if (over !== undefined) yield* Input.checkSelectors(page, over)
         steps.push(inputStep(
-          `${name}, a scroll${selector === undefined ? "" : ` over ${selector}${within(action.frame)}`}`,
+          `${name}, a scroll${over === undefined ? "" : ` over ${Input.describe(over)}`}`,
           Input.scroll(page, { x, y, ...(over === undefined ? {} : { over }) })
         ))
         break

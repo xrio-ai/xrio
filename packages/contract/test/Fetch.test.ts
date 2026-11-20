@@ -99,6 +99,7 @@ describe("FetchRequest", () => {
       const actions = [
         { type: "click", selector: "#more" },
         { type: "click", selector: "#inner", frame: "#frame" },
+        { type: "click", selector: "#inner", frame: ["#outer", "#nested"] },
         { type: "type", selector: "#q", text: "rivers\n" },
         { type: "scroll", y: 600 },
         { type: "scroll", x: -100_000, selector: "#list", frame: "#frame" },
@@ -107,6 +108,7 @@ describe("FetchRequest", () => {
       assert.deepStrictEqual((yield* decode({ url: "https://example.com/", actions })).actions, [
         { type: "click", selector: "#more" },
         { type: "click", selector: "#inner", frame: "#frame" },
+        { type: "click", selector: "#inner", frame: ["#outer", "#nested"] },
         { type: "type", selector: "#q", text: "rivers\n" },
         { type: "scroll", x: 0, y: 600 },
         { type: "scroll", x: -100_000, y: 0, selector: "#list", frame: "#frame" },
@@ -169,6 +171,18 @@ describe("FetchRequest", () => {
     ["a click without its selector", { url: "https://example.com/", actions: [{ type: "click" }] }],
     ["an empty selector", { url: "https://example.com/", actions: [{ type: "click", selector: "" }] }],
     ["an empty frame", { url: "https://example.com/", actions: [{ type: "click", selector: "a", frame: "" }] }],
+    ["an empty list of frames", {
+      url: "https://example.com/",
+      actions: [{ type: "click", selector: "a", frame: [] }]
+    }],
+    ["an empty frame in a list", {
+      url: "https://example.com/",
+      actions: [{ type: "click", selector: "a", frame: ["#outer", ""] }]
+    }],
+    ["more than 10 frames, one within another", {
+      url: "https://example.com/",
+      actions: [{ type: "click", selector: "a", frame: Array.from({ length: 11 }, (_, index) => `#frame-${index}`) }]
+    }],
     ["typing without text", { url: "https://example.com/", actions: [{ type: "type", selector: "#q" }] }],
     ["typing empty text", { url: "https://example.com/", actions: [{ type: "type", selector: "#q", text: "" }] }],
     ["a scroll of no distance", { url: "https://example.com/", actions: [{ type: "scroll" }] }],

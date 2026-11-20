@@ -265,6 +265,38 @@ for (const type of ["click", "keydown", "input"]) {
 }
 </script>`
 
+/**
+ * A page for input in frames, which logs as `input` does: at its top, a
+ * frame shorter than the button it holds, over a button of the page's own,
+ * and below it a frame of its own site that holds another.
+ */
+const inputFrames = `<style>body { margin: 0 } iframe { display: block; border: 0 }</style>
+<pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; height: 300px; overflow: hidden; margin: 0"></pre>
+<iframe id="short" src="/input-tall" style="width: 300px; height: 100px"></iframe>
+<button id="below" style="display: block; width: 300px; height: 300px">Below</button>
+<iframe id="outer" src="/input-outer" style="width: 400px; height: 200px"></iframe>
+<script>
+window.logInput = (line) => { document.getElementById("log").textContent += line + "\\n" }
+addEventListener("click", (event) => logInput(["click", event.target.id, event.isTrusted].join(" ")), true)
+</script>`
+
+/** A frame whose button is far taller than the frame, which logs to its parent. */
+const inputTall = `<style>body { margin: 0 }</style>
+<button id="tall" style="display: block; width: 200px; height: 500px">Tall</button>
+<script>addEventListener("click", (event) => parent.logInput(["tall frame click", event.target.id, event.isTrusted].join(" ")), true)</script>`
+
+/** A frame that holds `inputFrame`, and passes on what it logs to its parent. */
+const inputOuter = `<script>window.logInput = (line) => parent.logInput(line)</script>
+<iframe id="nested" src="/input-frame" style="height: 80px"></iframe>`
+
+/** `input`'s frame in an XHTML page, whose element names are lowercase. */
+const inputXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>XHTML</title></head><body>
+<pre id="log"></pre>
+<iframe id="frame" src="/input-frame"></iframe>
+<script>window.logInput = function (line) { document.getElementById("log").textContent += line + "\\n" }</script>
+</body></html>`
+
 /** The pages every integration test can use. */
 const route = (records: Records) => (request: IncomingMessage, response: ServerResponse) => {
   const target = request.url ?? "/"
@@ -290,6 +322,15 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, input)
     case "/input-frame":
       return send(response, 200, inputFrame)
+    case "/input-frames":
+      return send(response, 200, inputFrames)
+    case "/input-tall":
+      return send(response, 200, inputTall)
+    case "/input-outer":
+      return send(response, 200, inputOuter)
+    case "/input-xhtml":
+      response.writeHead(200, { "content-type": "application/xhtml+xml; charset=utf-8" })
+      return response.end(inputXhtml)
     case "/input-next":
     case "/input-next?q=rivers":
       return send(response, 200, "<p id=\"marker\">Next</p>")

@@ -276,6 +276,61 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "clicks and types in a frame within a frame of the page's own site, named outermost first",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-frames`, { maxWait })
+        const nested = ["#outer", "#nested"]
+        yield* Input.click(page, { selector: "#inner", frame: nested })
+        yield* Input.click(page, { selector: "#inner-field", frame: nested })
+        yield* Input.typeText(page, "ok")
+        const lines = (yield* logged(page)).filter((line) => line.startsWith("frame "))
+        assert.deepStrictEqual(lines, [
+          "frame click inner true  ",
+          "frame click inner-field true  ",
+          "frame keydown inner-field true o ",
+          "frame input inner-field true  o",
+          "frame keydown inner-field true k o",
+          "frame input inner-field true  ok"
+        ])
+        const error = yield* Effect.flip(Input.click(page, { selector: "#absent", frame: nested }))
+        assert.strictEqual(
+          error._tag === "ElementUnavailable" ? error.message : error._tag,
+          "No element matches #absent in the frame #outer, then #nested"
+        )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "aims within the frame's own box at an element larger than the frame, not at the part the frame hides",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-frames`, { maxWait })
+        // The button runs past the frame's bottom, over the page's own button below the frame.
+        yield* Input.click(page, { selector: "#tall", frame: "#short" })
+        const lines = yield* logged(page)
+        assert.include(lines, "tall frame click tall true")
+        assert.notInclude(lines, "click below true")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reaches a frame in an XHTML page, whose element names are lowercase",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-xhtml`, { maxWait })
+        yield* Input.click(page, { selector: "#inner", frame: "#frame" })
+        assert.include(yield* logged(page), "frame click inner true  ")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "scrolls the page, or the box under the pointer, with trusted wheel events, and answers once it has scrolled",
     () =>
       Effect.gen(function*() {
