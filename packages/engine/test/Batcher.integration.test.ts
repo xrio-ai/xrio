@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { type BatchEvent, BatchRequest, FetchRequest, HttpUrl, JobId } from "@xrio/contract"
+import { type BatchEvent, BatchRequest, decodeBatchRequest, FetchRequest, HttpUrl, JobId } from "@xrio/contract"
 import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
 import { Batcher } from "../src/Batcher.ts"
 import { Fetcher } from "../src/Fetcher.ts"
@@ -117,6 +117,30 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
           // The slow page had not ended when the quick one was reported.
           assert.strictEqual((yield* batcher.pages(batch))[0]?.status, "running")
           assert.deepStrictEqual(endedPositions(yield* eventsOf(batch)), [1, 0])
+        }))
+
+      it.effect("gives each page the request's actions and wait condition, as a Fetch of its URL has them", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* ArticleSite
+          const urls = [site.url("127.0.0.1", "/acts"), site.url("localhost", "/acts")]
+          const request = yield* decodeBatchRequest({
+            urls,
+            timeoutMs: 30_000 * timeScale,
+            actions: [{ type: "click", selector: "#reveal" }],
+            waitFor: { type: "selector", selector: "#revealed" }
+          })
+          const batch = yield* batcher.submit(request)
+          yield* eventsOf(batch)
+          const pages = yield* batcher.pages(batch)
+          assert.deepStrictEqual(pages.map((page) => page.url), urls)
+          // A page not clicked never shows the paragraph, and one read without
+          // waiting for it is read as soon as the click ends, well within the
+          // second before it shows.
+          for (const page of pages) {
+            assert.strictEqual(page.status, "succeeded", JSON.stringify(page))
+            assert.include(page.status === "succeeded" ? page.data.markdown : "", "Shown after the click")
+          }
         }))
 
       it.effect("finds no Batch that was never submitted", () =>

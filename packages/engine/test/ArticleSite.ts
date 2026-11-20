@@ -26,6 +26,13 @@ const longArticle = html(
     + "</article>"
 )
 
+// Shown a second after the click, so that a page read without waiting for
+// it, or never clicked, lacks it.
+const actsPage = html(
+  "<article><h1>About acts</h1><button id=\"reveal\" onclick=\"setTimeout(() => document.querySelector('article')"
+    + ".insertAdjacentHTML('beforeend', '<p id=revealed>Shown after the click</p>'), 1000)\">Reveal</button></article>"
+)
+
 /**
  * One page request the site received: its Site's host, its path, when it
  * arrived and was answered, and when its connection closed.
@@ -51,10 +58,11 @@ const answer = (res: ServerResponse, status: number, body: string) => {
  * `/long` an article of about a megabyte, long enough that reading it holds
  * a thread for hundreds of milliseconds;
  * `/gone` a 404 page; `/stalled` a page that never answers; `/held` a
- * page that never answers the first time it is asked for; and `/limited` a
+ * page that never answers the first time it is asked for; `/limited` a
  * 429 whose `Retry-After` asks for `?s=` seconds, answered after `?ms=`
- * milliseconds. Every request but the echo
- * endpoint's and the favicon's is recorded in `visits`.
+ * milliseconds; and `/acts` a page whose button `#reveal`, clicked, shows
+ * `#revealed` a second later. Every request but the echo endpoint's and the
+ * favicon's is recorded in `visits`.
  */
 export const makeArticleSite = Effect.gen(function*() {
   const visits: Array<Visit> = []
@@ -95,6 +103,7 @@ export const makeArticleSite = Effect.gen(function*() {
       return
     }
     if (url.pathname === "/long") return end(200, longArticle)
+    if (url.pathname === "/acts") return end(200, actsPage)
     const name = url.pathname.replace(/^\/article\//, "")
     const respond = () => end(200, html(`<article><h1>About ${name}</h1><p>${paragraph}</p></article>`))
     const ms = Number(url.searchParams.get("ms") ?? "0")
