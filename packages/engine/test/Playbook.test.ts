@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { ResolvedMode, Verdict } from "@xrio/contract"
-import { Context, type Duration, Effect, FileSystem, Layer, Logger, Path, Schema } from "effect"
+import { Context, Deferred, type Duration, Effect, Fiber, FileSystem, Layer, Logger, Path, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import { DatabaseSync } from "node:sqlite"
@@ -50,6 +50,9 @@ const keptOf = (storage: Storage.Storage["Service"], site: Site.Site) =>
 /** Moves the test clock on by `duration`, then lets the fibers it woke run. */
 const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
 
+/** The message of a log line: its first part, when it was given several. */
+const messageOf = (logged: unknown): unknown => Array.isArray(logged) ? logged[0] : logged
+
 /**
  * A logger that counts the warnings logged with `message`, and a way to read
  * the count.
@@ -57,12 +60,15 @@ const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effe
 const warningsOf = (message: string) => {
   let count = 0
   const logger = Logger.make(({ logLevel, message: logged }) => {
-    if (logLevel === "Warn" && (Array.isArray(logged) ? logged[0] : logged) === message) count++
+    if (logLevel === "Warn" && messageOf(logged) === message) count++
   })
   return { logger: Logger.layer([logger]), count: Effect.sync(() => count) }
 }
 
 const hour = 60 * 60 * 1_000
+
+/** The middle of `values`, which a few readings far from the rest do not move. */
+const middle = (values: ReadonlyArray<number>) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]!
 
 describe("Playbooks", () => {
   it.effect("has no Modes or checks for a Site with no attempts", () =>
@@ -352,6 +358,87 @@ describe("Playbooks", () => {
       assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
       assert.strictEqual((yield* service.show(news)).modes.http?.attempts, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "keeps a Fetch's typical wait below 1.2 times a plain read of the attempts while it forgets many Sites",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        // 5,000 Sites with 60 attempts each, recorded one attempt at each
+        // Site in turn, under names whose order has nothing to do with that
+        // turn, and their times filled as Storage's step that added them
+        // fills them, all at once: as a look finds them 30 days after an
+        // upgrade, taking the Sites in an order unrelated to where their
+        // attempts lie.
+        // Built in SQL, so that making them leaves no garbage for a collection
+        // to clear while the look is measured. A multiplicative hash of each
+        // number names its Site.
+        yield* storage.sql`WITH RECURSIVE
+          site(number) AS (SELECT 0 UNION ALL SELECT number + 1 FROM site WHERE number < 4999),
+          round(number) AS (SELECT 0 UNION ALL SELECT number + 1 FROM round WHERE number < 59)
+          INSERT INTO playbook_attempts (site, mode, verdict)
+          SELECT printf('%08x.example', (site.number * 2654435761) % 4294967296),
+            CASE round.number % 3 WHEN 0 THEN 'http' WHEN 1 THEN 'headless' ELSE 'headed' END, 'ok'
+          FROM round, site ORDER BY round.number, site.number`
+        yield* storage.sql`INSERT INTO playbook_sites (site, last_attempt_at)
+          SELECT DISTINCT site, 0 FROM playbook_attempts`
+        // The log of all that is copied into the database first, and the
+        // clock moved on, so that Storage's own checkpoint, which the clock
+        // wakes, has nothing of it left to copy while the look is measured.
+        yield* storage.sql`PRAGMA wal_checkpoint(TRUNCATE)`
+        yield* TestClock.setTime(2 * hour)
+        // A plain read of the same rows, in the order they are stored in, five
+        // times.
+        const plainReads: Array<number> = []
+        for (let round = 0; round < 5; round++) {
+          const start = performance.now()
+          yield* storage.sql`SELECT COUNT(*) AS kept FROM playbook_attempts WHERE verdict = 'ok'`
+          plainReads.push(performance.now() - start)
+        }
+        // A fiber beside the look, as a Fetch would be, notes each time it
+        // waited between its turns while the look forgets every Site: one
+        // transaction's time, each.
+        const waits: Array<number> = []
+        const look = { running: true }
+        const beside = yield* Effect.forkChild(Effect.gen(function*() {
+          let last = performance.now()
+          while (look.running) {
+            yield* Effect.yieldNow
+            const now = performance.now()
+            waits.push(now - last)
+            last = now
+          }
+        }))
+        // The look ends with its line in the log: that it forgot the Sites, or
+        // that it could not, which fails the test at once with its reason.
+        const ended = yield* Deferred.make<void, string>()
+        const logger = Logger.make(({ message }) => {
+          if (messageOf(message) === "The Playbooks forgot the Sites with no recent attempt") {
+            Deferred.doneUnsafe(ended, Effect.void)
+          } else if (messageOf(message) === "The Playbooks could not forget the Sites with no recent attempt") {
+            Deferred.doneUnsafe(ended, Effect.fail(String(Array.isArray(message) ? message[1] : message)))
+          }
+        })
+        yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(Logger.layer([logger])))
+        yield* Deferred.await(ended)
+        look.running = false
+        yield* Fiber.join(beside)
+        assert.deepStrictEqual(yield* storage.sql`SELECT COUNT(*) AS left FROM playbook_attempts`, [{ left: 0 }])
+        // The middle of each, which a few readings slowed by a busy machine or
+        // a garbage collection do not move, unlike the longest wait.
+        const readings = { wait: middle(waits), plainRead: middle(plainReads), transactions: waits.length }
+        // Forgetting 5 Sites a transaction, the middle wait is a fraction of a
+        // plain read: 0.35 to 0.52 of it on an Apple M4 Pro on a busy machine,
+        // 0.14 to 0.15 in the CI runner's image on an AMD EPYC 9455. At 100
+        // Sites a transaction, as the look first did, it is 5.7 to 6.1 times it
+        // on the Mac and 2.6 to 2.8 in the image. The bound sits between the
+        // highest of the first and the lowest of the second, about as far from
+        // each in proportion.
+        assert.isBelow(readings.wait / readings.plainRead, 1.2, JSON.stringify(readings))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    120_000
+  )
 
   it.effect("forgets by the shortest setting of the Engines that share a database", () =>
     Effect.gen(function*() {

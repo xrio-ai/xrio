@@ -147,15 +147,24 @@ const failed = (error: { readonly message: string }) => new PlaybookFailed({ rea
 // How often the Playbooks look for Sites to forget, from their start.
 const forgetEvery = Duration.minutes(1)
 
-// How many Sites one transaction forgets, each with at most `attemptsKept`
-// attempts in each Mode. SQLite runs a statement without yielding, so a
-// look that finds many Sites, as one does 30 days after an upgrade gave
-// every Site the same time, forgets them in short transactions, between
-// which a Fetch's own reads and writes take their turn. Measured on an
-// Apple M4 Pro: forgetting 100,000 Sites with 60 attempts each held the
-// thread for 3.9 seconds in one transaction, and for at most 22 ms in
-// transactions of 100.
-const forgetPerTransaction = 100
+// How many Sites one transaction forgets: 5, so that it removes at most 300
+// attempts, `attemptsKept` in each of the three Modes for each Site, each a
+// row of one Site name and a few small fields. SQLite runs a statement
+// without yielding, so a look that finds many Sites, as one does 30 days
+// after an upgrade gave every Site the same time, forgets them in short
+// transactions, between which a Fetch's own reads and writes take their turn.
+// A Site's attempts are recorded among other Sites' over time, so its rows
+// lie far apart in the table, and each transaction writes table pages
+// scattered across it, with each removed row overwritten. Measured so on an
+// AMD EPYC 9455 in Linux, at 100,000 Sites with 60 attempts each, in the
+// order the look takes them after an upgrade, a transaction of 5 Sites held
+// the thread for 5.2 to 5.4 ms on average, against 107 ms at 100 Sites, in
+// about the same time in all. Where the Sites come in the order they were
+// fetched, 5 Sites a transaction took about twice as long in all as 100, for
+// an average hold below a millisecond. The longest hold at 100,000 Sites, 122
+// to 132 ms at 5 Sites, came at every size, one Site a transaction included,
+// and is not yet explained.
+const forgetPerTransaction = 5
 
 const median = (sorted: ReadonlyArray<number>): number => {
   const middle = Math.floor(sorted.length / 2)
