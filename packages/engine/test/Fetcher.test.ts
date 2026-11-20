@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Content } from "@xrio/content"
 import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Timeout } from "@xrio/contract"
-import { CdpConnectionClosed, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
+import { CdpConnectionClosed, CdpProtocolError, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
 import { Effect, Exit, Schema } from "effect"
 import {
   checkRequest,
+  type DiagnosisFailure,
   diagnosticError,
   diagnosticRetryVerdictOf,
   failedOnItsExit,
@@ -131,25 +133,44 @@ describe("notSetUp", () => {
   })
 })
 
+/**
+ * One error of each kind a diagnosis records with `diagnosticError`. A kind
+ * added to `DiagnosisFailure` does not compile here until it has an example,
+ * so the tests below reach it.
+ */
+const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<DiagnosisFailure, { _tag: Tag }> } = {
+  CdpProtocolError: new CdpProtocolError({ method: "DOM.getDocument", code: -32000, message: "No node found" }),
+  CdpConnectionClosed: new CdpConnectionClosed({ reason: "The browser closed the connection" }),
+  CdpTimeout: new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }),
+  CdpTargetGone: new CdpTargetGone({ method: "DOM.getDocument" }),
+  DocumentKeptChanging: new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
+  PageCrashed: new Page.PageCrashed({ url: "https://a.test/" }),
+  UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" })
+}
+
 describe("diagnosticError", () => {
-  it("says why the browser failed when its connection closed or it did not answer, as a Fetch's Internal does", () => {
-    assert.deepStrictEqual(
-      [
-        diagnosticError(new CdpConnectionClosed({ reason: "The browser closed the connection" })),
-        diagnosticError(new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }))
-      ],
-      [
-        { type: "Internal", message: "The browser: The browser closed the connection" },
-        { type: "Internal", message: "The browser did not answer DOM.getDocument in time" }
-      ]
-    )
+  it("gives every error a diagnosis can carry a message", () => {
+    for (const [tag, error] of Object.entries(diagnosisFailures)) {
+      assert.notStrictEqual(diagnosticError(error).message.trim(), "", tag)
+    }
   })
 
-  it("says that the page went away, and during which command, for a target that has gone", () => {
-    assert.deepStrictEqual(diagnosticError(new CdpTargetGone({ method: "DOM.getDocument" })), {
-      type: "Internal",
-      message: "The browser: the page went away during DOM.getDocument"
-    })
+  it("says of each error what a Fetch says of it, and a crashed renderer's reason", () => {
+    assert.deepStrictEqual(
+      Object.fromEntries(Object.entries(diagnosisFailures).map(([tag, error]) => [tag, diagnosticError(error)])),
+      {
+        CdpProtocolError: { type: "Internal", message: "The browser: No node found" },
+        CdpConnectionClosed: { type: "Internal", message: "The browser: The browser closed the connection" },
+        CdpTimeout: { type: "Internal", message: "The browser did not answer DOM.getDocument in time" },
+        CdpTargetGone: { type: "Internal", message: "The browser: the page went away during DOM.getDocument" },
+        DocumentKeptChanging: { type: "Internal", message: "The document kept changing while it was read" },
+        PageCrashed: { type: "NavigationFailed", message: "PAGE_CRASHED" },
+        UnreadableContent: {
+          type: "Internal",
+          message: "The page could not be read: the page's URL is not http or https"
+        }
+      }
+    )
   })
 })
 

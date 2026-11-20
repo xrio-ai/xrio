@@ -20,16 +20,8 @@ import {
   toErrorReport,
   type Verdict as VerdictName
 } from "@xrio/contract"
-import {
-  CdpConnectionClosed,
-  type CdpProtocolError,
-  CdpTargetGone,
-  CdpTimeout,
-  Page,
-  type Protocol,
-  type Targets
-} from "@xrio/driver"
-import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
+import { type CdpError, Page, type Protocol, type Targets } from "@xrio/driver"
+import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Match, Option, Schema, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { Cache } from "./Cache.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
@@ -524,12 +516,34 @@ const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
   }
 })
 
-// What a Fetch's error says of a browser whose connection closed, that did not
-// answer in time, or whose page went away while the Engine used it: these
-// errors carry no message of their own.
-const closedMessage = (error: CdpConnectionClosed) => `The browser: ${error.reason}`
-const unansweredMessage = (error: CdpTimeout) => `The browser did not answer ${error.method} in time`
-const goneMessage = (error: CdpTargetGone) => `The browser: the page went away during ${error.method}`
+/**
+ * The errors a diagnostic attempt records with `diagnosticError` instead of
+ * failing with: the browser's, a document that kept changing while it was
+ * read, a crashed renderer, and content that could not be read. A failed
+ * navigation, a network error and a target not set up are recorded where they
+ * are found, each with its own message.
+ */
+export type DiagnosisFailure = CdpError | Page.DocumentKeptChanging | Page.PageCrashed | Content.UnreadableContent
+
+/**
+ * The message of the `Internal` error a Fetch reports for each of these
+ * errors, which a diagnosis reports too. Most of them carry no message of
+ * their own, so each kind says what it is; a kind added to
+ * `DiagnosisFailure` does not compile until it has a handler here.
+ */
+const internalMessage = (error: Exclude<DiagnosisFailure, Page.PageCrashed>): string =>
+  Match.valueTags(error, {
+    CdpProtocolError: (protocolError) => `The browser: ${protocolError.message}`,
+    CdpConnectionClosed: (closed) => `The browser: ${closed.reason}`,
+    CdpTimeout: (timeout) => `The browser did not answer ${timeout.method} in time`,
+    CdpTargetGone: (gone) => `The browser: the page went away during ${gone.method}`,
+    DocumentKeptChanging: (changing) => changing.message,
+    UnreadableContent: (unreadable) => `The page could not be read: ${unreadable.reason}`
+  })
+
+// A Fetch's `Internal` error for one of these errors.
+const internal = (error: Exclude<DiagnosisFailure, Page.PageCrashed>) =>
+  Effect.fail(new Internal({ message: internalMessage(error) }))
 
 const failures = () => ({
   CountryUnavailable: (error: CountryUnavailable) => Effect.fail(countryRefused(error)),
@@ -539,36 +553,22 @@ const failures = () => ({
   RelayUnavailable: (error: RelayUnavailable) => Effect.fail(new Internal({ message: `The Relay: ${error.reason}` })),
   PersonaUnavailable: (error: PersonaUnavailable) =>
     Effect.fail(new Internal({ message: `No Persona for the Session: ${error.reason}` })),
-  CdpProtocolError: (error: CdpProtocolError) =>
-    Effect.fail(new Internal({ message: `The browser: ${error.message}` })),
-  CdpConnectionClosed: (error: CdpConnectionClosed) => Effect.fail(new Internal({ message: closedMessage(error) })),
-  CdpTimeout: (error: CdpTimeout) => Effect.fail(new Internal({ message: unansweredMessage(error) })),
-  CdpTargetGone: (error: CdpTargetGone) => Effect.fail(new Internal({ message: goneMessage(error) })),
+  CdpProtocolError: internal,
+  CdpConnectionClosed: internal,
+  CdpTimeout: internal,
+  CdpTargetGone: internal,
   TargetNotSetUp: (error: Targets.TargetNotSetUp) => Effect.fail(notSetUp(error))
 })
 
 /**
- * A typed operation failure, without browser protocol payloads. For a browser
- * whose connection closed, that did not answer in time, or whose page went
- * away, the message says so, as a Fetch's `Internal` does: those errors carry
- * no message of their own.
+ * A typed operation failure, without browser protocol payloads: a crashed
+ * renderer is `NavigationFailed` with `PAGE_CRASHED`, and every other error is
+ * `Internal`, with the message a Fetch's `Internal` gives it.
  */
-export const diagnosticError = (error: { readonly _tag: string }) => ({
-  type: error._tag === "PageCrashed" ? "NavigationFailed" as const : "Internal" as const,
-  message: error._tag === "PageCrashed" ?
-    "PAGE_CRASHED"
-    : error instanceof CdpConnectionClosed ?
-    closedMessage(error)
-    : error instanceof CdpTimeout ?
-    unansweredMessage(error)
-    : error instanceof CdpTargetGone ?
-    goneMessage(error)
-    : "message" in error && typeof error.message === "string" ?
-    error.message
-    : "reason" in error && typeof error.reason === "string" ?
-    error.reason
-    : error._tag
-})
+export const diagnosticError = (error: DiagnosisFailure): NonNullable<DiagnosticResult["error"]> =>
+  error._tag === "PageCrashed"
+    ? { type: "NavigationFailed", message: "PAGE_CRASHED" }
+    : { type: "Internal", message: internalMessage(error) }
 
 /** How an attempt ended: its page, with its Verdict, or its error. */
 type AttemptExit = Exit.Exit<{ readonly verdict: VerdictName }, { readonly _tag: string }>
@@ -1139,15 +1139,12 @@ export const make = Effect.fn("Fetcher.make")(function*() {
         // The first attempt had no time left for its page.
         NotBegun: (error) => Effect.fail(new Timeout({ message: error.message, timeoutMs }))
       }),
-      Effect.catchTag("DocumentKeptChanging", (error) => Effect.fail(new Internal({ message: error.message }))),
+      Effect.catchTag("DocumentKeptChanging", internal),
       Effect.catchTag(
         "NotHeld",
         () => Effect.fail(new Internal({ message: `The browser loaded ${withoutQuery(url)} instead of holding it` }))
       ),
-      Effect.catchTag(
-        "UnreadableContent",
-        (error) => Effect.fail(new Internal({ message: `The page could not be read: ${error.reason}` }))
-      ),
+      Effect.catchTag("UnreadableContent", internal),
       Effect.catchTags(failures()),
       Effect.catchTag("NoTurnInTime", whenNoTurn)
     )
