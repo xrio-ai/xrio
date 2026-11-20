@@ -40,6 +40,17 @@ describe("toErrorBody", () => {
     })
   })
 
+  it("reports what a script threw in details, apart from the message", () => {
+    const body = toErrorBody(
+      new ActionFailed({
+        message: "actions[0], the script: it threw, or its promise rejected; scriptError says how",
+        index: 0,
+        scriptError: "RangeError: later\n    at <anonymous>:1:7"
+      })
+    )
+    assert.deepStrictEqual(body.error.details, { index: 0, scriptError: "RangeError: later\n    at <anonymous>:1:7" })
+  })
+
   it("maps every error to a distinct wire type, covering every ErrorType", () => {
     const types = Object.values(errorInfo).map((info) => info.type)
     assert.strictEqual(new Set(types).size, types.length)

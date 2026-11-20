@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Fiber, Logger, Scope, Stream } from "effect"
+import { Clock, Duration, Effect, Exit, Fiber, Logger, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
-import { CdpTargetGone } from "../src/Errors.ts"
+import { CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
 import { attach, makeFakeBrowser, targetInfo } from "./FakeBrowser.ts"
+import { steppableWallClock } from "./SteppableClock.ts"
+
+/**
+ * A failure's tag and, for a `CdpTimeout`, its fields, which an assertion of
+ * deep equality on the error itself, by its name and message alone, would not
+ * compare.
+ */
+const timeoutOf = (failure: { readonly _tag: string }) =>
+  failure instanceof CdpTimeout
+    ? { _tag: failure._tag, method: failure.method, timeoutMs: failure.timeoutMs, sent: failure.sent }
+    : { _tag: failure._tag }
 
 describe("Connection", () => {
   it.effect("sends a command and returns its result", () =>
@@ -138,6 +149,162 @@ describe("Connection", () => {
         )
       }
       yield* connection.closed
+    }))
+
+  it.effect("writes nothing once a command's deadline has passed, and waits for an answer only until the deadline", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      const now = yield* Clock.currentTimeMillis
+      // Past: not written, and marked so.
+      const late = yield* Effect.flip(connection.send("Browser.getVersion", {}, { deadline: now }))
+      assert.deepStrictEqual(timeoutOf(late), {
+        _tag: "CdpTimeout",
+        method: "Browser.getVersion",
+        timeoutMs: 0,
+        sent: false
+      })
+      // Ahead: written, and waited for until the deadline, before the timeout's 5 seconds, which it reports.
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(connection.send("Browser.getVersion", {}, { timeout: "5 seconds", deadline: now + 1_000 }))
+      )
+      const written = yield* browser.nextSent
+      assert.strictEqual(written.method, "Browser.getVersion")
+      yield* TestClock.adjust("1 second")
+      assert.deepStrictEqual(timeoutOf(yield* Fiber.join(fiber)), {
+        _tag: "CdpTimeout",
+        method: "Browser.getVersion",
+        timeoutMs: 1_000,
+        sent: undefined
+      })
+      // A deadline gives a timeout without an end one, which it reports in whole milliseconds.
+      const endless = yield* Effect.forkChild(
+        Effect.flip(connection.send("Browser.getVersion", {}, { timeout: Duration.infinity, deadline: now + 1_020 }))
+      )
+      yield* browser.nextSent
+      yield* TestClock.adjust("20 millis")
+      assert.deepStrictEqual(timeoutOf(yield* Fiber.join(endless)), {
+        _tag: "CdpTimeout",
+        method: "Browser.getVersion",
+        timeoutMs: 20,
+        sent: undefined
+      })
+    }))
+
+  it.effect("takes an answer or a refusal read past the deadline as late, though it beat the timer, but not a detach, and a NaN deadline as passed", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      // The wall clock moves 50 ms past a 20 ms deadline while the timer, the test clock's, has not fired: as when
+      // the thread is busy until the answer is read. The connection reads answers by it.
+      const { clock, step } = yield* steppableWallClock
+      const connection = yield* Connection.make(browser.transport).pipe(Effect.provideService(Clock.Clock, clock))
+      const now = clock.currentTimeMillisUnsafe()
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(connection.send("Browser.getVersion", {}, { timeout: "5 seconds", deadline: now + 20 })).pipe(
+          Effect.provideService(Clock.Clock, clock)
+        )
+      )
+      const written = yield* browser.nextSent
+      step(50)
+      yield* browser.reply({ id: written.id, result: { product: "Chrome" } })
+      assert.deepStrictEqual(timeoutOf(yield* Fiber.join(fiber)), {
+        _tag: "CdpTimeout",
+        method: "Browser.getVersion",
+        timeoutMs: 20,
+        sent: undefined
+      })
+      // So is the browser's refusal, read past the deadline.
+      const refusedAt = clock.currentTimeMillisUnsafe()
+      const refusing = yield* Effect.forkChild(
+        Effect.flip(connection.send("Browser.getVersion", {}, { timeout: "5 seconds", deadline: refusedAt + 20 })).pipe(
+          Effect.provideService(Clock.Clock, clock)
+        )
+      )
+      const refused = yield* browser.nextSent
+      step(50)
+      yield* browser.reply({ id: refused.id, error: { code: -32602, message: "Invalid parameters" } })
+      assert.deepStrictEqual(timeoutOf(yield* Fiber.join(refusing)), {
+        _tag: "CdpTimeout",
+        method: "Browser.getVersion",
+        timeoutMs: 20,
+        sent: undefined
+      })
+      // And a target's session not found, read past the deadline, is late too; read in time, the target is gone.
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      const lost = (late: boolean) =>
+        Effect.gen(function*() {
+          const sentAt = clock.currentTimeMillisUnsafe()
+          const sending = yield* Effect.forkChild(
+            Effect.flip(connection.attached("S1").send("DOM.getDocument", {}, { deadline: sentAt + 20 })).pipe(
+              Effect.provideService(Clock.Clock, clock)
+            )
+          )
+          const command = yield* browser.nextSent
+          if (late) step(50)
+          yield* browser.reply({
+            id: command.id,
+            sessionId: "S1",
+            error: { code: -32001, message: "Session with given id not found." }
+          })
+          return (yield* Fiber.join(sending))._tag
+        })
+      assert.deepStrictEqual([yield* lost(true), yield* lost(false)], ["CdpTimeout", "CdpTargetGone"])
+      // A target's detach is no answer: read past the deadline, it is still the target gone.
+      const detaching = yield* Effect.forkChild(
+        Effect.flip(
+          connection.attached("S1").send("DOM.getDocument", {}, {
+            timeout: "5 seconds",
+            deadline: clock.currentTimeMillisUnsafe() + 20
+          })
+        ).pipe(Effect.provideService(Clock.Clock, clock))
+      )
+      yield* browser.nextSent
+      step(50)
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      assert.strictEqual((yield* Fiber.join(detaching))._tag, "CdpTargetGone")
+      const notANumber = yield* Effect.flip(connection.send("Browser.getVersion", {}, { deadline: Number.NaN }))
+      assert.deepStrictEqual(timeoutOf(notANumber), {
+        _tag: "CdpTimeout",
+        method: "Browser.getVersion",
+        timeoutMs: 0,
+        sent: false
+      })
+    }))
+
+  it.effect("judges an answer by when it was read, not by when its caller comes to it", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      // Two wall clocks, each giving the next readings asked of it, then the test clock's: the connection's,
+      // which reads the answer in time, and its caller's, which resumes past the deadline.
+      const base = yield* Clock.Clock
+      const readingsOf = (readings: Array<number>): Clock.Clock => {
+        const reading = () => readings.shift() ?? base.currentTimeMillisUnsafe()
+        return {
+          currentTimeMillisUnsafe: reading,
+          currentTimeMillis: Effect.sync(reading),
+          currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
+          currentTimeNanos: base.currentTimeNanos,
+          monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+          monotonicTimeNanos: base.monotonicTimeNanos,
+          sleep: (duration) => base.sleep(duration)
+        }
+      }
+      const reader: Array<number> = []
+      const caller: Array<number> = []
+      const connection = yield* Connection.make(browser.transport).pipe(
+        Effect.provideService(Clock.Clock, readingsOf(reader))
+      )
+      const deadline = base.currentTimeMillisUnsafe() + 20
+      const fiber = yield* Effect.forkChild(
+        connection.send("Browser.getVersion", {}, { timeout: "5 seconds", deadline }).pipe(
+          Effect.provideService(Clock.Clock, readingsOf(caller))
+        )
+      )
+      const written = yield* browser.nextSent
+      reader.push(deadline - 1)
+      caller.push(deadline + 30, deadline + 30)
+      yield* browser.reply({ id: written.id, result: { product: "Chrome" } })
+      assert.strictEqual((yield* Fiber.join(fiber)).product, "Chrome")
     }))
 
   it.effect("reports a timeout shorter than a millisecond in whole milliseconds", () =>

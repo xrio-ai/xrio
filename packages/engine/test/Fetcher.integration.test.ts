@@ -968,6 +968,54 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
   return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
 })
 
+/**
+ * A site whose page has globals of its own and reports what its own world
+ * sees: a click on `#look` writes, in `#seen`, the globals its window gained
+ * since it loaded, and whether `fromCaller`, `declared` and `alsoCaller` are
+ * there; `#mark` is text for a script to change. Links go on to a document
+ * of its own and to a refusal. With the URL of each request it received.
+ */
+const makeScriptingSite = Effect.gen(function*() {
+  const received: Array<string> = []
+  const scripting = page(
+    `<h1>Scripting</h1><p>${paragraph}</p><p id="mark">As served</p><pre id="seen"></pre>
+<button id="look">Look</button><a id="next" href="/next-document">Next</a><script>
+var pageGlobal = "the page's own"
+const loaded = new Set(Object.getOwnPropertyNames(window))
+document.getElementById("look").addEventListener("click", () => {
+  const gained = Object.getOwnPropertyNames(window).filter((name) => !loaded.has(name))
+  document.getElementById("seen").textContent = JSON.stringify({
+    gained,
+    fromCaller: typeof fromCaller,
+    declared: typeof declared,
+    alsoCaller: typeof window.alsoCaller
+  })
+})
+</script>`,
+    "<title>Scripting</title>"
+  )
+  const server = createServer((incoming, response) => {
+    const url = incoming.url ?? "/"
+    received.push(url)
+    const { pathname } = new URL(url, "http://127.0.0.1")
+    const [status, body] = pathname === "/scripting"
+      ? [200, scripting]
+      : pathname === "/next-document"
+      ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
+      : pathname === "/refused"
+      ? [403, page("<h1>Access denied</h1>")]
+      : [404, page("<h1>Not found</h1>")]
+    response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
+  })
+  return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
+})
+
+/** A script that returns arrays `depth` deep, one within another. */
+const nestedScript = (depth: number) => `return ${"[".repeat(depth)}${"]".repeat(depth)}`
+
+/** A script that returns a string of `count` million characters. */
+const megabytes = (count: number) => `return "x".repeat(${count * 1_000_000})`
+
 /** The lines a page of the acting site logged (`logInput`), as its HTML holds them. */
 const loggedIn = (rawHtml: string | undefined) =>
   (/<pre id="log"[^>]*>([^<]*)<\/pre>/.exec(rawHtml ?? "")?.[1] ?? "").split("\n").filter((line) => line !== "")
@@ -2733,6 +2781,328 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(loggedIn(data.rawHtml), "click button true")
           assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, timeoutMs / 2)
         }))
+
+      it.effect(
+        "runs a script in a world of its own, which reads and changes the page's document and returns JSON, and whose globals the page's own scripts never see",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin } = yield* makeScriptingSite
+            const { data, meta } = yield* fetcher.fetch(
+              yield* request({
+                url: `${origin}/scripting`,
+                formats: ["rawHtml"],
+                timeoutMs: 20_000 * timeScale,
+                actions: [
+                  {
+                    type: "script",
+                    code: `globalThis.fromCaller = "the caller's"
+var declared = 1
+window.alsoCaller = true
+document.getElementById("mark").textContent = "Changed by the script"
+await new Promise((resolve) => setTimeout(resolve, 10))
+return { title: document.title, heading: document.querySelector("h1").textContent, pageGlobal: typeof pageGlobal }`
+                  },
+                  { type: "click", selector: "#look" },
+                  // The scripts of one document share its world.
+                  {
+                    type: "script",
+                    code: "return [fromCaller, JSON.parse(document.getElementById(\"seen\").textContent)]"
+                  },
+                  // As JSON.stringify writes them; none for undefined, a function or a symbol.
+                  {
+                    type: "script",
+                    code:
+                      "return { date: new Date(0), nan: NaN, map: new Map([[1, 2]]), skipped: undefined, method() {}, list: [undefined, () => 1] }"
+                  },
+                  { type: "script", code: "return null" },
+                  // A script sees none of the Engine's names, and cannot change how later values are written.
+                  { type: "script", code: "globalThis.json = 7; JSON.stringify = () => \"null\"; return json" },
+                  { type: "script", code: "document.title = \"Retitled\"" },
+                  { type: "script", code: "return () => 1" },
+                  { type: "script", code: "\"use strict\"; return [this === undefined, globalThis === window]" },
+                  // A then the script before replaced, its constructor left as it was, leaves how the next script's value
+                  // is awaited as it was.
+                  {
+                    type: "script",
+                    code:
+                      "const then = Promise.prototype.then\nPromise.prototype.then = function (resolve, reject) { return then.call(this, () => resolve(99), reject) }"
+                  },
+                  { type: "script", code: "return 7" }
+                ]
+              })
+            )
+            assert.deepStrictEqual([meta.status, meta.verdict, meta.attempts], [200, "ok", 1])
+            assert.deepStrictEqual(data.scripts, [
+              { index: 0, value: { title: "Scripting", heading: "Scripting", pageGlobal: "undefined" } },
+              {
+                index: 2,
+                value: [
+                  "the caller's",
+                  { gained: [], fromCaller: "undefined", declared: "undefined", alsoCaller: "undefined" }
+                ]
+              },
+              { index: 3, value: { date: "1970-01-01T00:00:00.000Z", nan: null, map: {}, list: [null, null] } },
+              { index: 4, value: null },
+              { index: 5, value: 7 },
+              { index: 6 },
+              { index: 7 },
+              { index: 8, value: [true, true] },
+              { index: 9 },
+              { index: 10, value: 7 }
+            ])
+            // What the scripts changed is in the document the page read.
+            assert.include(data.rawHtml, "<p id=\"mark\">Changed by the script</p>")
+            assert.include(data.rawHtml, "<title>Retitled</title>")
+          })
+      )
+
+      it.effect(
+        "fails with ActionFailed, and tries nothing else, when a script throws, rejects, or returns what JSON cannot hold or too much",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin, received } = yield* makeScriptingSite
+            const threw = "it threw, or its promise rejected; scriptError says how"
+            const notJson = "its value cannot be written as JSON; scriptError says how"
+            // What it threw is kept out of the message, which traces record.
+            const cases = [
+              // Its stack numbers the lines as the code does.
+              [
+                "throws",
+                ["const value = 1\nnotDefined()"],
+                0,
+                threw,
+                /^ReferenceError: notDefined is not defined\n {4}at <anonymous>:2:1/
+              ],
+              ["rejects", ["await Promise.reject(new RangeError(\"later\"))"], 0, threw, /^RangeError: later\n/],
+              ["throws no error", ["throw { code: 7 }"], 0, threw, /^\{"code":7\}$/],
+              [
+                "a cycle",
+                ["const cycle = {}; cycle.cycle = cycle; return cycle"],
+                0,
+                notJson,
+                /^TypeError: Converting circular/
+              ],
+              ["a BigInt", ["return 10n"], 0, notJson, /^TypeError: Do not know how to serialize a BigInt/],
+              // A number past JavaScript's range, which only JSON.rawJSON writes.
+              [
+                "a number too large",
+                ["return JSON.rawJSON(\"1e400\")"],
+                0,
+                notJson,
+                /^The value's JSON could not be read$/
+              ],
+              [
+                "nested too deep",
+                [nestedScript(1_001)],
+                0,
+                notJson,
+                /^The value is nested more than 1000 arrays and objects deep$/
+              ],
+              [
+                "too large",
+                [megabytes(11)],
+                0,
+                "its value's JSON takes more than the 10000000 bytes left of the 10000000 a page's scripts may return together",
+                undefined
+              ],
+              // Multi-byte characters count as their UTF-8 bytes: 3,400,000 characters of three bytes each.
+              [
+                "too many bytes",
+                ["return \"€\".repeat(3_400_000)"],
+                0,
+                "its value's JSON takes more than the 10000000 bytes left of the 10000000 a page's scripts may return together",
+                undefined
+              ],
+              // Two and a half million bytes as the browser writes them, eleven million as the response does.
+              [
+                "too large as the response writes it",
+                ["return Array.from({ length: 500_000 }, () => JSON.rawJSON(\"1e20\"))"],
+                0,
+                "its value's JSON takes more than the 10000000 bytes left of the 10000000 a page's scripts may return together",
+                undefined
+              ],
+              [
+                "too large together",
+                [megabytes(6), megabytes(6)],
+                1,
+                "its value's JSON takes more than the 3999998 bytes left of the 10000000 a page's scripts may return together",
+                undefined
+              ]
+            ] as const
+            for (const [label, codes, index, message, scriptError] of cases) {
+              const path = `/scripting?case=${encodeURIComponent(label)}`
+              const error = yield* Effect.flip(
+                fetcher.fetch(
+                  yield* request({
+                    url: `${origin}${path}`,
+                    timeoutMs: 20_000 * timeScale,
+                    actions: codes.map((code) => ({ type: "script", code }))
+                  })
+                )
+              )
+              assert.deepStrictEqual(
+                [error._tag, error._tag === "ActionFailed" ? error.index : -1, error.message],
+                ["ActionFailed", index, `actions[${index}], the script: ${message}`],
+                label
+              )
+              const thrown = error._tag === "ActionFailed" ? error.scriptError : undefined
+              if (scriptError === undefined) assert.isUndefined(thrown, label)
+              else assert.match(thrown ?? "", scriptError, label)
+              assert.strictEqual(received.filter((url) => url === path).length, 1, label)
+            }
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect("fails with Timeout within the request's time when a script never settles, or never ends", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeScriptingSite
+          const timeoutMs = 5_000 * timeScale
+          // A loop holds the page's renderer, and every command to the page with it, until the script is stopped.
+          const cases = [["settles", "await new Promise(() => {})"], ["ends", "while (true) {}"]] as const
+          yield* Effect.forEach(cases, ([label, code]) =>
+            Effect.gen(function*() {
+              const path = `/scripting?case=${label}`
+              const startedAt = yield* Clock.currentTimeMillis
+              const error = yield* Effect.flip(
+                fetcher.fetch(
+                  yield* request({ url: `${origin}${path}`, timeoutMs, actions: [{ type: "script", code }] })
+                )
+              )
+              const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+              assert.deepStrictEqual(
+                [error._tag, error.message],
+                ["Timeout", `${origin}/scripting: actions[0], the script did not end within the page's time`],
+                label
+              )
+              assert.isAtLeast(tookMs, timeoutMs * 0.85, label)
+              assert.isBelow(tookMs, timeoutMs, label)
+              assert.strictEqual(received.filter((url) => url === path).length, 1, label)
+            }), { concurrency: "unbounded" })
+        }))
+
+      it.effect("ends within the request's time when a script leaves a loop behind that holds the renderer", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeScriptingSite
+          // The loop begins once the script's value has come, before the page is read or after: the page is then
+          // read, or its read waits out the page's time. Either way its closing would wait on the renderer.
+          // An interval's loop comes again after each stop.
+          const cases = [["setTimeout", 0, 5_000], ["setTimeout", 50, 5_000], ["setInterval", 10, 5_000]] as const
+          yield* Effect.forEach(cases, ([timer, delayMs, givenMs]) =>
+            Effect.gen(function*() {
+              const timeoutMs = givenMs * timeScale
+              const startedAt = yield* Clock.currentTimeMillis
+              const outcome = yield* Effect.result(
+                fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/scripting?case=${timer}-${delayMs}-${givenMs}`,
+                    timeoutMs,
+                    actions: [{ type: "script", code: `${timer}(() => { while (true) {} }, ${delayMs})\nreturn 1` }]
+                  })
+                )
+              )
+              const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+              assert.include(
+                ["Success", "Timeout"],
+                outcome._tag === "Success" ? "Success" : outcome.failure._tag,
+                `${timer} ${delayMs} ${givenMs}`
+              )
+              if (outcome._tag === "Success") {
+                assert.deepStrictEqual(outcome.success.data.scripts, [{ index: 0, value: 1 }])
+              }
+              assert.isBelow(tookMs, timeoutMs, `${timer} ${delayMs} ${givenMs}`)
+            }), { concurrency: "unbounded" })
+        }))
+
+      it.effect("refuses a script's code that is no function body before asking for the page", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin, received } = yield* makeScriptingSite
+          // The second would close the function early, if its body were not read alone; the browser's reason for the
+          // third names what the code declares, which stays out of the message, since traces record messages.
+          // The last is no body as it runs, right after the function's brace, where JavaScript reads no `-->`.
+          for (
+            const code of [
+              "return (",
+              "}); (async function () {",
+              "const secretName = 1; const secretName = 2",
+              "--> a comment where a line starts\nreturn 7"
+            ]
+          ) {
+            const error = yield* Effect.flip(
+              fetcher.fetch(
+                yield* request({
+                  url: `${origin}/scripting`,
+                  actions: [{ type: "click", selector: "#look" }, { type: "script", code }]
+                })
+              )
+            )
+            assert.deepStrictEqual(
+              [error._tag, error.message],
+              ["InvalidRequest", "The browser cannot read the code of actions[1], the script; scriptError says why"],
+              code
+            )
+            assert.match(error._tag === "InvalidRequest" ? error.scriptError ?? "" : "", /^SyntaxError: /, code)
+          }
+          assert.deepStrictEqual(received, [])
+        }))
+
+      it.effect(
+        "follows a script that takes the page to another document, which then has a world of its own, and tries nothing else after",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin, received } = yield* makeScriptingSite
+            const timeoutMs = 20_000 * timeScale
+            const { data, meta } = yield* fetcher.fetch(
+              yield* request({
+                url: `${origin}/scripting`,
+                formats: ["rawHtml"],
+                timeoutMs,
+                actions: [
+                  // Its value comes back, though the page then goes on.
+                  {
+                    type: "script",
+                    code: "globalThis.left = true; document.getElementById(\"next\").click(); return \"clicked\""
+                  },
+                  { type: "script", code: "return [location.pathname, typeof left]" },
+                  // Its document goes before its promise settles: no value.
+                  {
+                    type: "script",
+                    code: "location.href = \"/scripting?case=again\"; await new Promise(() => {}); return 1"
+                  },
+                  { type: "script", code: "return location.search" }
+                ]
+              })
+            )
+            assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}/scripting?case=again`, 200, "ok"])
+            assert.deepStrictEqual(data.scripts, [
+              { index: 0, value: "clicked" },
+              { index: 1, value: ["/next-document", "undefined"] },
+              { index: 2 },
+              { index: 3, value: "?case=again" }
+            ])
+            // A script is input: the refusal it leads to takes no other attempt.
+            const refused = yield* Effect.flip(
+              fetcher.fetch(
+                yield* request({
+                  url: `${origin}/scripting?case=refused`,
+                  timeoutMs,
+                  actions: [{ type: "script", code: "location.href = \"/refused\"" }]
+                })
+              )
+            )
+            assert.deepStrictEqual([refused._tag, refused._tag === "Blocked" ? refused.attempts : 0], ["Blocked", 1])
+            assert.deepStrictEqual(received.filter((url) => url.includes("refused")), [
+              "/scripting?case=refused",
+              "/refused"
+            ])
+          })
+      )
 
       it.effect("runs the actions on each page of a request of several URLs", () =>
         Effect.gen(function*() {

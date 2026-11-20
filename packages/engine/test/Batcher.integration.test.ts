@@ -104,6 +104,29 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
           assert.deepStrictEqual(yield* eventsOf(batch, 4), events.slice(4))
         }))
 
+      it.effect("runs each page's script, and keeps its value in the page's stored outcome", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* ArticleSite
+          const urls = [site.url("127.0.0.1", "/article/rivers"), site.url("localhost", "/article/lakes")]
+          const batch = yield* batcher.submit(
+            new BatchRequest({
+              urls: Schema.decodeUnknownSync(BatchRequest.fields.urls)(urls),
+              timeoutMs: 30_000 * timeScale,
+              actions: [{ type: "script", code: "return [location.host, location.pathname]" }]
+            })
+          )
+          yield* eventsOf(batch)
+          const pages = (yield* batcher.pages(batch)).pages
+          const expected: ReadonlyArray<unknown> = urls.map((url) => [
+            { index: 0, value: [new URL(url).host, new URL(url).pathname] }
+          ])
+          assert.deepStrictEqual(
+            pages.map((page): unknown => page.status === "succeeded" ? page.data.scripts : page.status),
+            expected
+          )
+        }))
+
       it.effect("reports each page as it ends, while the others are still fetched", () =>
         Effect.gen(function*() {
           const batcher = yield* Batcher

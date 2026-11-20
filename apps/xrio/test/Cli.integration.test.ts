@@ -324,6 +324,46 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.include(ran.stdout, "Shown after two clicks")
     }))
 
+  it.effect("runs a script action in the page, and writes its value with --json", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const ran = yield* xrio([
+        "fetch",
+        `${origin}/acting`,
+        "--action",
+        JSON.stringify({ type: "click", selector: "#show" }),
+        "--action",
+        JSON.stringify({
+          type: "script",
+          code: "return [...document.querySelectorAll(\"button\")].map((button) => button.id)"
+        }),
+        "--json",
+        ...settings(origin)
+      ])
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      const response = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchResponse))(ran.stdout.trim())
+      assert.deepStrictEqual(response.data.scripts, [{ index: 1, value: ["show", "more"] }])
+    }))
+
+  it.effect("writes what a script threw on the lines after its error, its control characters shown, not sent", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      const ran = yield* xrio([
+        "fetch",
+        `${origin}/acting`,
+        "--action",
+        // What it throws can hold the page's text, a terminal's control characters included.
+        JSON.stringify({ type: "script", code: "throw new RangeError(\"out of range\\u001b[2K\\rhidden\")" }),
+        ...settings(origin)
+      ])
+      assert.strictEqual(ran.code, exitCodes.action_failed, ran.stderr)
+      assert.match(
+        ran.stderr,
+        /^xrio: action_failed: actions\[0\], the script: it threw, or its promise rejected; scriptError says how\nRangeError: out of range\\u001b\[2K\\u000dhidden\n {4}at /m
+      )
+      assert.notInclude(ran.stderr, "\u001b")
+    }))
+
   it.effect("exits with the code of a failed action when an action's element is not there, and says which", () =>
     Effect.gen(function*() {
       const { origin } = yield* site

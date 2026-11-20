@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Deferred, Duration, Effect, Exit, Option, Queue, Schema, Scope, Stream } from "effect"
+import { Cause, Clock, Deferred, Duration, Effect, Exit, Option, Queue, Schema, Scope, Stream } from "effect"
 import {
   type CdpBrowserError,
   CdpConnectionClosed,
@@ -41,6 +41,20 @@ export type CdpSessionId = string
 export interface SendOptions {
   /** How long to wait for the answer. Defaults to 30 seconds. */
   readonly timeout?: Duration.Input
+  /**
+   * When the command must have been answered by, in milliseconds since the
+   * epoch, by the effect's clock. Read once the message is made: past it,
+   * nothing is sent, and the command fails with a `CdpTimeout` whose `sent`
+   * is `false`. Otherwise the message goes to the transport with it, which
+   * drops it should it pass before the message is written, and the answer is
+   * waited for until it at most, and within `timeout` too. An answer read past
+   * it, by the clock the connection was made with, which reads the answers, a
+   * result or the browser's refusal, a target's session not found among them,
+   * fails as a `CdpTimeout` too, though it beat the timer; a target's
+   * detach, which is no answer, fails as `CdpTargetGone` whenever it is read;
+   * and a deadline that is no number has passed.
+   */
+  readonly deadline?: number
 }
 
 /**
@@ -58,7 +72,12 @@ export interface Transport {
    * once only: a second run would split the messages between the two.
    */
   readonly incoming: Stream.Stream<string, CdpConnectionClosed>
-  readonly send: (message: string) => Effect.Effect<void, CdpConnectionClosed>
+  /**
+   * Sends one message. With `deadline`, in milliseconds since the epoch by
+   * the effect's clock, a transport that holds messages before it writes
+   * them drops one whose deadline has passed by then.
+   */
+  readonly send: (message: string, deadline?: number) => Effect.Effect<void, CdpConnectionClosed>
 }
 
 /**
@@ -189,11 +208,18 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   let nextId = 1
   let closedReason: string | undefined
 
+  // When the connection read each command's answer, a result or a refusal, by the clock of the connection's
+  // own fiber, which reads them: only an answer can be late, not a target's detach, and only by when it was read,
+  // not by when its caller comes to it.
+  const clock = yield* Clock.Clock
+  const answeredAt = new WeakMap<Pending, number>()
+
   const answer = (frame: Frames.Response) => {
     const request = pending.get(frame.id)
     // Absent when the command has already timed out.
     if (request === undefined) return
     pending.delete(frame.id)
+    answeredAt.set(request, clock.currentTimeMillisUnsafe())
     if (frame.error === undefined) {
       request.settle(Exit.succeed(frame.result ?? {}))
     } else if (request.target !== undefined && frame.error.code === sessionNotFound) {
@@ -319,19 +345,41 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       const { entry, deferred } = waiting()
       pending.set(id, entry)
       const timeout = options?.timeout ?? defaultTimeout
-      return transport.send(JSON.stringify({
+      const message = JSON.stringify({
         id,
         method,
         params: params ?? {},
         ...(entry.target === undefined ? {} : { sessionId: entry.target.cdpSessionId })
-      })).pipe(
-        Effect.andThen(Deferred.await(deferred)),
-        Effect.timeoutOrElse({
-          duration: timeout,
-          orElse: () => Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(timeout)) }))
-        }),
-        Effect.ensuring(Effect.sync(() => pending.delete(id)))
-      )
+      })
+      const deadline = options?.deadline
+      return Effect.flatMap(Clock.currentTimeMillis, (now) => {
+        // Read once the message is made, right before it goes to the transport. A deadline that is no number,
+        // `NaN`, has passed.
+        if (deadline !== undefined && !(now < deadline)) {
+          return Effect.fail(new CdpTimeout({ method, timeoutMs: 0, sent: false }))
+        }
+        // The wait a deadline leaves, which is finite even when `timeout` is not, is what a timeout reports.
+        const wait = deadline === undefined
+          ? Duration.fromInputUnsafe(timeout)
+          : Duration.min(Duration.fromInputUnsafe(timeout), Duration.millis(deadline - now))
+        return transport.send(message, deadline).pipe(
+          Effect.andThen(Deferred.await(deferred)),
+          Effect.timeoutOrElse({
+            duration: wait,
+            orElse: () => Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
+          }),
+          // An answer read past the deadline, a result or the browser's refusal, a target's session not found
+          // among them, is late, though it beat the timer, as it can when the thread was busy. A target's detach,
+          // which is no answer, is reported as it is.
+          Effect.exit,
+          Effect.flatMap((outcome) => {
+            const readAt = answeredAt.get(entry)
+            return deadline === undefined || readAt === undefined || readAt <= deadline
+              ? outcome
+              : Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
+          })
+        )
+      }).pipe(Effect.ensuring(Effect.sync(() => pending.delete(id))))
     }).pipe(Effect.withSpan("Connection.send", { attributes: { method } }))
 
   // Registers `listener` for `events` until the calling scope closes.

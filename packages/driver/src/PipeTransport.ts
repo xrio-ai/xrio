@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Effect, Queue, Stream } from "effect"
+import { Cause, Clock, Effect, Queue, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import type { Transport } from "./Connection.ts"
 import { CdpConnectionClosed } from "./Errors.ts"
@@ -15,14 +15,24 @@ export const eventFd = 4
 /**
  * A transport over the pipes of a browser started with
  * `--remote-debugging-pipe`. Messages are written by a single fiber, in the
- * order they were sent, until the scope closes or writing fails. After that,
- * sending fails at once instead of waiting for answers that cannot come.
+ * order they were sent, until the scope closes or writing fails; one whose
+ * deadline has passed by its turn, once it is encoded, is dropped. After
+ * that, sending fails at once instead of waiting for answers that cannot
+ * come.
  */
 export const make = Effect.fn("PipeTransport.make")(function*(handle: ChildProcessSpawner.ChildProcessHandle) {
-  const outgoing = yield* Queue.unbounded<string>()
+  const outgoing = yield* Queue.unbounded<{ readonly message: string; readonly deadline: number | undefined }>()
 
   yield* Stream.fromQueue(outgoing).pipe(
-    Stream.map(encodeMessage),
+    // One at a time, so that each message's deadline is read at its turn, once the one before has been written.
+    Stream.rechunk(1),
+    Stream.map(({ message, deadline }) => ({ bytes: encodeMessage(message), deadline })),
+    // A message whose deadline passed while it waited, or while it was encoded, is dropped: its command has
+    // already timed out. It is read last before the write, which nothing else then precedes.
+    Stream.filterEffect(({ deadline }) =>
+      deadline === undefined ? Effect.succeed(true) : Effect.map(Clock.currentTimeMillis, (now) => now < deadline)
+    ),
+    Stream.map(({ bytes }) => bytes),
     Stream.run(handle.getInputFd(commandFd)),
     // Interruption is the normal end, when the scope closes.
     Effect.catchCause((cause) =>
@@ -39,8 +49,8 @@ export const make = Effect.fn("PipeTransport.make")(function*(handle: ChildProce
     incoming: decodeMessages(handle.getOutputFd(eventFd)).pipe(
       Stream.mapError((error) => new CdpConnectionClosed({ reason: `The browser pipe failed: ${error.message}` }))
     ),
-    send: (message) =>
-      Queue.offer(outgoing, message).pipe(
+    send: (message, deadline) =>
+      Queue.offer(outgoing, { message, deadline }).pipe(
         Effect.flatMap((accepted) =>
           accepted ? Effect.void : Effect.fail(new CdpConnectionClosed({ reason: "The browser pipe is closed" }))
         )

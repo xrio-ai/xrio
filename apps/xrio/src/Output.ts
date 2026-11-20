@@ -76,10 +76,24 @@ export const writePages = Effect.fn("Output.writePages")(function*(response: Fet
 })
 
 /**
+ * `text` with each control character but the line break and the tab written
+ * as its JavaScript escape, such as `\u001b`, so that the terminal shows it
+ * rather than acts on it.
+ */
+const printable = (text: string) =>
+  text.replaceAll(
+    // oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,
+    (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`
+  )
+
+/**
  * Writes an error and ends with `code`: with `--json` as the error body every
  * interface uses, on standard output where the envelope would have been;
  * otherwise as a line on standard error, which says whether trying again may
- * work.
+ * work, followed, for a script that threw, whose value JSON cannot hold or
+ * whose code cannot be read, by its `scriptError`, its control characters
+ * escaped.
  */
 export const failWith = Effect.fn("Output.failWith")(
   function*(error: XrioError, requestId: string, json: boolean, code: number = exitCodes[errorInfo[error._tag].type]) {
@@ -88,6 +102,13 @@ export const failWith = Effect.fn("Output.failWith")(
     } else {
       const { retryable, type } = errorInfo[error._tag]
       yield* writeLine("stderr", `xrio: ${type}: ${error.message}${retryable ? " (trying again may work)" : ""}`)
+      // What a script threw, or why its code cannot be read, on the lines after, as `--json` gives it in
+      // `details`. A page can write what a script throws, so its control characters are shown rather than sent
+      // to the terminal, where they could move the cursor over the line above, or hide it.
+      const scriptError = error._tag === "ActionFailed" || error._tag === "InvalidRequest"
+        ? error.scriptError
+        : undefined
+      if (scriptError !== undefined) yield* writeLine("stderr", printable(scriptError))
     }
     return yield* new Exit({ code })
   }

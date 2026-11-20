@@ -1,8 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Duration, Effect, Option, Ref, Result, Schema, type Scope, Semaphore, Stream } from "effect"
+import {
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Ref,
+  Result,
+  Schema,
+  type Scope,
+  Semaphore,
+  Stream
+} from "effect"
+import { Buffer } from "node:buffer"
 import { randomBytes } from "node:crypto"
-import type { EventParams } from "./Connection.ts"
-import type { CdpError } from "./Errors.ts"
+import type { EventParams, SendOptions } from "./Connection.ts"
+import { type CdpError, CdpTimeout } from "./Errors.ts"
 import type { Page as PageDomain, Runtime } from "./generated/protocol.ts"
 import type { Page } from "./Page.ts"
 
@@ -26,22 +40,53 @@ export interface IsolatedWorld {
   /**
    * Evaluates a JavaScript expression in the world, waits for the promise it
    * returns, if it returns one, and returns its value as JSON: `None` when
-   * the value has none, as with `undefined` or a function. Inside, `this` is
-   * the world's global object. For statements, wrap them in an async
-   * function and call it.
+   * `JSON.stringify` writes none for it, as for `undefined`, a symbol, or a
+   * function without `toJSON`. Inside, `this` is the world's global object.
+   * For statements, wrap them in an async function and call it. The
+   * expression starts the first line of the code the browser compiles, so
+   * that an error's stack numbers its lines as the expression does.
    *
    * Fails with `EvaluationError` when the expression throws, its promise
    * rejects or its value cannot become JSON, as with a cycle; with
-   * `WorldUnavailable` when the frame went to another document during each
-   * of three attempts to create the world; with `CdpTimeout` when the value
-   * takes longer than `timeout`, though the code goes on running in the
-   * world; and with another `CdpError` when the browser refuses a command,
+   * `ValueTooLarge` when the value's JSON takes more than `maxBytes`; with
+   * `DocumentLeft` when the frame went to another document, or the page
+   * closed, before the value came; with `WorldUnavailable` when the frame
+   * went to another document during each of three attempts to create the
+   * world; with `CdpTimeout` when the value takes longer than `timeout`, or
+   * comes past `deadline`, though the code goes on running in the world (see
+   * `stop`); and with another `CdpError` when the browser refuses a command,
    * as for a frame that has gone or is in another renderer process.
    */
   readonly evaluate: (
     expression: string,
     options?: EvaluateOptions
-  ) => Effect.Effect<Option.Option<Schema.Json>, EvaluationError | WorldUnavailable | CdpError>
+  ) => Effect.Effect<
+    Option.Option<Schema.Json>,
+    EvaluationError | ValueTooLarge | DocumentLeft | WorldUnavailable | CdpError
+  >
+  /**
+   * Stops the JavaScript running in the page, and lets no more run there:
+   * code that never ends, as a loop, the world's own or one a timer of its
+   * starts again and again, keeps the renderer from answering any command
+   * for the page, those that close it included. The browser stops whatever
+   * runs at that moment, which may be the page's own script, and runs none of
+   * the page's from then on, so this is for a page about to close. The
+   * browser answers both commands at once, even while code holds the
+   * renderer; each waits `timeout` at most, 50 ms unless given. With a
+   * `timeout` of 0, both are sent and not waited for: their answers, or 50
+   * ms, end them apart from the caller, as for a page closing with no time
+   * left. With a `deadline`, a time in the clock's milliseconds, both are
+   * sent apart from the caller too, each still waiting `timeout`, or 50 ms for
+   * a `timeout` of 0, and the caller waits for their answers only until the
+   * earlier of `timeout` and `deadline`, read once both sends have started, so
+   * that no time spent sending them moves the end of the caller's wait; one
+   * that has passed by then waits for none. Their answers are then not used:
+   * the stop succeeds, as one for a page about to close, whatever the browser
+   * answered. The wait can end while the commands are still queued for the
+   * browser, as behind a write the pipe has not finished; they stay queued for
+   * it while the pipe is open.
+   */
+  readonly stop: (timeout?: Duration.Input, deadline?: number) => Effect.Effect<void, CdpError>
   /**
    * Subscribes to the calls of the world's bindings and to its console
    * messages, delivered in the order they were made. As with a channel's
@@ -62,12 +107,47 @@ export interface IsolatedWorldOptions {
    * not share one.
    */
   readonly bindings?: ReadonlyArray<string>
+  /**
+   * Whether the world's scope closes only as its page closes, so that closing
+   * it removes nothing: its bindings and handles go with the page. Otherwise
+   * closing the scope removes its bindings, each command waiting half a
+   * second at most.
+   */
+  readonly closesWithPage?: boolean
 }
 
 /** How to evaluate an expression. */
 export interface EvaluateOptions {
-  /** How long to wait for the value. Defaults to the connection's 30 seconds. */
+  /**
+   * How long to wait for the value, and for each command that creates the
+   * world first. With no `deadline` either, each command waits the
+   * connection's 30 seconds; with one, each waits what is left until it.
+   */
   readonly timeout?: Duration.Input
+  /**
+   * The time by which the value must come, in the clock's milliseconds, read
+   * as it is rather than from when the evaluation starts, so that a caller's
+   * deadline is not moved by the time before the call. With `timeout` too,
+   * the earlier of the two holds.
+   */
+  readonly deadline?: number
+  /**
+   * The most bytes the value's JSON may take, in UTF-8, as a whole number:
+   * a fraction counts as the whole number below it. A larger value is
+   * refused in the world, before it is sent, when its length alone shows it,
+   * and otherwise once it arrives. Without one, any value one string holds.
+   */
+  readonly maxBytes?: number
+  /**
+   * Told `true` right before the code is sent to the browser, from when it
+   * may run, and `false` if it then never ran: when the browser answers so,
+   * as when the frame had gone to another document first and the code is
+   * sent once more in the world created again; or when the evaluation's time
+   * runs out before the code is sent, the time the callback takes included,
+   * and nothing is sent. It is a plain function, called as the command goes
+   * out; the time it takes counts against `timeout` and `deadline`.
+   */
+  readonly onRunning?: (running: boolean) => void
 }
 
 /** The `console` methods that write their arguments as they are. */
@@ -137,10 +217,62 @@ export interface ConsoleMessage {
 /** What a world reports while code runs in it. */
 export type WorldEvent = BindingCalled | ConsoleMessage
 
-/** The expression threw, its promise rejected, or its value could not become JSON. */
+/**
+ * The expression threw or its promise rejected (`threw`), or its value could
+ * not become JSON (`notJson`): `JSON.stringify` threw on it, as for a cycle, a
+ * BigInt or a `toJSON` that throws; it is nested more than `maxValueDepth`
+ * arrays and objects deep; or its JSON could not be read, as for a number past
+ * JavaScript's range. The message says only which, since what was thrown can
+ * hold anything the code or the page held, and traces record messages.
+ */
 export class EvaluationError extends Schema.TaggedError<EvaluationError>()("EvaluationError", {
-  /** What was thrown: an error with its stack, and any other value as text or JSON. */
-  message: Schema.String
+  message: Schema.String,
+  kind: Schema.Literals(["threw", "notJson"]),
+  /**
+   * What was thrown: an error with its stack, and any other value as text or
+   * JSON; for `notJson`, why: the text of what `JSON.stringify` threw, without
+   * a stack, or that it cannot be written as text, or the driver's own, for a
+   * value nested too deep or JSON it cannot read.
+   */
+  thrown: Schema.String
+}) {}
+
+const evaluationError = (kind: EvaluationError["kind"], thrown: string) =>
+  new EvaluationError({
+    message: kind === "threw" ? "The expression threw, or its promise rejected" : "The value cannot become JSON",
+    kind,
+    thrown
+  })
+
+/**
+ * The most arrays and objects one within another that a value may have: a
+ * value nested deeper, which the browser writes as JSON, can be more than
+ * Node writes again, as older versions of V8 write it with a call for each
+ * level.
+ */
+export const maxValueDepth = 1_000
+
+/** The value's JSON takes more bytes than the evaluation allowed (`EvaluateOptions.maxBytes`). */
+export class ValueTooLarge extends Schema.TaggedError<ValueTooLarge>()("ValueTooLarge", {
+  /** The limit, as a whole number of bytes. */
+  maxBytes: Schema.Int
+}) {}
+
+/** `EvaluateOptions.maxBytes` as a whole number of bytes, or none for no limit. */
+const limitOf = (maxBytes: number | undefined) =>
+  maxBytes === undefined || maxBytes === Number.POSITIVE_INFINITY
+    ? undefined
+    : Number.isNaN(maxBytes)
+    ? 0
+    : Math.max(0, Math.floor(maxBytes))
+
+/**
+ * The frame went to another document, or the page closed, while the value
+ * was awaited, as when the code itself sets `location` and then waits: the
+ * code ran, at least in part, and its value is lost.
+ */
+export class DocumentLeft extends Schema.TaggedError<DocumentLeft>()("DocumentLeft", {
+  frameId: Schema.String
 }) {}
 
 /**
@@ -159,13 +291,89 @@ const contextGone = "Cannot find context with specified id"
 
 const isContextGone = (error: CdpError) => error._tag === "CdpProtocolError" && error.message === contextGone
 
+/**
+ * The browser's answer to an evaluation whose document went away, or whose
+ * page closed, before its value came, whether the frame stayed in its
+ * renderer process or not: the code had begun.
+ */
+const documentGone = "Inspected target navigated or closed"
+
+const isDocumentGone = (error: { readonly _tag: string; readonly message?: string }) =>
+  error._tag === "CdpProtocolError" && error.message === documentGone
+
 /** The command's answer, or `None` when the context it names is gone. */
 const noneIfGone = <A, R>(command: Effect.Effect<A, CdpError, R>) =>
   command.pipe(Effect.asSome, Effect.catchIf(isContextGone, () => Effect.succeedNone))
 
+/**
+ * How long each command that removes the world as its scope closes waits:
+ * the browser answers them at once, unless code holds the renderer.
+ */
+const closingTimeout = "500 millis"
+
+/**
+ * How long the description of an object thrown waits, at most, in
+ * milliseconds: the code has failed by then, and a description that does not
+ * come, or would come past the evaluation's time, leaves the browser's own.
+ */
+const describeMs = 500
+
+/**
+ * When an evaluation's time runs out, in milliseconds since the epoch, with
+ * the time it was given; or none, for the connection's own time.
+ */
+type Deadline = { readonly at: number; readonly timeoutMs: number } | undefined
+
+/**
+ * The evaluation's time ran out at `method`: before it was sent, which it then
+ * is not, when `sent` is `false`, or while it was under way.
+ */
+const outOfTime = (method: string, deadline: NonNullable<Deadline>, sent?: false) =>
+  new CdpTimeout({ method, timeoutMs: Math.round(deadline.timeoutMs), ...(sent === undefined ? {} : { sent }) })
+
+/**
+ * What a command of an evaluation waits: the evaluation's time left, or the
+ * connection's own without one. With no time left, the command is not sent,
+ * and the evaluation fails with `CdpTimeout` for it.
+ */
+const optionsBy = (deadline: Deadline, method: string) =>
+  deadline === undefined
+    ? Effect.succeed<SendOptions>({})
+    : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      now >= deadline.at
+        ? Effect.fail(outOfTime(method, deadline, false))
+        : Effect.succeed<SendOptions>({ timeout: Duration.millis(deadline.at - now), deadline: deadline.at }))
+
+/** How long each command of `IsolatedWorld.stop` waits unless told: the browser answers them at once, even while code runs. */
+const stopTimeout = "50 millis"
+
 // How many times to create the world before giving up, when the frame keeps
 // going to other documents meanwhile.
 const creationAttempts = 3
+
+const byteLength = (text: string) => Buffer.byteLength(text, "utf8")
+
+/**
+ * How many arrays and objects deep `json` nests, counting up to `limit` and
+ * one more at most, so that a long text is not read past where it is too
+ * deep.
+ */
+const depthOf = (json: string, limit: number) => {
+  let depth = 0
+  let deepest = 0
+  let inString = false
+  for (let index = 0; index < json.length && deepest <= limit; index++) {
+    const code = json.charCodeAt(index)
+    if (inString) {
+      // A backslash escapes the character after it; a quote ends the string.
+      if (code === 92) index++
+      else if (code === 34) inString = false
+    } else if (code === 34) inString = true
+    else if (code === 91 || code === 123) deepest = Math.max(deepest, ++depth)
+    else if (code === 93 || code === 125) depth--
+  }
+  return deepest
+}
 
 /**
  * A name nothing else uses, for a world or a binding. Neither is ever visible
@@ -258,25 +466,77 @@ const routeConsole = `function (binding, plain) {
 }`
 
 /**
- * Evaluates `expression` and returns its value as JSON text, or `undefined`
- * when it has none. An object thrown that is not an error is thrown again as
- * its JSON, which the browser would otherwise describe only as `Object`.
+ * Evaluates `expression` and writes its value with the world's runner, which
+ * is `this`, in one command, so that the value never leaves the world before
+ * its length is checked, and the document cannot go between a value and its
+ * writing. The expression is what a function of its own returns, with
+ * nothing of the driver's in its scope: the runner, and `maxLength`, which
+ * comes as a number in the code, each reach it only as the runner's own
+ * arguments. The runner calls it with the world's global as `this`, and
+ * awaits its value itself, with no step of the driver's own that calls a
+ * `then`. A promise of the browser's own is awaited without its `then` while
+ * `Promise.prototype.constructor` is the browser's; code that replaces both
+ * changes how later values resolve, as it changes any promise of the world's. The expression starts the
+ * first line, so that its lines keep their numbers.
  */
-const asJson = (expression: string) =>
-  `async function () {
-  try {
-    return JSON.stringify(await (
-${expression}
-    ))
-  } catch (thrown) {
-    if (typeof thrown !== "object" || thrown === null || thrown instanceof Error) throw thrown
+const evaluatedAndWritten = (expression: string, maxLength: number) =>
+  `function () { return this(function () { return (${expression}
+) }, ${maxLength}) }`
+
+/**
+ * Made in each world as it is created, on its global object, before any code
+ * of a caller's runs there: the world's runner, a closure over the
+ * `JSON.stringify`, `String` and `Reflect.apply` the world had then, so that
+ * code which later replaces any of them changes nothing of how values are
+ * written or limited. Given a function and `maxLength`, it calls the
+ * function with the global as `this`, through `Reflect.apply`, so that the
+ * function cannot reach the runner as its caller, and returns, as text only,
+ * so that no `then` code may add to an object can step in: the JSON of the
+ * function's value; `undefined` when the value has none; `null` when the
+ * JSON is longer than `maxLength` UTF-16 code units, each of which takes at
+ * least a byte in UTF-8; or, for a value JSON cannot hold, `!` and what
+ * stopped it as text, or, when turning it into text throws, a sentence that
+ * says so, where JSON never starts with `!`. Its code is strict, so that a
+ * stack trace's frames, from it down, give no code the runner as their
+ * `this`. With `describing`, it gives, at once, what `thrown`, the first
+ * argument, is as text instead: its JSON, or, for a value that has none, its
+ * text.
+ */
+const makeRunner = `function () {
+  "use strict"
+  const stringify = JSON.stringify
+  const asText = String
+  const apply = Reflect.apply
+  const global = this
+  const run = async (code, maxLength) => {
+    // Awaited here alone, with no then of the driver's: a promise of the browser's own resolves without its then
+    // while Promise.prototype.constructor is the browser's own.
+    const value = await apply(code, global, [])
     let json
     try {
-      json = JSON.stringify(thrown)
+      json = stringify(value)
+    } catch (stopped) {
+      // What stopped it may not be written as text, as an object of no prototype cannot: its conversion throws.
+      try {
+        return "!" + asText(stopped)
+      } catch {
+        return "!What JSON.stringify threw cannot be written as text"
+      }
+    }
+    return json === undefined || json.length <= maxLength ? json : null
+  }
+  return (codeOrThrown, maxLength, describing) => {
+    if (!describing) return run(codeOrThrown, maxLength)
+    let json
+    try {
+      json = stringify(codeOrThrown)
     } catch {}
-    throw json ?? String(thrown)
+    return json ?? asText(codeOrThrown)
   }
 }`
+
+/** Calls the world's runner, which is `this`, to describe what was thrown. */
+const describe = `function (thrown) { return this(thrown, 0, true) }`
 
 /** What an exception threw, as text: its description, which errors have, or its value. */
 const thrown = ({ exception, text }: Runtime.ExceptionDetails): string => {
@@ -308,13 +568,14 @@ const ConsolePayload = Schema.Struct({
   context: Schema.optionalKey(Schema.String)
 })
 const decodeConsolePayload = Schema.decodeUnknownOption(Schema.fromJsonString(ConsolePayload))
-const decodeValue = Schema.decodeUnknownOption(Schema.UndefinedOr(Schema.fromJsonString(Schema.Json)))
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
 /**
  * Prepares an isolated world in a frame of a page opened with `Page.open`.
  * Nothing is sent to the browser until code is first evaluated in it, which
  * creates it. Closing the scope removes its bindings, so their calls no
- * longer reach the driver.
+ * longer reach the driver, unless the world closes with its page
+ * (`closesWithPage`).
  *
  * Code runs in the world only through a handle on its global object, which
  * the browser never resolves in another renderer process or in a context
@@ -330,13 +591,23 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
   const consoleBinding = uniqueName()
   const callersBindings = options.bindings ?? []
   const bindings = [consoleBinding, ...callersBindings]
-  const globalHandle = yield* Ref.make(Option.none<Runtime.RemoteObjectId>())
+  // The world's global object, and its runner (`makeRunner`), which code runs through.
+  const handles = yield* Ref.make(
+    Option.none<{ readonly global: Runtime.RemoteObjectId; readonly runner: Runtime.RemoteObjectId }>()
+  )
   const creating = yield* Semaphore.make(1)
 
+  // Each command at most `closingTimeout`, all at once: a renderer that does not answer by then is held by
+  // code that does not end, and would hold the scope's close as long as the connection's 30 seconds each.
   yield* Effect.addFinalizer(() =>
-    Effect.forEach(bindings, (name) => Effect.ignore(page.send("Runtime.removeBinding", { name })), {
-      discard: true
-    }).pipe(Effect.andThen(Effect.ignore(page.send("Runtime.releaseObjectGroup", { objectGroup: worldName }))))
+    options.closesWithPage === true ? Effect.void : Effect.forEach(
+      [
+        ...bindings.map((name) => page.send("Runtime.removeBinding", { name }, { timeout: closingTimeout })),
+        page.send("Runtime.releaseObjectGroup", { objectGroup: worldName }, { timeout: closingTimeout })
+      ],
+      (command) => Effect.ignore(command),
+      { concurrency: "unbounded", discard: true }
+    )
   )
 
   /**
@@ -352,17 +623,25 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
    * is created again. Only the world's own binding comes between its
    * creation and the check, so that the time in which that can happen is one
    * command's answer, however many bindings the caller asks for: theirs come
-   * after.
+   * after. Each command waits as long as `options` gives the evaluation.
    */
-  const create = Effect.fn("IsolatedWorld.create")(function*() {
+  const create = Effect.fn("IsolatedWorld.create")(function*(deadline: Deadline) {
     for (let attempt = 0; attempt < creationAttempts; attempt++) {
-      const { executionContextId } = yield* page.send("Page.createIsolatedWorld", { frameId, worldName })
-      yield* page.send("Runtime.addBinding", { name: consoleBinding, executionContextName: worldName })
+      const { executionContextId } = yield* page.send(
+        "Page.createIsolatedWorld",
+        { frameId, worldName },
+        yield* optionsBy(deadline, "Page.createIsolatedWorld")
+      )
+      yield* page.send(
+        "Runtime.addBinding",
+        { name: consoleBinding, executionContextName: worldName },
+        yield* optionsBy(deadline, "Runtime.addBinding")
+      )
       const found = yield* noneIfGone(page.send("Runtime.evaluate", {
         ...worldCheck(consoleBinding),
         contextId: executionContextId,
         objectGroup: worldName
-      }))
+      }, yield* optionsBy(deadline, "Runtime.evaluate")))
       // A check that threw, as one the side-effect check stopped does, holds
       // the handle of what it threw, not of a world.
       const global = Option.flatMapNullishOr(
@@ -375,59 +654,152 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
         functionDeclaration: routeConsole,
         arguments: [{ value: consoleBinding }, { value: plainConsoleMethods }],
         silent: true
-      }))
+      }, yield* optionsBy(deadline, "Runtime.callFunctionOn")))
       if (Option.isNone(routed) || routed.value.exceptionDetails !== undefined) continue
+      const made = yield* noneIfGone(page.send("Runtime.callFunctionOn", {
+        objectId: global.value,
+        functionDeclaration: makeRunner,
+        objectGroup: worldName,
+        silent: true
+      }, yield* optionsBy(deadline, "Runtime.callFunctionOn")))
+      const runner = Option.flatMapNullishOr(
+        made,
+        (madeAnswer) => madeAnswer.exceptionDetails === undefined ? madeAnswer.result.objectId : undefined
+      )
+      if (Option.isNone(runner)) continue
       for (const name of callersBindings) {
-        yield* page.send("Runtime.addBinding", { name, executionContextName: worldName })
+        yield* page.send(
+          "Runtime.addBinding",
+          { name, executionContextName: worldName },
+          yield* optionsBy(deadline, "Runtime.addBinding")
+        )
       }
-      yield* Ref.set(globalHandle, global)
-      return global.value
+      const created = { global: global.value, runner: runner.value }
+      yield* Ref.set(handles, Option.some(created))
+      return created
     }
     return yield* new WorldUnavailable({ frameId })
   })
 
-  const ensure = creating.withPermits(1)(
-    Effect.flatMap(Ref.get(globalHandle), Option.match({ onNone: create, onSome: Effect.succeed }))
-  )
-
-  const runOnGlobal = (global: Runtime.RemoteObjectId, expression: string, { timeout }: EvaluateOptions) =>
-    page.send(
-      "Runtime.callFunctionOn",
-      {
-        objectId: global,
-        functionDeclaration: asJson(expression),
-        awaitPromise: true,
-        returnByValue: true,
-        silent: true
-      },
-      timeout === undefined ? {} : { timeout }
+  // Waiting for another evaluation's creation of the world counts against the deadline too.
+  const ensure = (deadline: Deadline) => {
+    const ensured = creating.withPermits(1)(
+      Effect.flatMap(Ref.get(handles), Option.match({ onNone: () => create(deadline), onSome: Effect.succeed }))
     )
+    return deadline === undefined ? ensured : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      ensured.pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(Math.max(0, deadline.at - now)),
+          orElse: () => Effect.fail(outOfTime("Page.createIsolatedWorld", deadline))
+        })
+      ))
+  }
+
+  /**
+   * What was thrown, as text: an object that is no error is described by the
+   * world's runner, as its JSON, within `describeMs` and never past the
+   * evaluation's deadline, since its `toJSON` may never end; otherwise, or
+   * failing that, as the browser describes it.
+   */
+  const describeThrown = Effect.fn("IsolatedWorld.describeThrown")(function*(
+    runner: Runtime.RemoteObjectId,
+    details: Runtime.ExceptionDetails,
+    deadline: Deadline
+  ) {
+    const { exception } = details
+    if (exception?.objectId === undefined || exception.subtype === "error") return thrown(details)
+    // Within the evaluation's time: what was thrown has come, and the failure is reported with it.
+    const left = deadline === undefined ? describeMs : deadline.at - (yield* Clock.currentTimeMillis)
+    if (left <= 0) return thrown(details)
+    const described = yield* page.send("Runtime.callFunctionOn", {
+      objectId: runner,
+      functionDeclaration: describe,
+      arguments: [{ objectId: exception.objectId }],
+      returnByValue: true,
+      silent: true
+    }, {
+      timeout: Duration.millis(Math.min(describeMs, left)),
+      ...(deadline === undefined ? {} : { deadline: deadline.at })
+    }).pipe(Effect.option)
+    const text: unknown = Option.getOrUndefined(described)?.result.value
+    return typeof text === "string" ? text : thrown(details)
+  })
 
   const evaluate = Effect.fn("IsolatedWorld.evaluate")(function*(
     expression: string,
     evaluateOptions: EvaluateOptions = {}
   ) {
-    const global = yield* ensure
+    const { timeout } = evaluateOptions
+    const maxBytes = limitOf(evaluateOptions.maxBytes)
+    const timeoutMs = timeout === undefined ? undefined : Duration.toMillis(Duration.fromInputUnsafe(timeout))
+    const deadline: Deadline = yield* Effect.gen(function*() {
+      if (timeoutMs === undefined && evaluateOptions.deadline === undefined) return undefined
+      const now = yield* Clock.currentTimeMillis
+      const given = evaluateOptions.deadline
+      const at = Math.min(
+        timeoutMs === undefined ? Infinity : now + timeoutMs,
+        // A deadline that is no number, `NaN`, has passed, so that it never takes the place of a timeout.
+        given === undefined ? Infinity : Number.isNaN(given) ? -Infinity : given
+      )
+      // The time it was given, as a timeout reports it.
+      return { at, timeoutMs: Math.max(0, at - now) }
+    })
+    const told = (running: boolean) => Effect.sync(() => evaluateOptions.onRunning?.(running))
+    // Sends the code, telling `onRunning` so first, and that it never ran when it was not sent or the browser
+    // answers so. The time left is read again once it has been told, and once more by the connection right before
+    // it writes the command, so that nothing is sent past the deadline, however long telling takes.
+    const run = Effect.fnUntraced(function*({ runner }: { readonly runner: Runtime.RemoteObjectId }) {
+      yield* optionsBy(deadline, "Runtime.callFunctionOn")
+      yield* told(true)
+      const sending = yield* optionsBy(deadline, "Runtime.callFunctionOn").pipe(Effect.tapError(() => told(false)))
+      return yield* page.send("Runtime.callFunctionOn", {
+        objectId: runner,
+        functionDeclaration: evaluatedAndWritten(expression, maxBytes ?? Number.MAX_SAFE_INTEGER),
+        awaitPromise: true,
+        returnByValue: true,
+        objectGroup: worldName,
+        silent: true
+      }, sending).pipe(
+        // The browser answered that the code never ran, or the connection, past the deadline, never sent it.
+        Effect.tapError((error) =>
+          isContextGone(error) || (error._tag === "CdpTimeout" && error.sent === false) ? told(false) : Effect.void
+        )
+      )
+    })
+    const first = yield* ensure(deadline)
     // Gone once the frame has gone to another document: the code never ran,
     // so it runs once more in the world created again.
-    const answer = yield* runOnGlobal(global, expression, evaluateOptions).pipe(
+    const { created, answer } = yield* run(first).pipe(
+      Effect.map((ran) => ({ created: first, answer: ran })),
       Effect.catchIf(
         isContextGone,
         () =>
-          Ref.update(globalHandle, (handle) => Option.contains(handle, global) ? Option.none() : handle).pipe(
-            Effect.andThen(ensure),
-            Effect.flatMap((created) => runOnGlobal(created, expression, evaluateOptions))
+          Ref.update(handles, (handle) => Option.contains(handle, first) ? Option.none() : handle).pipe(
+            Effect.andThen(ensure(deadline)),
+            Effect.flatMap((again) => Effect.map(run(again), (ran) => ({ created: again, answer: ran })))
           )
-      )
+      ),
+      Effect.catchIf(isDocumentGone, () => Effect.fail(new DocumentLeft({ frameId })))
     )
     if (answer.exceptionDetails !== undefined) {
-      return yield* new EvaluationError({ message: thrown(answer.exceptionDetails) })
+      return yield* evaluationError("threw", yield* describeThrown(created.runner, answer.exceptionDetails, deadline))
     }
-    const value = decodeValue(answer.result.value)
-    if (Option.isNone(value)) {
-      return yield* new EvaluationError({ message: "The value's JSON could not be read" })
+    const json: unknown = answer.result.value
+    if (json === undefined) return Option.none()
+    if (typeof json === "string" && json.startsWith("!")) return yield* evaluationError("notJson", json.slice(1))
+    // `null` is the world's own refusal, by length; a value within it may still take more bytes.
+    if (json === null || (maxBytes !== undefined && typeof json === "string" && byteLength(json) > maxBytes)) {
+      return yield* new ValueTooLarge({ maxBytes: maxBytes ?? 0 })
     }
-    return Option.fromUndefinedOr(value.value)
+    if (typeof json === "string" && depthOf(json, maxValueDepth) > maxValueDepth) {
+      return yield* evaluationError(
+        "notJson",
+        `The value is nested more than ${maxValueDepth} arrays and objects deep`
+      )
+    }
+    const value = decodeJson(json)
+    if (Option.isNone(value)) return yield* evaluationError("notJson", "The value's JSON could not be read")
+    return value
   })
 
   const toEvent = (event: EventParams<"Runtime.bindingCalled">) => {
@@ -443,9 +815,55 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
       : Result.fail(event)
   }
 
+  // The two commands of `stop`, each waiting `wait` for its answer.
+  const stopCommands = (wait: Duration.Input) =>
+    [
+      page.send("Emulation.setScriptExecutionDisabled", { value: true }, { timeout: wait }),
+      page.send("Runtime.terminateExecution", {}, { timeout: wait })
+    ] as const
+
   const world: IsolatedWorld = {
     frameId,
     evaluate,
+    // Scripts off first, so that no timer's code starts again once the code running is stopped.
+    // Both at once, so that one the browser does not answer leaves the other sent; scripts off is sent first.
+    stop: (timeout = stopTimeout, deadline?: number) => {
+      if (deadline !== undefined) {
+        // Both sent apart from the caller, each waiting `timeout` (50 ms for one of 0), and their answers waited for
+        // only until the earlier of `timeout` and `deadline`, read once both sends have started, so that no time
+        // spent sending them moves the end of the wait. They may still be queued for the browser when it ends.
+        const own = Duration.toMillis(Duration.fromInputUnsafe(timeout)) > 0 ? timeout : stopTimeout
+        const [disable, terminate] = stopCommands(own)
+        return Effect.gen(function*() {
+          const disabling = yield* Effect.forkDetach(Effect.exit(disable))
+          const terminating = yield* Effect.forkDetach(Effect.exit(terminate))
+          yield* Effect.yieldNow
+          const now = yield* Clock.currentTimeMillis
+          const leftMs = Math.min(Duration.toMillis(Duration.fromInputUnsafe(timeout)), deadline - now)
+          if (!(leftMs > 0)) return
+          // Waited for, not used: a stop with a deadline is for a page about to close, and its answers say nothing
+          // the caller acts on.
+          yield* Effect.all([Fiber.join(disabling), Fiber.join(terminating)], { concurrency: "unbounded" }).pipe(
+            Effect.timeoutOption(Duration.millis(leftMs))
+          )
+        }).pipe(Effect.withSpan("IsolatedWorld.stop"))
+      }
+      if (Duration.toMillis(Duration.fromInputUnsafe(timeout)) <= 0) {
+        // Sent apart from the caller, which goes on at once; the yield lets each command reach the browser first.
+        const [disable, terminate] = stopCommands(stopTimeout)
+        return Effect.forkDetach(Effect.ignore(disable)).pipe(
+          Effect.andThen(Effect.forkDetach(Effect.ignore(terminate))),
+          Effect.andThen(Effect.yieldNow),
+          Effect.withSpan("IsolatedWorld.stop")
+        )
+      }
+      const [disable, terminate] = stopCommands(timeout)
+      return Effect.all([Effect.exit(disable), Effect.exit(terminate)], { concurrency: "unbounded" }).pipe(
+        Effect.flatMap(([disabled, terminated]) => Exit.isFailure(disabled) ? disabled : terminated),
+        Effect.asVoid,
+        Effect.withSpan("IsolatedWorld.stop")
+      )
+    },
     listen: Effect.map(page.listen("Runtime.bindingCalled"), Stream.filterMap(toEvent))
   }
   return world

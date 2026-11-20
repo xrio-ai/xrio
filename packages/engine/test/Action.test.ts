@@ -3,9 +3,10 @@ import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { type Action as ActionRequest } from "@xrio/contract"
 import { Page } from "@xrio/driver"
-import { Clock, Effect, Schema } from "effect"
+import { Clock, Effect, Exit, Fiber, Schema, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import * as Action from "../src/Action.ts"
-import { type Emit, makeStandIn, type Received } from "./StandIn.ts"
+import { type Emit, makeStandIn, type Received, Refusal } from "./StandIn.ts"
 
 const Released = Schema.Struct({ type: Schema.Literal("mouseReleased") })
 const isReleased = Schema.is(Released)
@@ -138,16 +139,188 @@ const crashingPage = (at: CrashAt) =>
     return { page, crash: Effect.suspend(() => emitted === undefined ? Effect.void : crash(emitted)) }
   })
 
-/** Prepares `actions` on the page, its document read through the driver's snapshot of it. */
-const prepared = (page: Page.Page, actions: ReadonlyArray<ActionRequest>) =>
+/**
+ * Prepares `actions` on the page, its document read through the driver's
+ * snapshot of it, for a Fetch that ends at `closeBy`, by default far off.
+ */
+const prepared = (page: Page.Page, actions: ReadonlyArray<ActionRequest>, closeBy = Number.MAX_SAFE_INTEGER) =>
   Effect.gen(function*() {
     const snapshot = yield* Page.observeDocument(page)
-    return yield* Action.prepare(page, snapshot, actions, first.url, yield* Content.Content)
+    return yield* Action.prepare(page, snapshot, actions, first.url, yield* Content.Content, closeBy)
   })
 
 const click: ActionRequest = { type: "click", selector: "a" }
 
+/**
+ * A stand-in page at its first document, loaded and quiet, whose renderer a
+ * script holds: the world is created, and its code checked, as in a browser,
+ * but the browser never answers the script's run, nor the commands that stop
+ * it; nor, once `holdReads` is set, any read of the page's document. With
+ * `goneOnce`, the browser answers the script's first run that its world has
+ * gone, as for a document gone, and never answers the world's creation after.
+ * Each command is kept in `sent`.
+ */
+const heldPage = (goneOnce = false) =>
+  Effect.gen(function*() {
+    const sent: Array<string> = []
+    // The deadline each run of the script's code was sent with.
+    const runDeadlines: Array<number | undefined> = []
+    const reads = { held: false }
+    let created = 0
+    let runs = 0
+    let reported = false
+    const answer = (command: Received, emit: Emit) =>
+      Effect.gen(function*() {
+        sent.push(command.method)
+        const params: Record<string, unknown> = typeof command.params === "object" && command.params !== null
+          ? { ...command.params }
+          : {}
+        switch (command.method) {
+          case "Page.getFrameTree":
+            if (!reported) {
+              reported = true
+              yield* loadedAndQuiet(emit, first)
+            }
+            return reads.held ? undefined : { frameTree: { frame: first } }
+          case "Page.createIsolatedWorld":
+            created++
+            return goneOnce && created > 1 ? undefined : { executionContextId: created }
+          case "Runtime.evaluate":
+            return { result: { type: "object", objectId: "G1" } }
+          case "Runtime.callFunctionOn": {
+            const declaration = String(params["functionDeclaration"])
+            // The world's runner, made as it is created.
+            if (declaration.includes("asText")) return { result: { type: "function", objectId: "W1" } }
+            // The check of the script's code, which compiles it.
+            if (declaration.includes("new Function")) return { result: { type: "string", value: undefined } }
+            // The script's own run, which never ends, or which first finds its world gone.
+            if (params["awaitPromise"] === true) {
+              runs++
+              runDeadlines.push(command.deadline)
+              return goneOnce && runs === 1 ? new Refusal("Cannot find context with specified id") : undefined
+            }
+            return { result: { type: "undefined" } }
+          }
+          case "Emulation.setScriptExecutionDisabled":
+          case "Runtime.terminateExecution":
+            return undefined
+          default:
+            return elementAnswers[command.method] ?? {}
+        }
+      })
+    const { page } = yield* makeStandIn(answer)
+    return { page, sent, runDeadlines, holdReads: Effect.sync(() => (reads.held = true)) }
+  })
+
+/** The commands of the stop of a script's world, in the order sent. */
+const stops = (sent: ReadonlyArray<string>) =>
+  sent.filter((method) => method === "Emulation.setScriptExecutionDisabled" || method === "Runtime.terminateExecution")
+
+const looping: ActionRequest = { type: "script", code: "while (true) {}" }
+
 describe("Action", () => {
+  it.effect("sends the stop and waits for none of it once the Fetch's time is out", () =>
+    Effect.gen(function*() {
+      const { page, sent } = yield* heldPage()
+      const scope = yield* Scope.make()
+      const deadline = (yield* Clock.currentTimeMillis) + 300
+      // The Fetch's time ends with its page's.
+      const actions = yield* prepared(page, [looping], deadline).pipe(Scope.provide(scope))
+      const running = yield* actions.run(deadline, Effect.void).pipe(Effect.flip, Effect.forkScoped)
+      yield* TestClock.adjust("300 millis")
+      assert.strictEqual((yield* Fiber.join(running))._tag, "ActionOutOfTime")
+      // The close ends with no time passing on the clock: nothing of the stop is waited for.
+      const closing = yield* Scope.close(scope, Exit.void).pipe(Effect.forkScoped)
+      for (let turn = 0; turn < 10 && closing.pollUnsafe() === undefined; turn++) yield* Effect.yieldNow
+      assert.isDefined(closing.pollUnsafe())
+      assert.deepStrictEqual(stops(sent), ["Emulation.setScriptExecutionDisabled", "Runtime.terminateExecution"])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("sends no stop when the browser answers that the code never ran, and the world's creation then runs out of time", () =>
+    Effect.gen(function*() {
+      const { page, sent } = yield* heldPage(true)
+      const scope = yield* Scope.make()
+      const actions = yield* prepared(page, [looping]).pipe(Scope.provide(scope))
+      const startedAt = yield* Clock.currentTimeMillis
+      const error = yield* Effect.flip(actions.run(startedAt + 300, Effect.void))
+      assert.strictEqual(error._tag, "ActionOutOfTime")
+      yield* Scope.close(scope, Exit.void)
+      // The code was sent once, the browser said it never ran, and the world made again never answered.
+      assert.strictEqual(sent.filter((method) => method === "Page.createIsolatedWorld").length, 2)
+      assert.deepStrictEqual(stops(sent), [])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("sends the script's code with the page's own deadline, not a share of it read later", () =>
+    Effect.gen(function*() {
+      const { page, runDeadlines } = yield* heldPage()
+      const actions = yield* prepared(page, [looping])
+      const deadline = (yield* Clock.currentTimeMillis) + 300
+      // Each reading of the wall clock is a millisecond later than the one before, so that a deadline read again
+      // from the time left, later, would come out past the page's.
+      const base = yield* Clock.Clock
+      let readings = 0
+      const creeping = (): number => base.currentTimeMillisUnsafe() + ++readings
+      const clock: Clock.Clock = {
+        currentTimeMillisUnsafe: creeping,
+        currentTimeMillis: Effect.sync(creeping),
+        currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
+        currentTimeNanos: base.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: base.monotonicTimeNanos,
+        sleep: (duration) => base.sleep(duration)
+      }
+      const error = yield* Effect.flip(
+        actions.run(deadline, Effect.void).pipe(Effect.provideService(Clock.Clock, clock))
+      )
+      assert.strictEqual(error._tag, "ActionOutOfTime")
+      assert.deepStrictEqual(runDeadlines, [deadline])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("sends no stop when its time runs out before the caller's code could be sent", () =>
+    Effect.gen(function*() {
+      const { page, sent, holdReads } = yield* heldPage()
+      const scope = yield* Scope.make()
+      const actions = yield* prepared(page, [looping]).pipe(Scope.provide(scope))
+      // The browser holds the read of the page's document that comes before the script is sent.
+      yield* holdReads
+      const startedAt = yield* Clock.currentTimeMillis
+      const error = yield* Effect.flip(actions.run(startedAt + 300, Effect.void))
+      assert.strictEqual(error._tag, "ActionOutOfTime")
+      yield* Scope.close(scope, Exit.void)
+      assert.deepStrictEqual(stops(sent), [])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("stops a script that holds the renderer once, as its scope closes, waiting only what is left of the Fetch's time", () =>
+    Effect.gen(function*() {
+      // A Fetch whose time ends 10 ms after its page's, and one whose time has ended with it: the close then waits
+      // for the stop's answers that 10 ms, or for neither, not the commands' own 50.
+      for (const leftMs of [10, 0]) {
+        const { page, sent } = yield* heldPage()
+        const scope = yield* Scope.make()
+        const startedAt = yield* Clock.currentTimeMillis
+        const deadline = startedAt + 300
+        const actions = yield* prepared(page, [looping], deadline + leftMs).pipe(
+          Scope.provide(scope)
+        )
+        const error = yield* Effect.flip(actions.run(deadline, Effect.void))
+        assert.deepStrictEqual(
+          [error._tag, error._tag === "ActionOutOfTime" ? error.action : ""],
+          ["ActionOutOfTime", "actions[0], the script"]
+        )
+        const closing = yield* Clock.currentTimeMillis
+        yield* Scope.close(scope, Exit.void)
+        // The browser answers neither stop command, so the close takes the wait the Fetch has left.
+        assert.isBelow((yield* Clock.currentTimeMillis) - closing, leftMs + 30, `${leftMs} ms left`)
+        assert.deepStrictEqual(
+          stops(sent),
+          ["Emulation.setScriptExecutionDisabled", "Runtime.terminateExecution"],
+          `${leftMs} ms left`
+        )
+        // The world closes with its page, so nothing more is sent for it.
+        assert.notInclude(sent, "Runtime.removeBinding")
+      }
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
   it.live("ends a click that took the page to a loaded document by the deadline, however late the browser answers for it", () =>
     Effect.gen(function*() {
       const page = yield* clickedPage("commits")

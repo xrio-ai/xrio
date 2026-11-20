@@ -10,7 +10,13 @@ import { Screenshot } from "./Screenshot.ts"
  * document while its Screenshot is taken.
  */
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
-  message: Schema.String
+  message: Schema.String,
+  /**
+   * For a script's code the browser cannot read, the browser's `SyntaxError`.
+   * It is kept out of `message`, which an Engine's traces record, since it
+   * can quote the code, and the code can hold what the caller keeps secret.
+   */
+  scriptError: Schema.optionalKey(Schema.String)
 }) {}
 
 /** The API key is missing or wrong. */
@@ -79,15 +85,29 @@ export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {
 /**
  * One of the request's actions could not be carried out on the page: its
  * element was not there, had no box to aim at, or was in a frame the action
- * cannot reach; or the page the request asks for is a PDF, whose text no
- * action reaches, and the first action fails before any runs. A selector the
- * browser cannot read is `InvalidRequest` instead, and an action that runs
- * out of time is `Timeout`.
+ * cannot reach; a script threw, or returned a value JSON cannot hold or one
+ * too large; or the page the request asks for is a PDF, whose text no action
+ * reaches, and the first action fails before any runs. A selector the browser
+ * cannot read, and a script's code that is no function body, are
+ * `InvalidRequest` instead, and an action that runs out of time is `Timeout`.
  */
 export class ActionFailed extends Schema.TaggedError<ActionFailed>()("ActionFailed", {
   message: Schema.String,
   /** The action's place in the request's `actions`, from 0. */
-  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /**
+   * For a script that threw, what it threw as the browser describes it: an
+   * error with its stack, when it has one, whose line numbers are those of the
+   * script's `code`, and any other value as its JSON or its text. For a value
+   * JSON cannot hold, why: the text of what `JSON.stringify` threw, without a
+   * stack, as for a cycle, a BigInt or a `toJSON` of the script's that throws,
+   * or, when turning what it threw into text throws, a sentence that says so;
+   * or Xrio's own, for a value nested too deep or JSON it cannot read, as for a
+   * number past JavaScript's range. It is kept out of `message`, which an
+   * Engine's traces record, since it can hold anything the script or the page
+   * held.
+   */
+  scriptError: Schema.optionalKey(Schema.String)
 }) {}
 
 /** The LLM could not produce output that matches the requested schema. */

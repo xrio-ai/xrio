@@ -123,8 +123,11 @@ const scrollDistance = Schema.Int.check(Schema.isBetween({ minimum: -100_000, ma
 const defaultDistance = Effect.succeed(0)
 
 /**
- * One step of input on the page, sent as a person's input, which the page
- * reads as trusted events; no script runs in the page for it:
+ * One step on the page: input, sent as a person's input, which the page reads
+ * as trusted events, with no script in the page for it; a wait, which sends
+ * nothing; or a script of the caller's, run apart from the page's own
+ * scripts, whose own events, as an `element.click()` dispatches, the page
+ * reads as untrusted:
  *
  * - `click`: a click with the left mouse button on the element, scrolled into
  *   view first if it is not: at its center when its whole box is on screen,
@@ -145,11 +148,49 @@ const defaultDistance = Effect.succeed(0)
  * - `wait`: until `for` holds, a `WaitCondition` as the request's `waitFor`
  *   takes, checked from the action on; a quiet network counts the page's
  *   requests from before it was asked for.
+ * - `script`: JavaScript of the caller's, `code`, run as the body of an
+ *   async function in an isolated world of the page's main frame: a world of
+ *   its own, which shares the page's document but none of its globals, so
+ *   that it reads and changes what the page shows while the page's own
+ *   scripts see none of the globals it makes. Inside, `this` is the world's
+ *   global object, as in a function called alone, but in strict code
+ *   (`"use strict"`), where it is `undefined` and `globalThis` is the
+ *   global; `await` waits, and `return` gives the script's value
+ *   (see `FetchData.scripts`). The scripts of one document share its world,
+ *   and with it what they leave in it, a built-in they replace included, as
+ *   `Promise.prototype.then`, which then acts on the scripts after them; a
+ *   new document starts a new one. What a script adds to the document is
+ *   the page's: a `<script>` element it inserts, or an `onclick` attribute it
+ *   sets, runs as the page's own code, in the page's own world, where the
+ *   page can see it. Xrio runs the caller's script in the isolated world and
+ *   nothing of its own in the page's own world, with one exception: as a
+ *   world is made, one check reads a single global of a random name,
+ *   changing nothing, and it can land in the page's own world, or one of its
+ *   frames', only if the page goes to another site at that moment. `code`
+ *   starts right after the function's opening brace, on its line, so that
+ *   its lines keep their numbers in an error's stack; so it cannot start
+ *   with `-->`, a comment JavaScript reads only at the start of a line. A
+ *   script runs in the browser, never in the Engine.
  *
  * An element that is not there when its action comes, has no box to aim at,
  * or is in a frame the action cannot reach, of another site or sandboxed,
  * fails the Fetch with `ActionFailed`: an action does not wait for its
  * element, so a `wait` for it goes before it.
+ *
+ * A script that throws, or whose promise rejects, fails the Fetch with
+ * `ActionFailed`, whose `scriptError` has what it threw, with its stack when
+ * it has one, whose line numbers are those of `code`; so does one whose value
+ * JSON cannot hold, a cycle, a BigInt, or arrays and objects nested more than
+ * 1,000 deep, and one whose value takes more than the bytes a page's scripts
+ * may return (`maxScriptBytes`). Code that is no function body, as
+ * one with a syntax error, fails the request with `InvalidRequest` before
+ * the page is asked for, whose `scriptError` has the browser's
+ * `SyntaxError`. A script can send input of its own, such as a
+ * form's submission, so it counts as input, as a click does: a page whose
+ * script has begun takes no other attempt. One that takes the page to
+ * another document, as setting `location` does, is followed as a click's
+ * navigation is; one whose document goes before its promise settles gives no
+ * value.
  */
 export const Action = Schema.Union([
   Schema.Struct({ type: Schema.Literal("click"), ...elementFields }),
@@ -166,9 +207,17 @@ export const Action = Schema.Union([
       scroll.frame === undefined || scroll.selector !== undefined ? undefined : "Expected a selector with the frame"
     )
   ),
-  Schema.Struct({ type: Schema.Literal("wait"), for: WaitCondition })
+  Schema.Struct({ type: Schema.Literal("wait"), for: WaitCondition }),
+  Schema.Struct({ type: Schema.Literal("script"), code: Schema.NonEmptyString })
 ])
 export type Action = typeof Action.Type
+
+/**
+ * The most bytes the values of one page's scripts may take together, as
+ * their JSON in UTF-8: 10 MB. A script whose value takes more than those
+ * left fails the Fetch with `ActionFailed`.
+ */
+export const maxScriptBytes = 10_000_000
 
 /** The most actions one request takes. */
 export const maxActions = 50
@@ -293,19 +342,21 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    */
   waitFor: Schema.optionalKey(WaitCondition),
   /**
-   * Input to send to the page before it is read, in order, up to 50 (see
-   * `Action`). They run once the default wait has ended and the page's
-   * Verdict is no block, so that a block is judged, and the Retry Rules act
-   * on it, as without them; `waitFor`, if given, is then waited for after the
-   * last one. After a click, typing or a scroll that takes the page to
-   * another document, as a link or a form's submission does, the next action
-   * waits for that document's default wait. The page read is the document
-   * the actions left, judged with its own status.
+   * Input to send to the page, and scripts to run in it, before it is read,
+   * in order, up to 50 (see `Action`). They run once the default wait has
+   * ended and the page's Verdict is no block, so that a block is judged, and
+   * the Retry Rules act on it, as without them; `waitFor`, if given, is then
+   * waited for after the last one. After a click, typing, a scroll or a
+   * script that takes the page to another document, as a link or a form's
+   * submission does, the next action waits for that document's default
+   * wait. The page read is the document the actions left, judged with its
+   * own status.
    *
-   * Every selector is checked before the page is asked for, and one the
-   * browser cannot read fails the request with `InvalidRequest`. The actions
-   * run within the time the request gives the page, as `waitFor` does, and
-   * one that does not end by then fails the Fetch with `Timeout`. A page
+   * Every selector, and every script's code, is checked before the page is
+   * asked for, and one the browser cannot read fails the request with
+   * `InvalidRequest`. The actions run within the time the request gives the
+   * page, as `waitFor` does, and one that does not end by then fails the
+   * Fetch with `Timeout`; a script still running then is stopped. A page
    * whose renderer crashes while they run fails it at once, with
    * `NavigationFailed` and `PAGE_CRASHED`.
    *
@@ -387,6 +438,26 @@ export const PageMetadata = Schema.Struct({
 })
 export type PageMetadata = typeof PageMetadata.Type
 
+/** What one `script` action returned. */
+export const ScriptResult = Schema.Struct({
+  /** The action's place in the request's `actions`, from 0, as `ActionFailed`'s `index` counts it. */
+  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /**
+   * Its value, as `JSON.stringify` writes it: `toJSON` is called, a `Date`
+   * becomes its text, a `Map` or a `Set` an empty object, `NaN` and the
+   * infinities `null`, and `undefined`, a symbol or a function without
+   * `toJSON` in an object is left out. None when `JSON.stringify` writes
+   * nothing for the script's value, as for none, `undefined`, a symbol, or a
+   * function without `toJSON`, and when its document went before its promise
+   * settled. Numbers are read as JavaScript's: one the script writes with
+   * `JSON.rawJSON` past their precision, such as an integer above 2^53, comes
+   * back rounded, and one past their range, such as `1e400`, fails as JSON
+   * cannot hold.
+   */
+  value: Schema.optionalKey(Schema.Json)
+})
+export type ScriptResult = typeof ScriptResult.Type
+
 /** The content of a fetched page, one field per requested Format. */
 export const FetchData = Schema.Struct({
   /** The URL of the page that was finally loaded, after redirects. */
@@ -415,6 +486,12 @@ export const FetchData = Schema.Struct({
    */
   links: Schema.optionalKey(Schema.Array(Schema.String)),
   metadata: Schema.optionalKey(PageMetadata),
+  /**
+   * What the request's scripts returned (see `Action`), one entry for each
+   * `script` action, in the order they ran, when it has any. A result from
+   * the cache has those of the load it came from.
+   */
+  scripts: Schema.optionalKey(Schema.NonEmptyArray(ScriptResult)),
   /**
    * The page's Screenshot, when the request asked for one and the response
    * showed a page; no Format (see `FetchRequest.screenshot`).

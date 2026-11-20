@@ -20,7 +20,14 @@ export class CdpConnectionClosed extends Schema.TaggedError<CdpConnectionClosed>
 /** The browser did not answer a command in time. */
 export class CdpTimeout extends Schema.TaggedError<CdpTimeout>()("CdpTimeout", {
   method: Schema.String,
-  timeoutMs: Schema.Int
+  timeoutMs: Schema.Int,
+  /**
+   * `false` when the command is known never to have been sent: its deadline
+   * had passed before it went to the transport, or its caller gave up before
+   * sending it. Absent otherwise: the command may have reached the browser,
+   * as one a transport writes late, or drops at its deadline, does or not.
+   */
+  sent: Schema.optionalKey(Schema.Literal(false))
 }) {}
 
 /**

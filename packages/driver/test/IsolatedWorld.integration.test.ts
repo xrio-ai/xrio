@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Fiber, Option, Schedule, Stream } from "effect"
+import { Effect, Fiber, Option, Result, Schedule, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import type { Channel, CommandArgs, CommandName, Connection } from "../src/Connection.ts"
@@ -120,9 +120,9 @@ console.log(NaN, Infinity, -Infinity, -0, 1.5)`,
   count: 33
 }
 
-/** The message of an `EvaluationError`, or the tag of another failure. */
-const messageOf = (failure: { readonly _tag: string; readonly message?: string }) =>
-  failure._tag === "EvaluationError" ? String(failure.message) : failure._tag
+/** What an `EvaluationError` says was thrown, or the tag of another failure. */
+const messageOf = (failure: { readonly _tag: string; readonly thrown?: string }) =>
+  failure._tag === "EvaluationError" ? String(failure.thrown) : failure._tag
 
 layer(NodeServices.layer, { excludeTestServices: true })("IsolatedWorld", (it) => {
   it.effect.skipIf(executablePath === undefined)(
@@ -143,11 +143,50 @@ layer(NodeServices.layer, { excludeTestServices: true })("IsolatedWorld", (it) =
         assert.deepStrictEqual(yield* world.evaluate("undefined"), Option.none())
         const failure = (expression: string) => Effect.map(Effect.flip(world.evaluate(expression)), messageOf)
         assert.match(yield* failure("(() => { throw new TypeError(\"boom\") })()"), /^TypeError: boom\n/)
+        // The stack numbers the expression's lines as it does.
+        assert.match(
+          yield* failure("(() => {\n  notDefined()\n})()"),
+          /^ReferenceError: notDefined is not defined\n {4}at <anonymous>:2:3/
+        )
         assert.match(yield* failure("Promise.reject(new RangeError(\"later\"))"), /^RangeError: later\n/)
         assert.match(
           yield* failure("(() => { const cycle = {}; cycle.cycle = cycle; return cycle })()"),
           /^TypeError: Converting circular structure/
         )
+        // A toJSON that throws fails as a value JSON cannot hold, with what it threw as text, or that it cannot be written as text.
+        const notJson = (expression: string) =>
+          Effect.map(
+            Effect.flip(world.evaluate(expression)),
+            (error) => error._tag === "EvaluationError" ? [error.kind, error.thrown] : [error._tag, ""]
+          )
+        assert.deepStrictEqual(yield* notJson("({ toJSON() { throw new Error(\"from toJSON\") } })"), [
+          "notJson",
+          "Error: from toJSON"
+        ])
+        assert.deepStrictEqual(yield* notJson("({ toJSON() { throw Object.create(null) } })"), [
+          "notJson",
+          "What JSON.stringify threw cannot be written as text"
+        ])
+        assert.isTrue(yield* valueOf(world, "this === globalThis"))
+        // Code sees none of the driver's names, and cannot change how later values are written.
+        assert.deepStrictEqual(yield* valueOf(world, "(globalThis.json = 42, json)"), 42)
+        yield* world.evaluate("(JSON.stringify = () => \"null\", String = () => \"text\")")
+        assert.deepStrictEqual(yield* valueOf(world, "({ seven: 7 })"), { seven: 7 })
+        assert.strictEqual(yield* failure("(() => { throw { code: 8 } })()"), "{\"code\":8}")
+        // Nor can it step into how a value, or a value JSON cannot hold, is reported.
+        yield* world.evaluate(
+          "(Reflect.apply = () => 0, Object.prototype.then = (resolve) => resolve(\"stepped in\"), 1)"
+        )
+        assert.strictEqual(yield* valueOf(world, "7"), 7)
+        assert.match(yield* failure("10n"), /^TypeError: Do not know how to serialize a BigInt/)
+        yield* world.evaluate("delete Object.prototype.then")
+        // A then replaced alone, Promise.prototype.constructor left as it was, does not reach how the driver awaits a
+        // value: only code's own promises.
+        yield* world.evaluate(`(() => {
+  const then = Promise.prototype.then
+  Promise.prototype.then = function (resolve, reject) { return then.call(this, () => resolve(99), reject) }
+})()`)
+        assert.strictEqual(yield* valueOf(world, "(async () => 7)()"), 7)
         // What is thrown need not be an error.
         assert.deepStrictEqual(
           [
@@ -158,6 +197,105 @@ layer(NodeServices.layer, { excludeTestServices: true })("IsolatedWorld", (it) =
           ],
           ["no", "null", "{\"code\":7}", "10n"]
         )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "refuses a value whose JSON takes more bytes than allowed, by its length in the world or by its bytes once sent",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { page } = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        const limited = (expression: string) => Effect.result(world.evaluate(expression, { maxBytes: 10 }))
+        // Eight characters and their quotes: ten bytes.
+        assert.deepStrictEqual(yield* limited("\"x\".repeat(8)"), Result.succeed(Option.some("xxxxxxxx")))
+        assert.deepStrictEqual(yield* limited("\"€€\""), Result.succeed(Option.some("€€")))
+        // Eleven characters; then five, which take eleven bytes, each euro three.
+        for (const expression of ["\"x\".repeat(9)", "\"€€€\""]) {
+          const refused = yield* limited(expression)
+          assert.deepStrictEqual(
+            refused._tag === "Failure" && refused.failure._tag === "ValueTooLarge"
+              ? refused.failure.maxBytes
+              : refused._tag,
+            10,
+            expression
+          )
+        }
+        assert.deepStrictEqual(yield* limited("undefined"), Result.succeed(Option.none()))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "fails with DocumentLeft when the frame goes to another document before the value comes, of its site or another",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { page } = yield* openPage
+        // localhost is another site than 127.0.0.1, so its page has a renderer process of its own.
+        for (const next of [`${server.origin}/final`, `${server.origin.replace("127.0.0.1", "localhost")}/`]) {
+          yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+          const world = yield* IsolatedWorld.make(page)
+          const left = yield* Effect.flip(
+            world.evaluate(`(async () => {
+  location.href = ${JSON.stringify(next)}
+  await new Promise(() => {})
+})()`)
+          )
+          assert.deepStrictEqual([left._tag, left._tag === "DocumentLeft" ? left.frameId : ""], [
+            "DocumentLeft",
+            page.targetId
+          ], next)
+          // The world is made again in the document the frame went to.
+          assert.strictEqual(yield* valueOf(world, "location.href"), next)
+        }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "stops code that never ends, and the code a timer starts again, which otherwise hold every command to the page",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { page } = yield* openPage
+        const getDocument = page.send("DOM.getDocument", { depth: 0 }, { timeout: "1 second" })
+        for (const loop of ["(() => { while (true) {} })()", "setInterval(() => { while (true) {} }, 10)"]) {
+          yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+          const world = yield* IsolatedWorld.make(page)
+          yield* Effect.ignore(world.evaluate(loop, { timeout: "1 second" }))
+          // The page answers nothing while the loop runs, the interval's once it has come.
+          yield* Effect.sleep("100 millis")
+          assert.strictEqual((yield* Effect.flip(getDocument))._tag, "CdpTimeout", loop)
+          yield* world.stop()
+          // Nor does the interval's loop come again, well past its 10 ms.
+          yield* Effect.sleep("300 millis")
+          assert.strictEqual((yield* getDocument).root.nodeName, "#document", loop)
+          yield* page.send("Emulation.setScriptExecutionDisabled", { value: false })
+        }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives no code a stack frame whose this is the driver's runner",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { page } = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        // Each frame's this, as V8 gives a stack trace's call sites to the code that asks for them.
+        const kinds = yield* valueOf(
+          world,
+          `(() => {
+  Error.prepareStackTrace = (_, frames) => frames.map((frame) => typeof frame.getThis())
+  const kinds = new Error().stack
+  delete Error.prepareStackTrace
+  return kinds
+})()`
+        )
+        assert.isTrue(Array.isArray(kinds) && kinds.length > 0)
+        assert.notInclude(kinds, "function")
       })
   )
 

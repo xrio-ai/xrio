@@ -10,14 +10,23 @@ const Command = Schema.fromJsonString(Schema.Struct({
 }))
 const decodeCommand = Schema.decodeUnknownSync(Command)
 
-/** A command the stand-in browser received: its method and its parameters. */
+/** A command the stand-in browser received: its method, its parameters, and the deadline it came with, if any. */
 export interface Received {
   readonly method: string
   readonly params: unknown
+  readonly deadline?: number
 }
 
 /** Sends an event as the stand-in browser, on the page's channel. */
 export type Emit = (method: string, params: object) => Effect.Effect<void>
+
+/** An answer the stand-in browser gives as a refusal of the command, with the browser's message. */
+export class Refusal {
+  readonly message: string
+  constructor(message: string) {
+    this.message = message
+  }
+}
 
 /** The channel of the stand-in's one page. */
 const pageChannel = "S1"
@@ -25,9 +34,9 @@ const pageChannel = "S1"
 /**
  * A connection to a stand-in browser, and its one page, a local fixture for
  * tests that need a browser's answers without a browser. `answer` gives each
- * command's result, or undefined to leave it unanswered, and may first send
- * events through `emit`, as a browser reports what a command did before it
- * answers it.
+ * command's result, a `Refusal`, or undefined to leave it unanswered, and may
+ * first send events through `emit`, as a browser reports what a command did
+ * before it answers it.
  */
 export const makeStandIn = (answer: (command: Received, emit: Emit) => Effect.Effect<object | undefined>) =>
   Effect.gen(function*() {
@@ -36,14 +45,15 @@ export const makeStandIn = (answer: (command: Received, emit: Emit) => Effect.Ef
       Effect.asVoid(Queue.offer(incoming, JSON.stringify({ method, params, sessionId: pageChannel })))
     const transport: Connection.Transport = {
       incoming: Stream.fromQueue(incoming),
-      send: (message) =>
+      send: (message, deadline) =>
         Effect.gen(function*() {
           const { id, method, params, sessionId } = decodeCommand(message)
-          const result = yield* answer({ method, params }, emit)
+          const result = yield* answer({ method, params, ...(deadline === undefined ? {} : { deadline }) }, emit)
           if (result === undefined) return
+          const reply = result instanceof Refusal ? { error: { code: -32000, message: result.message } } : { result }
           yield* Queue.offer(
             incoming,
-            JSON.stringify({ id, result, ...(sessionId === undefined ? {} : { sessionId }) })
+            JSON.stringify({ id, ...reply, ...(sessionId === undefined ? {} : { sessionId }) })
           )
         })
     }

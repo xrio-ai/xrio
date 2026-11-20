@@ -104,7 +104,8 @@ describe("FetchRequest", () => {
         { type: "type", selector: "#q", text: "rivers\n" },
         { type: "scroll", y: 600 },
         { type: "scroll", x: -100_000, selector: "#list", frame: "#frame" },
-        { type: "wait", for: { type: "selector", selector: "#results" } }
+        { type: "wait", for: { type: "selector", selector: "#results" } },
+        { type: "script", code: "return document.title" }
       ]
       assert.deepStrictEqual((yield* decode({ url: "https://example.com/", actions })).actions, [
         { type: "click", selector: "#more" },
@@ -113,7 +114,8 @@ describe("FetchRequest", () => {
         { type: "type", selector: "#q", text: "rivers\n" },
         { type: "scroll", x: 0, y: 600 },
         { type: "scroll", x: -100_000, y: 0, selector: "#list", frame: "#frame" },
-        { type: "wait", for: { type: "selector", selector: "#results", visible: false } }
+        { type: "wait", for: { type: "selector", selector: "#results", visible: false } },
+        { type: "script", code: "return document.title" }
       ])
       const fifty = Array.from({ length: maxActions }, () => ({ type: "click", selector: "#more" }))
       assert.strictEqual((yield* decode({ url: "https://example.com/", actions: fifty })).actions?.length, 50)
@@ -197,6 +199,8 @@ describe("FetchRequest", () => {
       actions: [{ type: "scroll", y: 100, frame: "#frame" }]
     }],
     ["a wait without its condition", { url: "https://example.com/", actions: [{ type: "wait" }] }],
+    ["a script without code", { url: "https://example.com/", actions: [{ type: "script" }] }],
+    ["a script of empty code", { url: "https://example.com/", actions: [{ type: "script", code: "" }] }],
     ["a wait for an unknown condition", {
       url: "https://example.com/",
       actions: [{ type: "wait", for: { type: "load" } }]
@@ -258,6 +262,22 @@ const decodeUrls = Schema.decodeUnknownEffect(FetchUrlsRequest)
 
 /** `count` URLs, each another page of one Site. */
 const urls = (count: number) => Array.from({ length: count }, (_, index) => `https://example.com/${index}`)
+
+describe("Script results", () => {
+  it.effect("carry an action's index and any JSON value, or none", () =>
+    Effect.gen(function*() {
+      const decodeData = Schema.decodeUnknownEffect(FetchData)
+      const scripts = [{ index: 0, value: { rows: [1, "two", null, true] } }, { index: 3 }, {
+        index: 4,
+        value: null
+      }] as const
+      assert.deepStrictEqual((yield* decodeData({ url: "https://example.com/", scripts })).scripts, scripts)
+      for (const wrong of [[], [{ index: -1 }], [{ index: 1.5 }], [{ value: 1 }]]) {
+        const exit = yield* Effect.exit(decodeData({ url: "https://example.com/", scripts: wrong }))
+        assert.isTrue(Exit.isFailure(exit), JSON.stringify(wrong))
+      }
+    }))
+})
 
 describe("FetchUrlsRequest", () => {
   it.effect("takes from 1 to 10 URLs, in order, with a Fetch's defaults for the fields its pages share", () =>

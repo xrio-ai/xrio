@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Content } from "@xrio/content"
-import { type Action, ActionFailed } from "@xrio/contract"
-import { Input, Page } from "@xrio/driver"
+import { type Action, ActionFailed, maxScriptBytes, type ScriptResult } from "@xrio/contract"
+import { Input, IsolatedWorld, Page } from "@xrio/driver"
 import { Clock, Duration, Effect, Option, Schema, type Scope } from "effect"
+import { Buffer } from "node:buffer"
 import * as HeldRead from "./HeldRead.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
@@ -14,6 +15,18 @@ import * as WaitCondition from "./WaitCondition.ts"
 class ActionOutOfTime extends Schema.TaggedError<ActionOutOfTime>()("ActionOutOfTime", {
   /** The action, as a message names it, such as `actions[1], a click on #buy`. */
   action: Schema.String
+}) {}
+
+/**
+ * A script's code is no function body, as one with a syntax error: the
+ * caller's mistake, found on the page's blank document before the page is
+ * asked for, as a selector the browser cannot read is.
+ */
+export class InvalidScript extends Schema.TaggedError<InvalidScript>()("InvalidScript", {
+  /** The action, as a message names it, such as `actions[1], the script`. */
+  action: Schema.String,
+  /** Why the browser cannot read it, as its `SyntaxError` says. */
+  reason: Schema.String
 }) {}
 
 /** The page's document, as a snapshot reads it. */
@@ -83,13 +96,82 @@ export interface Prepared {
   readonly first: string
   /**
    * Runs the actions in order, each by `deadline`, in milliseconds since the
-   * epoch. `beforeInput` runs once, before the first action that sends input
-   * to the page. Fails with `ActionFailed` for an action whose element is not
-   * there or cannot be aimed at, with `ActionOutOfTime` for one that does not
-   * end by `deadline`, and with `PageCrashed` as soon as the page's renderer
+   * epoch, and returns what their scripts returned, in order; it runs them
+   * once. `beforeInput` runs once, before the first action that sends input
+   * to the page, a script included. Fails with `ActionFailed` for an action
+   * whose element is not there or cannot be aimed at, and for a script that
+   * throws or whose value cannot be returned; with `ActionOutOfTime` for one
+   * that does not end by `deadline`, a script still running being stopped as
+   * the scope closes; and with `PageCrashed` as soon as the page's renderer
    * has crashed.
    */
-  readonly run: (deadline: number, beforeInput: Effect.Effect<void>) => Effect.Effect<void, StepError | ActionOutOfTime>
+  readonly run: (
+    deadline: number,
+    beforeInput: Effect.Effect<void>
+  ) => Effect.Effect<ReadonlyArray<ScriptResult>, StepError | ActionOutOfTime>
+}
+
+/**
+ * Checks `code` in the world without running it: that it is a function body,
+ * with the browser's `AsyncFunction` constructor, which parses the body alone,
+ * so that no code can close the function early and run outside it; and that
+ * the text it runs as (`called`) compiles, as a function made of it and never
+ * called, since a body that is one on a line of its own may not be one after
+ * the function's brace, as one that starts with `-->` is not.
+ */
+const parsed = (code: string) =>
+  `void new (Object.getPrototypeOf(async function () {}).constructor)(${JSON.stringify(code)}), void new Function(${
+    JSON.stringify(`return (${called(code)}
+)`)
+  })`
+
+/**
+ * Runs `code` as the body of an async function and gives its value. Called
+ * plainly, outside strict mode, the function's `this` is the world's global.
+ * It starts the first line, as the expression a world evaluates does, so
+ * that an error's stack numbers its lines as `code` does.
+ */
+const called = (code: string) =>
+  `(async function () {${code}
+})()`
+
+/** The longest the stop of a script's world waits for each of its commands, in milliseconds. */
+const stopMs = 50
+
+/**
+ * The bytes a value's JSON takes in UTF-8 as the response writes it, which a
+ * page's scripts count against `maxScriptBytes`.
+ */
+const bytesOf = (value: Schema.Json) => Buffer.byteLength(JSON.stringify(value), "utf8")
+
+/**
+ * A script that could not run, or whose value cannot be returned, as the
+ * `ActionFailed` a Fetch ends with. What it threw goes in `scriptError`,
+ * never in the message, which traces record, since it can hold anything the
+ * script or the page held.
+ */
+const scriptFailed = (
+  description: string,
+  index: number,
+  error: IsolatedWorld.EvaluationError | IsolatedWorld.ValueTooLarge | IsolatedWorld.WorldUnavailable
+) => {
+  if (error._tag === "EvaluationError") {
+    return new ActionFailed({
+      index,
+      message: `${description}: ${
+        error.kind === "threw" ? "it threw, or its promise rejected" : "its value cannot be written as JSON"
+      }; scriptError says how`,
+      scriptError: error.thrown
+    })
+  }
+  return new ActionFailed({
+    index,
+    message: `${description}: ${
+      error._tag === "ValueTooLarge"
+        ? `its value's JSON takes more than the ${error.maxBytes} bytes left of the ${maxScriptBytes} a page's scripts may return together`
+        : "the page kept going to other documents, so its world could not be made"
+    }`
+  })
 }
 
 /**
@@ -99,9 +181,19 @@ export interface Prepared {
  * `InvalidSelector`, before the page is asked for; and each `wait` starts
  * watching its condition, so that a quiet network counts the page's requests
  * from its first on. `content` reads the page's text, as at `url`, for a
- * `wait` for text. It watches for the renderer's crash from then on. No
- * script runs in the page: input goes through the Input domain, and the page
- * is read through the DOM domain.
+ * `wait` for text. Each script's code is parsed, never run, in the isolated
+ * world its scripts share, on the blank document, so that code the browser
+ * cannot read fails at once, with `InvalidScript`. It watches for the
+ * renderer's crash from then on. No script of the Engine's runs in the page's
+ * own world: input goes through the Input domain, the page is read through
+ * the DOM domain, and scripts run only in their isolated world. Once a script
+ * has begun, whatever runs in the renderer is stopped, once, as the scope
+ * closes, which closes the page, the close waiting for its commands' answers
+ * only until `closeBy`, when the Fetch ends, read once their sends have
+ * started, and with none left, for neither: a script can leave code behind,
+ * such as a timer's, that holds the renderer, and every command to the page
+ * with it, those that close it included. With nothing running, the stop changes
+ * nothing.
  */
 // Annotated, since the type TypeScript infers for it names a protocol type of
 // the driver's that no package exports.
@@ -110,19 +202,28 @@ export const prepare: (
   snapshot: Page.CurrentDocument,
   actions: ReadonlyArray<Action>,
   url: string,
-  content: Content.Content["Service"]
-) => Effect.Effect<Prepared, WaitCondition.CheckError, Scope.Scope> = Effect.fn("Action.prepare")(function*(
+  content: Content.Content["Service"],
+  closeBy: number
+) => Effect.Effect<Prepared, WaitCondition.CheckError | InvalidScript | ActionFailed, Scope.Scope> = Effect.fn(
+  "Action.prepare"
+)(function*(
   page: Page.Page,
   snapshot: Page.CurrentDocument,
   actions: ReadonlyArray<Action>,
   url: string,
-  content: Content.Content["Service"]
+  content: Content.Content["Service"],
+  closeBy: number
 ) {
   // A crashed renderer answers no command passed to it, so an action waiting
   // for one, an input's or a read's, ends with the crash rather than at the
   // deadline.
   const crash = yield* Page.watchCrash(page, url)
   const steps: Array<Step> = []
+  // The world the page's scripts share, made with the first, and what they return.
+  let world: IsolatedWorld.IsolatedWorld | undefined
+  const scripts: Array<ScriptResult> = []
+  let scriptBytesLeft = maxScriptBytes
+  let scriptBegun = false
   for (const [index, action] of actions.entries()) {
     const name = `actions[${index}]`
     // Sends the input by the deadline, then waits for the page to settle wherever it took it.
@@ -185,6 +286,97 @@ export const prepare: (
         })
         break
       }
+      case "script": {
+        const description = `${name}, the script`
+        if (world === undefined) {
+          // The world closes with the page, so closing it sends nothing, which a renderer held by code would hold.
+          const made = yield* IsolatedWorld.make(page, { closesWithPage: true })
+          world = made
+          // As the scope closes, before the page's own steps of closing, which a held renderer would hold.
+          yield* Effect.addFinalizer(() =>
+            scriptBegun
+              // Waited for until the Fetch's own end, read once the stop's sends have started, at most its own time.
+              ? Effect.ignore(made.stop(Duration.millis(stopMs), closeBy))
+              : Effect.void
+          )
+        }
+        const scriptWorld = world
+        yield* scriptWorld.evaluate(parsed(action.code)).pipe(
+          Effect.catchTag(
+            "EvaluationError",
+            // The error's first line, its name and message: the rest is the stack of the check.
+            (error) =>
+              Effect.fail(new InvalidScript({ action: description, reason: error.thrown.split("\n")[0] ?? "" }))
+          ),
+          // The blank page went to another document before it was asked for, which nothing of the Engine's does.
+          Effect.catchTags({
+            ValueTooLarge: (error) => Effect.fail(scriptFailed(description, index, error)),
+            WorldUnavailable: (error) => Effect.fail(scriptFailed(description, index, error)),
+            DocumentLeft: ({ frameId }) =>
+              Effect.fail(scriptFailed(description, index, new IsolatedWorld.WorldUnavailable({ frameId })))
+          })
+        )
+        steps.push({
+          description,
+          // A script can send input of its own, such as a form's submission.
+          input: true,
+          run: Effect.fn("Action.script")(function*(deadline: number) {
+            const read = yield* HeldRead.by(snapshot(), deadline)
+            if (Option.isNone(read)) return false
+            const before = read.value
+            if (deadline - (yield* Clock.currentTimeMillis) <= 0) return false
+            // The stop as the scope closes is armed from when the code is sent, and disarmed again, unless an
+            // earlier script armed it, when the code never ran: the browser answered so, or it was never sent.
+            let armedHere = false
+            const onRunning = (running: boolean) => {
+              if (running && !scriptBegun) {
+                scriptBegun = true
+                armedHere = true
+              } else if (!running && armedHere) {
+                scriptBegun = false
+                armedHere = false
+              }
+            }
+            // The page's deadline as it is, so that no time before the driver reads its clock moves it.
+            const ran = yield* scriptWorld.evaluate(called(action.code), {
+              deadline,
+              maxBytes: scriptBytesLeft,
+              onRunning
+            })
+              .pipe(
+                // Its document went before its promise settled: it has no value, and the page is followed on.
+                Effect.catchTag("DocumentLeft", () => Effect.succeedNone),
+                Effect.catchTags({
+                  EvaluationError: (error) => Effect.fail(scriptFailed(description, index, error)),
+                  ValueTooLarge: (error) => Effect.fail(scriptFailed(description, index, error)),
+                  WorldUnavailable: (error) => Effect.fail(scriptFailed(description, index, error))
+                }),
+                Effect.asSome,
+                // Each of the evaluation's commands waits only the time left, so this is the deadline passing.
+                Effect.catchTag("CdpTimeout", () => Effect.succeedNone)
+              )
+            // Out of time: the stop as the scope closes, once, frees a renderer the script holds.
+            if (Option.isNone(ran)) return false
+            const value = ran.value
+            if (Option.isSome(value)) {
+              // Counted again as the response writes it, which can take more than the browser's JSON did, as
+              // `1e20` written out in full does.
+              const bytes = bytesOf(value.value)
+              if (bytes > scriptBytesLeft) {
+                return yield* scriptFailed(
+                  description,
+                  index,
+                  new IsolatedWorld.ValueTooLarge({ maxBytes: scriptBytesLeft })
+                )
+              }
+              scriptBytesLeft -= bytes
+            }
+            scripts.push(Option.isSome(value) ? { index, value: value.value } : { index })
+            return yield* settle(page, snapshot, before, deadline)
+          })
+        })
+        break
+      }
       default:
         return action satisfies never
     }
@@ -210,7 +402,7 @@ export const prepare: (
           return yield* new ActionOutOfTime({ action: step.description })
         }
       }
-      return yield* Effect.void
+      return scripts
     })
   }
   return prepared

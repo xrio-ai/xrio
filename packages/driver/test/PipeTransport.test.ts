@@ -3,9 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Schedule, Stream } from "effect"
+import { Clock, Effect, Schedule, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { vi } from "vitest"
 import * as PipeTransport from "../src/PipeTransport.ts"
+import { steppableWallClock } from "./SteppableClock.ts"
 
 /** Runs a shell script with the browser's pipes attached. */
 const spawnWithPipes = Effect.fnUntraced(function*(script: string) {
@@ -28,6 +30,46 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
       yield* transport.send("{\"id\":2}")
       const received = yield* transport.incoming.pipe(Stream.take(2), Stream.runCollect)
       assert.deepStrictEqual(received, ["{\"id\":1}", "{\"id\":2}"])
+    }))
+
+  it.effect("drops a message whose deadline passes while the writer is held, and writes the others in order", () =>
+    Effect.gen(function*() {
+      // Reads nothing for half a second, then echoes each command back as an answer.
+      const handle = yield* spawnWithPipes(
+        `sleep 0.5; cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`
+      )
+      const transport = yield* PipeTransport.make(handle)
+      // More than a pipe holds, so that the writer waits on it until the reader starts.
+      const large = JSON.stringify({ id: 1, padding: "x".repeat(1_000_000) })
+      yield* transport.send(large)
+      const now = yield* Clock.currentTimeMillis
+      yield* transport.send("{\"id\":2}", now + 50)
+      yield* transport.send("{\"id\":3}")
+      const received = yield* transport.incoming.pipe(Stream.take(2), Stream.runCollect)
+      assert.deepStrictEqual(received.map((message) => message.length < 100 ? message : "large"), [
+        "large",
+        "{\"id\":3}"
+      ])
+    }))
+
+  it.effect("drops a message whose deadline passes while it is encoded", () =>
+    Effect.gen(function*() {
+      const handle = yield* spawnWithPipes(`cat <&${PipeTransport.commandFd} >&${PipeTransport.eventFd}`)
+      // The writer reads this clock, whose wall time encoding the second message moves past its deadline: however
+      // late the writer comes to the message, the deadline passes during its encoding, not before.
+      const { clock, step } = yield* steppableWallClock
+      const transport = yield* PipeTransport.make(handle).pipe(Effect.provideService(Clock.Clock, clock))
+      // The encoder as it was, bound to an encoder of its own, before the spy replaces it.
+      const encode = TextEncoder.prototype.encode.bind(new TextEncoder())
+      const slow = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation((input?: string) => {
+        if (input?.includes("\"id\":2") === true) step(60_000)
+        return encode(input)
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(() => slow.mockRestore()))
+      yield* transport.send("{\"id\":2}", clock.currentTimeMillisUnsafe() + 30_000)
+      yield* transport.send("{\"id\":3}")
+      const received = yield* transport.incoming.pipe(Stream.take(1), Stream.runCollect)
+      assert.deepStrictEqual(received, ["{\"id\":3}"])
     }))
 
   it.effect("fails to send once its scope has closed", () =>

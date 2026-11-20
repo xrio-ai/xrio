@@ -7,7 +7,9 @@ const SentCommand = Schema.Struct({
   id: Schema.Int,
   method: Schema.String,
   params: Schema.Unknown,
-  sessionId: Schema.optionalKey(Schema.String)
+  sessionId: Schema.optionalKey(Schema.String),
+  /** The deadline the connection handed the command to the transport with, when it had one. */
+  deadline: Schema.optionalKey(Schema.Number)
 })
 export type SentCommand = typeof SentCommand.Type
 const decodeSent = Schema.decodeUnknownSync(Schema.fromJsonString(SentCommand))
@@ -44,9 +46,9 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
     const pageSessions = new Map<string, string>()
     const transport: Connection.Transport = {
       incoming: Stream.fromQueue(toClient),
-      send: (message) =>
+      send: (message, deadline) =>
         Effect.gen(function*() {
-          const command = decodeSent(message)
+          const command = { ...decodeSent(message), ...(deadline === undefined ? {} : { deadline }) }
           yield* Queue.offer(sent, command)
           const answered = answer(command)
           if (answered !== undefined) {

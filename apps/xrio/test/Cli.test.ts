@@ -144,8 +144,10 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
           ],
           engineUnavailable
         ],
+        [["https://example.com/", "--action", "{\"type\":\"script\",\"code\":\"return 1\"}"], engineUnavailable],
         [["https://example.com/", "--action", "click #more"], exitCodes.invalid_request],
         [["https://example.com/", "--action", "{\"type\":\"click\"}"], exitCodes.invalid_request],
+        [["https://example.com/", "--action", "{\"type\":\"script\",\"code\":\"\"}"], exitCodes.invalid_request],
         [
           ["https://example.com/", "--action", "{\"type\":\"click\",\"selector\":\"a\"}", "--mode", "http"],
           exitCodes.invalid_request

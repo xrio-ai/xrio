@@ -18,12 +18,14 @@ import {
   type RetryAction,
   type Screenshot as ScreenshotData,
   type ScreenshotArea,
+  type ScriptResult,
   Timeout,
   toErrorReport,
   type Verdict as VerdictName
 } from "@xrio/contract"
 import { BrowserContext, type CdpError, Page, type Protocol, type Targets } from "@xrio/driver"
 import {
+  Array as Arr,
   Cause,
   Clock,
   Context,
@@ -152,14 +154,17 @@ export class Fetcher extends Context.Service<Fetcher, {
    * its Site's Playbook would start it there, it starts in `headless`.
    *
    * A request's actions (`actions`) are prepared on the page from before it
-   * is asked for, so that a selector the browser cannot read fails with
-   * `InvalidRequest` before anything is sent, and run in order once the
-   * page's Verdict is no block, before its wait condition; the page is then
-   * read and judged again, the document the actions left with its own
-   * status. An action whose element cannot be aimed at fails the Fetch with
+   * is asked for, so that a selector, or a script's code, the browser cannot
+   * read fails with `InvalidRequest` before anything is sent, and run in
+   * order once the page's Verdict is no block, before its wait condition; the
+   * page is then read and judged again, the document the actions left with
+   * its own status, and the result carries what their scripts returned
+   * (`data.scripts`). An action whose element cannot be aimed at, or a script
+   * that throws or whose value cannot be returned, fails the Fetch with
    * `ActionFailed`, and so does a request with actions whose page is a PDF,
    * before any runs; an action that does not end in the page's time fails it
-   * with `Timeout`. Once the first action that sends input has begun, the Retry
+   * with `Timeout`. A script counts as input, since it can send input of its
+   * own. Once the first action that sends input has begun, the Retry
    * Rules take nothing more for the Fetch, whatever its attempt ends with:
    * another attempt would send that input again, which may change something
    * on the site twice. The Site's Playbook then learns how the page ended
@@ -674,6 +679,10 @@ const toldNothingOfItsSite = (error: Page.NavigationError): boolean => error.dow
 const pageDeadline = (request: FetchRequest, startedAt: number) =>
   startedAt + request.timeoutMs * (1 - renderShare) - Screenshot.timeKept(request)
 
+/** When the Fetch ends, from its page's deadline: what reading, rendering and the Screenshot keep, after it. */
+const fetchEndOf = (request: FetchRequest, deadline: number) =>
+  deadline + request.timeoutMs * renderShare + Screenshot.timeKept(request)
+
 /** The request's time left, past `startedAt`. */
 const timeLeft = Effect.fn("Fetcher.timeLeft")(function*(request: FetchRequest, startedAt: number) {
   return request.timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt)
@@ -707,6 +716,8 @@ interface Fetched {
   readonly rawHtml: string
   /** The page as rendered, when the request asked for it. */
   readonly screenshot?: ScreenshotData | undefined
+  /** What the request's scripts returned, in the order they ran, when it has any. */
+  readonly scripts?: ReadonlyArray<ScriptResult> | undefined
   /** Whether the page is a PDF, whose Formats are made of all of its text. */
   readonly pdf: boolean
 }
@@ -1528,7 +1539,14 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         : yield* WaitCondition.watch(page, request.waitFor, request.url, content)
       const actions = request.actions === undefined
         ? undefined
-        : yield* Action.prepare(page, snapshot, request.actions, request.url, content)
+        : yield* Action.prepare(
+          page,
+          snapshot,
+          request.actions,
+          request.url,
+          content,
+          fetchEndOf(request, deadline)
+        )
       yield* turn.start
       // The time left read now, once the page is open and the request has
       // started, so that the navigation ends by `deadline`.
@@ -1615,12 +1633,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     // that is no block: the one the rules' wait left, or one that replaced a
     // block during its capture.
     let acted = false
+    let scripts: ReadonlyArray<ScriptResult> = []
     const act = Effect.fn("Fetcher.act")(function*(page: Read, clearedAfterMs: number | undefined) {
       if (actions === undefined || acted) return page
       acted = true
       if (page.pdf) return yield* actionsOnPdf(page.navigation.url, actions)
       const verdict = page.verdict
-      yield* actions.run(
+      scripts = yield* actions.run(
         deadline,
         plan.inputBegins.pipe(
           Effect.andThen(
@@ -1655,6 +1674,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     return {
       ...shown,
       screenshot,
+      scripts,
       // Or a block a document replaced during the capture cleared.
       clearedAfterMs: taken.clearedAfterMs ?? clearedDuringCapture
     }
@@ -1893,7 +1913,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         return fetched
       }
       let beforeInput: Learned | undefined
-      const { navigation, pdf, response, source, verdict, inspected, screenshot } = yield* whileSetUp(
+      const { navigation, pdf, response, source, verdict, inspected, screenshot, scripts } = yield* whileSetUp(
         session,
         attempt(request, loaded, plan, deadline, keep, (page) =>
           Effect.sync(() => {
@@ -1911,7 +1931,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         inspected,
         rawHtml: source.html,
         pdf,
-        screenshot
+        screenshot,
+        scripts
       }
       return fetched
     })
@@ -2036,7 +2057,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         url: page.url,
         ...rendered,
         ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }),
-        ...(page.screenshot === undefined ? {} : { screenshot: page.screenshot })
+        ...(page.screenshot === undefined ? {} : { screenshot: page.screenshot }),
+        ...(page.scripts !== undefined && Arr.isReadonlyArrayNonEmpty(page.scripts) ? { scripts: page.scripts } : {})
       }
       const result: FetchResponse = { data, meta }
       return result
@@ -2097,7 +2119,15 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
               timeoutMs
             })
           ),
-        InvalidSelector: (error) => Effect.fail(new InvalidRequest({ message: selectorRefused(error) }))
+        InvalidSelector: (error) => Effect.fail(new InvalidRequest({ message: selectorRefused(error) })),
+        // The browser's reason can quote the code, which traces must not record: it goes apart from the message.
+        InvalidScript: (error) =>
+          Effect.fail(
+            new InvalidRequest({
+              message: `The browser cannot read the code of ${error.action}; scriptError says why`,
+              scriptError: error.reason
+            })
+          )
       }),
       Effect.catchTag("DocumentKeptChanging", internal),
       Effect.catchTag(
