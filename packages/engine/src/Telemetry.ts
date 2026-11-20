@@ -33,7 +33,11 @@ export const fetchDuration = Metric.timer("xrio.fetch.duration", {
   boundaries: [10, 50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 60_000, 120_000, 300_000]
 })
 
-/** The browsers the Session Pool runs: the one new Sessions go to, and those that close once their Sessions end. */
+/**
+ * The browsers the Session Pool runs: the ones new Sessions go to, the
+ * headless one and, from the first headed Session, the headed one, and
+ * those that close once their Sessions end.
+ */
 export const browsers = Metric.gauge("xrio.pool.browsers", {
   description: "The browsers the Session Pool runs"
 })

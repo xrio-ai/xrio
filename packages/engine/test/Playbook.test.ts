@@ -534,7 +534,7 @@ describe("Playbooks", () => {
       assert.isBelow(probes, 250)
     }).pipe(Effect.scoped, Random.withSeed("probes")))
 
-  it.effect("starts a pinned Site in its pinned Mode, never probing it, and a pin to headed in headless", () =>
+  it.effect("starts a pinned Site in its pinned Mode, headed among them, never probing it", () =>
     Effect.gen(function*() {
       const service = yield* playbooks({
         probeShare: 1,
@@ -544,7 +544,20 @@ describe("Playbooks", () => {
       yield* recordAll(service, news, "http", Array(20).fill("blocked"))
       assert.strictEqual(yield* service.startingMode(acme), "headless")
       assert.strictEqual(yield* service.startingMode(news), "http")
-      assert.strictEqual(yield* service.startingMode(Site.Site.make("example.com")), "headless")
+      assert.strictEqual(yield* service.startingMode(Site.Site.make("example.com")), "headed")
+      // Read from the settings alone, for a Site with attempts or without.
+      assert.deepStrictEqual(
+        [acme, news, Site.Site.make("example.com"), Site.Site.make("other.example")].map(service.pinnedMode),
+        ["headless", "http", "headed", undefined]
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("never starts a Site in headed unless it is pinned there, whatever its attempts there taught", () =>
+    Effect.gen(function*() {
+      const service = yield* playbooks({ probeShare: 0 })
+      yield* recordAll(service, acme, "headless", Array(20).fill("blocked"))
+      yield* recordAll(service, acme, "headed", Array(20).fill("ok"))
+      assert.strictEqual(yield* service.startingMode(acme), "headless")
     }).pipe(Effect.scoped))
 
   it.effect("probes one request in 20 by default, and takes any share from 0 to 1", () =>

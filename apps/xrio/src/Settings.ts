@@ -206,7 +206,6 @@ export const engineOptions = (
 ): Engine.EngineOptions => ({
   browser: {
     executablePath: settings.browser,
-    headless: true,
     screen: { width: 1920, height: 1080 },
     environment: Browser.environmentFrom(process.env)
   },

@@ -2,6 +2,7 @@
 import { Cause, Duration, Effect, Fiber, FileSystem, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
+import { access, constants } from "node:fs/promises"
 import { connect as connectSocket, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import * as Connection from "./Connection.ts"
@@ -511,6 +512,43 @@ const xvfbEnvironment = (environment: LaunchOptions["environment"]): Record<stri
   const path = environment["PATH"]
   return path === undefined ? {} : { PATH: path }
 }
+
+/**
+ * The directories in which a program run by name is looked for with no
+ * `PATH`: the C library's defaults, as glibc's `execvp` has them.
+ */
+const defaultPath = "/bin:/usr/bin"
+
+/**
+ * Whether this process's user may run the file at `path`. Node's own
+ * `access`, since the `FileSystem` service checks reading and writing but
+ * not running.
+ */
+const executable = (path: string) =>
+  Effect.tryPromise(() => access(path, constants.X_OK)).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+
+/**
+ * Whether a browser with windows can start here with the X server of its own
+ * that `virtualDisplay` starts: on Linux, with Xvfb in a directory of the
+ * `PATH` of `environment`, the browser's, or of the C library's defaults
+ * without one, as a file this process's user may run, as `virtualDisplay`
+ * runs it. Elsewhere, where the browser's windows open on the user's own
+ * display, false.
+ */
+export const virtualDisplayAvailable = Effect.fn("Browser.virtualDisplayAvailable")(function*(
+  environment: LaunchOptions["environment"],
+  platform: NodeJS.Platform = process.platform
+) {
+  if (platform !== "linux") return false
+  const fileSystem = yield* FileSystem.FileSystem
+  // An empty entry is the working directory, as `execvp` reads it.
+  const directories = (environment["PATH"] ?? defaultPath).split(":").map((directory) => directory || ".")
+  for (const directory of directories) {
+    const info = yield* fileSystem.stat(`${directory}/Xvfb`).pipe(Effect.option)
+    if (info._tag === "Some" && info.value.type === "File" && (yield* executable(`${directory}/Xvfb`))) return true
+  }
+  return false
+})
 
 /**
  * Starts an X server for a browser with windows on Linux: Xvfb, with a screen

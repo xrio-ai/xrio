@@ -43,7 +43,6 @@ const engine = (stateDirectory: string, echoEndpoint: string) =>
     return Engine.layer({
       browser: {
         executablePath: process.env["XRIO_BROWSER_PATH"] ?? "",
-        headless: true,
         screen: { width: 1920, height: 1080 },
         environment: Browser.environmentFrom(process.env)
       },

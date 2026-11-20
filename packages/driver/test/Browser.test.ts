@@ -132,6 +132,47 @@ describe("xvfbArguments", () => {
   })
 })
 
+/** A directory with a file named Xvfb of `mode`, or with none. */
+const directoryWith = (mode: number | undefined) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    if (mode !== undefined) {
+      yield* fileSystem.writeFileString(join(directory, "Xvfb"), "#!/bin/sh\n")
+      yield* fileSystem.chmod(join(directory, "Xvfb"), mode)
+    }
+    return directory
+  })
+
+/** Whether a browser whose PATH is `path` can start with windows on `platform`. */
+const availableOn = (path: string, platform: NodeJS.Platform = "linux") =>
+  Browser.virtualDisplayAvailable({ PATH: path }, platform)
+
+layer(NodeServices.layer, { excludeTestServices: true })("virtualDisplayAvailable", (it) => {
+  // Its fixtures are POSIX paths and permissions, which a Linux PATH lists.
+  it.effect.skipIf(process.platform === "win32")(
+    "finds Xvfb on Linux in a directory of the browser's PATH, as a file this user may run",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const none = yield* directoryWith(undefined)
+        const found = yield* directoryWith(0o755)
+        const notExecutable = yield* directoryWith(0o644)
+        // An execute bit, but its group's, not this user's, as a file of another user's may be. Root may
+        // run any file with an execute bit, so for root this one is found.
+        const othersOnly = yield* directoryWith(0o670)
+        const root = process.getuid?.() === 0
+        const aDirectory = yield* directoryWith(undefined)
+        yield* fileSystem.makeDirectory(join(aDirectory, "Xvfb"))
+        assert.isTrue(yield* availableOn(`${none}:${found}`))
+        for (const path of [none, notExecutable, aDirectory]) assert.isFalse(yield* availableOn(path), path)
+        assert.strictEqual(yield* availableOn(othersOnly), root)
+        // Elsewhere, a browser's windows open on the user's own display.
+        for (const platform of ["darwin", "win32"] as const) assert.isFalse(yield* availableOn(found, platform))
+      }).pipe(Effect.scoped)
+  )
+})
+
 describe("xauthority", () => {
   it("holds one cookie, for any address and display", () => {
     const cookie = Uint8Array.from({ length: 16 }, (_, index) => index)

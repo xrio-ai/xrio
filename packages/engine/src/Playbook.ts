@@ -21,13 +21,10 @@ export const succeededToStartInHttp = Math.ceil(attemptsKept * 0.9)
 
 /**
  * The Modes `auto` runs in, cheapest first: a request starts in one, and the
- * Retry Rules' `escalate` moves it to the next. `headed` is not among them
- * until it is available.
+ * Retry Rules' `escalate` moves it to the next. The Fetcher leaves `headed`
+ * out where a headed browser's windows would open on the user's screen.
  */
-export const autoModes = ["http", "headless"] as const satisfies ReadonlyArray<ResolvedMode>
-export type AutoMode = typeof autoModes[number]
-
-const isAutoMode = (mode: ResolvedMode): mode is AutoMode => (autoModes as ReadonlyArray<ResolvedMode>).includes(mode)
+export const autoModes = ["http", "headless", "headed"] as const satisfies ReadonlyArray<ResolvedMode>
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
@@ -90,7 +87,10 @@ export class PlaybookFailed extends Schema.TaggedError<PlaybookFailed>()("Playbo
  * The Mode each pinned Site's attempts are to start in, by Site, such as
  * `{ "example.com": "headless" }`: a request in `auto` starts there, whatever
  * the Site's attempts taught, and is never sent to a cheaper Mode to probe
- * it. A pin to `headed` starts in `headless` until `headed` is available.
+ * it. A pin to `headed` starts there on every operating system, as a
+ * request in `headed` does: on macOS and Windows its windows open on the
+ * user's screen, and on Linux without Xvfb its request is refused, though
+ * `auto` itself escalates to `headed` only on Linux with Xvfb.
  */
 export const PinnedModes = Schema.Record(Site.Site, ResolvedMode)
 export type PinnedModes = typeof PinnedModes.Type
@@ -146,15 +146,17 @@ export class InvalidPlaybookSettings extends Schema.TaggedError<InvalidPlaybookS
 }) {}
 
 /**
- * The Mode a Site's Playbook expects to succeed, the cheapest of `autoModes`
- * it has reason to: its pinned Mode, if it has one, and otherwise `http` when
- * at least `succeededToStartInHttp` of its latest attempts there succeeded,
- * their Verdict `ok`, and `headless` when not. A pin to a Mode `auto` cannot
- * run yet starts in the costliest it can.
+ * The Mode a Site's Playbook expects to succeed: its pinned Mode, if it has
+ * one, and otherwise `http` when at least `succeededToStartInHttp` of its
+ * latest attempts there succeeded, their Verdict `ok`, and `headless` when
+ * not. It never learns to expect `headed`, which `auto` reaches only by
+ * escalating, or by a pin, so a Site that needs it takes its attempts in
+ * `headless` first: no measurement yet tells which Sites need it often
+ * enough to start there.
  */
-export const expectedMode = (playbook: Playbook): AutoMode => {
+export const expectedMode = (playbook: Playbook): ResolvedMode => {
   const { modes, pinnedMode } = playbook
-  if (pinnedMode !== undefined) return isAutoMode(pinnedMode) ? pinnedMode : autoModes[autoModes.length - 1]!
+  if (pinnedMode !== undefined) return pinnedMode
   return (modes.http?.succeeded ?? 0) >= succeededToStartInHttp ? "http" : "headless"
 }
 
@@ -163,7 +165,7 @@ export const expectedMode = (playbook: Playbook): AutoMode => {
  * to succeed, or, when the request `probes`, the Mode just cheaper than it,
  * if there is one. A pinned Site is never probed.
  */
-export const startingMode = (playbook: Playbook, probes: boolean): AutoMode => {
+export const startingMode = (playbook: Playbook, probes: boolean): ResolvedMode => {
   const expected = expectedMode(playbook)
   const cheaper = autoModes[autoModes.indexOf(expected) - 1]
   return probes && playbook.pinnedMode === undefined && cheaper !== undefined ? cheaper : expected
@@ -192,7 +194,15 @@ export class Playbooks extends Context.Service<Playbooks, {
    * {@link startingMode}): a random `probeShare` of its requests probe the
    * Mode just cheaper than the one its Playbook expects to succeed.
    */
-  readonly startingMode: (site: Site.Site) => Effect.Effect<AutoMode, PlaybookFailed>
+  readonly startingMode: (site: Site.Site) => Effect.Effect<ResolvedMode, PlaybookFailed>
+  /**
+   * The Mode the settings pin the Site's attempts to start in, if they pin
+   * one: read from the settings alone, without the database, so that a pin
+   * to `headed` is known where the Site's attempts cannot be read, both for
+   * the Fetcher's refusal of it before the cache and for where the Fetch
+   * starts.
+   */
+  readonly pinnedMode: (site: Site.Site) => ResolvedMode | undefined
   /**
    * Forgets every attempt at a Site, and when its latest one was, so that
    * its Playbook is learned again from scratch. A pinned Mode stays, since
@@ -306,13 +316,16 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     }))
   }, Effect.mapError(failed))
 
+  const pinnedMode = (site: Site.Site): ResolvedMode | undefined =>
+    Object.hasOwn(pinned, site) ? pinned[site] : undefined
+
   const show = Effect.fn("Playbooks.show")(function*(site: Site.Site) {
     const rows = yield* sql`SELECT mode, verdict, cleared_after_ms FROM playbook_attempts
       WHERE site = ${site} ORDER BY sequence`.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Rows)),
       Effect.mapError(failed)
     )
-    return playbookOf(site, Object.hasOwn(pinned, site) ? pinned[site] : undefined, rows)
+    return playbookOf(site, pinnedMode(site), rows)
   })
 
   const chooseStartingMode = Effect.fn("Playbooks.startingMode")(function*(site: Site.Site) {
@@ -376,7 +389,7 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
 
   yield* Effect.forkScoped(forget.pipe(Effect.andThen(Effect.sleep(forgetEvery)), Effect.forever))
 
-  return Playbooks.of({ record, show, startingMode: chooseStartingMode, reset })
+  return Playbooks.of({ record, show, startingMode: chooseStartingMode, pinnedMode, reset })
 })
 
 /** The Playbooks as a Layer, with their settings, for the Engine to provide. */

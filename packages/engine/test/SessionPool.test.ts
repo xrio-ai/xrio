@@ -122,6 +122,30 @@ describe("presentation", () => {
     }))
 })
 
+layer(NodeServices.layer, { excludeTestServices: true })("checkHeaded", (it) => {
+  // Its fixtures are POSIX paths, which a Linux PATH lists.
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a headed Session on Linux without Xvfb on the browser's PATH, and nothing else",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const empty = yield* fileSystem.makeTempDirectoryScoped()
+        const withXvfb = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${withXvfb}/Xvfb`, "#!/bin/sh\n")
+        yield* fileSystem.chmod(`${withXvfb}/Xvfb`, 0o755)
+        const refused = yield* Effect.flip(SessionPool.checkHeaded(true, { PATH: empty }, "linux"))
+        assert.strictEqual(refused._tag, "HeadedUnavailable")
+        assert.include(refused.reason, "Xvfb")
+        yield* SessionPool.checkHeaded(true, { PATH: withXvfb }, "linux")
+        // A headless Session needs none, and elsewhere a headed one opens on the user's own display.
+        yield* SessionPool.checkHeaded(false, { PATH: empty }, "linux")
+        for (const platform of ["darwin", "win32"] as const) {
+          yield* SessionPool.checkHeaded(true, { PATH: empty }, platform)
+        }
+      }).pipe(Effect.scoped)
+  )
+})
+
 describe("routeFor", () => {
   it.effect("goes Direct without a Proxy Source, which cannot choose a country", () =>
     Effect.gen(function*() {
@@ -212,7 +236,6 @@ const makePool = (proxySource: SessionPool.ProxySource) =>
     SessionPool.make({
       browser: {
         executablePath: "/nonexistent/xrio-browser",
-        headless: true,
         screen: { width: 1, height: 1 },
         environment: {}
       },

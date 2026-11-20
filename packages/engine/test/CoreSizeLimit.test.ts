@@ -180,7 +180,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Engine.layer", (it) =>
         const engine = Engine.layer({
           browser: {
             executablePath,
-            headless: true,
             screen: { width: 1, height: 1 },
             environment: Browser.environmentFrom(process.env)
           },

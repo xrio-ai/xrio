@@ -5,6 +5,7 @@ import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Tim
 import { CdpConnectionClosed, CdpProtocolError, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
 import { Effect, Exit, Schema } from "effect"
 import {
+  autoModesFrom,
   checkRequest,
   type DiagnosisFailure,
   diagnosticError,
@@ -256,10 +257,22 @@ describe("checkRequest", () => {
       const error = yield* Effect.flip(checkRequest(waitingIn("http"), guard))
       assert.deepStrictEqual([error._tag, error.message], [
         "InvalidRequest",
-        "A wait condition needs a Mode that renders the page, and http renders nothing: use auto or headless"
+        "A wait condition needs a Mode that renders the page, and http renders nothing: use auto, headless or headed"
       ])
-      for (const mode of ["auto", "headless"]) yield* checkRequest(waitingIn(mode), guard)
+      for (const mode of ["auto", "headless", "headed"]) yield* checkRequest(waitingIn(mode), guard)
     }))
+})
+
+describe("autoModesFrom", () => {
+  it("escalates up to headed where a headed Session's windows stay out of sight, and up to headless elsewhere", () => {
+    assert.deepStrictEqual(autoModesFrom("http", true), ["http", "headless", "headed"])
+    assert.deepStrictEqual(autoModesFrom("headless", true), ["headless", "headed"])
+    assert.deepStrictEqual(autoModesFrom("headed", true), ["headed"])
+    assert.deepStrictEqual(autoModesFrom("http", false), ["http", "headless"])
+    assert.deepStrictEqual(autoModesFrom("headless", false), ["headless"])
+    // A pin to headed is honored there too, alone.
+    assert.deepStrictEqual(autoModesFrom("headed", false), ["headed"])
+  })
 })
 
 describe("diagnosticRetryVerdictOf", () => {

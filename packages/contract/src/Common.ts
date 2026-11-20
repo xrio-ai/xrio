@@ -30,13 +30,22 @@ export const Format = Schema.Literals(["markdown", "html", "rawHtml", "text", "l
 export type Format = typeof Format.Type
 
 /**
- * How a request may be carried out. `auto`, the default, lets Xrio choose:
- * it starts in `http` for a Site where enough of its latest requests in
- * `http` succeeded, and otherwise in `headless`, now and then trying `http`
- * to learn whether it does; and the Retry Rules' `escalate` moves it from
- * `http` to `headless`. A request in `auto` that needs the page rendered,
- * for a wait condition, actions or a Screenshot, runs in `headless` alone.
- * A request that names another Mode runs in it alone.
+ * How a request may be carried out: `http`, the page as the server sent it,
+ * without running it; `headless`, loaded in a browser without windows;
+ * `headed`, loaded in a browser with windows, which on Linux open on a
+ * display of Xrio's own, out of sight, where Xvfb is installed, and on
+ * macOS and Windows on the user's screen; on Linux without Xvfb, a request
+ * in `headed` is refused as `invalid_request`.
+ * `auto`, the default, lets Xrio choose: it starts in `http` for a Site
+ * where enough of its latest requests in `http` succeeded, and otherwise in
+ * `headless`, now and then trying `http` to learn whether it does; and the
+ * Retry Rules' `escalate` moves it from `http` to `headless`, and from
+ * `headless` to `headed` where its windows stay out of sight, but for a page
+ * with no content, which it moves to `headless` alone. A request in `auto`
+ * that needs the page rendered, for a wait condition, actions or a
+ * Screenshot, never starts in `http`. A request that names another Mode
+ * runs in it alone, and a Site pinned to `headed` starts there, as a request
+ * in `headed` would.
  */
 export const Mode = Schema.Literals(["auto", "http", "headless", "headed"])
 export type Mode = typeof Mode.Type

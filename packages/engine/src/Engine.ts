@@ -119,7 +119,7 @@ export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()
 
 /** How to run the Engine. */
 export interface EngineOptions {
-  /** The browser Sessions run in. */
+  /** The browser Sessions run in, headless and, for headed Sessions, with windows. */
   readonly browser: SessionPool.SessionPoolOptions["browser"]
   /** The location database: a MaxMind DB file with city records, such as DB-IP Lite City. */
   readonly locationDatabase: string
@@ -205,11 +205,11 @@ export interface EngineOptions {
 
 /**
  * Whether a variable of the browser's environment can change what a page
- * shows: its locale, time zone and fonts. The display variables never do,
- * since whether a browser has a display is `headless`, and one with windows
- * on Linux gets an X server of its own. `HOME` and the XDG folders, where
- * fontconfig finds a user's own fonts, are normally the same for every run
- * of one user. Others, such as `PATH` or `XDG_SESSION_ID`, differ between
+ * shows: its locale, time zone and fonts. The display variables never do:
+ * a headless browser reads none of them, a headed one on Linux gets an X
+ * server of its own, and on macOS and Windows Chrome reads none of them.
+ * `HOME` and the XDG folders, where fontconfig finds a user's own fonts,
+ * are normally the same for every run of one user. Others, such as `PATH` or `XDG_SESSION_ID`, differ between
  * shells and logins without changing a page, and would only keep one run of
  * `xrio` from taking another's results.
  */
@@ -218,9 +218,9 @@ const pageVariable = (name: string) =>
 
 /**
  * The Engine's settings that change what a Fetch returns, which keep its
- * cached results apart from those of other settings: the browser, whether it
- * is headless and its screen, which decide the Persona, what a page lays out
- * and the referer a request gets by default; the variables of its
+ * cached results apart from those of other settings: the browser and its
+ * screen, which decide the Persona, what a page lays out and the referer a
+ * request gets by default; the variables of its
  * environment that set its locale, time zone and fonts, `LANG`, `LANGUAGE`,
  * `TZ`, `LC_*` and `FONTCONFIG_*`; the location database, which gives a
  * Session its timezone and languages; how Sessions leave, Direct or through
@@ -230,6 +230,11 @@ const pageVariable = (name: string) =>
  *
  * Runs whose home or XDG folders differ share their results, so a run that
  * changes the user's own fonts should use a state directory of its own.
+ * Whether a browser has windows is no setting of the Engine's: the Session
+ * Pool runs a headless and a headed browser, as each request's Mode asks,
+ * and a headed browser on Linux has an X server of its own, which no
+ * variable changes. A request in `auto` takes a result whichever browser
+ * gave it, as it already did one from `http` or `headless`.
  */
 export const cachePartition = (options: EngineOptions): string => {
   const source = options.proxySource?.url
@@ -238,7 +243,6 @@ export const cachePartition = (options: EngineOptions): string => {
   return JSON.stringify({
     browser: {
       executablePath: options.browser.executablePath,
-      headless: options.browser.headless,
       screen: options.browser.screen,
       // By code unit, as `allow` is: an order by the process's locale would
       // change the key, and lose every result kept, with the locale alone.

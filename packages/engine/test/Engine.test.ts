@@ -23,7 +23,6 @@ const startWith = (jobs: Engine.JobSettingsInput, rates: Engine.EngineOptions["r
       Engine.layer({
         browser: {
           executablePath: "/nonexistent/browser",
-          headless: true,
           screen: { width: 1, height: 1 },
           environment: Browser.environmentFrom(process.env)
         },
@@ -125,7 +124,6 @@ describe("ContentWorkers", () => {
 const options = (changes: Partial<Engine.EngineOptions> = {}): Engine.EngineOptions => ({
   browser: {
     executablePath: "/opt/xrio/chrome",
-    headless: true,
     screen: { width: 1920, height: 1080 },
     environment: {}
   },
@@ -170,8 +168,9 @@ describe("cachePartition", () => {
     assert.strictEqual(Engine.cachePartition(options({ allow: ["wiki.internal", "10.0.0.0/8"] })), base)
     assert.strictEqual(Engine.cachePartition(options({ maxAgeMs: 60_000, echoEndpoint: "https://echo.test/" })), base)
     // Variables that are the same for each run of a user, or differ between
-    // shells and logins, without changing a page; and the display, which
-    // `headless` and the driver's own X server decide.
+    // shells and logins, without changing a page; and the display, which a
+    // headless browser does not read and a headed one on Linux gets from an
+    // X server of its own.
     assert.strictEqual(
       Engine.cachePartition(options({
         browser: {
@@ -206,7 +205,6 @@ describe("cachePartition", () => {
         options({ allow: ["10.0.0.0/8"] }),
         options({ allow: [] }),
         options({ browser: { ...options().browser, executablePath: "/opt/google/chrome" } }),
-        options({ browser: { ...options().browser, headless: false } }),
         options({ browser: { ...options().browser, screen: { width: 1280, height: 720 } } }),
         options({ browser: { ...options().browser, environment: { TZ: "Europe/Berlin" } } }),
         options({ browser: { ...options().browser, environment: { LC_ALL: "de_DE.UTF-8" } } }),

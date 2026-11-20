@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type RetryAction, RetryRules } from "@xrio/contract"
+import { type ResolvedMode, type RetryAction, RetryRules } from "@xrio/contract"
 import * as NextAction from "../src/NextAction.ts"
 
 const defaults = new RetryRules({})
@@ -9,8 +9,9 @@ const throughProxy = (
   attemptsLeft: number,
   pageCanWait = true,
   modeCanEscalate = false,
-  takenInMode: ReadonlySet<RetryAction> = new Set()
-): NextAction.Situation => ({ pageCanWait, direct: false, attemptsLeft, modeCanEscalate, takenInMode })
+  takenInMode: ReadonlySet<RetryAction> = new Set(),
+  mode: ResolvedMode = "http"
+): NextAction.Situation => ({ pageCanWait, direct: false, attemptsLeft, modeCanEscalate, takenInMode, mode })
 
 describe("NextAction.next", () => {
   it("takes each Verdict's actions in order, passing over those taken and those that cannot run", () => {
@@ -37,6 +38,16 @@ describe("NextAction.next", () => {
     assert.strictEqual(NextAction.next(defaults, "blocked", new Set(), escalating), "new-session")
     assert.strictEqual(NextAction.next(defaults, "captcha", new Set(), escalating), "new-session")
     assert.strictEqual(NextAction.next(defaults, "error", new Set(), escalating), "new-exit")
+  })
+
+  it("escalates an empty page only from http, where a browser can render what http could not", () => {
+    const fromHeadless = throughProxy(3, false, true, new Set(), "headless")
+    assert.isUndefined(NextAction.next(defaults, "empty", new Set(), fromHeadless))
+    // A rule that goes on past `escalate` takes its next action instead.
+    const rules = new RetryRules({ empty: ["escalate", "new-session"] })
+    assert.strictEqual(NextAction.next(rules, "empty", new Set(), fromHeadless), "new-session")
+    // A block in headless still escalates to headed.
+    assert.strictEqual(NextAction.next(defaults, "challenge", new Set(), fromHeadless), "escalate")
   })
 
   it("passes over an action an earlier attempt in the Mode took on the way to an escalate that can run", () => {
@@ -92,7 +103,8 @@ describe("NextAction.next", () => {
       direct: true,
       attemptsLeft: 3,
       modeCanEscalate: false,
-      takenInMode: new Set()
+      takenInMode: new Set(),
+      mode: "headless"
     }
     assert.isUndefined(NextAction.next(defaults, "error", new Set(), direct))
     assert.isUndefined(NextAction.next(defaults, "timeout", new Set(), direct))

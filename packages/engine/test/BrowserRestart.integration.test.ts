@@ -72,7 +72,6 @@ const makePool = (browserLimits: BrowserLimitsSettings, browserPath = executable
     const pool = yield* SessionPool.make({
       browser: {
         executablePath: browserPath,
-        headless: true,
         screen: { width: 1920, height: 1080 },
         environment: Browser.environmentFrom(process.env)
       },
@@ -274,7 +273,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("The Engine's browser l
         const engine = Engine.layer({
           browser: {
             executablePath: executablePath ?? "",
-            headless: true,
             screen: { width: 1920, height: 1080 },
             environment: Browser.environmentFrom(process.env)
           },

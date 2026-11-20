@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { layOut, pdfOf } from "@xrio/content/test/Pdfs"
 import { FetchResponse, FetchUrlsResponse } from "@xrio/contract"
+import { Browser } from "@xrio/driver"
 import { Cost, Playbook, Site, Storage } from "@xrio/engine"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer } from "node:http"
@@ -15,6 +16,11 @@ import { xrio } from "./Xrio.ts"
 // and DB-IP Lite City, as packages/engine/tools/fetch-location-database.sh saves it.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 const locationDatabase = process.env["XRIO_LOCATION_DATABASE"]
+
+// Whether a headed browser's windows stay out of sight here, as the Engine reads it: on Linux, with Xvfb on the PATH.
+const headedOutOfSight = await Effect.runPromise(
+  Browser.virtualDisplayAvailable(Browser.environmentFrom(process.env)).pipe(Effect.provide(NodeServices.layer))
+)
 
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
@@ -85,12 +91,13 @@ const site = Effect.acquireRelease(
 
 /**
  * The flags that point `xrio` at the browser, the location database and the
- * local site, in headless Mode: a request in auto may probe http, which the
- * command offers no way to turn off, and these tests are not about auto.
+ * local site, in `mode`, headless unless given: a request in auto may probe
+ * http, which the command offers no way to turn off, and these tests are not
+ * about auto.
  */
-const settings = (origin: string) => [
+const settings = (origin: string, mode = "headless") => [
   "--mode",
-  "headless",
+  mode,
   "--browser",
   executablePath ?? "",
   "--location-database",
@@ -164,6 +171,19 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       // Direct, so its traffic went through no Proxy Source, and only its browser time is priced.
       assert.strictEqual(price, Cost.priced(counts, { perGigabyte: 8, perBrowserHour: 0.09 }, { direct: true }).price)
     }))
+
+  it.effect.skipIf(!headedOutOfSight)(
+    "fetches in a headed browser with --mode headed, and says so",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const ran = yield* xrio(["fetch", `${origin}/article`, "--json", ...settings(origin, "headed")])
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const response = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchResponse))(ran.stdout.trim())
+        assert.deepStrictEqual([response.meta.mode, response.meta.verdict], ["headed", "ok"])
+        assert.include(response.data.markdown ?? "", "old stone bridges")
+      })
+  )
 
   it.effect("exits with the code of a block when the site refuses the page, and says so", () =>
     Effect.gen(function*() {

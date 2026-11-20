@@ -45,11 +45,12 @@ export interface ProxySource {
 /** How to build the Session Pool. */
 export interface SessionPoolOptions {
   /**
-   * The browser Sessions run in. Its WebRTC policy is Chrome's against
-   * non-proxied UDP: every Session goes through the Relay, Direct ones
-   * included, so WebRTC never goes around it.
+   * The browser Sessions run in, launched headless, and with windows for
+   * headed Sessions (see `FreshOptions.headed`). Its WebRTC policy is
+   * Chrome's against non-proxied UDP: every Session goes through the Relay,
+   * Direct ones included, so WebRTC never goes around it.
    */
-  readonly browser: Omit<Browser.LaunchOptions, "webRtcPolicy">
+  readonly browser: Omit<Browser.LaunchOptions, "webRtcPolicy" | "headless">
   /** Where Sessions leave from; Direct, from this machine's own address, without one. */
   readonly proxySource?: ProxySource
   /** The IP echo endpoint; the default one if not given. */
@@ -80,6 +81,13 @@ export interface FreshOptions {
    * exit it keeps, and that exit's Exit IP if its check learned one.
    */
   readonly checkMaxWait?: Duration.Input
+  /**
+   * Whether it runs in the headed browser, with windows, rather than the
+   * headless one: for `headed` Mode. On Linux, that browser runs on an X
+   * server of its own (`Browser.virtualDisplay`); elsewhere its windows open
+   * on the user's screen.
+   */
+  readonly headed?: boolean
 }
 
 /** A Session, ready for its pages. */
@@ -149,6 +157,21 @@ export class OsUnavailable extends Schema.TaggedError<OsUnavailable>()("OsUnavai
   reason: Schema.String
 }) {}
 
+/**
+ * No headed Session can start here: on Linux, a headed browser runs on an X
+ * server of its own, Xvfb, and the browser's `PATH` holds none this
+ * process's user may run.
+ */
+export class HeadedUnavailable extends Schema.TaggedError<HeadedUnavailable>()("HeadedUnavailable", {
+  reason: Schema.String
+}) {}
+
+// Why no headed Session can start on Linux without Xvfb.
+const noXvfb = new HeadedUnavailable({
+  reason:
+    "a headed browser on Linux runs on an X server of its own, Xvfb, and the browser's PATH holds none this user may run"
+})
+
 /** Hands out Sessions. */
 export class SessionPool extends Context.Service<SessionPool, {
   /** Whether the browser is Xrio Browser. */
@@ -161,6 +184,22 @@ export class SessionPool extends Context.Service<SessionPool, {
    * the Proxy Source from an exit of its own.
    */
   readonly direct: boolean
+  /**
+   * Whether a headed Session's windows stay out of sight: on Linux, where
+   * its browser runs on an X server of its own, with Xvfb installed
+   * (`Browser.virtualDisplayAvailable`). Elsewhere they open on the user's
+   * screen, and on Linux without Xvfb a headed Session cannot start: see
+   * `fresh`.
+   */
+  readonly headedOutOfSight: boolean
+  /**
+   * Refuses, when `headed`, a headed Session that cannot start here, as
+   * `fresh` would, so that a caller can refuse it before anything else, such
+   * as reading the cache. It reads what the pool found as it started; the
+   * module's `checkHeaded` reads a browser's environment, for a caller with
+   * no pool yet.
+   */
+  readonly refuseHeaded: (headed: boolean) => Effect.Effect<void, HeadedUnavailable>
   /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
@@ -182,21 +221,32 @@ export class SessionPool extends Context.Service<SessionPool, {
    * timezone cannot be learned, since its pages may well load: its pages
    * then keep the browser's own timezone.
    *
-   * If the browser's connection ends, or it does not answer a check within
-   * its time, its Sessions fail and its resources are released. A browser
-   * that has started its number of Sessions, or grown past its memory
-   * limit, takes no new Sessions, and is released once its open ones end
-   * (`BrowserHealth.BrowserLimits`). Either way, the next Fresh Session
-   * starts a replacement browser; concurrent requests share that launch. A
-   * failed replacement reports a connection error and the next request may
-   * try again. Releasing a browser removes its user data directory, with
-   * whatever its Sessions left there.
+   * Headless Sessions and headed ones run in two browsers, the headless one
+   * started with the pool and the headed one with the first headed Session,
+   * so that a pool that never runs one pays nothing for it. Each is looked
+   * after alone: if its connection ends, or it does not answer a check
+   * within its time, its Sessions fail and its resources are released. A
+   * browser that has started its number of Sessions, or grown past its
+   * memory limit, takes no new Sessions, and is released once its open ones
+   * end (`BrowserHealth.BrowserLimits`). Either way, the next Fresh Session
+   * of its kind starts a replacement browser; concurrent requests share that
+   * launch. A failed replacement reports a connection error and the next
+   * request may try again. Releasing a browser removes its user data
+   * directory, with whatever its Sessions left there. A headed Session on
+   * Linux without Xvfb fails with `HeadedUnavailable` before any browser
+   * starts for it.
    */
   readonly fresh: (
     options?: FreshOptions
   ) => Effect.Effect<
     Session,
-    CountryUnavailable | OsUnavailable | InvalidProxySource | RelayUnavailable | PersonaUnavailable | CdpError,
+    | CountryUnavailable
+    | OsUnavailable
+    | HeadedUnavailable
+    | InvalidProxySource
+    | RelayUnavailable
+    | PersonaUnavailable
+    | CdpError,
     Scope.Scope
   >
 }>()("xrio/engine/SessionPool") {}
@@ -343,6 +393,21 @@ export const warnOfGpuSandbox = (machine: PersonaOs, presentsPersonas: boolean):
       })
     )
     : Effect.void
+
+/**
+ * Refuses, before any browser starts, a headed Session that cannot start
+ * here: on Linux, where a headed browser runs on an X server of its own,
+ * without an Xvfb this process's user may run on the `PATH` of
+ * `environment`, the browser's (`Browser.virtualDisplayAvailable`).
+ */
+export const checkHeaded = Effect.fn("SessionPool.checkHeaded")(function*(
+  headed: boolean,
+  environment: Browser.LaunchOptions["environment"],
+  platform: NodeJS.Platform = process.platform
+) {
+  const unavailable = headed && platform === "linux" && !(yield* Browser.virtualDisplayAvailable(environment, platform))
+  return yield* unavailable ? Effect.fail(noXvfb) : Effect.void
+})
 
 /**
  * Refuses, before the browser starts, an operating system that no browser on
@@ -505,12 +570,13 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     yield* routeFor(proxySource, "check", undefined)
   }
 
-  const startBrowser = Effect.fn("SessionPool.startBrowser")(function*() {
+  const startBrowser = Effect.fn("SessionPool.startBrowser")(function*(headed: boolean) {
     // Set after the caller's options, which a value of a wider type than this
     // one's can carry, so that every launch of the Engine's has this WebRTC
-    // policy.
+    // policy and the display of its kind.
     const { connection, version } = yield* Browser.launch({
       ...options.browser,
+      headless: !headed,
       webRtcPolicy: "disable_non_proxied_udp"
     })
     const xrioBrowser = yield* isXrioBrowser(connection)
@@ -527,10 +593,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     Context.omit(Scope.Scope)
   )
   const owner = yield* Scope.Scope
-  const launching = yield* Semaphore.make(1)
 
   /** A browser the pool started, until its scope closes. */
   type Running = Effect.Success<ReturnType<typeof startBrowser>> & {
+    /** The slot of its kind, headless or headed, whose browser it is or was. */
+    readonly slot: BrowserSlot
     readonly scope: Scope.Closeable
     /** Its Sessions not yet discarded. */
     open: number
@@ -540,9 +607,22 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     retired: boolean
     closing: boolean
   }
-  // The browser that new Sessions go to, until it is retired or closed; the
-  // next Session launches one when there is none.
-  let current: Running | undefined
+
+  /**
+   * Where new Sessions of one kind, headless or headed, go: the browser of
+   * that kind that takes them, until it is retired or closed, when the next
+   * such Session launches another, and the lock under which concurrent
+   * Sessions share that launch.
+   */
+  interface BrowserSlot {
+    readonly headed: boolean
+    current: Running | undefined
+    readonly launching: Semaphore.Semaphore
+  }
+  const slots: { readonly headless: BrowserSlot; readonly headed: BrowserSlot } = {
+    headless: { headed: false, current: undefined, launching: yield* Semaphore.make(1) },
+    headed: { headed: true, current: undefined, launching: yield* Semaphore.make(1) }
+  }
 
   /**
    * Closes `browser`, its open Sessions failing, in a fiber of the pool's:
@@ -552,7 +632,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const close = Effect.fn("SessionPool.close")(function*(browser: Running) {
     if (browser.closing) return
     browser.closing = true
-    if (current === browser) current = undefined
+    if (browser.slot.current === browser) browser.slot.current = undefined
     yield* Scope.close(browser.scope, Exit.void).pipe(Effect.forkIn(owner))
   })
 
@@ -560,7 +640,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const retire = Effect.fn("SessionPool.retire")(function*(browser: Running, reason: string) {
     if (browser.retired) return
     browser.retired = true
-    if (current === browser) current = undefined
+    if (browser.slot.current === browser) browser.slot.current = undefined
     yield* Effect.logInfo("Replacing the browser for new Sessions; it closes once its open ones end").pipe(
       Effect.annotateLogs({ reason, openSessions: browser.open })
     )
@@ -595,13 +675,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     )
 
   /**
-   * The browser that takes new Sessions, launched if there is none, with a
-   * Session counted on it if `opensSession`: in the same step that finds it,
-   * so that no check can retire and close it, with no Session counted, in
-   * between. Run under `launching`, so that concurrent Sessions share one
-   * launch.
+   * The browser of `slot` that takes new Sessions, launched if there is
+   * none, with a Session counted on it if `opensSession`: in the same step
+   * that finds it, so that no check can retire and close it, with no Session
+   * counted, in between. Run under the slot's `launching`, so that
+   * concurrent Sessions share one launch.
    */
   const running = (
+    slot: BrowserSlot,
     restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
     opensSession: boolean
   ) => {
@@ -614,17 +695,17 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     }
     return Effect.gen(function*() {
       if (owner.state._tag === "Closed") return yield* Effect.interrupt
-      if (current !== undefined) return counted(current)
+      if (slot.current !== undefined) return counted(slot.current)
       const scope = yield* Scope.fork(owner)
-      const started = yield* restore(startBrowser().pipe(Effect.provide(launchServices))).pipe(
+      const started = yield* restore(startBrowser(slot.headed).pipe(Effect.provide(launchServices))).pipe(
         Scope.provide(scope),
         Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
       )
       if (scope.state._tag === "Closed") return yield* Effect.interrupt
       yield* Telemetry.countBrowsers(1)
       yield* Scope.addFinalizer(scope, Telemetry.countBrowsers(-1))
-      const browser = counted({ ...started, scope, open: 0, served: 0, retired: false, closing: false })
-      current = browser
+      const browser = counted({ ...started, slot, scope, open: 0, served: 0, retired: false, closing: false })
+      slot.current = browser
       // Owned by the pool, so that closing the browser's scope never
       // interrupts the fiber doing its cleanup.
       yield* browser.connection.closed.pipe(
@@ -644,37 +725,46 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   }
 
   /**
-   * A Session's place on the browser that takes new Sessions, which keeps
-   * it open until the scope closes. The browser is retired once it has
-   * started `sessionsPerBrowser`. Waiting for a launch, and the launch, can
-   * be interrupted, as when a Fetch runs out of time; the place, once taken,
-   * is released with the scope.
+   * A Session's place on the browser of `slot` that takes new Sessions,
+   * which keeps it open until the scope closes. The browser is retired once
+   * it has started `sessionsPerBrowser`. Waiting for a launch, and the
+   * launch, can be interrupted, as when a Fetch runs out of time; the place,
+   * once taken, is released with the scope.
    */
-  const enter = launching.withPermits(1)(Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function*() {
-      const browser = yield* running(restore, true)
-      yield* Telemetry.countSessions(1)
-      yield* Effect.addFinalizer(() =>
-        Effect.suspend(() => {
-          browser.open -= 1
-          return browser.retired && browser.open === 0 ? close(browser) : Effect.void
-        }).pipe(Effect.andThen(Telemetry.countSessions(-1)))
-      )
-      if (browser.served >= limits.sessionsPerBrowser) {
-        yield* retire(browser, `it has started ${browser.served} Sessions, its limit`)
-      }
-      return browser
-    })
-  )).pipe(Effect.withSpan("SessionPool.enter"))
+  const enter = (slot: BrowserSlot) =>
+    slot.launching.withPermits(1)(Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function*() {
+        const browser = yield* running(slot, restore, true)
+        yield* Telemetry.countSessions(1)
+        yield* Effect.addFinalizer(() =>
+          Effect.suspend(() => {
+            browser.open -= 1
+            return browser.retired && browser.open === 0 ? close(browser) : Effect.void
+          }).pipe(Effect.andThen(Telemetry.countSessions(-1)))
+        )
+        if (browser.served >= limits.sessionsPerBrowser) {
+          yield* retire(browser, `it has started ${browser.served} Sessions, its limit`)
+        }
+        return browser
+      })
+    )).pipe(Effect.withSpan("SessionPool.enter", { attributes: { "session.headed": slot.headed } }))
 
-  const { xrioBrowser, library: initialLibrary } = yield* launching.withPermits(1)(
-    Effect.uninterruptibleMask((restore) => running(restore, false))
+  // The headless browser now, so that a browser that cannot start stops the
+  // pool, and so that what it is tells what every Session presents.
+  const { xrioBrowser, library: initialLibrary } = yield* slots.headless.launching.withPermits(1)(
+    Effect.uninterruptibleMask((restore) => running(slots.headless, restore, false))
   )
   yield* initialLibrary === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
     : Effect.logInfo(`Sessions present Personas from a library of ${initialLibrary.length} devices`)
   const presentsPersonas = initialLibrary !== undefined
   yield* warnOfGpuSandbox(machineOs, presentsPersonas)
+
+  const headedOutOfSight = yield* Browser.virtualDisplayAvailable(options.browser.environment)
+
+  // As `checkHeaded` finds, from what the pool found as it started.
+  const refuseHeaded = (headed: boolean): Effect.Effect<void, HeadedUnavailable> =>
+    headed && machineOs === "linux" && !headedOutOfSight ? Effect.fail(noXvfb) : Effect.void
 
   // Where an Exit IP is, as far as the location database knows, with why
   // the database could not place it, if it could not.
@@ -688,9 +778,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
-      const { connection, library, targets } = yield* enter.pipe(
+      yield* refuseHeaded(freshOptions.headed === true)
+      const { connection, library, targets } = yield* enter(freshOptions.headed ? slots.headed : slots.headless).pipe(
         Effect.mapError((error) =>
-          new CdpConnectionClosed({ reason: `Could not restart the browser: ${error.message}` })
+          new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${error.message}` })
         )
       )
       const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
@@ -913,7 +1004,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     (effect) => Scopes.releaseOnFailure(effect)
   )
 
-  return SessionPool.of({ xrioBrowser, presentsPersonas, direct, fresh })
+  return SessionPool.of({
+    xrioBrowser,
+    presentsPersonas,
+    direct,
+    headedOutOfSight,
+    refuseHeaded,
+    fresh
+  })
 })
 
 /** The Session Pool as a Layer, for the Engine to provide. */

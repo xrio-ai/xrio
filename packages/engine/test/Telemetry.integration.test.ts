@@ -51,7 +51,6 @@ const fetcherOf = (options: {
     const engine = yield* Layer.build(Engine.layer({
       browser: {
         executablePath: options.browser ?? executablePath ?? "",
-        headless: true,
         screen: { width: 1920, height: 1080 },
         environment: Browser.environmentFrom(process.env)
       },

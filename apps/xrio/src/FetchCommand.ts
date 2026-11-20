@@ -64,7 +64,7 @@ const fetchFlags = {
   mode: Flag.Literals("mode", Mode.literals).pipe(
     Flag.withDefault("auto"),
     Flag.withDescription(
-      "How to fetch: http for the page as the server sent it, without running it; headless to load it; auto, the default, to start in the Mode the Site's Playbook expects to succeed and move to headless when http falls short; headed comes later"
+      "How to fetch: http for the page as the server sent it, without running it; headless to load it; headed to load it in a browser with windows, which on Linux open out of sight on Xvfb; auto, the default, to start in the Mode the Site's Playbook expects to succeed and move on to headless, and on Linux with Xvfb to headed, when a Mode falls short"
     )
   ),
   screenshot: Flag.String("screenshot").pipe(
@@ -283,6 +283,11 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   yield* SessionPool.checkOs(request.persona?.os).pipe(
     Effect.catchTag("OsUnavailable", (error) => refuse(Fetcher.osRefused(error)))
   )
+  // Built once, so that the check reads the environment the browser starts with.
+  const options = engineOptions(input, source)
+  yield* SessionPool.checkHeaded(request.mode === "headed", options.browser.environment).pipe(
+    Effect.catchTag("HeadedUnavailable", (error) => refuse(Fetcher.headedRefused(error)))
+  )
 
   // Written while the Engine still runs: stopping the browser takes a moment.
   return yield* Effect.gen(function*() {
@@ -296,7 +301,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     }
     return yield* writeFetched(response, format, input.json)
   }).pipe(
-    Effect.provide(Engine.layer(engineOptions(input, source))),
+    Effect.provide(Engine.layer(options)),
     Effect.catch((error) => {
       if (error._tag === "Exit") return Effect.fail(error)
       // A refused page's Screenshot, asked for, is written before the error is told.

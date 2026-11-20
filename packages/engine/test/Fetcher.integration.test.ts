@@ -36,7 +36,7 @@ import * as Site from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
-import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
+import { browserWith, headedOutOfSight, isXrioBrowserAt, recordingLaunches } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { pageRendersOf } from "./Renders.ts"
@@ -470,14 +470,22 @@ const unlimited: SiteLimitsSettings = {
   maxRetryAfterMs: 0
 }
 
+/** A location database, removed with the scope, that places 93.184.216.0/24 in Berlin. */
+const berlinDatabase = temporaryFile(maxMindDb([["93.184.216.0/24", {
+  city: { names: { en: "Berlin" } },
+  country: { iso_code: "DE" },
+  location: { latitude: 52.5244, longitude: 13.4105 }
+}]]))
+
 /**
  * The Engine on `browser`, the browser under test unless given, with the IP
  * echo endpoint `echoEndpoint`, through `proxySource` or else Direct, and
  * `siteLimits`, or else none, and Playbooks with `playbooks`, which probe no
- * cheaper Mode unless they say, keeping its state in `stateDirectory`, or else
+ * cheaper Mode unless they say, its browser's environment `environment`, or
+ * else this process's, its location database `locationDatabase`, or else
+ * a new `berlinDatabase`, keeping its state in `stateDirectory`, or else
  * a new directory, and taking cached results only when a request asks. Its
- * Guard opens loopback, where local sites stand in for the web, and its
- * location database places 93.184.216.0/24 in Berlin.
+ * Guard opens loopback, where local sites stand in for the web.
  */
 const engineLayer = (options: {
   readonly echoEndpoint: string
@@ -487,21 +495,17 @@ const engineLayer = (options: {
   readonly playbooks?: PlaybookSettingsInput
   readonly stateDirectory?: string
   readonly rates?: Cost.RatesSettings
+  readonly environment?: Readonly<Record<string, string>>
+  readonly locationDatabase?: string
 }) =>
   Layer.unwrap(Effect.gen(function*() {
-    const berlin = {
-      city: { names: { en: "Berlin" } },
-      country: { iso_code: "DE" },
-      location: { latitude: 52.5244, longitude: 13.4105 }
-    }
     return Engine.layer({
       browser: {
         executablePath: options.browser ?? executablePath ?? "",
-        headless: true,
         screen: { width: 1920, height: 1080 },
-        environment: Browser.environmentFrom(process.env)
+        environment: options.environment ?? Browser.environmentFrom(process.env)
       },
-      locationDatabase: yield* temporaryFile(maxMindDb([["93.184.216.0/24", berlin]])),
+      locationDatabase: options.locationDatabase ?? (yield* berlinDatabase),
       stateDirectory: options.stateDirectory ?? (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()),
       echoEndpoint: options.echoEndpoint,
       ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
@@ -715,12 +719,16 @@ const refusalNeverQuiet = (stalled: string) =>
   )
 
 /**
- * A site that refuses its first request for its page with `refusal`, of `type`,
- * setting a cookie, as a site may refuse a Session, and serves the article to
- * every request after it; with the statuses it answered the page's requests
- * with, and the cookies each request carried.
+ * A site that refuses its first `refusals` requests for its page with
+ * `refusal`, of `type`, setting a cookie, as a site may refuse a Session, and
+ * serves the article to every request after them; with the statuses it
+ * answered the page's requests with, and the cookies each request carried.
  */
-const refusingFirst = (refusal: string | Buffer = page("<h1>Access denied</h1>"), type = "text/html; charset=utf-8") =>
+const refusingFirst = (
+  refusal: string | Buffer = page("<h1>Access denied</h1>"),
+  type = "text/html; charset=utf-8",
+  refusals = 1
+) =>
   Effect.gen(function*() {
     const statuses: Array<number> = []
     const cookies: Array<string | undefined> = []
@@ -730,7 +738,7 @@ const refusingFirst = (refusal: string | Buffer = page("<h1>Access denied</h1>")
         response.writeHead(404).end()
         return
       }
-      const status = statuses.length === 0 ? 403 : 200
+      const status = statuses.length < refusals ? 403 : 200
       statuses.push(status)
       cookies.push(incoming.headers.cookie)
       response.writeHead(status, {
@@ -1020,6 +1028,31 @@ const shape = (sent: ReadonlyArray<Received>) =>
 // Sites only these tests' Playbooks know, which no request may name.
 const knownOnlyToPlaybooks = ["pinned-only.example", "learned-only.example"]
 
+/**
+ * The Fetcher and the Playbooks of an Engine on the local site, with
+ * `playbooks`, whose browser records the arguments of each launch.
+ */
+const headedEngine = (playbooks: PlaybookSettingsInput = {}) =>
+  Effect.gen(function*() {
+    const { origin, received } = yield* site
+    const recording = yield* recordingLaunches(executablePath ?? "")
+    const engine = yield* Layer.build(
+      engineLayer({ echoEndpoint: `${origin}/trace`, browser: recording.path, playbooks })
+    )
+    // Whether each launch was headless, and whether it was on its own X server.
+    const launched = Effect.map(
+      recording.launches,
+      (launches) => launches.map((launch) => [launch.includes("--headless"), launch.includes("--ozone-platform=x11")])
+    )
+    return {
+      fetcher: Context.get(engine, Fetcher.Fetcher),
+      playbooks: Context.get(engine, Playbooks),
+      origin,
+      received,
+      launched
+    }
+  })
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
@@ -1167,7 +1200,6 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             Engine.layer({
               browser: {
                 executablePath: wrapper,
-                headless: true,
                 screen: { width: 1920, height: 1080 },
                 environment: Browser.environmentFrom(process.env)
               },
@@ -3065,7 +3097,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         }))
 
       it.effect(
-        "refuses a private address, a file to download, a Mode not available yet, a wait condition or actions in http Mode, a country the route cannot choose and an operating system no Session can present",
+        "refuses a private address, a file to download, a wait condition or actions in http Mode, a country the route cannot choose and an operating system no Session can present",
         () =>
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
@@ -3073,7 +3105,6 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const cases = [
               [{ url: "http://10.0.0.1/" }, "ForbiddenTarget"],
               [{ url: `${origin}/data.csv` }, "InvalidRequest"],
-              [{ url: `${origin}/article`, mode: "headed" }, "InvalidRequest"],
               [{ url: `${origin}/article`, mode: "http", waitFor: { type: "networkQuiet" } }, "InvalidRequest"],
               [
                 { url: `${origin}/article`, mode: "http", actions: [{ type: "click", selector: "a" }] },
@@ -3379,7 +3410,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
 
     it.effect(
-      "loads a request with a wait condition or actions in headless alone, even where the Site's Playbook starts in http",
+      "starts a request with a wait condition or actions in headless, even where the Site's Playbook starts in http",
       () =>
         Effect.gen(function*() {
           const playbooks = yield* Playbooks
@@ -3435,7 +3466,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const named = yield* Effect.flip(fetchPath("/held-image", { mode: "http" }))
         assert.deepStrictEqual([auto, named._tag], [headless, "InvalidRequest"])
         assert.include(named.message, "is image/png, not a page")
-        // headless once, auto in http and then headless, http once.
+        // headless once, auto in http and then headless, which escalates it no further, http once.
         assert.strictEqual(received.filter(({ line }) => line.startsWith("GET /held-image ")).length - before, 4)
       }))
 
@@ -3488,26 +3519,237 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       }))
   })
 
+  layer(NodeServices.layer, { excludeTestServices: true })("and a headed browser", (it) => {
+    const local = Site.Site.make("127.0.0.1")
+    // The Engine's headless browser, which starts with it, and then the headed one, on its own X server.
+    const bothBrowsers = [[true, false], [false, true]]
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "returns a page in headed Mode from a headed browser, and says so",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, launched, origin, playbooks } = yield* headedEngine()
+          assert.deepStrictEqual(yield* launched, [[true, false]])
+          const { data, meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, mode: "headed" }))
+          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["headed", "ok", 1])
+          assert.include(data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual(yield* launched, bothBrowsers)
+          assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+            headed: { attempts: 1, succeeded: 1, successRate: 1 }
+          })
+          // A request that names headless or http launches no other browser.
+          for (const mode of ["headless", "http"] as const) {
+            const named = yield* fetcher.fetch(yield* request({ url: `${origin}/blank`, mode }))
+            assert.deepStrictEqual([named.meta.mode, named.meta.verdict, named.meta.attempts], [mode, "empty", 1])
+          }
+          assert.deepStrictEqual(yield* launched, bothBrowsers)
+        })
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "escalates a page headless reads as empty no further, starting no headed browser, with a wait condition too",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, launched, origin, playbooks, received } = yield* headedEngine()
+          // A page blank in one browser is blank in the other, so another attempt could not change it.
+          const { meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/blank` }))
+          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["headless", "empty", 1])
+          assert.lengthOf(received.filter(({ line }) => line.startsWith("GET /blank ")), 1)
+          const waited = yield* fetcher.fetch(
+            yield* request({ url: `${origin}/blank`, waitFor: { type: "time", ms: 100 } })
+          )
+          assert.deepStrictEqual([waited.meta.mode, waited.meta.verdict, waited.meta.attempts], [
+            "headless",
+            "empty",
+            1
+          ])
+          assert.deepStrictEqual(yield* launched, [[true, false]])
+          assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+            headless: { attempts: 2, succeeded: 0, successRate: 0 }
+          })
+        })
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "refuses a request in headed, or for a Site pinned to it, on Linux without Xvfb, even where the cache keeps a result",
+      () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* site
+          // The two Engines share a state directory, which keeps the cache; a location database, which the cache's key
+          // holds; and the pin, so that the second refuses what the first kept.
+          const stateDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const locationDatabase = yield* berlinDatabase
+          const playbooks: PlaybookSettingsInput = { pinnedModes: { "127.0.0.1": "headed" } }
+          const url = `${origin}/article`
+          const sent = () => received.filter(({ line }) => line.startsWith("GET /article ")).length
+          // An Engine with Xvfb keeps a headed result for each request in the state directory, and closes.
+          yield* Effect.scoped(Effect.gen(function*() {
+            const engine = yield* Layer.build(
+              engineLayer({ echoEndpoint: `${origin}/trace`, stateDirectory, locationDatabase, playbooks })
+            )
+            for (const mode of ["headed", "auto"] as const) {
+              const { meta } = yield* Context.get(engine, Fetcher.Fetcher).fetch(
+                yield* request({ url, mode, maxAgeMs: 60_000 })
+              )
+              assert.deepStrictEqual([meta.mode, meta.cached], ["headed", false], mode)
+            }
+          }))
+          // One whose browser's PATH has none, on the same state directory, whose cache key the PATH leaves out.
+          const empty = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const engine = yield* Layer.build(engineLayer({
+            echoEndpoint: `${origin}/trace`,
+            stateDirectory,
+            locationDatabase,
+            playbooks,
+            environment: { ...Browser.environmentFrom(process.env), PATH: empty }
+          }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const before = sent()
+          for (const mode of ["headed", "auto"] as const) {
+            for (const maxAgeMs of [60_000, 0]) {
+              const error = yield* Effect.flip(fetcher.fetch(yield* request({ url, mode, maxAgeMs })))
+              assert.deepStrictEqual(
+                [error._tag, error.message.includes("Xvfb")],
+                ["InvalidRequest", true],
+                `${mode} ${maxAgeMs}`
+              )
+            }
+          }
+          assert.strictEqual(sent(), before)
+          // A request in headless loads.
+          const { meta } = yield* fetcher.fetch(yield* request({ url, mode: "headless" }))
+          assert.deepStrictEqual([meta.mode, meta.verdict], ["headless", "ok"])
+        })
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "starts a Site pinned to headed there, with a wait condition, actions or a Screenshot too",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, launched, origin } = yield* headedEngine({ pinnedModes: { "127.0.0.1": "headed" } })
+          for (
+            const fields of [{}, { waitFor: { type: "time", ms: 100 } }, {
+              actions: [{ type: "click", selector: "h1" }]
+            }, { screenshot: {} }]
+          ) {
+            const { data, meta } = yield* fetcher.fetch(yield* request({ url: `${origin}/article`, ...fields }))
+            assert.deepStrictEqual(
+              [meta.mode, meta.verdict, meta.attempts, data.screenshot?.mediaType],
+              ["headed", "ok", 1, "screenshot" in fields ? "image/png" : undefined],
+              JSON.stringify(fields)
+            )
+          }
+          assert.deepStrictEqual(yield* launched, bothBrowsers)
+        })
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "escalates to headed in a new Session even after a Verdict that is no block, which keeps one from http",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, launched } = yield* headedEngine()
+          // First a redirect that sets a cookie and leads to a port nothing listens on, an `error`; then the article.
+          const cookies: Array<string | undefined> = []
+          const server = createServer((incoming, response) => {
+            if (incoming.url !== "/") {
+              response.writeHead(404).end()
+              return
+            }
+            cookies.push(incoming.headers.cookie)
+            if (cookies.length === 1) {
+              response.writeHead(302, { location: `http://127.0.0.1:${unusedPort}/`, "set-cookie": "visited=1" }).end()
+            } else {
+              response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+              response.end(page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))
+            }
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const { meta } = yield* fetcher.fetch(
+            yield* request({ url: `${origin}/`, retryRules: { error: ["escalate"] } })
+          )
+          // The headed attempt's Session never had the cookie the headless one's redirect set.
+          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts, cookies], ["headed", "ok", 2, [
+            undefined,
+            undefined
+          ]])
+          assert.deepStrictEqual(yield* launched, bothBrowsers)
+        })
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "escalates a refused page to headed under the default rules, after a new Session in headless, with a wait condition or a Screenshot too",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, launched } = yield* headedEngine()
+          const refusing = yield* refusingFirst(undefined, undefined, 2)
+          // The default rules, but for a short wait on each refusal, which replaces itself with nothing.
+          const { meta } = yield* fetcher.fetch(
+            yield* request({ url: `${refusing.origin}/`, retryRules: { waitMs: 500 } })
+          )
+          assert.deepStrictEqual(
+            [meta.mode, meta.verdict, meta.attempts, refusing.statuses, refusing.cookies],
+            ["headed", "ok", 3, [403, 403, 200], [undefined, undefined, undefined]]
+          )
+          assert.deepStrictEqual(yield* launched, bothBrowsers)
+          // A wait condition, which only a browser Mode renders, starts in headless and escalates alike.
+          const waited = yield* refusingFirst(undefined, undefined, 2)
+          const withWait = yield* fetcher.fetch(
+            yield* request({
+              url: `${waited.origin}/`,
+              retryRules: { waitMs: 500 },
+              waitFor: { type: "time", ms: 100 }
+            })
+          )
+          assert.deepStrictEqual(
+            [withWait.meta.mode, withWait.meta.attempts, waited.statuses],
+            ["headed", 3, [403, 403, 200]]
+          )
+          // A Screenshot, which only a browser Mode draws, alike, drawn in the headed browser.
+          const drawn = yield* refusingFirst(undefined, undefined, 2)
+          const withScreenshot = yield* fetcher.fetch(
+            yield* request({ url: `${drawn.origin}/`, retryRules: { waitMs: 500 }, screenshot: {} })
+          )
+          assert.deepStrictEqual(
+            [
+              withScreenshot.meta.mode,
+              withScreenshot.meta.attempts,
+              drawn.statuses,
+              withScreenshot.data.screenshot?.mediaType
+            ],
+            ["headed", 3, [403, 403, 200], "image/png"]
+          )
+        })
+    )
+  })
+
   layer(NodeServices.layer, { excludeTestServices: true })("and a Playbook it cannot write, or a crash", (it) => {
-    it.effect("logs a Playbook it cannot read or write, and returns the page, loaded in headless", () =>
+    it.effect("logs a Playbook it cannot read or write, and returns the page, in headless or in a pin to headed", () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const stateDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-        // Pinned to http, where a Playbook that could be read would start it.
+        // 127.0.0.1 pinned to http, where a Playbook that could be read would start it; localhost, the same server but
+        // a Site of its own, pinned to headed, whose pin the settings hold where the attempts cannot be read.
         const engine = yield* Layer.build(engineLayer({
           echoEndpoint: `${origin}/trace`,
           stateDirectory,
-          playbooks: { pinnedModes: { "127.0.0.1": "http" } }
+          playbooks: { pinnedModes: { "127.0.0.1": "http", localhost: "headed" } }
         }))
         // Another connection to the Engine's database takes the Playbooks' table away.
         const other = yield* Storage.layer(stateDirectory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         yield* other.sql`DROP TABLE playbook_attempts`
+        const fetcher = Context.get(engine, Fetcher.Fetcher)
         const { value: { meta }, messages } = yield* logging(
-          Context.get(engine, Fetcher.Fetcher).fetch(yield* request({ url: `${origin}/article` }))
+          fetcher.fetch(yield* request({ url: `${origin}/article` }))
         )
         assert.deepStrictEqual([meta.verdict, meta.mode], ["ok", "headless"])
         assert.include(messages, "The Site's Playbook could not be read, so the Fetch starts in headless")
         assert.include(messages, "The Site's Playbook could not learn from the attempt")
+        if (!headedOutOfSight) return
+        const headed = yield* logging(
+          fetcher.fetch(yield* request({ url: `${origin.replace("127.0.0.1", "localhost")}/article` }))
+        )
+        assert.deepStrictEqual([headed.value.meta.verdict, headed.value.meta.mode], ["ok", "headed"])
+        assert.include(headed.messages, "The Site's Playbook could not be read, so the Fetch starts in headed")
       }))
 
     it.effect.skipIf(!crashingTakesHeapLimit)(

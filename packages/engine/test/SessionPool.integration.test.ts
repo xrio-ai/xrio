@@ -26,7 +26,7 @@ import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
-import { browserDirectory, browserWith, isXrioBrowser } from "./Browsers.ts"
+import { browserDirectory, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { eventually, makeFakeProxy, makeHttpSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
@@ -208,7 +208,11 @@ const scopesShown = (session: SessionPool.Session, origin: string) =>
  * local sites stand in for the echo endpoint and for sites, and its location
  * database places 93.184.216.0/24 in Berlin.
  */
-const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">, browserPath = executablePath ?? "") =>
+const makePool = (
+  options: Omit<SessionPool.SessionPoolOptions, "browser">,
+  browserPath = executablePath ?? "",
+  environment = Browser.environmentFrom(process.env)
+) =>
   Effect.gen(function*() {
     const berlin = {
       city: { names: { en: "Berlin" } },
@@ -219,9 +223,8 @@ const makePool = (options: Omit<SessionPool.SessionPoolOptions, "browser">, brow
     return yield* SessionPool.make({
       browser: {
         executablePath: browserPath,
-        headless: true,
         screen: { width: 1920, height: 1080 },
-        environment: Browser.environmentFrom(process.env)
+        environment
       },
       ...options
     }).pipe(
@@ -370,6 +373,16 @@ const timezoneIn = (page: Page.Page, origin: string) =>
 const timezoneShown = (session: SessionPool.Session, origin: string) =>
   Effect.flatMap(session.openPage, (page) => timezoneIn(page, origin))
 
+/** The command line of the browser on `connection`, an argument each, read from Linux's `/proc`. */
+const commandLineOf = (connection: Connection.Connection) =>
+  Effect.gen(function*() {
+    const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {})
+    const browser = processInfo.find(({ type }) => type === "browser")
+    assert.isDefined(browser, "the browser lists its own process")
+    const commandLine = yield* (yield* FileSystem.FileSystem).readFileString(`/proc/${browser?.id}/cmdline`)
+    return commandLine.split("\0")
+  })
+
 /** Crash the browser and require its directory to disappear before the Engine closes. */
 const crashBrowser = (connection: Connection.Connection, directory: string) =>
   Effect.gen(function*() {
@@ -439,7 +452,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         yield* crashBrowser(connection, directory)
         const failure = yield* Effect.flip(pool.fresh({ os: machine }))
         assert.strictEqual(failure._tag, "CdpConnectionClosed")
-        if (failure._tag === "CdpConnectionClosed") assert.include(failure.reason, "Could not restart the browser")
+        if (failure._tag === "CdpConnectionClosed") {
+          assert.include(failure.reason, "Could not start a browser for the Session")
+        }
         yield* writeWrapper
         const replacement = yield* pool.fresh({ os: machine })
         assert.strictEqual(yield* timezoneShown(replacement, origin), "Europe/Berlin -60")
@@ -792,6 +807,60 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
             / udp \d+ [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local \d+ typ host /
           )
         }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || !headedOutOfSight)(
+    "prepares a headed Session in a headed browser beside the headless one, with its Persona in Xrio Browser",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        assert.isTrue(pool.headedOutOfSight)
+        const headless = yield* pool.fresh()
+        const headed = yield* pool.fresh({ headed: true })
+        const again = yield* pool.fresh({ headed: true })
+        const headlessBrowser = headless.browserContext.connection
+        const headedBrowser = headed.browserContext.connection
+        // Two browsers, and every headed Session in the one with windows, on its own X server.
+        assert.notStrictEqual(headedBrowser, headlessBrowser)
+        assert.strictEqual(again.browserContext.connection, headedBrowser)
+        assert.include(yield* commandLineOf(headlessBrowser), "--headless")
+        const headedSwitches = yield* commandLineOf(headedBrowser)
+        assert.notInclude(headedSwitches, "--headless")
+        assert.include(headedSwitches, "--ozone-platform=x11")
+        // Prepared as a headless Session is: its Exit IP, its timezone and, in Xrio Browser, its Persona.
+        assert.deepStrictEqual(headed.location, headless.location)
+        assert.strictEqual(yield* timezoneShown(headed, origin), "Europe/Berlin -60")
+        // Its pages show its device's GPU, as a headless Session's do.
+        const drawn = (yield* pinnedLibrary).entries.find((entry) => entry.device.id === headed.personaId)
+        assert.strictEqual(headed.os, pool.presentsPersonas ? "windows" : machine)
+        assert.strictEqual(drawn?.device.operatingSystem.name, pool.presentsPersonas ? "windows" : undefined)
+        if (drawn !== undefined) {
+          const gpuPage = yield* headed.openPage
+          yield* Page.navigate(gpuPage, `${origin}/renderer`, { maxWait })
+          const renderer = /<p id="renderer">([^<]*)<\/p>/.exec(yield* Page.content(gpuPage))?.[1] ?? ""
+          assert.include(renderer, drawn.device.graphics.gpu.description)
+        }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+    "refuses a headed Session on Linux without Xvfb on the browser's PATH, before any browser starts for it",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        // The browser starts by its own path, and finds no Xvfb in an empty directory.
+        const empty = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` }, executablePath, {
+          ...Browser.environmentFrom(process.env),
+          PATH: empty
+        })
+        assert.isFalse(pool.headedOutOfSight)
+        const refused = yield* Effect.flip(Effect.scoped(pool.fresh({ headed: true })))
+        assert.strictEqual(refused._tag, "HeadedUnavailable")
+        // A headless Session still starts.
+        assert.strictEqual(yield* timezoneShown(yield* pool.fresh(), origin), "Europe/Berlin -60")
       })
   )
 

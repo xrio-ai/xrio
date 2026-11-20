@@ -1,8 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
 import { Browser, type Connection } from "@xrio/driver"
 import { Effect, FileSystem, Path, Schedule } from "effect"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
+
+/**
+ * Whether a headed browser's windows stay out of sight here, as the Session
+ * Pool reads it for a browser of this process's environment: on Linux, with
+ * Xvfb on the PATH (`Browser.virtualDisplayAvailable`). The tests of headed
+ * Sessions run only there, so that none opens a window on a developer's
+ * screen.
+ */
+export const headedOutOfSight = await Effect.runPromise(
+  Browser.virtualDisplayAvailable(Browser.environmentFrom(process.env)).pipe(Effect.provide(NodeServices.layer))
+)
+
+/** `word` quoted for a POSIX shell. */
+const shellQuoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`
 
 /**
  * The browser at `executablePath` behind a script that adds `switches` to
@@ -13,10 +28,36 @@ export const browserWith = (executablePath: string, switches: ReadonlyArray<stri
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const wrapper = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
-    const quoted = [executablePath, ...switches].map((word) => `'${word.replaceAll("'", "'\\''")}'`)
+    const quoted = [executablePath, ...switches].map(shellQuoted)
     yield* fileSystem.writeFileString(wrapper, `#!/bin/sh\nexec ${quoted.join(" ")} "$@"\n`)
     yield* fileSystem.chmod(wrapper, 0o755)
     return wrapper
+  })
+
+/**
+ * The browser at `executablePath` behind a script that records each launch's
+ * arguments before it starts the browser, in a directory removed with the
+ * scope, and what it recorded, a launch's arguments in order. Not for
+ * Windows.
+ */
+export const recordingLaunches = (executablePath: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const wrapper = path.join(directory, "browser")
+    const log = path.join(directory, "launches")
+    // One argument a line, which no switch of the driver's holds a newline in, and a blank line after each launch.
+    yield* fileSystem.writeFileString(
+      wrapper,
+      `#!/bin/sh\n{ printf '%s\\n' "$@"; echo; } >> ${shellQuoted(log)}\nexec ${shellQuoted(executablePath)} "$@"\n`
+    )
+    yield* fileSystem.chmod(wrapper, 0o755)
+    const launches = fileSystem.readFileString(log).pipe(
+      Effect.orElseSucceed(() => ""),
+      Effect.map((text) => text.split("\n\n").filter((launch) => launch !== "").map((launch) => launch.split("\n")))
+    )
+    return { path: wrapper, launches }
   })
 
 /**

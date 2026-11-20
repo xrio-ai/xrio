@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ErrorBody } from "@xrio/contract"
+import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Schema } from "effect"
 import { createServer, type Server } from "node:http"
 import { DatabaseSync } from "node:sqlite"
@@ -12,6 +13,11 @@ import { xrio } from "./Xrio.ts"
 
 // A browser that does not exist: nothing in these tests gets as far as starting one.
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
+
+// Whether a headed browser can start here, as the command reads it: anywhere but on Linux without Xvfb.
+const headedStarts = process.platform !== "linux" || await Effect.runPromise(
+  Browser.virtualDisplayAvailable(Browser.environmentFrom(process.env)).pipe(Effect.provide(NodeServices.layer))
+)
 
 /** `count` URLs, each another page of one site. */
 const urls = (count: number) => Array.from({ length: count }, (_, index) => `https://example.com/${index}`)
@@ -102,9 +108,9 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
     Effect.gen(function*() {
       const cases = [
         [["http://10.0.0.1/"], exitCodes.forbidden_target],
-        [["https://example.com/", "--mode", "headed"], exitCodes.invalid_request],
-        // A Mode the Fetcher carries out gets as far as starting the Engine.
+        // A Mode the Fetcher carries out gets as far as starting the Engine; headed, on Linux, only with Xvfb.
         [["https://example.com/", "--mode", "http"], engineUnavailable],
+        [["https://example.com/", "--mode", "headed"], headedStarts ? engineUnavailable : exitCodes.invalid_request],
         [["https://example.com/", "--country", "de"], exitCodes.invalid_request],
         [["https://example.com/", "--os", "android"], usageError],
         // Elsewhere than on Linux, only the machine's own; on Linux, it depends on the browser.
@@ -162,7 +168,6 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["https://example.com/", "--screenshot", "page.png", "--screenshot-area", "page"], engineUnavailable],
         // For several URLs, what their pages share is refused before the
         // browser starts, and a URL the Guard refuses fails its page alone.
-        [["https://example.com/", "https://example.org/", "--json", "--mode", "headed"], exitCodes.invalid_request],
         [
           ["https://example.com/", "https://example.org/", "--json", "--mode", "http", "--wait-for-network-quiet"],
           exitCodes.invalid_request
@@ -180,6 +185,30 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         assert.strictEqual(ran.code, code, `${args.join(" ")}: ${ran.stderr}`)
       }
     }))
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses --mode headed on Linux without Xvfb on the browser's PATH, before the browser starts, naming Xvfb",
+    () =>
+      Effect.gen(function*() {
+        const empty = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        // The browser's environment is this process's own, not the settings' (`Settings.engineOptions`).
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const path = process.env["PATH"]
+            process.env["PATH"] = empty
+            return path
+          }),
+          (path) =>
+            Effect.sync(() => {
+              if (path === undefined) Reflect.deleteProperty(process.env, "PATH")
+              else process.env["PATH"] = path
+            })
+        )
+        const ran = yield* xrio(["fetch", "https://example.com/", "--mode", "headed", ...noBrowser])
+        assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
+        assert.include(ran.stderr, "Xvfb")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("names the state directory, before the browser starts, when it cannot keep its state there", () =>
     Effect.gen(function*() {

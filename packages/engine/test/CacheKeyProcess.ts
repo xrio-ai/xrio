@@ -24,7 +24,6 @@ const main = Effect.gen(function*() {
   const partition = Engine.cachePartition({
     browser: {
       executablePath: "/opt/xrio/chrome",
-      headless: true,
       screen: { width: 1920, height: 1080 },
       environment: { [names[1]]: "1", [names[0]]: "et_EE.UTF-8" }
     },

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { RetryAction, RetryRules, Verdict } from "@xrio/contract"
+import type { ResolvedMode, RetryAction, RetryRules, Verdict } from "@xrio/contract"
 
 /** What decides which actions of the Retry Rules can run after an attempt. */
 export interface Situation {
@@ -15,10 +15,14 @@ export interface Situation {
   readonly attemptsLeft: number
   /**
    * Whether the attempt has a next Mode to escalate to: in `auto`, from any
-   * Mode but its costliest, and never when the request names its Mode, has
-   * a wait condition, or is a diagnosis, whose attempts all run in one Mode.
+   * Mode but the costliest it escalates to, `headed` where a headed
+   * Session's windows stay out of sight and `headless` elsewhere; and never
+   * when the request names its Mode or is a diagnosis, whose attempts all
+   * run in one Mode.
    */
   readonly modeCanEscalate: boolean
+  /** The Mode the attempt ran in. */
+  readonly mode: ResolvedMode
   /**
    * The actions that began the attempts before this one in the same Mode,
    * which a rule passes over on its way to an `escalate` that can run.
@@ -27,12 +31,20 @@ export interface Situation {
 }
 
 /**
- * Whether `action` can run in `situation`. `switch-source` never can yet: the
- * Engine takes one Proxy Source.
+ * Whether `action` can run after a page whose Verdict is `verdict`, in
+ * `situation`. `switch-source` never can yet: the Engine takes one Proxy
+ * Source. `escalate` after an `empty` page runs only from `http`, so that a
+ * request in `auto` gets what `headless` gives where `http` gives nothing to
+ * read. The Engine takes it that a page blank in one browser Mode, or a
+ * response that is no page, such as an image, shows the same in another, so
+ * escalating it further would be one more request to its Site that cannot
+ * change the result.
  */
-const canRun = (action: RetryAction, situation: Situation): boolean => {
+const canRun = (action: RetryAction, verdict: Verdict, situation: Situation): boolean => {
   if (action === "wait") return situation.pageCanWait
-  if (action === "escalate") return situation.modeCanEscalate && situation.attemptsLeft > 0
+  if (action === "escalate") {
+    return situation.modeCanEscalate && situation.attemptsLeft > 0 && (verdict !== "empty" || situation.mode === "http")
+  }
   if (action === "new-session") return situation.attemptsLeft > 0
   if (action === "new-exit") return !situation.direct && situation.attemptsLeft > 0
   return false
@@ -61,8 +73,9 @@ export const next = (
 ): RetryAction | undefined => {
   if (verdict === "ok") return undefined
   const rule = rules[verdict]
-  const escalation = canRun("escalate", situation) ? rule.indexOf("escalate") : -1
+  const escalation = canRun("escalate", verdict, situation) ? rule.indexOf("escalate") : -1
   return rule.find((action, index) =>
-    !taken.has(action) && canRun(action, situation) && !(index < escalation && situation.takenInMode.has(action))
+    !taken.has(action) && canRun(action, verdict, situation)
+    && !(index < escalation && situation.takenInMode.has(action))
   )
 }

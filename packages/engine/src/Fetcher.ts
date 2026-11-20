@@ -22,7 +22,21 @@ import {
   type Verdict as VerdictName
 } from "@xrio/contract"
 import { type CdpError, Page, type Protocol, type Targets } from "@xrio/driver"
-import { Cause, Clock, Context, Duration, Effect, Exit, Layer, Match, Option, Schema, Scope, Stream } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Match,
+  Option,
+  Result,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
 import { randomUUID } from "node:crypto"
 import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
@@ -31,11 +45,17 @@ import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { Guard } from "./Guard.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
-import { type AutoMode, autoModes, Playbooks } from "./Playbook.ts"
+import { autoModes, Playbooks } from "./Playbook.ts"
 import { type Answer, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import * as Screenshot from "./Screenshot.ts"
-import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
+import {
+  type CountryUnavailable,
+  type HeadedUnavailable,
+  type OsUnavailable,
+  type Session,
+  SessionPool
+} from "./SessionPool.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
@@ -98,10 +118,11 @@ export class Fetcher extends Context.Service<Fetcher, {
    * Chrome's own error page for a refusal without a body runs nothing of the
    * site's, and is not waited for. `new-session` and `new-exit` close the
    * attempt's Session and try again in a new one. `escalate` tries again in
-   * the next Mode, `http` to `headless`, in the same Session, whose cookies
-   * the page keeps, unless the page was a block, when a new Session meets the
-   * site instead of the one it refused. A Fetch whose last attempt was a
-   * block fails with `Blocked`.
+   * the next Mode: from `http` to `headless` in the same Session, whose
+   * cookies the page keeps, unless the page was a block, when a new Session
+   * meets the site instead of the one it refused; and from `headless` to
+   * `headed` always in a new Session, of the headed browser. A Fetch whose
+   * last attempt was a block fails with `Blocked`.
    * `meta.attempts` counts the attempts, and `meta.cost` counts the bytes
    * and the browser time of every Session the Fetch used, with their price
    * under the Engine's rates, if it has any (`Cost.Rates`). An attempt that
@@ -116,7 +137,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * one the browser cannot read, a selector, with `InvalidRequest` before the
    * page is asked for; the Retry Rules act on neither, and the Site's Playbook
    * learns nothing from them. Only a browser Mode renders the page, so a
-   * request in `auto` with a wait condition runs every attempt in `headless`.
+   * request in `auto` with a wait condition never starts in `http`: where
+   * its Site's Playbook would start it there, it starts in `headless`.
    *
    * A request's actions (`actions`) are prepared on the page from before it
    * is asked for, so that a selector the browser cannot read fails with
@@ -133,37 +155,50 @@ export class Fetcher extends Context.Service<Fetcher, {
    * before that input, as the rules act on it, since what it did after is the
    * caller's input's doing. Each action is bounded by the page's time alone,
    * past a command's usual 30 seconds. Only a browser Mode renders the page,
-   * so a request in `auto` with actions runs every attempt in `headless`.
+   * so a request in `auto` with actions, or with a wait condition, never
+   * starts in `http`: where its Site's Playbook would start it there, it
+   * starts in `headless`.
    *
    * A request that names its Mode runs every attempt in it, and is never
    * escalated. In `auto`, the first attempt runs in the Mode the Site's
    * Playbook starts it in (`Playbooks.startingMode`): `http` once enough of
-   * the Site's latest attempts there succeeded, `headless` until then, and now
-   * and then the Mode just cheaper, so that the Playbook keeps learning how it
-   * does; `escalate` moves later attempts on from there. `meta.mode` is the
-   * Mode of the attempt that gave the result. In `http` Mode the Session's page
-   * navigates with its document held at the response, so the site gets a
-   * navigation's request and nothing after it, and the Formats are made of what
-   * the server sent; see `Page.navigateHeld` for how a redirect's requests
-   * differ. A refusal is judged as sent, since nothing of it runs. A response
-   * that is neither HTML, text nor a PDF, such as an image, is judged as a
-   * page that shows nothing: a refusal is a block, and anything else is
-   * `empty` for the Retry Rules, so that `auto` escalates it to `headless`,
-   * which shows it as Chrome does; a request that names `http` fails with the
-   * error `InvalidRequest`, which names it, as does a file to download in any
+   * the Site's latest attempts there succeeded, `headless` until then, a
+   * pinned Mode, and now and then the Mode just cheaper, so that the
+   * Playbook keeps learning how it does; `escalate` moves later attempts on
+   * from there (see {@link autoModesFrom}), up to `headed` where a headed
+   * Session's windows stay out of sight (`SessionPool.headedOutOfSight`),
+   * and up to `headless` elsewhere: on macOS and Windows, where they would
+   * open on the user's screen, which only a request that names `headed`, or
+   * a pin to it, does; and on Linux without Xvfb, where a headed Session
+   * cannot start. On Linux without Xvfb, a request in `headed`, and one in
+   * `auto` for a Site pinned to `headed`, fail with `InvalidRequest`, naming
+   * Xvfb, before the cache is read, as the command line refuses the first.
+   * `meta.mode` is the Mode of the attempt that gave the result. `headed`
+   * loads a page as `headless` does, in a browser with windows.
+   *
+   * In `http` Mode the Session's page navigates with its document held at
+   * the response, so the site gets a navigation's request and nothing after
+   * it, and the Formats are made of what the server sent; see
+   * `Page.navigateHeld` for how a redirect's requests differ. A refusal is
+   * judged as sent, since nothing of it runs. A response that is neither
+   * HTML, text nor a PDF, such as an image, is judged as a page that shows
+   * nothing: a refusal is a block, and anything else is `empty` for the
+   * Retry Rules, so that `auto` escalates it to `headless`, which shows
+   * it as Chrome does; a request that names `http` fails with the error
+   * `InvalidRequest`, which names it, as does a file to download in any
    * Mode.
    *
    * A PDF's text is read from its body, the response to the Session's own
-   * navigation, in both Modes (see `Content.readPdf`), and its Formats are
-   * made of the HTML that gives, all of it, as with `fullPage`. In `http` Mode
-   * that is the body held; in `headless` Mode, the body of a document whose
-   * headers leave it to be a PDF is read as it arrives, before the page gets
-   * it, and the page then loads it in Chrome's PDF viewer, as Chrome does,
-   * but for a PDF Chrome would save as a file, which is held as in `http`
-   * Mode, so that the Session saves nothing.
-   * A PDF that needs a password to open, or that is too damaged or too large
-   * to read, is the error `InvalidRequest`, which says which, whatever the
-   * Retry Rules say: another Session would get the same file.
+   * navigation, in every Mode (see `Content.readPdf`), and its Formats are
+   * made of the HTML that gives, all of it, as with `fullPage`. In `http`
+   * Mode that is the body held; in the browser Modes, `headless` and
+   * `headed`, the body of a document whose headers leave it to be a PDF is
+   * read as it arrives, before the page gets it, and the page then loads it
+   * in Chrome's PDF viewer, as Chrome does, but for a PDF Chrome would save
+   * as a file, which is held as in `http` Mode, so that the Session saves
+   * nothing. A PDF that needs a password to open, or that is too damaged or
+   * too large to read, is the error `InvalidRequest`, which says which,
+   * whatever the Retry Rules say: another Session would get the same file.
    *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn. A Fetch whose first attempt gets
@@ -260,28 +295,26 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
 
 /**
  * Refuses what every page of a request shares and the Fetcher cannot carry
- * out: a Mode not available yet, or in `http` Mode, which renders nothing, a
- * wait condition or actions, which would have nothing to wait for or act on,
- * or a Screenshot, which would have nothing to show.
+ * out: in `http` Mode, which renders nothing, a wait condition or actions,
+ * which would have nothing to wait for or act on, or a Screenshot, which
+ * would have nothing to show.
  */
 export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
   function*(request: Pick<FetchRequest, "mode" | "waitFor" | "actions" | "screenshot">) {
-    if (request.mode === "headed") {
-      return yield* new InvalidRequest({ message: "The headed Mode is not available yet; use auto, http or headless" })
-    }
     if (request.mode === "http" && request.waitFor !== undefined) {
       return yield* new InvalidRequest({
-        message: "A wait condition needs a Mode that renders the page, and http renders nothing: use auto or headless"
+        message:
+          "A wait condition needs a Mode that renders the page, and http renders nothing: use auto, headless or headed"
       })
     }
     if (request.mode === "http" && request.actions !== undefined) {
       return yield* new InvalidRequest({
-        message: "Actions need a Mode that renders the page, and http renders nothing: use auto or headless"
+        message: "Actions need a Mode that renders the page, and http renders nothing: use auto, headless or headed"
       })
     }
     if (request.mode === "http" && request.screenshot !== undefined) {
       return yield* new InvalidRequest({
-        message: "A Screenshot needs a page the browser renders, which http Mode does not; use auto or headless"
+        message: "A Screenshot needs a page the browser renders, which http Mode does not; use auto, headless or headed"
       })
     }
     return yield* Effect.void
@@ -311,6 +344,10 @@ export const checkRequest = Effect.fn("Fetcher.checkRequest")(
 /** The error for a Session that cannot be in the country asked for. */
 export const countryRefused = (error: CountryUnavailable) =>
   new InvalidRequest({ message: `Cannot fetch from ${error.country}: ${error.reason}` })
+
+/** The error for a headed Session that cannot start here. */
+export const headedRefused = (error: HeadedUnavailable) =>
+  new InvalidRequest({ message: `Cannot fetch in headed Mode: ${error.reason}` })
 
 /** The error for a Session that cannot present the operating system asked for. */
 export const osRefused = (error: OsUnavailable) =>
@@ -686,7 +723,7 @@ const usedBy = (session: Session, before: Usage): Effect.Effect<Usage> =>
 interface Ended<A, E> {
   readonly outcome: Exit.Exit<A, E>
   readonly session: Session
-  readonly mode: AutoMode
+  readonly mode: ResolvedMode
   readonly attempts: number
   /** What every Session the attempts used has used, one prepared for an attempt that did not begin included. */
   readonly usage: Effect.Effect<Usage>
@@ -702,7 +739,22 @@ interface Ended<A, E> {
  * in the first, and each `escalate` of the Retry Rules moves the attempts
  * after it to the next.
  */
-type ModeLadder = readonly [AutoMode, ...Array<AutoMode>]
+export type ModeLadder = readonly [ResolvedMode, ...Array<ResolvedMode>]
+
+/**
+ * The Modes the attempts of a request in `auto` run in, from `start`, the
+ * Mode its Site's Playbook starts it in, through the costliest `auto`
+ * escalates to: `headed` where a headed Session's windows stay out of
+ * sight (`headedOutOfSight`), and `headless` elsewhere. A start in `headed`
+ * there, which only a pin to it gives, is the caller's own choice, as naming
+ * the Mode is, so it runs in `headed` alone: on macOS and Windows its
+ * windows open on the user's screen, and on Linux without Xvfb its Session
+ * cannot start.
+ */
+export const autoModesFrom = (start: ResolvedMode, headedOutOfSight: boolean): ModeLadder => {
+  const modes = autoModes.filter((mode) => mode !== "headed" || headedOutOfSight)
+  return modes.includes(start) ? [start, ...modes.slice(modes.indexOf(start) + 1)] : [start]
+}
 
 /** A Session an escalation keeps for the next attempt, with the scope it lives in and the one its attempts' turns live in. */
 interface KeptSession {
@@ -795,6 +847,7 @@ const internal = (error: InternalFailure) => Effect.fail(new Internal({ message:
 const failures = () => ({
   CountryUnavailable: (error: CountryUnavailable) => Effect.fail(countryRefused(error)),
   OsUnavailable: (error: OsUnavailable) => Effect.fail(osRefused(error)),
+  HeadedUnavailable: (error: HeadedUnavailable) => Effect.fail(headedRefused(error)),
   InvalidProxySource: (error: InvalidProxySource) =>
     Effect.fail(new Internal({ message: `The Proxy Source: ${error.reason}` })),
   RelayUnavailable: (error: RelayUnavailable) => Effect.fail(new Internal({ message: `The Relay: ${error.reason}` })),
@@ -1168,7 +1221,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * page has time left: `new-session` and `new-exit` in a new Fresh Session,
    * and `escalate` in the next Mode of `modes`, in the same Session unless the
    * page was a block, when a new Session meets the site instead of the one it
-   * refused. One that cannot begin, with no turn or no time for its page,
+   * refused, or the next Mode is `headed`, whose Sessions are the headed
+   * browser's. One that cannot begin, with no turn or no time for its page,
    * leaves the attempt before it as the last; an attempt whose request's
    * input has begun (`plan`'s `inputBegins`) is the last, whatever it ends
    * with. `plan` tells `load` how the rules shape the attempt: when its
@@ -1189,7 +1243,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       request: FetchRequest,
       startedAt: number,
       modes: ModeLadder,
-      load: (mode: AutoMode) => (session: Session, turn: Turn, plan: AttemptPlan) => Effect.Effect<A, E, Scope.Scope>,
+      load: (
+        mode: ResolvedMode
+      ) => (session: Session, turn: Turn, plan: AttemptPlan) => Effect.Effect<A, E, Scope.Scope>,
       retryVerdict: (exit: Exit.Exit<A, NoInfer<E>>) => VerdictName | undefined
     ) {
       const scope = yield* Scope.Scope
@@ -1214,6 +1270,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           direct: pool.direct,
           attemptsLeft: rules.maxAttempts - attempts,
           modeCanEscalate: rung < modes.length - 1,
+          mode,
           takenInMode
         })
         // The rules' next action for the page once it has ended as `verdict`.
@@ -1248,7 +1305,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             prepared = yield* pool.fresh({
               ...(request.country === undefined ? {} : { country: request.country }),
               ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
-              checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare)
+              checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
+              headed: mode === "headed"
             }).pipe(Scope.provide(sessionScope))
             return prepared
           })
@@ -1309,7 +1367,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           Effect.annotateLogs({ session: session.id, attempt: attempts, mode, verdict, action: retryAction })
         )
         retried.push({ verdict, action: retryAction, tookMs: yield* attemptTook, begun: true })
-        const keepsSession = retryAction === "escalate" && !isBlock(verdict)
+        // A headed Session runs in a browser of its own, the headed one, so
+        // only an escalation to `headless` can keep the Session.
+        const keepsSession = retryAction === "escalate" && !isBlock(verdict) && modes[rung + 1] !== "headed"
         yield* close(keepsSession)
         // A closed Session is read once it has closed, so that its browser time covers its closing.
         if (!keepsSession) carried = yield* usedBy(session, carried)
@@ -1640,15 +1700,15 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   )
 
   /**
-   * An attempt in `headless` Mode: the page its Session loads, judged; or a
-   * PDF Chrome would save as a file, held at its response, as `http` Mode
-   * holds a response, and read as one. Its Site's Playbook and the Engine's
-   * metrics learn how the page ended before the request's input, when it
-   * sent any, as the Retry Rules act on it: what the page did after is the
-   * caller's input's doing, which may take it to a page of another Site, or
-   * to a refusal of its own.
+   * An attempt in a browser Mode, `headless` or `headed`: the page its
+   * Session loads, judged; or a PDF Chrome would save as a file, held at its
+   * response, as `http` Mode holds a response, and read as one. Its Site's
+   * Playbook and the Engine's metrics learn how the page ended before the
+   * request's input, when it sent any, as the Retry Rules act on it: what the
+   * page did after is the caller's input's doing, which may take it to a page
+   * of another Site, or to a refusal of its own.
    */
-  const loadedPage = (request: FetchRequest, deadline: number, keep: KeepRead) =>
+  const loadedPage = (request: FetchRequest, deadline: number, keep: KeepRead, mode: "headless" | "headed") =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan))
       // Holding the response fails the navigation, which then has nothing more to say.
@@ -1661,7 +1721,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           Effect.flatMap((heldPdf) =>
             actions === undefined ? Effect.succeed(heldPdf) : actionsOnPdf(heldPdf.url, actions)
           ),
-          Effect.onExit((exit) => learn(request, "headless", exit))
+          Effect.onExit((exit) => learn(request, mode, exit))
         )
         return fetched
       }
@@ -1674,7 +1734,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           }))
       ).pipe(
         Effect.onExit((exit) =>
-          learn(request, "headless", beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+          learn(request, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
         )
       )
       const fetched: Fetched = {
@@ -1706,34 +1766,35 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
   /**
    * The Modes a Fetch's attempts may run in: the Mode the request names
-   * alone, so that it is never escalated; `headless` alone for a request in
-   * `auto` with a wait condition, actions or a Screenshot, since only a
-   * browser Mode renders the page it waits on, acts on or draws, whatever the
-   * Site's Playbook says; or, in `auto`, from the Mode its Site's Playbook
-   * starts it in (`Playbooks.startingMode`) up through `autoModes`. A
-   * Playbook that cannot be read is logged, and the Fetch starts in
-   * `headless`, as it would with no Playbook.
+   * alone, so that it is never escalated; or, in `auto`, from the Mode its
+   * Site's Playbook starts it in (`Playbooks.startingMode`) up through the
+   * Modes `auto` escalates through ({@link autoModesFrom}). A request with a
+   * wait condition, actions or a Screenshot that the Playbook would start in
+   * `http` starts in `headless` instead, since only a browser Mode renders
+   * the page it waits on, acts on or draws; a pin to `headed` holds for it. A Playbook that
+   * cannot be read is logged, and the Fetch starts in `headless`, as it
+   * would with no Playbook, but for a Site pinned to `headed`, which starts
+   * there, as the refusal before the cache reads its pin.
    */
-  const modesOf = Effect.fn("Fetcher.modesOf")(function*(request: FetchRequest) {
-    if (
-      request.mode !== "auto" || request.waitFor !== undefined || request.actions !== undefined ||
-      request.screenshot !== undefined
-    ) {
-      const alone: ModeLadder = [request.mode === "http" ? "http" : "headless"]
-      return alone
-    }
-    const start = yield* playbooks.startingMode(Site.of(request.url)).pipe(
-      Effect.catchTag(
-        "PlaybookFailed",
-        (error) =>
-          Effect.logWarning("The Site's Playbook could not be read, so the Fetch starts in headless").pipe(
-            Effect.annotateLogs({ reason: error.reason }),
-            Effect.as("headless" as const)
-          )
+  const modesOf = Effect.fn("Fetcher.modesOf")(function*(request: FetchRequest): Effect.fn.Return<ModeLadder> {
+    if (request.mode !== "auto") return [request.mode]
+    const site = Site.of(request.url)
+    const read = yield* Effect.result(playbooks.startingMode(site))
+    // A pin comes from the settings, not the database, so it is known when the attempts cannot be read: a pin
+    // to `headed` holds then, as the refusal before the cache reads it, and any other starts in `headless`.
+    const expected = Result.isSuccess(read)
+      ? read.success
+      : playbooks.pinnedMode(site) === "headed"
+      ? "headed"
+      : "headless"
+    const rendered = request.waitFor !== undefined || request.actions !== undefined || request.screenshot !== undefined
+    const start = expected === "http" && rendered ? "headless" : expected
+    if (Result.isFailure(read)) {
+      yield* Effect.logWarning(`The Site's Playbook could not be read, so the Fetch starts in ${start}`).pipe(
+        Effect.annotateLogs({ reason: read.failure.reason })
       )
-    )
-    const ladder: ModeLadder = [start, ...autoModes.slice(autoModes.indexOf(start) + 1)]
-    return ladder
+    }
+    return autoModesFrom(start, pool.headedOutOfSight)
   })
 
   // The Fetch, whose first attempt's lack of a turn in time fails as
@@ -1749,6 +1810,12 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
     yield* checkRequest(request, guard)
     yield* checkReferer(request, pool)
+    // Before the cache, so that a request in headed, or one in auto for a
+    // Site pinned to it, is refused alike whether a result is kept for it or
+    // not, as the command line refuses the first.
+    const headed = request.mode === "headed"
+      || (request.mode === "auto" && playbooks.pinnedMode(Site.of(url)) === "headed")
+    yield* pool.refuseHeaded(headed).pipe(Effect.mapError(headedRefused))
 
     const fetched = Effect.scoped(Effect.gen(function*() {
       // The page's time counts from the live load's start, after any look
@@ -1757,12 +1824,12 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       const loadStartedAt = yield* Clock.currentTimeMillis
       const deadline = pageDeadline(request, loadStartedAt)
       const keep = latestReadIn(yield* Scope.Scope)
-      const load = (mode: AutoMode): (
+      const load = (mode: ResolvedMode): (
         session: Session,
         turn: Turn,
         plan: AttemptPlan
       ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> =>
-        mode === "http" ? heldPage(request, deadline, keep) : loadedPage(request, deadline, keep)
+        mode === "http" ? heldPage(request, deadline, keep) : loadedPage(request, deadline, keep, mode)
       const { outcome, session, mode, attempts, usage } = yield* underRetryRules(
         request,
         loadStartedAt,
