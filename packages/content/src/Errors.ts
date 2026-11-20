@@ -5,3 +5,14 @@ import { Schema } from "effect"
 export class UnreadableContent extends Schema.TaggedError<UnreadableContent>()("UnreadableContent", {
   reason: Schema.String
 }) {}
+
+/**
+ * A PDF whose text cannot be read: one that needs a password to open, one
+ * too damaged for the reader to recover, or one too large to read within
+ * the memory its reader is given.
+ */
+export class UnreadablePdf extends Schema.TaggedError<UnreadablePdf>()("UnreadablePdf", {
+  reason: Schema.Literals(["needsPassword", "damaged", "tooLarge"]),
+  /** What the reader reported, for a damaged PDF. */
+  detail: Schema.String
+}) {}

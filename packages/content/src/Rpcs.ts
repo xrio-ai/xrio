@@ -2,7 +2,8 @@
 import { ResolvedMode } from "@xrio/contract"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
-import { UnreadableContent } from "./Errors.ts"
+import { Transferable } from "effect/workers"
+import { UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { PageSignals } from "./Signals.ts"
 
@@ -16,7 +17,7 @@ const HeldPage = Schema.Int
 /**
  * What a Content worker does: inspects a page and holds its parse under the
  * number given, renders a page from the parse it holds, if any, and lets a
- * held parse go.
+ * held parse go; and reads a PDF's text as HTML.
  */
 export class ContentRpcs extends RpcGroup.make(
   Rpc.make("Inspect", {
@@ -29,5 +30,8 @@ export class ContentRpcs extends RpcGroup.make(
     success: RenderedPage,
     error: UnreadableContent
   }),
-  Rpc.make("Release", { payload: { page: HeldPage } })
+  Rpc.make("Release", { payload: { page: HeldPage } }),
+  // As bytes: `Schema.Uint8Array` would cross as base64, a third longer, and as
+  // one string, which a body of some 400 MiB would make longer than V8 allows.
+  Rpc.make("ReadPdf", { payload: { body: Transferable.Uint8Array }, success: Schema.String, error: UnreadablePdf })
 ) {}

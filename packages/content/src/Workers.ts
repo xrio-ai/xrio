@@ -1,23 +1,57 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeWorker from "@effect/platform-node/NodeWorker"
 import type { ResolvedMode } from "@xrio/contract"
-import { type Context, Duration, Effect, Latch, Layer, Schedule, Scope, Semaphore } from "effect"
+import {
+  Clock,
+  type Context,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Latch,
+  Layer,
+  Schedule,
+  Scope,
+  Semaphore
+} from "effect"
 import { RpcClient, type RpcClientError } from "effect/rpc"
-import { type ChildProcess, fork } from "node:child_process"
-import { UnreadableContent } from "./Errors.ts"
+import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { UnreadableContent, UnreadablePdf } from "./Errors.ts"
+import { budgetPassed } from "./MemoryBudget.ts"
 import type { FormatOptions, RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { ContentRpcs } from "./Rpcs.ts"
 import type { PageSignals } from "./Signals.ts"
 
-/** How many worker processes read pages, and the heap each may take. */
+/** How many worker processes read pages, and the memory each may take. */
 export interface WorkersOptions {
   /** How many worker processes read pages at once, at least 1. */
   readonly size: number
   /**
-   * The JavaScript heap each worker may take, in megabytes; by default, the
-   * one Node gives a process. A page that runs a worker out of it fails.
+   * The JavaScript heap each worker may take, in megabytes; by default, as
+   * much as `memoryMiB` when it is given, and otherwise the one Node gives a
+   * process. A page that runs a worker out of it fails.
    */
   readonly heapMb?: number | undefined
+  /**
+   * The resident memory each worker may take, in mebibytes, the buffers
+   * outside its heap included; unbounded unless given. A thread of the
+   * worker's own reads it every 10 ms and ends the worker past it, and on
+   * Linux the system refuses it writable memory past it and a margin
+   * (`startProcess`). A read that runs a worker past it fails. The watch is
+   * sampled: a worker can pass the budget by what it takes in one interval,
+   * or while the watch waits for a processor, before it is ended.
+   */
+  readonly memoryMiB?: number | undefined
+  /** Whether the first worker starts with the pool, rather than when a page first needs it: true unless given. */
+  readonly startFirst?: boolean | undefined
+  /**
+   * Runs as each worker's cleanup begins, as the pool closes, before the
+   * worker is ended, told whether the pool had said by then that it is
+   * closing: for a test that holds the cleanup, to see what the pool's calls
+   * do meanwhile.
+   */
+  readonly beforeCleanup?: ((closing: boolean) => Effect.Effect<void>) | undefined
 }
 
 /** A page a worker inspected, which renders from the parse that worker holds. */
@@ -26,13 +60,19 @@ interface WorkerInspected {
   readonly render: (options: FormatOptions) => Effect.Effect<RenderedPage, UnreadableContent>
 }
 
-/** Pages read in worker processes, as `Reading.ts` reads them in the calling one. */
+/** Pages read in worker processes, as `Reading.ts` reads them in the calling one, and PDFs as `PdfReading.ts` reads them. */
 interface Workers {
   readonly inspect: (
     source: Source,
     mode: ResolvedMode
   ) => Effect.Effect<WorkerInspected, UnreadableContent, Scope.Scope>
   readonly render: (source: Source, options: RenderOptions) => Effect.Effect<RenderedPage, UnreadableContent>
+  /**
+   * A PDF's text as an HTML document, as `PdfReading.readPdfText` reads it.
+   * A PDF that runs its worker out of memory, its heap or its budget, is
+   * `UnreadablePdf`, too large.
+   */
+  readonly readPdf: (body: Uint8Array) => Effect.Effect<string, UnreadablePdf | UnreadableContent>
   /**
    * Whether a call made now would wait: the worker it would go to is not
    * answering (not started, starting, or starting again after it ended), or
@@ -42,47 +82,155 @@ interface Workers {
   readonly wouldWait: () => boolean
 }
 
-/** How a worker's process last ended: by its own exit code, or by a signal. */
+/**
+ * How a worker's process last ended: by its own exit code, or by a signal;
+ * and whether it ran out of memory, as it said on its standard error.
+ */
 interface Ended {
   readonly code: number | null
   readonly signal: NodeJS.Signals | null
+  readonly outOfMemory: boolean
 }
+
+/**
+ * The lines a process that ran out of memory leaves on its standard error,
+ * each at a line's start: its watch's (`budgetPassed`), and V8's and Node's
+ * as they end a process whose heap ran out (`FATAL ERROR: ... JavaScript heap
+ * out of memory`), or that could not get memory outside it (`# Fatal process
+ * out of memory`, `std::bad_alloc`). A worker writes nothing else there but
+ * Node's own warnings: the PDF reader leaves pdf.js silent.
+ */
+const outOfMemoryLine = new RegExp(
+  `^(${budgetPassed}|FATAL ERROR: .*out of memory|# Fatal process out of memory|terminate called after throwing an instance of 'std::bad_alloc')`,
+  "m"
+)
+
+// How much of a worker's standard error is kept as the next piece comes, so
+// that a line split between two pieces is still read whole: more than any
+// of `outOfMemoryLine`'s lines.
+const errorOverlap = 512
+
+// How long the pool waits, after a worker ended, for the rest of what it
+// wrote on its standard error, which can come after its end does.
+const errorWait = Duration.seconds(1)
 
 /** How a process ended, in words: "with SIGKILL", "with code 1". */
 const endedWith = (ended: Ended): string => ended.signal === null ? `with code ${ended.code}` : `with ${ended.signal}`
 
 /**
- * What a call fails with when its worker failed: it stopped, or its heap ran
- * out, most likely on the page itself, which V8 ends a process for with
- * `SIGABRT`. Only the call that worker was running fails, and the worker
- * starts again for the calls that follow.
+ * Whether a worker that ended under a call, rather than by the pool, ran out
+ * of memory, most likely on what it was reading: it said so as it ended
+ * (`outOfMemoryLine`), whatever the signal. An end that says nothing of
+ * memory, such as a `SIGKILL` or `SIGABRT` from outside, is no sign of what
+ * it read. The pool ends a worker only with a call cut short, which has no
+ * answer to give.
+ */
+const ranOutOfMemory = (ended: Ended | undefined): ended is Ended => ended?.outOfMemory === true
+
+/**
+ * What a call fails with when its worker failed: it stopped, or it ran out
+ * of memory (`ranOutOfMemory`). Only the call that worker was running fails,
+ * and the worker starts again for the calls that follow.
  */
 const workerFailed = (error: RpcClientError.RpcClientError, ended: Ended | undefined): UnreadableContent =>
   new UnreadableContent({
-    reason: ended?.signal === "SIGABRT"
+    reason: ranOutOfMemory(ended)
       ? "reading the page took more memory than its worker has"
       : ended === undefined
       ? `the worker reading the page failed: ${error.reason.message}`
       : `the worker reading the page ended ${endedWith(ended)}`
   })
 
-/**
- * Starts the worker process that `Worker.ts` runs. It is a process of its
- * own, not a thread, so that a page that runs it out of memory ends it alone:
- * V8 can end a whole process when a thread's heap runs out. It is given
- * nothing of the Engine's: an empty environment, so no credential, proxy
- * setting or other variable reaches it, and no standard streams, so it
- * writes nothing to the command's output; it receives only the pages it
- * reads, and answers through its channel to the Engine, which carries
- * values as structured clones. `heapMb` caps its JavaScript heap.
- */
-const startProcess = (options: WorkersOptions): ChildProcess =>
-  fork(new URL("./Worker.ts", import.meta.url), [], {
-    env: {},
-    execArgv: options.heapMb === undefined ? [] : [`--max-old-space-size=${options.heapMb}`],
-    serialization: "advanced",
-    stdio: ["ignore", "ignore", "ignore", "ipc"]
+/** A call's failure for a pool that closed before a worker read its page. */
+const closedError = () => new UnreadableContent({ reason: "the workers closed before the page could be read" })
+
+/** What a call fails with for a defect from across the boundary, such as an answer that could not be encoded. */
+const defectFailed = (defect: unknown): UnreadableContent =>
+  new UnreadableContent({
+    reason: `the worker reading the page failed: ${defect instanceof Error ? defect.message : String(defect)}`
   })
+
+/**
+ * Linux's limit on the writable memory of a worker with a budget of
+ * `memoryMiB`, in KiB. Writable memory counts a buffer as it is made, before
+ * it is filled, and a reader that grows a buffer holds the old one and the
+ * new one, twice as large, so the limit allows twice the budget; and, past
+ * that, what a worker counts before it reads anything: 1.1 GB, on Linux with
+ * Node 26, almost all of it V8's ranges for compiled code, one for each of
+ * its two threads, writable and unused.
+ */
+const writableLimitKiB = (memoryMiB: number) => (2 * memoryMiB + 1536) * 1024
+
+/**
+ * The command that starts a worker process running `script`, `Worker.ts`
+ * unless given, as `startProcess` starts it: Node, with a heap of `heapMb`,
+ * given its budget as its one argument, started by the shell when it is to
+ * start under limits of its own (`ulimit`, an extension of POSIX that dash,
+ * bash and BusyBox's shell all have):
+ *
+ * - On Linux, given `memoryMiB`, a limit on its writable memory
+ *   (`writableLimitKiB`, `RLIMIT_DATA`), so that memory the watch did not see
+ *   in time is refused: the watch reads resident memory every 10 ms, and a
+ *   process can take more between two reads. A lower limit the Engine was
+ *   started under is kept. The watch comes first, as pdf.js, refused memory,
+ *   returns a page whose text it could not read as though it had none, which
+ *   the PDF reader then reports as too large (`PdfReading.ts`).
+ * - Elsewhere but Windows, no core file: a worker that crashes would leave
+ *   the pages it held on disk. On Linux the Engine lowers its own core size
+ *   limit, which its workers inherit, to 1 byte rather than 0, since some
+ *   crash collectors do not heed 0.
+ *
+ * On every system but Linux the watch alone bounds a worker: macOS refuses
+ * every limit on a process's memory, and leaves out of its resident size the
+ * memory it has compressed, so there a worker can take more than its budget
+ * while memory is short.
+ */
+export const workerCommand = (
+  options: WorkersOptions,
+  script: URL = new URL("./Worker.ts", import.meta.url)
+): { readonly file: string; readonly args: ReadonlyArray<string> } => {
+  const heapMb = options.heapMb ?? options.memoryMiB
+  const node = [
+    ...(heapMb === undefined ? [] : [`--max-old-space-size=${heapMb}`]),
+    fileURLToPath(script),
+    ...(options.memoryMiB === undefined ? [] : [String(options.memoryMiB * 1024 * 1024)])
+  ]
+  const limits = process.platform === "linux"
+    ? options.memoryMiB === undefined ? [] : [lowered("d", writableLimitKiB(options.memoryMiB))]
+    : process.platform === "win32"
+    ? []
+    : ["ulimit -c 0"]
+  return limits.length === 0
+    ? { file: process.execPath, args: node }
+    : { file: "/bin/sh", args: ["-c", `${limits.join("; ")}; exec "$@"`, "sh", process.execPath, ...node] }
+}
+
+/**
+ * A shell command that lowers the limit `ulimit -<flag>` sets to `value`,
+ * soft and hard, unless its soft limit is already lower.
+ */
+const lowered = (flag: string, value: number) =>
+  `soft=$(ulimit -S -${flag}); if [ "$soft" = unlimited ] || [ "$soft" -gt ${value} ]; then ulimit -${flag} ${value} || exit; fi`
+
+/**
+ * Starts the worker process that `Worker.ts` runs (`workerCommand`). It is a
+ * process of its own, not a thread, so that a page that runs it out of
+ * memory ends it alone: V8 can end a whole process when a thread's heap runs
+ * out. It is given nothing of the Engine's: an empty environment, so no
+ * credential, proxy setting or other variable reaches it, and no standard
+ * streams, so it writes nothing to the command's output; it receives only
+ * the pages it reads, and answers through its channel to the Engine, which
+ * carries values as structured clones.
+ */
+const startProcess = (options: WorkersOptions): ChildProcess => {
+  const { args, file } = workerCommand(options)
+  return spawnProcess(file, args, {
+    env: {},
+    serialization: "advanced",
+    // Its standard error to the pool, which keeps its last lines and passes nothing on.
+    stdio: ["ignore", "ignore", "pipe", "ipc"]
+  })
+}
 
 /** Ends `child` at once, and waits until it has exited. */
 const kill = (child: ChildProcess): Promise<void> =>
@@ -105,7 +253,8 @@ const startTimeout = Duration.seconds(30)
  */
 const startWorker = Effect.fnUntraced(function*(
   options: WorkersOptions,
-  services: Context.Context<never>
+  services: Context.Context<never>,
+  closing: () => boolean = () => false
 ) {
   const scope = yield* Effect.scope
   // The process now running, which the client starts again after it ends,
@@ -133,11 +282,26 @@ const startWorker = Effect.fnUntraced(function*(
       Effect.andThen(Effect.suspend(() => answered)),
       Effect.runForkWith(services)
     )
+  // When all the process now running wrote on its standard error has come.
+  let errorsDone: Promise<void> = Promise.resolve()
   const spawn = () => {
     const started = startProcess(options)
+    // Whether this process said it ran out of memory, read as its standard error comes.
+    let outOfMemory = false
+    let kept = ""
+    started.stderr?.setEncoding("utf8")
+    started.stderr?.on("data", (text: string) => {
+      const read = kept + text
+      if (outOfMemoryLine.test(read)) outOfMemory = true
+      kept = read.slice(-errorOverlap)
+    })
+    errorsDone = new Promise((resolve) => started.once("close", () => resolve()))
     started.once("exit", (code, signal) => {
-      ended = { code, signal }
+      ended = { code, signal, outOfMemory }
       if (!endedByThePool.has(started)) exitedOnItsOwn(ended)
+    })
+    started.once("close", (code, signal) => {
+      ended = { code, signal, outOfMemory }
     })
     child = started
     return started
@@ -163,6 +327,9 @@ const startWorker = Effect.fnUntraced(function*(
   // it starts may miss the request to close and keep the pool waiting for it.
   yield* Effect.addFinalizer(() => Effect.asVoid(endRunning))
   const client = yield* RpcClient.make(ContentRpcs).pipe(Effect.provideContext(protocol))
+  // Added last, so run first, before the client's own cleanup, which ends the calls it has in hand.
+  const beforeCleanup = options.beforeCleanup
+  if (beforeCleanup !== undefined) yield* Effect.addFinalizer(() => Effect.suspend(() => beforeCleanup(closing())))
   // Letting go of a page never held: a call every running worker answers,
   // asked until one does, by one fiber at a time, so that a worker that
   // cannot start, and ends each second, gathers no more of them.
@@ -182,8 +349,16 @@ const startWorker = Effect.fnUntraced(function*(
   yield* answered
   return {
     client,
-    /** How the worker's last process ended, if one has. */
-    ended: () => ended,
+    /**
+     * How the worker's last process ended, if one has, once all it wrote on
+     * its standard error has come, or `errorWait` has passed.
+     */
+    ended: Effect.promise(() => errorsDone).pipe(
+      Effect.timeoutOption(errorWait),
+      Effect.andThen(Effect.sync(() => ended))
+    ),
+    /** How the worker's last process ended, if one has, as far as is known now. */
+    endedNow: () => ended,
     /** Whether the worker's process now running has answered. */
     answering: () => answering,
     // One page at a time, so that the page being read is always the call
@@ -207,10 +382,11 @@ const startWorker = Effect.fnUntraced(function*(
 })
 
 /**
- * Starts up to `options.size` worker processes that read pages, for as long
- * as the scope stays open. Each starts when a page first needs it, the first
- * at once without being waited for, so that the Engine's start waits for
- * none, and a pool that reads one page at a time runs one process. Each call
+ * Starts up to `options.size` worker processes that read pages, or PDFs, for
+ * as long as the scope stays open. Each starts when a read first needs it,
+ * the first at once without being waited for unless `options.startFirst` is
+ * false, so that the Engine's start waits for none, and a pool that reads
+ * one page at a time runs one process. A PDF goes to the first worker free. Each call
  * goes to the worker with the fewest calls in hand, but a render of an
  * inspected page, which goes to the worker that holds its parse: the page is
  * parsed once for both. A worker reads one page at a time, so that one whose
@@ -222,71 +398,158 @@ const startWorker = Effect.fnUntraced(function*(
  * rendered.
  */
 export const make = Effect.fn("Content.workers")(function*(options: WorkersOptions) {
-  const scope = yield* Effect.scope
+  // The workers, started when a read first needs one, live in a scope of
+  // their own, which the pool closes as it closes, in one finalizer, once it
+  // has marked itself closing: so no worker's cleanup, which may take a
+  // while, begins before every call waiting for a worker has been told,
+  // whatever order the caller's scope runs its finalizers in.
+  const scope = yield* Scope.make()
+  let closing = false
+  const closed = yield* Deferred.make<void>()
+  yield* Effect.addFinalizer((exit) =>
+    Effect.sync(() => void (closing = true)).pipe(
+      Effect.andThen(Deferred.succeed(closed, undefined)),
+      Effect.andThen(Scope.close(scope, exit))
+    )
+  )
   const services = yield* Effect.context()
   type Started = Effect.Success<ReturnType<typeof startWorker>>
   /** A worker's place in the pool: its start, once and for all, the worker once started, and its calls in hand. */
   interface Slot {
     readonly started: Effect.Effect<Started, UnreadableContent>
     readonly worker: () => Started | undefined
+    /** Whether its worker's start has begun and not yet ended. */
+    readonly starting: () => boolean
     calls: number
   }
   const slots = yield* Effect.forEach(Array.from({ length: Math.max(1, options.size) }), () =>
     Effect.gen(function*() {
       let worker: Started | undefined
-      const started = yield* Effect.cached(
-        startWorker(options, services).pipe(
-          Scope.provide(scope),
-          Effect.tap((startedWorker) => Effect.sync(() => void (worker = startedWorker)))
+      // Started once, in the pool's scope and on a fiber of its own, which
+      // each call joins: a call cut short while the worker starts leaves it
+      // starting for the next, rather than leave its process to the pool and
+      // have the next call start another. The first call marks it begun and
+      // forks it in one step that cannot be cut short, and every call joins
+      // that fiber, so that one the pool's closing ends before it ran ends
+      // their waits too; only the join can be cut short.
+      const forked = yield* Deferred.make<Fiber.Fiber<Started, UnreadableContent>>()
+      let begun = false
+      // The start's fiber once forked; it has ended once it has an exit,
+      // however it ended, though the pool's closing ended it before it ran.
+      let startFiber: Fiber.Fiber<Started, UnreadableContent> | undefined
+      const start = startWorker(options, services, () => closing).pipe(
+        Scope.provide(scope),
+        Effect.tap((startedWorker) => Effect.sync(() => void (worker = startedWorker))),
+        Effect.forkIn(scope),
+        Effect.tap((fiber) =>
+          Effect.andThen(
+            Effect.sync(() => {
+              startFiber = fiber
+            }),
+            Deferred.succeed(forked, fiber)
+          )
         )
       )
-      const slot: Slot = { started, worker: () => worker, calls: 0 }
+      const started = Effect.uninterruptibleMask((restore) =>
+        Effect.suspend(() => {
+          if (begun) return restore(Effect.flatMap(Deferred.await(forked), Fiber.join))
+          begun = true
+          return Effect.flatMap(start, (fiber) => restore(Fiber.join(fiber)))
+        })
+      )
+      const slot: Slot = {
+        started,
+        worker: () => worker,
+        starting: () => begun && startFiber?.pollUnsafe() === undefined,
+        calls: 0
+      }
       return slot
     }))
-  yield* slots[0]?.started.pipe(Effect.ignore, Effect.forkIn(scope)) ?? Effect.void
+  if (options.startFirst !== false) yield* slots[0]?.started.pipe(Effect.ignore, Effect.forkIn(scope)) ?? Effect.void
   // The pool numbers the pages it holds, so that no two workers ever hold the
   // same number: a render that reached the wrong worker would parse its page
   // again rather than take another page's parse.
   let pages = 0
   /**
-   * Runs `call` on the worker of the slot `choose` picks, started if need be,
-   * counting it on that slot from when it is chosen, in the same step, so
-   * that calls made together spread across the workers. A worker that failed
-   * under the call fails it with `UnreadableContent`, and so does a defect
-   * from across the boundary, such as an answer that could not be encoded:
-   * either is that worker's failure, and fails only this call.
+   * Runs `use` on the worker of the slot `pick` gives, started if need be,
+   * counting it on that slot in the same step as it is picked, so that calls
+   * made together spread across the workers, and none takes a worker another
+   * has picked meanwhile. While `pick` gives none, it is asked again every
+   * 10 ms, until the pool closes, which fails the call with
+   * `UnreadableContent`. Only those pauses, and `use`, can be cut short, so
+   * that a wait ends at once, while a worker picked is always let go.
+   */
+  // `closing` and `closed`, above, so that no call goes on waiting for a
+  // worker the pool closes, whether to pick one or for the one it picked to
+  // answer.
+  // A wait for a worker, ended by the pool's closing, which fails it.
+  const unlessClosed = <A, E, R>(wait: Effect.Effect<A, E, R>) =>
+    Effect.raceFirst(wait, Effect.andThen(Deferred.await(closed), Effect.fail(closedError())))
+  const onSlot = <A, E, R>(
+    pick: () => Slot | undefined,
+    use: (worker: Started, slot: Slot) => Effect.Effect<A, E, R>
+  ) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function*() {
+        for (;;) {
+          if (closing) return yield* closedError()
+          const slot = pick()
+          if (slot !== undefined) {
+            slot.calls++
+            return yield* restore(Effect.flatMap(unlessClosed(slot.started), (worker) => use(worker, slot))).pipe(
+              Effect.ensuring(Effect.sync(() => void slot.calls--))
+            )
+          }
+          yield* restore(Effect.sleep(Duration.millis(10)))
+        }
+      })
+    )
+
+  /**
+   * Runs `call` on the worker of the slot `choose` picks, as `onSlot` runs
+   * it. A worker that failed under the call fails it with
+   * `UnreadableContent`, and so does a defect from across the boundary, such
+   * as an answer that could not be encoded: either is that worker's failure,
+   * and fails only this call.
    */
   const callOn = <A, R>(
     choose: () => Slot,
     call: (worker: Started, slot: Slot) => Effect.Effect<A, UnreadableContent | RpcClientError.RpcClientError, R>
   ): Effect.Effect<A, UnreadableContent, R> =>
-    Effect.acquireUseRelease(
-      Effect.sync(() => {
-        const slot = choose()
-        slot.calls++
-        return slot
-      }),
-      (slot) =>
-        Effect.flatMap(slot.started, (worker) =>
-          call(worker, slot).pipe(
-            Effect.catchTag("RpcClientError", (error) => Effect.fail(workerFailed(error, worker.ended()))),
-            Effect.catchDefect((defect) =>
-              Effect.fail(
-                new UnreadableContent({
-                  reason: `the worker reading the page failed: ${
-                    defect instanceof Error ? defect.message : String(defect)
-                  }`
-                })
-              )
-            )
-          )),
-      (slot) => Effect.sync(() => void slot.calls--)
-    )
+    onSlot(choose, (worker, slot) =>
+      call(worker, slot).pipe(
+        Effect.catchTag(
+          "RpcClientError",
+          (error) => Effect.flatMap(worker.ended, (ended) => Effect.fail(workerFailed(error, ended)))
+        ),
+        Effect.catchDefect((defect) => Effect.fail(defectFailed(defect)))
+      ))
   // Ties go to the first, so that a quiet Engine keeps using the same worker.
   const leastBusy = () => slots.reduce((least, slot) => slot.calls < least.calls ? slot : least)
+  // A worker with nothing in hand that answers, or that has not yet started
+  // and starts now: not one whose start a call cut short has left going,
+  // which a call waits for as for any worker not answering.
+  const findFree = () => {
+    const free = slots.filter((slot) => slot.calls === 0)
+    return free.find((candidate) => candidate.worker()?.answering() === true) ??
+      free.find((candidate) => candidate.worker() === undefined && !candidate.starting())
+  }
+  /**
+   * Runs `use` on the first worker free, as `onSlot` runs it, waiting for one
+   * for as long as a worker is given to start (`startTimeout`), and then on
+   * the least busy; the wait is timed by the monotonic clock, which a change
+   * of the system's time does not move.
+   */
+  const onFree = <A, E, R>(use: (worker: Started, slot: Slot) => Effect.Effect<A, E, R>) =>
+    Clock.clockWith((clock) => {
+      const deadline = clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(startTimeout)
+      return onSlot(() => findFree() ?? (clock.monotonicTimeNanosUnsafe() >= deadline ? leastBusy() : undefined), use)
+    })
 
   /**
-   * Reads a page on `worker`, one at a time. A read cut short, as by its
+   * Reads a page on `worker`, one at a time, once it answers, waiting for
+   * that as long as a worker is given to start, or until the pool closes,
+   * which fails the read with `UnreadableContent`. A read cut short, as by its
    * Fetch running out of time, ends the worker with it: the work cannot be
    * stopped otherwise, and would keep the worker from the pages after it.
    * The worker starts again a second later, without the parses it held.
@@ -295,10 +558,11 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
     worker.reading.withPermit(
       Effect.andThen(
         worker.running.await.pipe(
+          unlessClosed,
           Effect.timeoutOrElse({
             duration: startTimeout,
             orElse: () => {
-              const last = worker.ended()
+              const last = worker.endedNow()
               const lastEnded = last === undefined ? "" : `; it last ended ${endedWith(last)}`
               return Effect.fail(
                 new UnreadableContent({ reason: `the worker to read the page did not start in time${lastEnded}` })
@@ -340,9 +604,46 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
         return inspected
       }))
 
+  // One permit for each worker, so that a PDF goes to a worker with nothing
+  // in hand, whichever finishes first, rather than queue behind a slow one.
+  // It counts PDFs alone, so in a pool that reads pages as well, a PDF may
+  // still wait behind one; the PDF readers' pool reads none.
+  const pdfTurns = yield* Semaphore.make(slots.length)
+
+  /**
+   * Reads a PDF on the first worker free, as `onFree` finds it, without
+   * taking one that is starting again while another could read it; the wait
+   * can be cut short. A PDF that ran its worker out of memory is too large to
+   * read, within the limits its reader is given; any other failure of its
+   * worker, or defect, fails it as `callOn` fails a page.
+   */
+  const readPdf = Effect.fn("Content.readPdf")(function*(body: Uint8Array) {
+    // Sent as it is, unless its bytes are in memory another thread shares.
+    const bytes = body.buffer instanceof ArrayBuffer
+      ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+      : new Uint8Array(body)
+    // The turn waited for until the pool closes, as a worker is.
+    return yield* Effect.scoped(Effect.andThen(
+      unlessClosed(pdfTurns.takeScoped(1)),
+      onFree((worker) =>
+        read(worker, worker.client.ReadPdf({ body: bytes })).pipe(
+          Effect.catchTag("RpcClientError", (error) =>
+            Effect.flatMap(worker.ended, (ended) =>
+              Effect.fail(
+                ranOutOfMemory(ended)
+                  ? new UnreadablePdf({ reason: "tooLarge", detail: `its reader ended ${endedWith(ended)}` })
+                  : workerFailed(error, ended)
+              ))),
+          Effect.catchDefect((defect) => Effect.fail(defectFailed(defect)))
+        )
+      )
+    ))
+  })
+
   const pool: Workers = {
     inspect,
     render,
+    readPdf,
     wouldWait: () => {
       const slot = leastBusy()
       return slot.calls > 0 || slot.worker()?.answering() !== true

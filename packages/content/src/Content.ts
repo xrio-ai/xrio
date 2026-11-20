@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ResolvedMode } from "@xrio/contract"
-import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
-import type { UnreadableContent } from "./Errors.ts"
-import { readPdf, type UnreadablePdf } from "./Pdf.ts"
+import { Context, Effect, Layer, type Scope } from "effect"
+import type { UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
   inspectPage,
@@ -16,8 +15,7 @@ import {
 import type { PageSignals } from "./Signals.ts"
 import * as Workers from "./Workers.ts"
 
-export { UnreadableContent } from "./Errors.ts"
-export { UnreadablePdf } from "./Pdf.ts"
+export { UnreadableContent, UnreadablePdf } from "./Errors.ts"
 export type { FormatOptions, Rendered, RenderOptions, Source } from "./Reading.ts"
 export { isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"
@@ -62,22 +60,37 @@ export class Content extends Context.Service<Content, {
    * text is laid out, with the title and the language it names. Text in
    * images is not read, so a PDF with no text of its own is a document with
    * an empty body. Fails with `UnreadablePdf` for a PDF that needs a
-   * password to open, or that is too damaged or too large to read.
+   * password to open, or that is too damaged to read, or too large: one
+   * that runs its reader past its memory (`pdfReaders`).
    */
   readonly readPdf: (body: Uint8Array) => Effect.Effect<string, UnreadablePdf | UnreadableContent>
 }>()("xrio/content/Content") {}
 
-// How many PDFs are read at once, each in a worker of its own: Fetches run
-// side by side, ten in a request of several URLs and more in a Batch, and
-// each reader can take its heap's gigabyte and the buffers outside it. The
-// others wait, within their requests' time.
-const pdfsAtOnce = 2
-
-/** Reads PDFs as `readPdf` does, `pdfsAtOnce` at a time, each in a worker thread of its own. */
-const pdfReader = Effect.map(
-  Semaphore.make(pdfsAtOnce),
-  (reading) => (body: Uint8Array) => reading.withPermit(readPdf(body))
-)
+/**
+ * The worker processes that read PDFs (`Workers.make`), apart from those
+ * that read pages, so that pdf.js loads only where PDFs are read. Two read
+ * at once, each one PDF at a time: Fetches run side by side, ten in a
+ * request of several URLs and more in a Batch, and each reader can take its
+ * memory; the others wait, within their requests' time. Each starts when a
+ * PDF first needs it.
+ *
+ * Each reader's watch ends it once a sample of its resident memory, taken
+ * every 10 ms, its JavaScript heap included, is past 2 GiB: pdf.js keeps
+ * the file and the streams it inflates in buffers outside the heap, which a
+ * small PDF can make gigabytes. The watch sees memory only at the instant it
+ * samples: a peak between two samples that has gone by the next is not seen,
+ * and on macOS resident memory leaves out what the system has compressed,
+ * so the 2 GiB is the threshold the samples are held to, not a ceiling. On
+ * Linux the reader also runs under a limit on its writable memory, twice
+ * the budget plus 1.5 GiB (5.5 GiB here), which is enforced: an allocation
+ * it refuses fails that PDF as too large, the reader going on. A PDF whose
+ * reader ran out of memory, by its watch, its heap or that limit, fails as
+ * too large, `invalid_request` for its Fetch; a reader that ended is
+ * replaced for the PDFs after it, and other Fetches go on, so long as the
+ * machine, or the container the Engine shares with its readers, has room for
+ * the Engine, its browser and both readers.
+ */
+const pdfReaders = Workers.make({ size: 2, memoryMiB: 2048, startFirst: false })
 
 /**
  * Records on the span of the render whether it parsed the page itself
@@ -126,10 +139,11 @@ const inTheCallingProcess = {
 /**
  * The Content service, working in the calling process, whose thread each
  * page holds while it is read. An inspected page holds its parse in memory
- * until nothing refers to it. PDFs are read in worker threads, two at a time.
+ * until nothing refers to it. PDFs are read in worker processes of their own
+ * (`pdfReaders`), which stop with the Layer.
  */
 export const layer = Layer.effect(Content)(
-  Effect.map(pdfReader, (readPdfs) => Content.of({ readPdf: readPdfs, ...inTheCallingProcess }))
+  Effect.map(pdfReaders, (pdfs) => Content.of({ readPdf: pdfs.readPdf, ...inTheCallingProcess }))
 )
 
 // The default threshold below which a page is read on the calling thread
@@ -165,17 +179,17 @@ export interface WorkersLayerOptions extends Workers.WorkersOptions {
  * has a call in hand; a page inspected in a worker is rendered there, from
  * the parse that worker holds. The first worker starts with the Layer, which
  * does not wait for it, and each other one when a page first needs it; all
- * stop with the Layer. PDFs are read as `layer` reads them, each in a worker
- * thread of its own, two at a time.
+ * stop with the Layer. PDFs are read as `layer` reads them, in worker
+ * processes of their own (`pdfReaders`).
  */
 export const layerWorkers = (options: WorkersLayerOptions) =>
   Layer.effect(Content)(Effect.gen(function*() {
     const workers = yield* Workers.make(options)
-    const readPdfs = yield* pdfReader
+    const pdfs = yield* pdfReaders
     const onThisThread = (source: Source) =>
       source.html.length < (options.smallPage ?? defaultSmallPage) && workers.wouldWait()
     return Content.of({
-      readPdf: readPdfs,
+      readPdf: pdfs.readPdf,
       // Where a page goes is decided as its read runs, not as it is built.
       render: (source, renderOptions) =>
         Effect.suspend(() =>

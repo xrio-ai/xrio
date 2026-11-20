@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { type Block, layOut, pdfOf } from "@xrio/content/test/Pdfs"
+import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio/content/test/Pdfs"
 import { FetchRequest, type FetchResponse, FetchUrlsRequest, maxScreenshotSize, Screenshot } from "@xrio/contract"
 import { Browser, BrowserContext, Page, Png } from "@xrio/driver"
 import {
@@ -458,6 +458,8 @@ const site = makeTextSite({
     body: pdfOf({ pages: layOut(reportBlocks), encryption: { userPassword: "user", ownerPassword: "owner" } })
   },
   "/damaged.pdf": { status: 200, type: "application/pdf", body: "%PDF-1.7\nnot a PDF at all\n" },
+  // A few megabytes whose streams inflate to 4 GiB, past what its reader may take.
+  "/inflating.pdf": { status: 200, type: "application/pdf", body: inflatingPdfOf(4096) },
   "/scan.pdf": scannedPdf,
   // The same, apart from the tests of other layers that load `/scan.pdf`, for the test that counts its requests.
   "/scan-probed.pdf": scannedPdf,
@@ -3247,6 +3249,29 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             "is a PDF that needs a password to open"
           )
         }))
+
+      it.effect(
+        "fails a PDF whose streams inflate to gigabytes as too large, in both Modes, and reads the pages beside it",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin } = yield* LocalSite
+            for (const mode of ["http", "headless"] as const) {
+              const urls = ["/inflating.pdf", "/report.pdf", "/article"].map((path) => `${origin}${path}`)
+              const { pages } = yield* fetcher.fetchUrls(
+                yield* Schema.decodeUnknownEffect(FetchUrlsRequest)({ urls, mode, formats: ["markdown"] })
+              )
+              assert.deepStrictEqual(pages.map((one) => one.status), ["failed", "succeeded", "succeeded"], mode)
+              const [inflating, pdf] = pages
+              assert.deepInclude(inflating?.status === "failed" ? inflating.error : {}, {
+                type: "invalid_request",
+                message: `${origin}/inflating.pdf is a PDF too large to read`
+              }, mode)
+              assert.strictEqual(pdf?.status === "succeeded" ? pdf.data.markdown : "", reportMarkdown, mode)
+            }
+          }),
+        { timeout: 180_000 }
+      )
 
       it.effect("ends a PDF that needs a password, a damaged one and one without text as the contract says", () =>
         Effect.gen(function*() {
