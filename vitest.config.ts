@@ -2,10 +2,15 @@
 import { defineConfig } from "vitest/config"
 import type { InlineConfig, ProjectConfig } from "vitest/node"
 
+// Every project runs tests/ErrorEquality.ts first, so that chai's deep
+// equality compares an Error's fields, not its name and message alone.
+const setupFiles = ["tests/ErrorEquality.ts"]
+
 // Vitest's project type omits passWithNoTests, but each project's runner reads
 // it for empty files and suites. Allow only that extra option on the project.
 const integrationTest = {
   name: "integration",
+  setupFiles,
   include: ["{apps,packages}/*/test/**/*.integration.test.ts"],
   passWithNoTests: true,
   testTimeout: 120_000,
@@ -58,8 +63,10 @@ export default defineConfig({
       {
         test: {
           name: "unit",
+          setupFiles,
           include: [
             "{apps,packages}/*/test/**/*.test.ts",
+            "tests/*.unit.test.ts",
             "tests/{reference,persona,leaks}/**/*.unit.test.ts",
             "lint/**/*.test.ts"
           ],
@@ -79,6 +86,7 @@ export default defineConfig({
           // The group is its own, since Vitest refuses projects with different
           // worker counts in one group.
           name: "ratios",
+          setupFiles,
           include: ["{apps,packages}/*/test/**/*.ratio.test.ts"],
           sequence: { groupOrder: 3 },
           fileParallelism: false
@@ -90,6 +98,7 @@ export default defineConfig({
       {
         test: {
           name: "parity",
+          setupFiles,
           include: ["tests/parity/**/*.test.ts"],
           // Twelve files at once: the tests mostly wait on their browsers'
           // timers. Measured on 2026-10-10 in containers of CI's runner image
@@ -117,6 +126,7 @@ export default defineConfig({
       {
         test: {
           name: "reference",
+          setupFiles,
           include: ["tests/reference/**/*.test.ts"],
           exclude: ["tests/reference/**/*.unit.test.ts", "**/node_modules/**"],
           // One file at a time: the harness reads its browsers one at a time,
@@ -129,6 +139,7 @@ export default defineConfig({
       {
         test: {
           name: "leaks",
+          setupFiles,
           include: ["tests/leaks/**/*.test.ts"],
           exclude: ["tests/leaks/**/*.unit.test.ts", "tests/leaks/PhoneHome.test.ts", "**/node_modules/**"],
           // One file at a time: each counts the queries and multicast groups
@@ -144,6 +155,7 @@ export default defineConfig({
           // multicast groups of the whole namespace, which the leak tests'
           // controls would add to.
           name: "phone-home",
+          setupFiles,
           include: ["tests/leaks/PhoneHome.test.ts"],
           testTimeout: 300_000,
           hookTimeout: 120_000
@@ -152,6 +164,7 @@ export default defineConfig({
       {
         test: {
           name: "persona",
+          setupFiles,
           include: ["tests/persona/**/*.test.ts"],
           exclude: ["tests/persona/**/*.unit.test.ts", "**/node_modules/**"],
           // Four files at once, so that the suite's memory is bounded by its
