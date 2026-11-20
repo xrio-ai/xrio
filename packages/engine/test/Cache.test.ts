@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Blocked, FetchRequest, type FetchResponse, type Verdict } from "@xrio/contract"
 import {
+  Array as Arr,
   Clock,
   Context,
   Deferred,
@@ -175,6 +176,15 @@ const named = (fields: Readonly<Record<string, unknown>> = {}) => {
 }
 
 const hour = 60 * minute
+
+/** The processor time, in microseconds, the whole process spends while `effect` runs, in any fiber. */
+const processorTime = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const before = process.cpuUsage()
+    yield* effect
+    const spent = process.cpuUsage(before)
+    return spent.user + spent.system
+  })
 
 /** This machine's file system, with `changes` made to some of its operations. */
 const changedFileSystem = (
@@ -744,12 +754,14 @@ describe("Cache", () => {
   it.effect("lowers more results than one step of a pass takes, and removes them in the same pass", () =>
     run(Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-      // 501 results, one more than a step takes, stored at 0 and kept 10 hours.
+      // 501 results, one more than a step takes, stored at 0 and kept 10
+      // hours, under keys made as the cache makes them, whose order has
+      // nothing to do with the order they were stored in.
       yield* Effect.scoped(Effect.gen(function*() {
         const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         for (let index = 0; index < 501; index++) {
           yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at)
-            VALUES (${`kept-${String(index).padStart(3, "0")}`}, 0, ${10 * hour})`
+            VALUES (${named({ url: `https://example.com/${index}` }).key}, 0, ${10 * hour})`
         }
       }))
       yield* TestClock.setTime(2 * hour)
@@ -760,6 +772,60 @@ describe("Cache", () => {
       assert.deepStrictEqual(yield* removed.next, { results: 501, strayFiles: 0 })
       assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
     })))
+
+  it.effect(
+    "looks for results to lower in a few times a plain read's processor time, however their keys are ordered",
+    () =>
+      run(Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        // 50,000 results kept an hour, under keys made as the cache makes them,
+        // whose order has nothing to do with the order they are stored in.
+        const count = 50_000
+        yield* storage.sql.withTransaction(Effect.gen(function*() {
+          for (let start = 0; start < count; start += 500) {
+            const rows = Arr.makeBy(Math.min(500, count - start), (offset) => ({
+              key: named({ url: `https://example.com/${start + offset}` }).key,
+              stored_at: 0,
+              expires_at: hour
+            }))
+            yield* storage.sql`INSERT INTO cache_entries ${storage.sql.insert(rows)}`
+          }
+        }))
+        const removed = yield* removals
+        // The first pass of a cache given a longer time to keep results than
+        // any result has: nothing to lower, nothing expired and no folder, so
+        // it is the look for results to lower. And a plain read of the same
+        // rows, in the order they are stored in, testing the same two columns.
+        const pass = Effect.scoped(Effect.gen(function*() {
+          yield* removed.logging(
+            Cache.layer(directory, { keepCachedForMs: 10 * hour }).pipe(
+              Layer.provide(Layer.succeed(Storage.Storage, storage)),
+              Layer.build
+            )
+          )
+          assert.deepStrictEqual(yield* removed.next, { results: 0, strayFiles: 0 })
+        }))
+        const plainRead = storage.sql`SELECT COUNT(*) AS longer FROM cache_entries
+          WHERE expires_at > stored_at + ${10 * hour}`
+        // The processor time this process spends, which waiting for a
+        // processor on a busy machine does not add to, and each one's fastest
+        // of three, taken in turn, which leaves out one slowed by a garbage
+        // collection or a cold page cache.
+        const fastest = { pass: Number.POSITIVE_INFINITY, plainRead: Number.POSITIVE_INFINITY }
+        for (let round = 0; round < 3; round++) {
+          fastest.pass = Math.min(fastest.pass, yield* processorTime(pass))
+          fastest.plainRead = Math.min(fastest.plainRead, yield* processorTime(plainRead))
+        }
+        // Walking the rows in the order they are stored in, the look takes
+        // about as long as the plain read: 1.2 to 1.4 times on an Apple M4 Pro.
+        // Walking them in the order of their keys, which are digests, jumps
+        // across the table, as the look first did: 14.5 to 17.7 times there. The bound
+        // sits between the two, about as far from each in proportion.
+        assert.isBelow(fastest.pass / fastest.plainRead, 4.5, JSON.stringify(fastest))
+      })),
+    { timeout: 120_000 }
+  )
 
   it.effect("removes the rest of what expired, in batches, past a file it cannot remove, and that file later", () =>
     run(Effect.gen(function*() {

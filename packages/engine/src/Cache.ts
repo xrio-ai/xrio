@@ -99,6 +99,7 @@ const EntryJson = Schema.fromJsonString(Entry)
 const StoredAt = Schema.Array(Schema.Struct({ stored_at: Schema.Int }))
 const Expired = Schema.Array(Schema.Struct({ key: Schema.String, expires_at: Schema.Int }))
 const Keys = Schema.Array(Schema.Struct({ key: Schema.String }))
+const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
 
 /** The folder of the state directory that holds the cached results. */
 export const cacheFolder = "cache"
@@ -308,26 +309,33 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * longer, this one before its setting was lowered, or another on the same
    * state directory. The pass runs it only when this Engine was given a time
    * to keep results (`keepCachedForMs`). It reads which results are longer
-   * before it writes, a batch at a time in the order of their keys, so that
-   * a pass that finds none takes no write lock, and one that lowers many
-   * holds the thread for one batch at a time: on an Apple M4 Pro, lowering
-   * 100,000 results took 55 to 69 ms in one statement and at most 8.4 ms a
-   * batch. A result kept again meanwhile, which takes its time from the
-   * Engine that keeps it, is left as it is unless that time is longer too.
+   * before it writes, a batch at a time, so that a pass that finds none
+   * takes no write lock, and one that lowers many holds the thread for one
+   * batch at a time. It goes in the order the rows are stored in, not the
+   * order of their keys: a key is a digest, so key order jumps across the
+   * table, and a pass in that order reads its rows from pages scattered
+   * across it. On an Apple M4 Pro, at 100,000 results, in six runs, one
+   * statement lowering them all took 61 to 165 ms, which is why the pass
+   * works in batches. A pass that found none longer took 3.4 to 4.4 ms in
+   * storage order against 58 to 67 ms in key order. Lowering them all, the
+   * longest batch took 4 to 26 ms and the whole 105 to 253 ms in storage
+   * order, against 108 to 166 ms and 4.9 to 6.4 seconds in key order. A
+   * result kept again meanwhile, which takes its time from the Engine that
+   * keeps it, is left as it is unless that time is longer too.
    */
   const shorten = Effect.fn("Cache.shorten")(function*(keptForMs: number) {
-    // Where the last batch ended, in the order of the keys.
-    let after = ""
+    // Where the last batch ended, in the order the rows are stored in.
+    let after = 0
     while (true) {
-      const rows = yield* sql`SELECT key FROM cache_entries
-        WHERE key > ${after} AND expires_at > stored_at + ${keptForMs}
-        ORDER BY key LIMIT ${passBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Keys)))
+      const rows = yield* sql`SELECT rowid AS id FROM cache_entries
+        WHERE rowid > ${after} AND expires_at > stored_at + ${keptForMs}
+        ORDER BY rowid LIMIT ${passBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(RowIds)))
       const last = rows.at(-1)
       if (last === undefined) return
       yield* sql`UPDATE cache_entries SET expires_at = stored_at + ${keptForMs}
-        WHERE ${sql.in("key", rows.map(({ key }) => key))} AND expires_at > stored_at + ${keptForMs}`
+        WHERE ${sql.in("rowid", rows.map(({ id }) => id))} AND expires_at > stored_at + ${keptForMs}`
       if (rows.length < passBatch) return
-      after = last.key
+      after = last.id
       yield* Effect.yieldNow
     }
   })
