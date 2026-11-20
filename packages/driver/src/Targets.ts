@@ -290,9 +290,20 @@ const saysGone = (cause: Cause.Cause<CdpError>) =>
     && (reason.error._tag === "CdpConnectionClosed" || reason.error._tag === "CdpTargetGone")
   )
 
-/** The time left until `deadline`, in milliseconds since the epoch. */
-const left = (deadline: number) =>
-  Effect.map(Clock.currentTimeMillis, (now) => Duration.millis(Math.max(0, deadline - now)))
+/**
+ * A deadline `bound` from now, as a reading of the monotonic clock, so that a
+ * step of the system's clock, such as a time sync makes, neither ends a close
+ * at once nor lets it run on past its bound.
+ */
+const deadlineIn = (bound: Duration.Duration) =>
+  Effect.map(Clock.monotonicTimeNanos, (now) => Duration.sum(Duration.nanos(now), bound))
+
+/** The time left until `deadline`, a reading of the monotonic clock. */
+const left = (deadline: Duration.Duration) =>
+  Effect.map(
+    Clock.monotonicTimeNanos,
+    (now) => Duration.max(Duration.zero, Duration.subtract(deadline, Duration.nanos(now)))
+  )
 
 /** The page a target belongs to: itself, for a page. */
 const pageOf = (attached: Attached): Attached => attached.parent === undefined ? attached : pageOf(attached.parent)
@@ -372,13 +383,13 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
 
   /**
    * Closes the pages `open` gives, again and again until none is left, so
-   * that a page that opens meanwhile is closed too, by `deadline`, in
-   * milliseconds since the epoch. Whether every page went, or the
+   * that a page that opens meanwhile is closed too, by `deadline`, a
+   * reading of the monotonic clock. Whether every page went, or the
    * connection ended.
    */
   const closeEvery = Effect.fn("Targets.closeEvery")(function*(
     open: () => ReadonlyArray<Attached>,
-    deadline: number
+    deadline: Duration.Duration
   ) {
     while (!hasEnded() && open().length > 0) {
       const closed = yield* Effect.forEach(open(), closePage, { concurrency: "unbounded", discard: true }).pipe(
@@ -639,7 +650,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function*() {
       closing = true
-      const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(setUpBound)
+      const deadline = yield* deadlineIn(setUpBound)
       if (!(yield* closeEvery(pagesOf(), deadline))) {
         yield* Effect.logWarning(
           "Pages did not close in time, so their attachments stay until the browser closes, and nothing runs unset"
@@ -704,7 +715,7 @@ export const make = Effect.fn("Targets.make")(function*(connection: Connection) 
       if (context.followers.size === 1) {
         context.closing = true
         if (pagesOf(context)().length > 0) {
-          const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(setUpBound)
+          const deadline = yield* deadlineIn(setUpBound)
           forgettable = !closing && (yield* closeEvery(pagesOf(context), deadline))
         }
       }

@@ -7,6 +7,7 @@ import * as Connection from "../src/Connection.ts"
 import { CdpTargetGone } from "../src/Errors.ts"
 import * as Page from "../src/Page.ts"
 import { type Answer, makeFakeBrowser, type SentCommand } from "./FakeBrowser.ts"
+import { hour, steppableWallClock } from "./SteppableClock.ts"
 
 interface Script {
   /** The answer to Page.navigate; none leaves it unanswered. */
@@ -141,34 +142,6 @@ const documentRequest = (loaderId: string, url: string, redirectedFrom?: string)
 const sentOnTheWire = (requestId: string) => ({
   method: "Network.requestWillBeSentExtraInfo",
   params: { requestId, associatedCookies: [], headers: {}, connectTiming: { requestTime: 1 } }
-})
-
-const hour = 60 * 60 * 1_000
-
-/**
- * The test clock, but for its wall time, which `step` moves by any number of
- * milliseconds, either way, as a time sync can. Its monotonic time and its
- * timers stay the test clock's, which a step leaves as they were.
- */
-const steppableWallClock = Effect.map(Clock.Clock, (base) => {
-  let offset = 0
-  const wall = () => base.currentTimeMillisUnsafe() + offset
-  const wallNanos = () => base.currentTimeNanosUnsafe() + BigInt(Math.round(offset * 1_000_000))
-  const clock: Clock.Clock = {
-    currentTimeMillisUnsafe: wall,
-    currentTimeMillis: Effect.sync(wall),
-    currentTimeNanosUnsafe: wallNanos,
-    currentTimeNanos: Effect.sync(wallNanos),
-    monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
-    monotonicTimeNanos: base.monotonicTimeNanos,
-    sleep: (duration) => base.sleep(duration)
-  }
-  return {
-    clock,
-    step: (ms: number) => {
-      offset += ms
-    }
-  }
 })
 
 /**

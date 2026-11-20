@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Duration, Effect, Exit, Fiber, Option, Queue, Scope } from "effect"
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Queue, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
 import * as Page from "../src/Page.ts"
@@ -15,6 +15,7 @@ import {
   type SentCommand,
   targetInfo
 } from "./FakeBrowser.ts"
+import { hour, steppableWallClock } from "./SteppableClock.ts"
 
 /** The next `count` commands, each as its channel, method and parameters. */
 const nextCommands = (browser: FakeBrowser, count: number) =>
@@ -515,6 +516,75 @@ describe("Targets", () => {
       yield* browser.emit("Target.detachedFromTarget", { sessionId: "S2" })
       assert.deepStrictEqual(yield* nextCommands(browser, 2), turnedOff)
       yield* Fiber.join(closing)
+    }))
+
+  it.effect("keeps to its bound in closing its scope, whichever way the wall clock steps meanwhile", () =>
+    Effect.gen(function*() {
+      // The scope starts to close, a pop-up opens, the wall clock steps by
+      // `stepMs`, and the first page goes: the close then waits for the
+      // pop-up for what is left of its bound, which is read again then.
+      const closingWith = (stepMs: number) =>
+        Effect.gen(function*() {
+          const { clock, step } = yield* steppableWallClock
+          return yield* Effect.gen(function*() {
+            const { browser, connection } = yield* closesNothing
+            const scope = yield* Scope.make()
+            const targets = yield* Scope.provide(Targets.make(connection), scope)
+            const followScope = yield* Scope.make()
+            yield* Scope.provide(targets.follow({ id: "C1", connection }), followScope)
+            yield* nextCommands(browser, 2)
+            yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+            yield* nextCommands(browser, 2)
+            const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+            assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", {
+              targetId: "P1"
+            }]])
+            // No BrowserContext followed any longer, so that auto-attach can go off once the pages have gone.
+            yield* Scope.close(followScope, Exit.void)
+            yield* attach(browser, undefined, "S2", targetInfo("P2", "page", "C1", "", "P1"))
+            assert.deepStrictEqual(yield* nextCommands(browser, 1), [[undefined, "Target.closeTarget", {
+              targetId: "P2"
+            }]])
+            step(stepMs)
+            yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1" })
+            yield* settle
+            return { browser, connection, closing }
+          }).pipe(Effect.provideService(Clock.Clock, clock))
+        })
+
+      // A step forward leaves the close its time: the pop-up goes, and auto-attach then goes off.
+      const forward = yield* closingWith(hour)
+      yield* forward.browser.emit("Target.detachedFromTarget", { sessionId: "S2" })
+      yield* settle
+      // Before the marker, so that a close that gave up, and sent nothing, fails here.
+      yield* marker(forward.connection)
+      assert.deepStrictEqual(yield* nextCommands(forward.browser, 1), turnedOff.slice(0, 1))
+      assert.deepStrictEqual(yield* nextCommands(forward.browser, 2), [...turnedOff.slice(1), [
+        undefined,
+        "Browser.getVersion",
+        {}
+      ]])
+      yield* Fiber.join(forward.closing)
+
+      // A step back gives it no more: a pop-up that never goes ends the close at the bound, and not before.
+      const back = yield* closingWith(-hour)
+      let ended = false
+      yield* Effect.forkChild(Effect.andThen(
+        Fiber.await(back.closing),
+        Effect.sync(() => {
+          ended = true
+        })
+      ))
+      yield* TestClock.adjust(Duration.subtract(Targets.setUpBound, Duration.millis(1)))
+      yield* settle
+      assert.isFalse(ended)
+      yield* TestClock.adjust(Duration.millis(1))
+      yield* Fiber.join(back.closing)
+      yield* settle
+      assert.isTrue(ended)
+      // Nothing turned off: the pop-up keeps its attachment.
+      yield* marker(back.connection)
+      assert.deepStrictEqual(yield* nextCommands(back.browser, 1), [[undefined, "Browser.getVersion", {}]])
     }))
 
   it.effect("keeps closing the pages of a BrowserContext whose follow ends while its scope closes", () =>
