@@ -14,7 +14,7 @@ export const openBlankRegularPage = Effect.fn("RegularPage.openBlankRegularPage"
       (created) => connection.send("Target.closeTarget", { targetId: created.targetId }).pipe(Effect.ignore)
     )
     const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
-    const page: Page.Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
+    const page: Page.Page = { type: "page", targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
     yield* page.send("Page.enable")
     yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
     yield* page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })

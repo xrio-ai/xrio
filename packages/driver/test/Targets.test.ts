@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Duration, Effect, Exit, Fiber, Option, Queue, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
+import * as Page from "../src/Page.ts"
 import * as Targets from "../src/Targets.ts"
 import {
   type Answer,
@@ -104,7 +105,37 @@ const childFollowing = {
   filter: [{ type: "service_worker", exclude: true }, {}]
 }
 
+/**
+ * Navigates a followed target of each type, one that may be of any, and one
+ * whose type was checked. Never called: the type check, which `pnpm check`
+ * runs, is the test, since only a target typed as a page's by hand is a page.
+ */
+const navigateEach = (
+  target: Targets.Target,
+  worker: Targets.Target & { readonly type: "worker" },
+  frame: Targets.Target & { readonly type: "iframe" },
+  page: Targets.Target & { readonly type: "page" }
+) => {
+  const url = "https://a.test/"
+  const options: Page.NavigateOptions = { maxWait: "1 second" }
+  return [
+    // @ts-expect-error A target that may be a frame's or a worker's is no page, so it cannot be navigated.
+    Page.navigate(target, url, options),
+    // @ts-expect-error Nor can a worker's.
+    Page.navigate(worker, url, options),
+    // @ts-expect-error Nor a frame's.
+    Page.navigate(frame, url, options),
+    // @ts-expect-error Nor one whose type was checked: a check of `type` does not narrow one interface.
+    target.type === "page" ? Page.navigate(target, url, options) : Effect.void,
+    Page.navigate(page, url, options)
+  ]
+}
+
 describe("Targets", () => {
+  it("tells pages and other targets apart in the types", () => {
+    assert.isFunction(navigateEach)
+  })
+
   it.effect("sends nothing until a BrowserContext is followed, then turns the browser's following on once", () =>
     Effect.gen(function*() {
       const { browser, connection, follow } = yield* setUp()

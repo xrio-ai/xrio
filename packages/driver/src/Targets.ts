@@ -36,7 +36,13 @@ import type { Browser, Target as TargetDomain } from "./generated/protocol.ts"
  */
 export type TargetType = "page" | "iframe" | "worker"
 
-/** A target of a followed BrowserContext, attached for control. Its channel reaches the target. */
+/**
+ * A target of a followed BrowserContext, attached for control. Its channel
+ * reaches the target. It is never a `Page` to the type checker, a page's
+ * included, and checking its `type` does not make it one: its following
+ * enables none of the domains `Page.open` enables, which `Page.navigate` and
+ * the page observers read.
+ */
 export interface Target extends Channel {
   readonly targetId: TargetDomain.TargetID
   readonly cdpSessionId: CdpSessionId

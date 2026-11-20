@@ -9,6 +9,12 @@ import { releaseOnFailure } from "./Scopes.ts"
 
 /** A page: a browser tab in a BrowserContext, attached for control. Its channel reaches the page. */
 export interface Page extends Channel {
+  /**
+   * What it is, as the DevTools Protocol names it: a page, so that a target
+   * of another type, such as a frame's or a worker's the driver follows,
+   * is never taken for one.
+   */
+  readonly type: "page"
   readonly targetId: Target.TargetID
   readonly cdpSessionId: CdpSessionId
 }
@@ -124,7 +130,7 @@ export const open = Effect.fn("Page.open")(function*(browserContext: BrowserCont
       (created) => Effect.ignore(connection.send("Target.closeTarget", { targetId: created.targetId }))
     )
     const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
-    const page: Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
+    const page: Page = { type: "page", targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
     yield* page.send("Page.enable")
     yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
     // Response bodies are never read through the Network domain, so the browser keeps none in memory.

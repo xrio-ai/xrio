@@ -164,7 +164,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
               ...(session ? { browserContextId: (yield* BrowserContext.make(connection)).id } : {})
             })
             const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
-            const page: Page.Page = { targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
+            const page: Page.Page = {
+              type: "page",
+              targetId,
+              cdpSessionId: sessionId,
+              ...connection.attached(sessionId)
+            }
             const statuses: Array<{ status: string; prefetchStatus: string }> = []
             const events = yield* page.listen("Preload.prefetchStatusUpdated")
             yield* Stream.runForEach(events, (event) =>
