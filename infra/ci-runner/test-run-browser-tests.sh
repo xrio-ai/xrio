@@ -20,6 +20,38 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# The state `ps` gives process $1, such as S, R or Z, or nothing once it is gone.
+state_of() {
+  local state
+  state=$(ps -o stat= -p "$1") || return 0
+  echo "${state// /}"
+}
+# Whether process $1 still runs. One that has ended stays a zombie until its
+# parent reaps it, which an orphan's new parent may do late or never, and
+# `kill -0` still finds a zombie.
+running() {
+  local state
+  state=$(state_of "$1")
+  [[ -n $state && $state != Z* ]]
+}
+
+# A process that has exited stays a zombie while its parent does not reap it.
+# The shell starts a child, then replaces its own program with `sleep 10`,
+# which never reaps. The child waits for that before it exits, since the shell
+# would reap it if it exited earlier, and stops waiting if the shell is gone.
+# In the child, `$$` is still the shell's process ID.
+bash -c '{ while [[ -e /proc/$$ && $(< "/proc/$$/comm") != sleep ]]; do sleep 0.01; done; } &
+  echo "$!" > "$1/zombie.pid"; exec sleep 10' reaper "$fixture" &
+pids+=("$!")
+zombie=
+for _ in {1..50}; do
+  [[ -s $fixture/zombie.pid ]] && zombie=$(cat "$fixture/zombie.pid")
+  [[ -n $zombie && $(state_of "$zombie") == Z* ]] && break
+  sleep 0.1
+done
+[[ $(state_of "$zombie") == Z* ]] || fail 'the zombie fixture made no zombie'
+kill -0 "$zombie" 2>/dev/null || fail "kill -0 did not find zombie $zombie"
+! running "$zombie" || fail "zombie $zombie counted as a running process"
 
 # The runner signals its entry process. A shell left above the wrapper would
 # absorb that signal instead of reaching the wrapper's cancellation trap.
@@ -71,7 +103,7 @@ status=0
 wait "$wrapper" || status=$?
 cat "$fixture/log"
 for pid in "$member" "$browser"; do
-  ! kill -0 "$pid" 2>/dev/null || fail "owned process $pid survived cancellation"
+  ! running "$pid" || fail "owned process $pid survived cancellation"
 done
 [[ $status == 130 ]] || fail "cancelled wrapper returned $status instead of 130"
 grep -q "SIGKILL pid=$browser " "$fixture/log" || fail 'the unresponsive browser was not ended'
