@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
 import { chromiumTime, closeBrowser, launch, launchWithPreferences } from "./Launch.ts"
+import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 
 const fixture = Effect.fn("SessionPermissions.fixture")(function*() {
@@ -36,18 +37,8 @@ const fixture = Effect.fn("SessionPermissions.fixture")(function*() {
 })
 
 const attribute = Effect.fn("SessionPermissions.attribute")(function*(page: Page.Page, name: string) {
-  while (true) {
-    const { root } = yield* page.send("DOM.getDocument", {})
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-    if (nodeId > 0) {
-      const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-      const index = attributes.indexOf(name)
-      const value = index < 0 ? undefined : attributes[index + 1]
-      if (value !== undefined) return value
-    }
-    yield* Effect.sleep("20 millis")
-  }
-}, Effect.timeout("10 seconds"))
+  return yield* attributeOf(page, { attribute: name })
+})
 
 /** Activates `page` and clicks it at (80, `y`). */
 const click = Effect.fn("SessionPermissions.click")(

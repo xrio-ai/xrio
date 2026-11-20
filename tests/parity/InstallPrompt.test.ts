@@ -8,6 +8,7 @@ import { installableIcon, installableManifest } from "../Installable.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
 import { launch } from "./Launch.ts"
+import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 
 /**
@@ -55,18 +56,8 @@ const fixture = Effect.fn("InstallPrompt.fixture")(function*() {
 })
 
 const attribute = Effect.fn("InstallPrompt.attribute")(function*(page: Page.Page, name: string) {
-  while (true) {
-    const { root } = yield* page.send("DOM.getDocument", {})
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-    if (nodeId > 0) {
-      const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-      const index = attributes.indexOf(name)
-      const value = index < 0 ? undefined : attributes[index + 1]
-      if (value !== undefined) return value
-    }
-    yield* Effect.sleep("20 millis")
-  }
-}, Effect.timeout("10 seconds"))
+  return yield* attributeOf(page, { attribute: name })
+})
 
 const Offer = Schema.fromJsonString(Schema.Struct({ platforms: Schema.Array(Schema.String) }))
 const Answer = Schema.fromJsonString(Schema.Struct({
@@ -80,7 +71,7 @@ const Answer = Schema.fromJsonString(Schema.Struct({
  */
 const offer = Effect.fn("InstallPrompt.offer")(function*(page: Page.Page) {
   const event = yield* attribute(page, "data-event").pipe(
-    Effect.catchTag("TimeoutError", () => Effect.succeed(undefined))
+    Effect.catchTag("ReportTimeout", () => Effect.succeed(undefined))
   )
   return event === undefined ? "never" : (yield* Schema.decodeEffect(Offer)(event)).platforms
 })

@@ -10,6 +10,7 @@ import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { assertUnmarked } from "./IdentityMarker.ts"
 import { launch } from "./Launch.ts"
+import { reportOf } from "./Report.ts"
 
 class NativeIdentityFixtureError extends Schema.TaggedError<NativeIdentityFixtureError>()(
   "NativeIdentityFixtureError",
@@ -133,18 +134,8 @@ const Graphics = Schema.Struct({
 })
 
 const graphics = Effect.fn("NativeIdentity.graphics")(function*(page: Page.Page) {
-  while (true) {
-    const { root } = yield* page.send("DOM.getDocument", {})
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-    if (nodeId > 0) {
-      const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-      const index = attributes.indexOf("data-result")
-      const value = index < 0 ? undefined : attributes[index + 1]
-      if (value !== undefined) return yield* Schema.decodeEffect(Schema.fromJsonString(Graphics))(value)
-    }
-    yield* Effect.sleep("20 millis")
-  }
-}, Effect.timeout("10 seconds"))
+  return yield* reportOf(page, Graphics, { attribute: "data-result" })
+})
 
 const documentContaining = Effect.fn("NativeIdentity.documentContaining")(
   function*(page: Page.Page, expected: string, selector: string) {

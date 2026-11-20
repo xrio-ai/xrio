@@ -5,6 +5,7 @@ import { BrowserContext, type Connection, Page } from "@xrio/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { closeBrowser, launch, type Launched } from "./Launch.ts"
+import { reportOf } from "./Report.ts"
 import { crossSite } from "./Server.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
@@ -206,13 +207,9 @@ const measure = Effect.fn("GpuRoutines.measure")(
       ["blink.user_timing"],
       Effect.gen(function*() {
         yield* Page.navigate(opened, url, { maxWait: "30 seconds", until: "load" })
-        const { root } = yield* opened.send("DOM.getDocument", {})
-        const { nodeId } = yield* opened.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-        assert.isAbove(nodeId, 0, "the fixture's reading")
-        const { attributes } = yield* opened.send("DOM.getAttributes", { nodeId })
-        const value = attributes[attributes.indexOf("data-reading") + 1]
-        if (value === undefined) return yield* new GpuRoutinesTestError({ message: "No reading" })
-        return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Reading))(value)
+        // Each measure navigates a page just opened, which has no report of
+        // its own before the fixture writes one.
+        return yield* reportOf(opened, Reading, { attribute: "data-reading" })
       })
     )
     assert.strictEqual(reading.error, 0, "the fixture's WebGL ran without an error")

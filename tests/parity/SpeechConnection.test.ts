@@ -5,6 +5,7 @@ import { Effect } from "effect"
 import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { found, notYet, pollElement } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
 
@@ -25,16 +26,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Native speech connecti
       })
       const page = yield* openRegularPage(connection, `http://127.0.0.1:${yield* listen(server)}/`)
       assert.strictEqual(page.navigation.response?.status, 200)
-      yield* Effect.gen(function*() {
-        while (true) {
-          const { root } = yield* page.send("DOM.getDocument")
-          const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#voices" })
-          assert.isAbove(nodeId, 0)
-          const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId })
-          if (/^<p id="voices">[1-9][0-9]*<\/p>$/.test(outerHTML)) return
-          yield* Effect.sleep("10 millis")
-        }
-      }).pipe(Effect.timeout("10 seconds"))
+      yield* pollElement(page, "#voices", (nodeId) =>
+        page.send("DOM.getOuterHTML", { nodeId }).pipe(Effect.map(({ outerHTML }) =>
+          /^<p id="voices">[1-9][0-9]*<\/p>$/.test(outerHTML) ? found(outerHTML) : notYet<string>("no voices listed")
+        )))
       yield* connection.send("Browser.close", {})
       assert.strictEqual(yield* connection.exitCode, 0)
     }).pipe(Effect.scoped), { timeout: 30_000 })

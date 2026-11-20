@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
 
@@ -17,14 +18,14 @@ import { startSpeechDispatcher } from "./Speech.ts"
 
 const buttonNames = ["speak", "speakAndPause", "pause", "resume", "cancel"] as const
 
-const Reading = Schema.fromJsonString(Schema.Struct({
+const Reading = Schema.Struct({
   voices: Schema.Number,
   voicesChanged: Schema.Number,
   events: Schema.Array(Schema.Struct({ id: Schema.Number, type: Schema.String, error: Schema.String })),
   actions: Schema.Array(Schema.Struct({ name: Schema.String, trusted: Schema.Boolean, active: Schema.Boolean })),
   speaking: Schema.Boolean,
   paused: Schema.Boolean
-}))
+})
 type Reading = typeof Reading.Type
 
 // The page records its own speech events in a DOM attribute, which the test
@@ -68,28 +69,15 @@ const fixture = `<!doctype html>
   setInterval(publish, 10); publish();
   </script>`
 
-const read = Effect.fn("SpeechSessions.read")(function*(page: Page.Page) {
-  const { root } = yield* page.send("DOM.getDocument")
-  const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#result" })
-  assert.isAbove(nodeId, 0)
-  const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-  const index = attributes.indexOf("data-reading")
-  assert.isAtLeast(index, 0)
-  return yield* Schema.decodeEffect(Reading)(attributes[index + 1]!)
-})
-
 const waitFor = Effect.fn("SpeechSessions.waitFor")(function*(
   page: Page.Page,
   predicate: (reading: Reading) => boolean
 ) {
-  return yield* Effect.gen(function*() {
-    while (true) {
-      const reading = yield* read(page)
-      if (predicate(reading)) return reading
-      yield* Effect.sleep("10 millis")
-    }
-  }).pipe(Effect.timeout("10 seconds"))
+  return yield* reportOf(page, Reading, { selector: "#result", attribute: "data-reading", accept: predicate })
 })
+
+/** The page's reading, once it has one. */
+const read = (page: Page.Page) => waitFor(page, () => true)
 
 const eventsOf = (reading: Reading, id: number) => reading.events.filter((event) => event.id === id)
 

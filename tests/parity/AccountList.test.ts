@@ -8,6 +8,7 @@ import { createServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { awaitParsedAccountList, parsedAccountLists } from "./AccountLists.ts"
 import { launch } from "./Launch.ts"
+import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
@@ -161,22 +162,9 @@ const close = Effect.fn("AccountList.close")(function*(browser: Launched) {
   assert.strictEqual(yield* browser.exitCode.pipe(Effect.timeout("10 seconds")), 0)
 })
 
-const read = Effect.fn("AccountList.read")(
-  function*(page: Page.Page) {
-    while (true) {
-      const { root } = yield* page.send("DOM.getDocument", {})
-      const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-      if (nodeId !== 0) {
-        const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-        const index = attributes.indexOf("data-result")
-        const json = index === -1 ? undefined : attributes[index + 1]
-        if (json !== undefined) return yield* Schema.decodeEffect(Schema.fromJsonString(Result))(json)
-      }
-      yield* Effect.sleep("20 millis")
-    }
-  },
-  Effect.timeout("10 seconds")
-)
+const read = Effect.fn("AccountList.read")(function*(page: Page.Page) {
+  return yield* reportOf(page, Result, { attribute: "data-result" })
+})
 
 const visit = (page: Page.Page, url: string) => Page.navigate(page, url, { maxWait: "10 seconds", until: "load" })
 

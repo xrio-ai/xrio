@@ -8,6 +8,7 @@ import { createServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
@@ -72,21 +73,8 @@ const Report = Schema.Struct({
   focus: Schema.Int
 })
 const readReport = Effect.fn("Spellcheck.readReport")(function*(page: Page.Page, after: number = -1) {
-  while (true) {
-    const { root } = yield* page.send("DOM.getDocument", {})
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-    if (nodeId > 0) {
-      const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-      const index = attributes.indexOf("data-result")
-      const value = index < 0 ? undefined : attributes[index + 1]
-      if (value !== undefined) {
-        const report = yield* Schema.decodeEffect(Schema.fromJsonString(Report))(value)
-        if (report.version > after) return report
-      }
-    }
-    yield* Effect.sleep("20 millis")
-  }
-}, Effect.timeout("10 seconds"))
+  return yield* reportOf(page, Report, { attribute: "data-result", accept: (report) => report.version > after })
+})
 
 const command = Effect.fn("Spellcheck.command")(function*(page: Page.Page, name: string) {
   // This embedder command calls the real native word checker on Linux even

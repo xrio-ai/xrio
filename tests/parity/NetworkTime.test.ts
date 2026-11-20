@@ -10,6 +10,7 @@ import { createServer as createHttpsServer } from "node:https"
 import { performance } from "node:perf_hooks"
 import { openRegularPage } from "../RegularPage.ts"
 import { launch } from "./Launch.ts"
+import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 import { trustDirectory } from "./Trust.ts"
@@ -74,30 +75,17 @@ const Report = Schema.Struct({
 const clocks = Effect.fn("NetworkTime.clocks")(function*(page: Page.Page, before: number) {
   // Callers wait for successful navigation to reach load before reading this
   // document; error-document transitions use Page.content instead.
-  while (true) {
-    const { root } = yield* page.send("DOM.getDocument", {})
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-    if (nodeId > 0) {
-      const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-      const index = attributes.indexOf("data-result")
-      const value = index < 0 ? undefined : attributes[index + 1]
-      if (value !== undefined) {
-        const report = yield* Schema.decodeEffect(Schema.fromJsonString(Report))(value)
-        // Browser and fixture run on the same host and share its wall clock.
-        const after = Date.now()
-        for (const sample of [report.first, report.second]) {
-          assert.isAtLeast(sample.date, before - 1000)
-          assert.isAtMost(sample.date, after + 1000)
-          assert.isAtMost(Math.abs(sample.date - sample.constructed), 1000)
-          assert.isAtMost(Math.abs(sample.date - sample.origin - sample.now), 1000)
-        }
-        assert.isAbove(report.second.now, report.first.now)
-        return
-      }
-    }
-    yield* Effect.sleep("20 millis")
+  const report = yield* reportOf(page, Report, { attribute: "data-result" })
+  // Browser and fixture run on the same host and share its wall clock.
+  const after = Date.now()
+  for (const sample of [report.first, report.second]) {
+    assert.isAtLeast(sample.date, before - 1000)
+    assert.isAtMost(sample.date, after + 1000)
+    assert.isAtMost(Math.abs(sample.date - sample.constructed), 1000)
+    assert.isAtMost(Math.abs(sample.date - sample.origin - sample.now), 1000)
   }
-}, Effect.timeout("10 seconds"))
+  assert.isAbove(report.second.now, report.first.now)
+})
 
 const openPage = Effect.fn("NetworkTime.openPage")(
   function*(connection: Connection.Connection, regular: boolean, url: string) {

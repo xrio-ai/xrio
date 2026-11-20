@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openSessionPage } from "../SessionPage.ts"
 import { launch } from "./Launch.ts"
+import { found, pollElement } from "./Report.ts"
 import { headerValue, listen } from "./Server.ts"
 
 // A page that makes seven kinds of request of its own: a stylesheet, a script,
@@ -85,16 +86,10 @@ const navigate = (opened: Page.Page, url: string) =>
 
 /** Waits until the element `selector` is in the page, and returns its text. */
 const textOf = Effect.fn("SessionRevalidation.textOf")(function*(opened: Page.Page, selector: string) {
-  for (let polls = 0; polls < 100; polls++) {
-    const { root } = yield* opened.send("DOM.getDocument", {})
-    const { nodeId } = yield* opened.send("DOM.querySelector", { nodeId: root.nodeId, selector })
-    if (nodeId > 0) {
-      const { outerHTML } = yield* opened.send("DOM.getOuterHTML", { nodeId })
-      return outerHTML.replace(/<[^>]*>/g, "")
-    }
-    yield* Effect.sleep("50 millis")
-  }
-  return assert.fail(`no ${selector} in the page`)
+  return yield* pollElement(opened, selector, (nodeId) =>
+    opened.send("DOM.getOuterHTML", { nodeId }).pipe(
+      Effect.map(({ outerHTML }) => found(outerHTML.replace(/<[^>]*>/g, "")))
+    ))
 })
 
 /**

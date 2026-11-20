@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
 import { launch } from "./Launch.ts"
+import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { traceDuring } from "./Trace.ts"
 
@@ -41,16 +42,8 @@ const fixture = Effect.fn("CodeCache.fixture")(function*() {
 
 /** Waits until the page has run the script. */
 const ran = Effect.fn("CodeCache.ran")(function*(page: Page.Page) {
-  while (true) {
-    const { root } = yield* page.send("DOM.getDocument", {})
-    const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#report" })
-    if (nodeId > 0) {
-      const { attributes } = yield* page.send("DOM.getAttributes", { nodeId })
-      if (attributes.includes("data-total")) return
-    }
-    yield* Effect.sleep("20 millis")
-  }
-}, Effect.timeout("10 seconds"))
+  yield* attributeOf(page, { attribute: "data-total" })
+})
 
 // The end of V8's compile of a script, which Blink records with the size of
 // the compiled code it consumed, when it consumed any.
