@@ -25426,6 +25426,36 @@ export declare namespace Xrio {
        */
       readonly browserContextId: Browser.BrowserContextID
     }
+
+    /**
+     * Whether the navigations of a BrowserContext's pages act on Early Hints.
+     * Over HTTP/2 or later, Chrome acts on the first 103 (Early Hints) response
+     * of a navigation in an outermost main frame, before its final response: it
+     * preloads the resources the 103's Link headers name with rel=preload or
+     * rel=modulepreload, and opens the connections they name with
+     * rel=preconnect. DevTools reports the 103 itself
+     * (Network.responseReceivedEarlyHints), but Chrome makes the requests the
+     * 103 starts outside DevTools, so neither the Fetch domain nor
+     * Network.setBlockedURLs sees or stops them. While the context ignores
+     * Early Hints, its navigations act on none, as Chrome's do in a frame other
+     * than an outermost main frame. A navigation reads the setting when its 103
+     * arrives. A context acts on Early Hints unless this says otherwise. An id
+     * that names no context is refused. The browser accepts the command and
+     * does not act on it yet.
+     */
+    export interface SetEarlyHintsIgnoredParams {
+      /**
+       * The context, as Target.createBrowserContext or createSessionContext
+       * returned it.
+       */
+      readonly browserContextId: Browser.BrowserContextID
+      /**
+       * Whether its navigations ignore Early Hints.
+       */
+      readonly ignored: boolean
+    }
+
+    export type SetEarlyHintsIgnoredResult = Readonly<Record<string, never>>
 }
 
 /** Every command, by method name, with its parameters and result. */
@@ -28129,6 +28159,10 @@ export interface Commands {
   readonly "Xrio.createSessionContext": {
     readonly params: Xrio.CreateSessionContextParams
     readonly result: Xrio.CreateSessionContextResult
+  }
+  readonly "Xrio.setEarlyHintsIgnored": {
+    readonly params: Xrio.SetEarlyHintsIgnoredParams
+    readonly result: Xrio.SetEarlyHintsIgnoredResult
   }
 }
 

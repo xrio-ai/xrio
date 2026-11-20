@@ -62,6 +62,22 @@
               "$ref": "Browser.BrowserContextID"
             }
           ]
+        },
+        {
+          "name": "setEarlyHintsIgnored",
+          "description": "Whether the navigations of a BrowserContext's pages act on Early Hints.\nOver HTTP/2 or later, Chrome acts on the first 103 (Early Hints) response\nof a navigation in an outermost main frame, before its final response: it\npreloads the resources the 103's Link headers name with rel=preload or\nrel=modulepreload, and opens the connections they name with\nrel=preconnect. DevTools reports the 103 itself\n(Network.responseReceivedEarlyHints), but Chrome makes the requests the\n103 starts outside DevTools, so neither the Fetch domain nor\nNetwork.setBlockedURLs sees or stops them. While the context ignores\nEarly Hints, its navigations act on none, as Chrome's do in a frame other\nthan an outermost main frame. A navigation reads the setting when its 103\narrives. A context acts on Early Hints unless this says otherwise. An id\nthat names no context is refused. The browser accepts the command and\ndoes not act on it yet.",
+          "parameters": [
+            {
+              "name": "browserContextId",
+              "description": "The context, as Target.createBrowserContext or createSessionContext\nreturned it.",
+              "$ref": "Browser.BrowserContextID"
+            },
+            {
+              "name": "ignored",
+              "description": "Whether its navigations ignore Early Hints.",
+              "type": "boolean"
+            }
+          ]
         }
       ]
     }

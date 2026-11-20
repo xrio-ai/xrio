@@ -16,8 +16,9 @@ namespace xrio {
 enum class LinuxFamilyMatch;
 class SessionSettings;
 
-// Validates the Persona before Chromium creates any context or target.
-// Uses the owning DevTools session's existing proxy and disposal path.
+// Handles the Xrio domain's commands. Creating a Session's context validates
+// its Persona before Chromium creates any context or target, and uses the
+// owning DevTools session's existing proxy and disposal path.
 class SessionContextHandler final
     : public content::protocol::DevToolsDomainHandler,
       public content::protocol::Xrio::Backend {
@@ -37,6 +38,12 @@ class SessionContextHandler final
       std::unique_ptr<content::protocol::Array<std::string>> languages,
       std::optional<bool> proxy_carries_udp,
       std::unique_ptr<CreateSessionContextCallback> callback) override;
+
+  // Accepts whether a context's navigations ignore Early Hints, for a context
+  // that exists. The browser does not act on it yet.
+  content::protocol::Response SetEarlyHintsIgnored(
+      const std::string& browser_context_id,
+      bool ignored) override;
 
  private:
   // Creates the context with settings loaded off the UI thread, or refuses

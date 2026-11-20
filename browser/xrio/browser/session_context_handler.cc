@@ -796,4 +796,12 @@ void SessionContextHandler::CreateBrowserContext(
                                  std::move(settings), std::move(callback)));
 }
 
+Response SessionContextHandler::SetEarlyHintsIgnored(
+    const std::string& browser_context_id,
+    bool ignored) {
+  content::BrowserContext* context = nullptr;
+  return content::protocol::BrowserHandler::FindBrowserContext(
+      browser_context_id, &context);
+}
+
 }  // namespace xrio

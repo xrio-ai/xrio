@@ -146,6 +146,20 @@ describe("BrowserContext", () => {
       assert.deepStrictEqual(disposed.params, { browserContextId: "c1" })
     }).pipe(Effect.scoped))
 
+  it.effect("tells the browser whether a context's navigations ignore Early Hints, either way", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      const context = yield* BrowserContext.make(connection, { session: { persona } })
+      yield* browser.nextSent
+      for (const ignored of [true, false]) {
+        yield* BrowserContext.setEarlyHintsIgnored(context, ignored)
+        const sent = yield* browser.nextSent
+        assert.strictEqual(sent.method, "Xrio.setEarlyHintsIgnored")
+        assert.deepStrictEqual(sent.params, { browserContextId: "c1", ignored })
+      }
+    }).pipe(Effect.scoped))
+
   it.effect("fails with the browser's refusal and creates no context", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser((command) =>

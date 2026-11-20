@@ -387,6 +387,45 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   }
 }
 
+// Xrio.setEarlyHintsIgnored takes either value for a context that exists, and
+// refuses an id no context has, among them a context's once it is disposed.
+TEST_F(SessionContextTest, SetEarlyHintsIgnoredNeedsAContext) {
+  base::test::ScopedCommandLine command_line;
+  AppendHeadlessLaunch(command_line);
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+
+  const auto* created = client.SendCommandSync("Target.createBrowserContext");
+  ASSERT_TRUE(created) << (client.error() ? client.error()->DebugString()
+                                          : "Missing protocol response");
+  const auto* created_id = created->FindString("browserContextId");
+  ASSERT_TRUE(created_id);
+  const std::string id = *created_id;
+  for (const bool ignored : {true, false}) {
+    EXPECT_TRUE(client.SendCommandSync(
+        "Xrio.setEarlyHintsIgnored",
+        base::DictValue().Set("browserContextId", id).Set("ignored", ignored)))
+        << (client.error() ? client.error()->DebugString() : "");
+  }
+  EXPECT_TRUE(client.SendCommandSync(
+      "Target.disposeBrowserContext",
+      base::DictValue().Set("browserContextId", id)));
+
+  for (const std::string& unknown : {id, std::string("no-such-context")}) {
+    EXPECT_FALSE(client.SendCommandSync(
+        "Xrio.setEarlyHintsIgnored", base::DictValue()
+                                         .Set("browserContextId", unknown)
+                                         .Set("ignored", true)));
+    const auto* message =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    ASSERT_TRUE(message);
+    EXPECT_EQ(*message, "Failed to find browser context for id " + unknown);
+  }
+}
+
 // Whether a Session's proxy carries UDP reaches its renderers' preferences,
 // and only a context with a proxy may say it does: the machine never carries
 // a Session's UDP.
