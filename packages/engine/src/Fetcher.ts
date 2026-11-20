@@ -1559,14 +1559,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           })
         )
       })
-      // The block the Verdict reads the retained document as, if it is one: a
-      // thin page the site refused, which may still run a check. Only a
-      // refused page's document is inspected, so other pages cost nothing.
-      // A failed inspection waits for nothing; the final inspection, of the
-      // document the attempt then reads, records its error.
+      // The block the Verdict reads the retained document as, if it is one,
+      // which may still run a check: a page served in place of the site's,
+      // whatever its status. A failed inspection waits for nothing; the final
+      // inspection, of the document the attempt then reads, records its error.
       const retainedBlock = Effect.fn("Fetcher.retainedBlock")(function*() {
         const { navigation, html } = retained
-        if (navigation.response === undefined || !Verdict.refuses(navigation.response.status)) return undefined
+        if (navigation.response === undefined) return undefined
         return yield* inspect({ html, url: navigation.url }, navigation.response).pipe(
           Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
           Effect.orElseSucceed(() => undefined)

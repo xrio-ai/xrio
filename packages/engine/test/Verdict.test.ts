@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import type { Content } from "@xrio/content"
-import { judge, refuses } from "../src/Verdict.ts"
+import { judge } from "../src/Verdict.ts"
 
 const thin = 30
 const full = 800
+// As many links as a site's own page shows, and as few as a page in its place.
+const many = 60
+const few = 2
 
 const loaded = (
   status: number,
@@ -15,25 +18,32 @@ const loaded = (
   judge({
     _tag: "Loaded",
     status,
-    signals: { words: full, captcha: false, refreshAfter: undefined, passwordField: false, ...signals },
+    signals: {
+      words: full,
+      captcha: false,
+      refreshAfter: undefined,
+      passwordField: false,
+      links: many,
+      namesACheck: false,
+      namesARefusal: false,
+      ...signals
+    },
     refreshHeaderAfter,
     asksForAuthentication
   })
 
-describe("refuses", () => {
-  it("is true only for the statuses a thin page is a block with", () => {
-    for (const status of [202, 401, 403, 429]) {
-      assert.isTrue(refuses(status), String(status))
+describe("judge", () => {
+  it("reads a thin page, or one that leads nowhere and says it refuses, as a block only with the statuses that refuse it", () => {
+    for (const status of [202, 401, 403, 405, 429]) {
       assert.notStrictEqual(loaded(status, { words: thin }), "ok", String(status))
+      assert.notStrictEqual(loaded(status, { links: few, namesARefusal: true }), "ok", String(status))
     }
     for (const status of [200, 201, 204, 404, 503]) {
-      assert.isFalse(refuses(status), String(status))
       assert.strictEqual(loaded(status, { words: thin }), "ok", String(status))
+      assert.strictEqual(loaded(status, { words: thin, links: few }), "ok", String(status))
     }
   })
-})
 
-describe("judge", () => {
   it("calls a page that could not load an error, and one that never answered a timeout", () => {
     assert.strictEqual(judge({ _tag: "Failed" }), "error")
     assert.strictEqual(judge({ _tag: "TimedOut" }), "timeout")
@@ -87,6 +97,50 @@ describe("judge", () => {
     assert.strictEqual(loaded(404, { words: thin, refreshAfter: 5 }, 0), "ok")
     assert.strictEqual(loaded(503, { words: 5 }), "ok")
     assert.strictEqual(loaded(500, { words: thin }), "ok")
+  })
+
+  it("calls a refused page that leads nowhere in the site and says it refuses a block, whatever its words", () => {
+    // A refusal that explains itself at length, with a link or two to the
+    // vendor or the home page, and one with a CAPTCHA below its explanation.
+    assert.strictEqual(loaded(403, { words: 120, links: 1, namesARefusal: true }), "blocked")
+    assert.strictEqual(loaded(429, { words: 180, links: 3, captcha: true }), "captcha")
+    assert.strictEqual(loaded(405, { words: 61, links: 0, captcha: true }), "captcha")
+    // The site's own page about a refusal leads on into the site, or says
+    // nothing of a check or a refusal of access, however few its links.
+    assert.strictEqual(loaded(403, { words: 120, links: many, namesARefusal: true }), "ok")
+    assert.strictEqual(loaded(403, { words: 197, links: 0 }), "ok")
+    // A long sign-in page, whatever it says; a thin refused one is still a block.
+    assert.strictEqual(loaded(403, { words: 150, links: few, passwordField: true, namesARefusal: true }), "ok")
+    assert.strictEqual(loaded(403, { words: 150, links: few, passwordField: true, captcha: true }), "ok")
+    assert.strictEqual(loaded(403, { words: thin, passwordField: true, namesARefusal: true }), "blocked")
+    assert.strictEqual(loaded(202, { words: 157, links: 0 }), "ok")
+  })
+
+  it("calls a refused page that says it checks its visitor a challenge", () => {
+    assert.strictEqual(loaded(403, { words: 117, links: few, namesACheck: true }), "challenge")
+    assert.strictEqual(loaded(401, { words: thin, namesACheck: true }), "challenge")
+    assert.strictEqual(loaded(403, { words: thin, namesARefusal: true }), "blocked")
+  })
+
+  it("calls a thin page that leads nowhere and says it checks or refuses its visitor a block, with any status", () => {
+    assert.strictEqual(loaded(200, { words: 58, links: 3, namesARefusal: true }), "blocked")
+    assert.strictEqual(loaded(200, { words: thin, links: 0, namesACheck: true }), "challenge")
+    assert.strictEqual(loaded(200, { words: thin, links: 0, namesACheck: true, captcha: true }), "captcha")
+    assert.strictEqual(loaded(503, { words: thin, links: few, namesARefusal: true }), "blocked")
+  })
+
+  it("never calls a page blocked for what it says when it is the site's own", () => {
+    // An article about blocked traffic, a short page of the site's with its
+    // menu, and a sign-in page that says access is for members.
+    assert.strictEqual(loaded(200, { namesARefusal: true, namesACheck: true }), "ok")
+    assert.strictEqual(loaded(200, { words: thin, namesARefusal: true }), "ok")
+    assert.strictEqual(loaded(200, { words: thin, links: few, namesARefusal: true, passwordField: true }), "ok")
+    // A 401 that asks for HTTP authentication, whatever it says.
+    assert.strictEqual(loaded(401, { words: thin, links: few, namesARefusal: true }, undefined, true), "ok")
+    // A long page with few links is no stand-in either, whatever it says.
+    assert.strictEqual(loaded(200, { links: few, namesACheck: true }), "ok")
+    // A tiny page that says nothing of the kind, such as a domain's placeholder.
+    assert.strictEqual(loaded(200, { words: thin, links: 1 }), "ok")
   })
 
   it("calls a page that shows no words empty, unless the site refused it", () => {

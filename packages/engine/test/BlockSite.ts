@@ -33,6 +33,25 @@ const article = page(
   "<title>Rivers</title>"
 )
 
+/**
+ * A site's menu, which leads on into the site, as a site's own page does and
+ * a page served in its place rarely does.
+ */
+const siteMenu = `<nav>${
+  ["Home", "News", "Shop", "Help", "Account", "Stores", "Careers", "Press", "Privacy", "Terms", "Contact", "Sitemap"]
+    .map((name) => `<a href="/${name.toLowerCase()}">${name}</a>`).join("")
+}</nav>`
+
+// A refusal that explains itself at length, past what a thin page holds, and
+// leads nowhere in the site but its home page.
+const refusalExplanation = "<p>We could not show you the page you asked for. Our systems look at every request " +
+  "to keep the shop running for everyone, and yours did not pass. That can happen when a network sends many " +
+  "requests at once, when a browser's settings change what it sends, or when an extension adds to a request. " +
+  "Nothing about you is kept. If you were in the middle of an order, it stays in your basket for a day. " +
+  "Please wait a little and come back later. If the page still does not open, our help desk can look into it " +
+  "with the number below, which names this request and nothing else.</p>" +
+  "<p>Request number 8f2c41a9</p><p><a href=\"/\">Go to the home page</a></p>"
+
 // The cookie with which the check a browser passes lets it through.
 const checked = "xrio-fixture-checked=1"
 
@@ -109,6 +128,84 @@ export const blockPages: ReadonlyArray<BlockPage> = [
     answer: (response) => send(response, 429, page("<p>Checking your browser.</p>"), { refresh: "3" })
   },
   {
+    path: "/refused-at-length",
+    about: "a refusal that says so and explains itself at length, and leads nowhere in the site",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 403, page(`<h1>Access denied</h1>${refusalExplanation}`))
+  },
+  {
+    path: "/captcha-at-length",
+    about: "too many requests, answered with a CAPTCHA below a long explanation",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) =>
+      send(response, 429, page(`<h1>About this page</h1>${refusalExplanation}<form id="captcha-form"></form>`))
+  },
+  {
+    path: "/not-allowed",
+    about: "a CAPTCHA answered with 405, method not allowed, to a page's navigation",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) =>
+      send(response, 405, page("<h1>One moment</h1><p>Show that you are a person.</p><div id=\"captcha-box\"></div>"))
+  },
+  {
+    path: "/checking-at-length",
+    about: "a refusal that says it checks the browser, at length",
+    expected: { _tag: "Blocked", verdict: "challenge" },
+    answer: (response) => send(response, 403, page(`<h1>Checking your browser</h1>${refusalExplanation}`))
+  },
+  {
+    path: "/served-refusal",
+    about: "a refusal served with 200, which says so and leads nowhere in the site",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          "<h1>We've noticed some unusual activity</h1><p>To keep the site secure, we don't allow automated traffic.</p>",
+          "<title>Store</title>"
+        )
+      )
+  },
+  {
+    path: "/served-captcha",
+    about: "a CAPTCHA served with 200, which asks the visitor to show they are human",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page("<h1>Let us know you're human</h1><div class=\"captcha-widget\"></div><p>Help</p>", "<title>Store</title>")
+      )
+  },
+  {
+    path: "/served-check",
+    about: "a check served with 200 that never passes, which says it verifies the visitor",
+    expected: { _tag: "Blocked", verdict: "challenge" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page("<h1>Security verification</h1><p>Complete the verification to continue.</p><button>Start</button>")
+      )
+  },
+  {
+    path: "/served-check-passed",
+    about:
+      "a check served with 200 that a browser passes: after the page has gone quiet, its script sets a cookie and loads the page again, which the site serves",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response, cookie) =>
+      cookie.includes(checked)
+        ? send(response, 200, article)
+        : send(
+          response,
+          200,
+          page(
+            `<p>Checking your browser.</p><script>setTimeout(() => { document.cookie = "${checked}; path=/"; location.reload() }, 2000)</script>`
+          )
+        )
+  },
+  {
     path: "/passed-in-a-browser",
     about: "a check a browser passes: its script sets a cookie and loads the page again, which the site then serves",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
@@ -173,8 +270,8 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   },
   {
     path: "/unauthorized",
-    about: "a short refusal answered with 401, as a check in the browser can be",
-    expected: { _tag: "Blocked", verdict: "blocked" },
+    about: "a short check of the browser answered with 401, as a check in the browser can be",
+    expected: { _tag: "Blocked", verdict: "challenge" },
     answer: (response) => send(response, 401, page("<p>Checking your browser.</p>"))
   },
   {
@@ -215,6 +312,46 @@ export const blockPages: ReadonlyArray<BlockPage> = [
     about: "the site's own short 503, which is no refusal",
     expected: { _tag: "Result", status: 503, verdict: "ok" },
     answer: (response) => send(response, 503, page("<h1>Down for maintenance</h1><p>Back soon.</p>"))
+  },
+  {
+    path: "/placeholder",
+    about: "a site's own tiny page with one link, which says nothing of a check or a refusal",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page("<h1>Example</h1><p>This domain is kept for examples in documents.</p><a href=\"/more\">More</a>")
+      )
+  },
+  {
+    path: "/about-blocking",
+    about: "the site's own article about blocked traffic, which is content",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          `${siteMenu}<article><h1>Access denied: why sites block automated traffic</h1>${
+            "<p>Sites refuse requests they read as unusual activity, and some ask visitors to show they are not a robot.</p>"
+              .repeat(4)
+          }</article>`
+        )
+      )
+  },
+  {
+    path: "/members-sign-in",
+    about: "an ordinary short sign-in page that says access is restricted to members",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        page(
+          "<h1>Access is restricted to members</h1><form><input name=\"user\"><input name=\"password\" type=\"password\"><button>Sign in</button></form>"
+        )
+      )
   },
   {
     path: "/sign-in-with-a-captcha",

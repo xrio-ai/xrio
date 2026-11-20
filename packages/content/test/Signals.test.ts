@@ -25,7 +25,10 @@ describe("Content.inspect", () => {
         words: 4,
         captcha: false,
         refreshAfter: undefined,
-        passwordField: false
+        passwordField: false,
+        links: 0,
+        namesACheck: false,
+        namesARefusal: false
       })
     }))
 
@@ -178,6 +181,87 @@ describe("Content.inspect", () => {
         ]
       ) {
         assert.isFalse((yield* inspect(page)).passwordField, page)
+      }
+    }))
+
+  it.effect("counts the links a page shows, in an image map too, but not anchors without an address", () =>
+    Effect.gen(function*() {
+      const page = `<nav><a href="/">Home</a><a href="/shop">Shop</a><a name="top">Top</a></nav>` +
+        `<map name="m"><area href="/map" alt="Map"></map><script>var a = '<a href="/x">'</script>`
+      assert.strictEqual((yield* inspect(page)).links, 3)
+      assert.strictEqual(
+        (yield* inspect(`<x-menu><template shadowrootmode="open"><a href="/">Home</a></template></x-menu>`)).links,
+        1
+      )
+    }))
+
+  it.effect("notices a page that says it checks its visitor, in its title or its text", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<head><title>Security verification</title></head><body><button>Start</button></body>`,
+          `<body><h1>Let us know you\u2019re human</h1></body>`,
+          `<body><p>Please confirm you are not a robot.</p></body>`,
+          `<body><p>Checking your browser before you continue.</p></body>`,
+          `<body><p>This page is shown while the site verifies you are not a bot.</p></body>`,
+          `<body><p>Verify that you're a human.</p></body>`,
+          `<body><p>Please verify that you are a human.</p></body>`,
+          `<body><h1>Human verification required</h1></body>`,
+          `<body><p>Please complete a security check to continue.</p></body>`,
+          `<body><p>Checking the browser.</p></body>`,
+          `<body><p>Enable JavaScript and cookies to continue.</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
+      }
+    }))
+
+  it.effect("notices a page that says its visitor's access was refused", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<head><title>Access Denied</title></head><body><p>Error code 4d1d.</p></body>`,
+          `<body><p>Sorry, you have been blocked.</p></body>`,
+          `<body><p>We've noticed some unusual activity.</p></body>`,
+          `<body><p>We don't allow automated traffic.</p></body>`,
+          `<body><p>The page you're trying to reach is restricted.</p></body>`,
+          `<body><p>Access to the site was denied.</p></body>`,
+          `<body><p>You've been blocked.</p></body>`,
+          `<body><p>Your address has been blocked.</p></body>`,
+          `<body><p>This request was blocked.</p></body>`,
+          `<body><p>We detected unusual traffic from your network.</p></body>`,
+          `<body><p>Automated queries are not allowed.</p></body>`,
+          `<body><p>Access has been restricted.</p></body>`,
+          `<body><h1>403 Forbidden</h1></body>`,
+          `<body><p>Request blocked.</p></body>`,
+          `<body><p>Access restricted.</p></body>`,
+          `<body><p>Automated access is not permitted.</p></body>`,
+          `<body><p>Too many automated requests.</p></body>`,
+          `<body><p>Access to this page is denied.</p></body>`,
+          `<body><p>Access to the website has been denied.</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesARefusal, page)
+        assert.isFalse(signals.namesACheck, page)
+      }
+    }))
+
+  it.effect("reads neither in what the page does not show, nor in words that only contain the phrases", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<body><p>Welcome.</p><script>var text = "Access denied"</script></body>`,
+          `<body><p>Welcome.</p><noscript>Checking your browser.</noscript></body>`,
+          `<body><p>The forbiddenness of the fruit.</p><p>A humane society.</p></body>`,
+          `<body><p>Our robot vacuum is not a toy.</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isFalse(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
       }
     }))
 })

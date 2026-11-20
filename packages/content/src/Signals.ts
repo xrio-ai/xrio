@@ -20,6 +20,23 @@ export interface PageSignals {
   readonly refreshAfter: number | undefined
   /** Whether the page has a password field, as a sign-in form has. */
   readonly passwordField: boolean
+  /**
+   * How many links the page shows: `<a>` and `<area>` elements with an
+   * `href`. A site's own page leads on to the rest of the site; a page served
+   * in its place rarely leads anywhere.
+   */
+  readonly links: number
+  /**
+   * Whether the page's title or text says it is checking its visitor: that
+   * it verifies the visitor is a person, or checks the browser.
+   */
+  readonly namesACheck: boolean
+  /**
+   * Whether the page's title or text says its visitor's access was refused:
+   * denied, blocked, restricted or forbidden, or held back for unusual or
+   * automated traffic.
+   */
+  readonly namesARefusal: boolean
 }
 
 // Words as the language of the text marks them: languages such as Chinese,
@@ -42,6 +59,48 @@ const namesCaptcha = (document: Document): boolean =>
     !(element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "hidden") &&
     ["id", "class", "name", "src"].some((name) => /captcha/i.test(element.getAttribute(name) ?? ""))
   )
+
+// What a page served in place of a site's says of itself, in the words such
+// pages use. Each phrase is general: none names a site or a vendor, and each
+// is the plain way to say what the page does. English only, for now: a page in
+// another language names neither.
+const checkPhrases = new RegExp(
+  "\\b(?:" + [
+    "not a (?:ro)?bot",
+    "(?:you are|you're)(?: a)? human",
+    "human verification",
+    "security verification",
+    "security check",
+    "checking (?:your|the) browser",
+    "enable javascript and cookies"
+  ].join("|") + ")\\b"
+)
+const refusalPhrases = new RegExp(
+  "\\b(?:" + [
+    "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?denied",
+    "(?:you have|you've|has) been blocked",
+    "request (?:was )?blocked",
+    "unusual (?:activity|traffic)",
+    "automated (?:traffic|access|requests|queries)",
+    "access (?:has been )?restricted",
+    "is restricted",
+    "forbidden"
+  ].join("|") + ")\\b"
+)
+
+/**
+ * The text a page shows, its title included, as one line in lower case, with
+ * typographic apostrophes as the ASCII one the phrases above are written with.
+ */
+const statedTextOf = (document: Document): string =>
+  descendantsOf(document.documentElement)
+    .filter(isText)
+    .map((node) => node.data)
+    .join(" ")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replaceAll(/[\u2018\u2019]/g, "'")
+    .replaceAll(/\s+/g, " ")
 
 const asciiWhiteSpace = new Set(["\t", "\n", "\f", "\r", " "])
 
@@ -77,14 +136,20 @@ const refreshAfterOf = (document: Document): number | undefined => {
  * `<noscript>` are gone. Its URLs are as the page wrote them, so the page's
  * own address cannot name a CAPTCHA.
  */
-export const signalsOf = (document: Document): PageSignals => ({
-  // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
-  words: wordsIn(document.querySelector("body") ?? document.documentElement),
-  captcha: namesCaptcha(document),
-  refreshAfter: refreshAfterOf(document),
-  // An input's type is matched in any case, but with nothing around it: a
-  // browser makes `type=" password "` a text field.
-  passwordField: [...document.querySelectorAll("input[type]")].some((input) =>
-    input.getAttribute("type")?.toLowerCase() === "password"
-  )
-})
+export const signalsOf = (document: Document): PageSignals => {
+  const text = statedTextOf(document)
+  return {
+    // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
+    words: wordsIn(document.querySelector("body") ?? document.documentElement),
+    captcha: namesCaptcha(document),
+    refreshAfter: refreshAfterOf(document),
+    // An input's type is matched in any case, but with nothing around it: a
+    // browser makes `type=" password "` a text field.
+    passwordField: [...document.querySelectorAll("input[type]")].some((input) =>
+      input.getAttribute("type")?.toLowerCase() === "password"
+    ),
+    links: document.querySelectorAll("a[href], area[href]").length,
+    namesACheck: checkPhrases.test(text),
+    namesARefusal: refusalPhrases.test(text)
+  }
+}

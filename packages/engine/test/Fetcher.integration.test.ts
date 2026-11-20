@@ -924,6 +924,22 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
         }))
 
+      it.effect("reads the page a check served with 200 lets through, at the same address", () =>
+        Effect.gen(function*() {
+          const { origin, served } = yield* makeBlockSite
+          const result = yield* fetcherDiagnose(`${origin}/served-check-passed`, { networkIdleTimeoutMs: 5_000 })
+          assert.deepStrictEqual([result.url, result.status, result.verdict], [
+            `${origin}/served-check-passed`,
+            200,
+            "ok"
+          ])
+          assert.include(result.notes, "the page navigated itself after its 200")
+          assert.deepStrictEqual(
+            served.filter((entry) => entry.path === "/served-check-passed").map((entry) => entry.status),
+            [200, 200]
+          )
+        }))
+
       it.effect("waits as the Retry Rules say through each check a page replaces itself with, network-idle budget or none", () =>
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
@@ -1262,7 +1278,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const [path, status] of [
               ["/passed-in-a-browser", 403],
               ["/passed-in-a-frame", 403],
-              ["/accepted-while-checking", 202]
+              ["/accepted-while-checking", 202],
+              ["/served-check-passed", 200]
             ] as const
           ) {
             assert.deepStrictEqual(
