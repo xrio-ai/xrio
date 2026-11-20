@@ -7,6 +7,7 @@ import { Effect, Fiber, Option, Schedule, Stream } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import type { Channel, CommandArgs, CommandName, Connection } from "../src/Connection.ts"
+import type { CdpError } from "../src/Errors.ts"
 import * as IsolatedWorld from "../src/IsolatedWorld.ts"
 import * as Page from "../src/Page.ts"
 import { makeTestServer } from "./TestServer.ts"
@@ -15,7 +16,10 @@ import { makeTestServer } from "./TestServer.ts"
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 /** A channel that records the method of every command sent through it in `sent`. */
-const recordedChannel = (channel: Channel, sent: Array<string>): Channel => ({
+const recordedChannel = <Failure extends CdpError>(
+  channel: Channel<Failure>,
+  sent: Array<string>
+): Channel<Failure> => ({
   ...channel,
   send: <M extends CommandName>(method: M, ...args: CommandArgs<M>) => {
     sent.push(method)

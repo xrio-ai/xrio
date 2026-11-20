@@ -205,7 +205,8 @@ const inactivePage = "Not attached to an active page"
  * first, and until then the browser refuses those commands as "Not attached
  * to an active page". Only that refusal sends the command again; any other
  * refusal ends the wait. Neither a refusal nor the end of the two seconds
- * fails it: a caller learns of a refusal from its own next command.
+ * fails it: a caller learns of a refusal from its own next command. A page
+ * that has gone fails it with `CdpTargetGone`.
  * `navigate` already waits this way. Call it after a navigation not started
  * with `navigate`, such as one a click on a link starts.
  */
@@ -356,8 +357,9 @@ export const stopLoading = Effect.fn("Page.stopLoading")(function*(page: Page) {
  * the page has loaded, it also waits, for at most two seconds and within
  * `maxWait`, until the browser answers the commands it handles itself for the
  * page, such as its history, as `untilActive` does. Fails when the browser
- * cannot load the page at all, when the page crashes, and for URLs other than
- * http and https, which could read local files or run script in the page.
+ * cannot load the page at all, when the page crashes, with `CdpTargetGone`
+ * when the page has gone, and for URLs other than http and https, which could
+ * read local files or run script in the page.
  */
 export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: string, options: NavigateOptions) {
   if (!isWebUrl(url)) return yield* notWebUrl(url)

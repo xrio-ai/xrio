@@ -279,11 +279,6 @@ const apart = (part: Effect.Effect<void>) =>
     (fiber) => Effect.asVoid(Effect.onInterrupt(Fiber.await(fiber), () => cutShort(fiber)))
   )
 
-// Chromium's code for a session it no longer has (`SESSION_NOT_FOUND`, in
-// its protocol dispatcher): the answer to a command sent to a target that has
-// gone.
-const sessionNotFound = -32001
-
 /**
  * Whether a failure says that the target, or the connection to the browser,
  * has gone, so that there is nothing to close: some failure among its
@@ -291,10 +286,8 @@ const sessionNotFound = -32001
  */
 const saysGone = (cause: Cause.Cause<CdpError>) =>
   cause.reasons.some((reason) =>
-    Cause.isFailReason(reason) && (
-      reason.error._tag === "CdpConnectionClosed"
-      || (reason.error._tag === "CdpProtocolError" && reason.error.code === sessionNotFound)
-    )
+    Cause.isFailReason(reason)
+    && (reason.error._tag === "CdpConnectionClosed" || reason.error._tag === "CdpTargetGone")
   )
 
 /** The time left until `deadline`, in milliseconds since the epoch. */

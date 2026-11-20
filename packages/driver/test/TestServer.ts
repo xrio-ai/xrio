@@ -272,6 +272,20 @@ link.click()
       return send(response, 200, "<p id=\"marker\">Loading</p><img src=\"/hang\">")
     case "/hang":
       return
+    case "/busy":
+      // Asks for /busy-started, waiting for its answer, which never comes,
+      // so the renderer's main thread never takes another command.
+      return send(
+        response,
+        200,
+        `<script>
+const request = new XMLHttpRequest()
+request.open("GET", "/busy-started", false)
+request.send()
+</script>`
+      )
+    case "/busy-started":
+      return
     case "/scopes":
       return send(response, 200, `<script>${scopes}</script>`)
     case "/scopes-frame":

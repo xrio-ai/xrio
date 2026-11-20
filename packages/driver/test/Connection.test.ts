@@ -3,7 +3,8 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Fiber, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
-import { makeFakeBrowser } from "./FakeBrowser.ts"
+import { CdpTargetGone } from "../src/Errors.ts"
+import { attach, makeFakeBrowser, targetInfo } from "./FakeBrowser.ts"
 
 describe("Connection", () => {
   it.effect("sends a command and returns its result", () =>
@@ -67,6 +68,58 @@ describe("Connection", () => {
       yield* TestClock.adjust("5 seconds")
       const error = yield* Fiber.join(fiber)
       assert.deepStrictEqual([error._tag, error._tag === "CdpTimeout" ? error.timeoutMs : 0], ["CdpTimeout", 5_000])
+    }))
+
+  it.effect("fails at once the commands waiting on a target the browser says detached, and no other channel's", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* attach(browser, undefined, "S2", targetInfo("P2", "page"))
+      const gone = yield* Effect.forkChild(Effect.flip(connection.attached("S1").send("DOM.getDocument")))
+      const other = yield* Effect.forkChild(connection.attached("S2").send("DOM.getDocument"))
+      const browserWide = yield* Effect.forkChild(connection.send("Browser.getVersion"))
+      const sent = yield* Effect.replicateEffect(browser.nextSent, 3)
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      // No clock moves: it does not wait for its timeout.
+      assert.deepStrictEqual(yield* Fiber.join(gone), new CdpTargetGone({ method: "DOM.getDocument" }))
+      for (const command of sent) {
+        if (command.sessionId !== "S1") {
+          yield* browser.reply({ id: command.id, result: { product: "Chrome", root: {} } })
+        }
+      }
+      yield* Fiber.join(other)
+      yield* Fiber.join(browserWide)
+    }))
+
+  it.effect("fails at once the commands waiting on the channels attached below a target that detached", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      yield* attach(browser, undefined, "S1", targetInfo("P1", "page"))
+      yield* attach(browser, "S1", "S2", targetInfo("F1", "iframe"))
+      yield* attach(browser, "S2", "S3", targetInfo("W1", "worker"))
+      const frame = yield* Effect.forkChild(Effect.flip(connection.attached("S2").send("DOM.getDocument")))
+      const worker = yield* Effect.forkChild(
+        Effect.flip(connection.attached("S3").send("Runtime.runIfWaitingForDebugger"))
+      )
+      yield* Effect.replicateEffect(browser.nextSent, 2)
+      // The browser may report the page alone.
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "P1" })
+      assert.deepStrictEqual(
+        [(yield* Fiber.join(frame))._tag, (yield* Fiber.join(worker))._tag],
+        ["CdpTargetGone", "CdpTargetGone"]
+      )
+    }))
+
+  it.effect("fails with CdpTargetGone a command the browser answers as sent to a channel it no longer has", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({
+        error: { code: -32001, message: "Session with given id not found." }
+      }))
+      const connection = yield* Connection.make(browser.transport)
+      const error = yield* Effect.flip(connection.attached("S1").send("DOM.getDocument"))
+      assert.deepStrictEqual(error, new CdpTargetGone({ method: "DOM.getDocument" }))
     }))
 
   it.effect("abandoned, fails the commands waiting and every later one at once, and ends", () =>

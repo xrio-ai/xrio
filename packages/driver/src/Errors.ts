@@ -23,5 +23,21 @@ export class CdpTimeout extends Schema.TaggedError<CdpTimeout>()("CdpTimeout", {
   timeoutMs: Schema.Int
 }) {}
 
+/**
+ * The target a command was sent to has gone, or the driver's attachment to it
+ * has ended: the browser said so, and answers nothing more on its channel. A
+ * command waiting for its answer then fails at once, rather than waiting out
+ * its time, and so does any command sent on that channel later.
+ */
+export class CdpTargetGone extends Schema.TaggedError<CdpTargetGone>()("CdpTargetGone", {
+  method: Schema.String
+}) {}
+
 /** Every way a command can fail. */
-export type CdpError = CdpProtocolError | CdpConnectionClosed | CdpTimeout
+export type CdpError = CdpProtocolError | CdpConnectionClosed | CdpTimeout | CdpTargetGone
+
+/**
+ * Every way a command to the browser itself can fail: its channel lasts as
+ * long as the connection, so it is never `CdpTargetGone`.
+ */
+export type CdpBrowserError = Exclude<CdpError, CdpTargetGone>

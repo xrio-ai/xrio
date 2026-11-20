@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Timeout } from "@xrio/contract"
-import { CdpConnectionClosed, CdpTimeout, Page, Targets } from "@xrio/driver"
+import { CdpConnectionClosed, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
 import { Effect, Exit, Schema } from "effect"
 import {
   checkRequest,
@@ -143,6 +143,13 @@ describe("diagnosticError", () => {
         { type: "Internal", message: "The browser did not answer DOM.getDocument in time" }
       ]
     )
+  })
+
+  it("says that the page went away, and during which command, for a target that has gone", () => {
+    assert.deepStrictEqual(diagnosticError(new CdpTargetGone({ method: "DOM.getDocument" })), {
+      type: "Internal",
+      message: "The browser: the page went away during DOM.getDocument"
+    })
   })
 })
 

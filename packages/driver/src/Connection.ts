@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Cause, Deferred, Duration, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
-import { CdpConnectionClosed, type CdpError, CdpProtocolError, CdpTimeout } from "./Errors.ts"
+import { type Cause, Deferred, Duration, Effect, Exit, Option, Queue, Schema, Scope, Stream } from "effect"
+import {
+  type CdpBrowserError,
+  CdpConnectionClosed,
+  type CdpError,
+  CdpProtocolError,
+  CdpTargetGone,
+  CdpTimeout
+} from "./Errors.ts"
 import type { Commands, Events } from "./generated/protocol.ts"
 
 /** The name of a protocol command, such as `"Page.navigate"`. */
@@ -53,13 +60,21 @@ export interface Transport {
   readonly send: (message: string) => Effect.Effect<void, CdpConnectionClosed>
 }
 
-/** The commands and events of the browser itself, or of one attached target. */
-export interface Channel {
-  /** Sends a command and waits for its result. */
+/**
+ * The commands and events of the browser itself, or of one attached target.
+ * `Failure` is how its commands can fail. A target's channel can also fail
+ * with `CdpTargetGone`, since the target can go; the browser's own cannot.
+ */
+export interface Channel<Failure extends CdpError = CdpError> {
+  /**
+   * Sends a command and waits for its result. On a target's channel, it fails
+   * with `CdpTargetGone`, at once, once the browser has said that the target
+   * detached, or that the target it was attached below did.
+   */
   readonly send: <M extends CommandName>(
     method: M,
     ...args: CommandArgs<M>
-  ) => Effect.Effect<CommandResult<M>, CdpError>
+  ) => Effect.Effect<CommandResult<M>, Failure>
   /**
    * Subscribes to an event. The subscription starts when this effect runs, so
    * subscribe before sending the command that triggers the event. Events are
@@ -76,9 +91,9 @@ export interface Channel {
 
 /**
  * A connection to a browser over the Chrome DevTools Protocol. As a `Channel`,
- * it reaches the browser itself.
+ * it reaches the browser itself, whose channel lasts as long as the connection.
  */
-export interface Connection extends Channel {
+export interface Connection extends Channel<CdpBrowserError> {
   /** The channel of one attached target. */
   readonly attached: (cdpSessionId: CdpSessionId) => Channel
   /**
@@ -126,10 +141,23 @@ const EventFrame = Schema.Struct({
 
 const decodeFrame = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Union([ResponseFrame, EventFrame])))
 
+/** A command waiting for its answer. */
 interface Pending {
   readonly method: string
-  readonly deferred: Deferred.Deferred<unknown, CdpError>
+  /** Ends its wait as any channel's command can end. */
+  readonly settle: (exit: Exit.Exit<unknown, CdpBrowserError>) => void
+  /** The target's channel it was sent on, which can go; absent on the browser's, which cannot. */
+  readonly target: { readonly cdpSessionId: CdpSessionId; readonly gone: () => void } | undefined
 }
+
+// Chromium's code for a channel it no longer has (`SESSION_NOT_FOUND`, in
+// its protocol dispatcher): its answer to a command sent on the channel of a
+// target that has gone.
+const sessionNotFound = -32001
+
+// The one field the connection reads of the events that open and end a
+// target's channel; the rest of their payload is the listeners'.
+const decodeChannelEvent = Schema.decodeUnknownOption(Schema.Struct({ sessionId: Schema.String }))
 
 interface ReceivedEvent {
   readonly method: string
@@ -157,6 +185,11 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   // that asked for it.
   const listeners = new Map<string, Set<Listener>>()
   const closed = yield* Deferred.make<void>()
+  // Each target's channel the browser has reported attached and not yet
+  // detached, with the channel it was attached below, the browser's (none)
+  // for a page. A target's channel ends with that of the target it was
+  // attached below, which the browser may report alone.
+  const channels = new Map<CdpSessionId, CdpSessionId | undefined>()
   let nextId = 1
   let closedReason: string | undefined
 
@@ -165,11 +198,13 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
     // Absent when the command has already timed out.
     if (request === undefined) return
     pending.delete(frame.id)
-    Deferred.doneUnsafe(
-      request.deferred,
-      frame.error === undefined
-        ? Exit.succeed(frame.result ?? {})
-        : Exit.fail(
+    if (frame.error === undefined) {
+      request.settle(Exit.succeed(frame.result ?? {}))
+    } else if (request.target !== undefined && frame.error.code === sessionNotFound) {
+      request.target.gone()
+    } else {
+      request.settle(
+        Exit.fail(
           new CdpProtocolError({
             method: request.method,
             code: frame.error.code,
@@ -177,7 +212,36 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
             ...(frame.error.data === undefined ? {} : { data: frame.error.data })
           })
         )
-    )
+      )
+    }
+  }
+
+  // The channel and those attached below it, below them included.
+  const below = (cdpSessionId: CdpSessionId): ReadonlyArray<CdpSessionId> => [
+    cdpSessionId,
+    ...[...channels].filter(([, parent]) => parent === cdpSessionId).flatMap(([child]) => below(child))
+  ]
+
+  // Keeps the channels the browser opens and ends, and fails at once the
+  // commands waiting on a channel that ended, which the browser never
+  // answers.
+  const track = (frame: typeof EventFrame.Type) => {
+    if (frame.method !== "Target.attachedToTarget" && frame.method !== "Target.detachedFromTarget") return
+    const event = decodeChannelEvent(frame.params)
+    if (Option.isNone(event)) return
+    const { sessionId: cdpSessionId } = event.value
+    if (frame.method === "Target.attachedToTarget") {
+      channels.set(cdpSessionId, frame.sessionId)
+      return
+    }
+    const ended = new Set(below(cdpSessionId))
+    for (const channel of ended) channels.delete(channel)
+    for (const [id, request] of pending) {
+      if (request.target === undefined || !ended.has(request.target.cdpSessionId)) continue
+      // The browser never answers them: it drops a channel's commands with the channel.
+      pending.delete(id)
+      request.target.gone()
+    }
   }
 
   const dispatch = (frame: typeof EventFrame.Type) => {
@@ -198,7 +262,14 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       return Effect.logWarning("Ignored a malformed message from the browser", message.slice(0, 200))
     }
     const value = frame.value
-    return Effect.sync(() => "id" in value ? answer(value) : dispatch(value))
+    return Effect.sync(() => {
+      if ("id" in value) {
+        answer(value)
+      } else {
+        track(value)
+        dispatch(value)
+      }
+    })
   }
 
   // Synchronous, so that no command or listener can register halfway through.
@@ -207,7 +278,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       if (closedReason !== undefined) return
       closedReason = reason
       for (const request of pending.values()) {
-        Deferred.doneUnsafe(request.deferred, Exit.fail(new CdpConnectionClosed({ reason })))
+        request.settle(Exit.fail(new CdpConnectionClosed({ reason })))
       }
       pending.clear()
       for (const group of listeners.values()) {
@@ -227,20 +298,27 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   )
   yield* Effect.addFinalizer(() => shutDown("The connection was closed"))
 
-  const request = (method: string, params: unknown, options: SendOptions | undefined, cdpSessionId?: CdpSessionId) =>
+  // Sends a command on the browser's channel or a target's. `waiting` makes
+  // its entry and its deferred, which fails only as that channel's commands can.
+  const request = <Failure extends CdpError>(
+    method: string,
+    params: unknown,
+    options: SendOptions | undefined,
+    waiting: () => { readonly entry: Pending; readonly deferred: Deferred.Deferred<unknown, Failure> }
+  ): Effect.Effect<unknown, Failure | CdpConnectionClosed | CdpTimeout> =>
     Effect.suspend(() => {
       if (closedReason !== undefined) return Effect.fail(new CdpConnectionClosed({ reason: closedReason }))
       // Registered in the same step as the check above, so that a connection
       // closing later always finds this command and fails it.
       const id = nextId++
-      const deferred = Deferred.makeUnsafe<unknown, CdpError>()
-      pending.set(id, { method, deferred })
+      const { entry, deferred } = waiting()
+      pending.set(id, entry)
       const timeout = options?.timeout ?? defaultTimeout
       return transport.send(JSON.stringify({
         id,
         method,
         params: params ?? {},
-        ...(cdpSessionId === undefined ? {} : { sessionId: cdpSessionId })
+        ...(entry.target === undefined ? {} : { sessionId: entry.target.cdpSessionId })
       })).pipe(
         Effect.andThen(Deferred.await(deferred)),
         Effect.timeoutOrElse({
@@ -273,9 +351,33 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
       return Stream.fromQueue(listener.queue)
     })
 
-  const channel = (cdpSessionId?: CdpSessionId): Channel => ({
+  // Each kind of channel makes its commands' waits with their own failures,
+  // so that only a target's can fail with `CdpTargetGone`.
+  const browserRequest = (method: string, params: unknown, options: SendOptions | undefined) =>
+    request(method, params, options, () => {
+      const deferred = Deferred.makeUnsafe<unknown, CdpBrowserError>()
+      const entry: Pending = { method, settle: (exit) => Deferred.doneUnsafe(deferred, exit), target: undefined }
+      return { entry, deferred }
+    })
+
+  const targetRequest =
+    (cdpSessionId: CdpSessionId) => (method: string, params: unknown, options: SendOptions | undefined) =>
+      request(method, params, options, () => {
+        const deferred = Deferred.makeUnsafe<unknown, CdpError>()
+        const entry: Pending = {
+          method,
+          settle: (exit) => Deferred.doneUnsafe(deferred, exit),
+          target: { cdpSessionId, gone: () => Deferred.doneUnsafe(deferred, Exit.fail(new CdpTargetGone({ method }))) }
+        }
+        return { entry, deferred }
+      })
+
+  const channel = <Failure extends CdpError>(
+    cdpSessionId: CdpSessionId | undefined,
+    send: (method: string, params: unknown, options: SendOptions | undefined) => Effect.Effect<unknown, Failure>
+  ): Channel<Failure> => ({
     send: <M extends CommandName>(method: M, ...[params, options]: CommandArgs<M>) =>
-      request(method, params, options, cdpSessionId).pipe(
+      send(method, params, options).pipe(
         // One of the two places where payloads are trusted to match the
         // generated types: the browser is our own build of the protocol they
         // are generated from.
@@ -297,8 +399,8 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   })
 
   const connection: Connection = {
-    ...channel(),
-    attached: channel,
+    ...channel(undefined, browserRequest),
+    attached: (cdpSessionId) => channel(cdpSessionId, targetRequest(cdpSessionId)),
     listenEverywhere: <const E extends EventName>(events: ReadonlyArray<E>) =>
       subscribe(events, everyChannel).pipe(
         // Trusted like `listen`: the method names an event of the same protocol.

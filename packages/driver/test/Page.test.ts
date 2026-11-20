@@ -4,6 +4,7 @@ import { Effect, Exit, Fiber, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
+import { CdpTargetGone } from "../src/Errors.ts"
 import * as Page from "../src/Page.ts"
 import { type Answer, makeFakeBrowser, type SentCommand } from "./FakeBrowser.ts"
 
@@ -18,6 +19,8 @@ interface Script {
   readonly refusedHistories?: number
   /** What the browser refuses the page's history with; Chromium's refusal before it has processed a commit by default. */
   readonly historyRefusal?: string
+  /** The code it refuses the page's history with; -32000 by default, as for the refusal before a commit. */
+  readonly historyRefusalCode?: number
   /** The main frame's document as the frame tree reports it when asked, which the test may change meanwhile. */
   readonly document?: { loaderId: string; url: string }
 }
@@ -32,7 +35,12 @@ const answers = (script: Script) => {
       case "Page.getNavigationHistory":
         if (refusedHistories > 0) {
           refusedHistories -= 1
-          return { error: { code: -32000, message: script.historyRefusal ?? "Not attached to an active page" } }
+          return {
+            error: {
+              code: script.historyRefusalCode ?? -32000,
+              message: script.historyRefusal ?? "Not attached to an active page"
+            }
+          }
         }
         return { result: { currentIndex: 0, entries: [] } }
       case "Target.createBrowserContext":
@@ -265,6 +273,25 @@ describe("Page.navigate", () => {
       yield* lifecycle("load")
       // The test clock never moves, so waiting to ask again would never end.
       assert.isTrue(summary(yield* Fiber.join(fiber)).loaded)
+    }))
+
+  it.effect("fails with CdpTargetGone when the page has gone by the time it asks for the page's history", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        refusedHistories: Number.POSITIVE_INFINITY,
+        historyRefusalCode: -32001,
+        historyRefusal: "Session with given id not found."
+      })
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(Page.navigate(page, "https://a.test/", { maxWait, until: "load" }))
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      yield* lifecycle("load")
+      assert.deepStrictEqual(yield* Fiber.join(fiber), new CdpTargetGone({ method: "Page.getNavigationHistory" }))
     }))
 
   it.effect("gives the browser the page a navigation arrives from and its policy, and no referrer without one", () =>
