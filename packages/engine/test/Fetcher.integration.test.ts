@@ -17,6 +17,7 @@ import { type PinnedModesSettings, Playbooks } from "../src/Playbook.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
+import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { blockPages, checkInAFrame, makeBlockSite, page, passingCheckPage } from "./BlockSite.ts"
 import { browserWith, isXrioBrowserAt } from "./Browsers.ts"
@@ -35,6 +36,7 @@ import {
   unusedPort
 } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
+import { afterMs, steppingBack } from "./WallClock.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -900,6 +902,32 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([result.status, result.verdict, statuses], [200, "ok", [403, 200]])
         }))
 
+      it.effect("notes how long a refused attempt took, though the wall clock steps back during it", () =>
+        Effect.gen(function*() {
+          const { origin, statuses } = yield* refusingFirst()
+          // An Engine of its own: a step back would hold this describe's
+          // Engine's Site of 127.0.0.1 an hour longer under every moment its
+          // earlier pages left, such as when its last request started.
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${(yield* LocalSite).origin}/trace` }))
+          const live = yield* Clock.Clock
+          const took = yield* Stopwatch.start
+          // The first attempt begins at once and prepares its Session before its page is refused, which
+          // takes longer than 10 ms, so the step comes inside it. Before the refusal, so that the Site's
+          // hold after it, a moment, is not an hour longer.
+          const result = yield* fetcherDiagnose(
+            `${origin}/`,
+            { networkIdleTimeoutMs: 0, assertionTimeoutMs: 0 },
+            { retryRules: { maxAttempts: 2, blocked: ["new-session"] } }
+          ).pipe(Effect.provideService(Clock.Clock, steppingBack(live, afterMs(live, 10))), Effect.provide(engine))
+          const tookMs = yield* took
+          assert.deepStrictEqual([result.status, statuses], [200, [403, 200]])
+          const noted = /^attempt 1 ended blocked after (\d+) ms; the Retry Rules took new-session$/.exec(
+            result.notes[0] ?? ""
+          )
+          assert.isNotNull(noted, result.notes[0])
+          assert.isAtMost(Number(noted?.[1]), tookMs)
+        }))
+
       it.effect("leaves the time of a refused page's assertion to the new Session the Retry Rules take", () =>
         Effect.gen(function*() {
           const { origin, statuses } = yield* refusingFirst()
@@ -969,6 +997,36 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const results = yield* Effect.all([diagnostic("/article"), diagnostic("/article")], { concurrency: 2 })
           assert.notStrictEqual(results[0].session.id, results[1].session.id)
           assert.deepStrictEqual(results.map((result) => String(result.session.exitCountry)), ["DE", "DE"])
+        }))
+
+      it.effect("reports how long a Fetch and a diagnosis took, though the wall clock steps back in each", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const live = yield* Clock.Clock
+          // An Engine of its own, as for the refused attempt's note.
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` }))
+          // Each prepares a Session and loads a page, which take longer than 50 ms, so the step comes inside it.
+          const timed = <A, E>(effect: Effect.Effect<A, E, Fetcher.Fetcher | LocalSite>) =>
+            Effect.gen(function*() {
+              const took = yield* Stopwatch.start
+              const result = yield* effect.pipe(
+                Effect.provideService(Clock.Clock, steppingBack(live, afterMs(live, 50))),
+                Effect.provide(engine)
+              )
+              return { result, tookMs: yield* took }
+            })
+          const fetched = yield* timed(fetchPath("/article"))
+          const { total } = fetched.result.meta.timingsMs
+          assert.isAtLeast(total, 50)
+          assert.isAtMost(total, fetched.tookMs)
+          assert.isAtMost(fetched.result.meta.cost.browserMs, total)
+          const diagnosed = yield* timed(fetcherDiagnose(`${origin}/article`))
+          const { page: pageMs, session: sessionMs, total: diagnosisTotal } = diagnosed.result.timingsMs
+          assert.isAtLeast(diagnosisTotal, 50)
+          assert.isAtMost(diagnosisTotal, diagnosed.tookMs)
+          assert.isAtLeast(sessionMs, 0)
+          assert.isAtLeast(pageMs, 0)
+          assert.isAtMost(sessionMs + pageMs, diagnosisTotal)
         }))
 
       it.effect("fetches a page's main content, and says how it was obtained", () =>
@@ -1732,6 +1790,31 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.strictEqual(playbook.checks?.cleared, 1)
         assert.isAbove(playbook.checks?.longestMs ?? 0, 0)
         assert.isBelow(playbook.checks?.longestMs ?? Infinity, 30_000 * timeScale)
+      }))
+
+    it.effect("teaches the Site's Playbook how long a check took to clear, though the wall clock steps back meanwhile", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const { received } = yield* LocalSite
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const live = yield* Clock.Clock
+        const took = yield* Stopwatch.start
+        // The check's frame passes 1.5 seconds after it loads, and the page then asks for the one it
+        // replaces itself with. The step comes then: after the Verdict read the check as a block, and
+        // before the page it brings is judged.
+        const before = received.length
+        const replaced = () => received.slice(before).some(({ line }) => line.startsWith("GET /diagnostic-final "))
+        const { meta } = yield* fetchPath("/diagnostic-challenge").pipe(
+          Effect.provideService(Clock.Clock, steppingBack(live, replaced))
+        )
+        assert.isTrue(replaced())
+        const tookMs = yield* took
+        assert.strictEqual(meta.verdict, "ok")
+        const { checks } = yield* playbooks.show(local)
+        assert.strictEqual(checks?.cleared, 1)
+        assert.isAbove(checks?.longestMs ?? 0, 0)
+        assert.isAtMost(checks?.longestMs ?? Infinity, tookMs)
       }))
 
     it.effect("teaches the Site's Playbook how long a check took to clear, without the caller's wait after it", () =>

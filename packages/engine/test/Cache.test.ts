@@ -26,7 +26,9 @@ import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import { createHash } from "node:crypto"
 import * as Cache from "../src/Cache.ts"
+import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
+import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
 
 const request = (fields: Readonly<Record<string, unknown>> = {}) =>
   Schema.decodeUnknownSync(FetchRequest)({ url: "https://example.com/article", ...fields })
@@ -93,14 +95,17 @@ const fetchingThrough = (cache: Cache.Cache["Service"]) =>
     const fetch = (
       fields: Readonly<Record<string, unknown>> = {},
       live: (requestId: string) => Effect.Effect<FetchResponse, Blocked> = (requestId) =>
-        Effect.succeed(loaded("ok", requestId))
+        Effect.succeed(loaded("ok", requestId)),
+      // What happens between the Fetch's start and its look into the cache.
+      meanwhile: Effect.Effect<void> = Effect.void
     ) =>
       Effect.gen(function*() {
         const requestId = `request-${++ids}`
-        const startedAt = yield* Clock.currentTimeMillis
+        const elapsed = yield* Stopwatch.start
+        yield* meanwhile
         return yield* cache.through(
           request(fields),
-          { requestId, startedAt },
+          { requestId, elapsed },
           Effect.andThen(Ref.update(loads, (count) => count + 1), live(requestId))
         )
       })
@@ -177,8 +182,6 @@ const named = (fields: Readonly<Record<string, unknown>> = {}) => {
   return { key, file: `${key}.json` }
 }
 
-const hour = 60 * minute
-
 /** The processor time, in microseconds, the whole process spends while `effect` runs, in any fiber. */
 const processorTime = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
@@ -220,6 +223,20 @@ describe("Cache", () => {
       assert.strictEqual(yield* loads, 3)
       assert.isFalse(live.meta.cached)
       assert.isFalse(unnamed.meta.cached)
+    })))
+
+  it.effect("times a cached result's Fetch on the monotonic clock, so that a step of the wall clock leaves it", () =>
+    run(Effect.gen(function*() {
+      const { fetch } = yield* setUp()
+      yield* fetch({ maxAgeMs: 10 * minute })
+      yield* TestClock.adjust(minute)
+      const cached = yield* fetch(
+        { maxAgeMs: 10 * minute },
+        undefined,
+        Effect.andThen(TestClock.adjust("300 millis"), stepWallClockBack)
+      )
+      assert.isTrue(cached.meta.cached)
+      assert.strictEqual(cached.meta.timingsMs.total, 300)
     })))
 
   it.effect("returns a result cached within the maximum age, with its age, and loads live past it", () =>
@@ -995,16 +1012,9 @@ describe("Cache", () => {
       const base = yield* Clock.Clock
       let ticks = 0
       const millis = () => base.currentTimeMillisUnsafe() + ticks++
-      const moving: Clock.Clock = {
-        currentTimeMillisUnsafe: millis,
-        currentTimeMillis: Effect.sync(millis),
-        currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
-        currentTimeNanos: base.currentTimeNanos,
-        monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
-        monotonicTimeNanos: base.monotonicTimeNanos,
-        sleep: (duration) => base.sleep(duration)
-      }
-      const response = yield* fetch({ maxAgeMs: minute }).pipe(Effect.provideService(Clock.Clock, moving))
+      const response = yield* fetch({ maxAgeMs: minute }).pipe(
+        Effect.provideService(Clock.Clock, withWallTime(base, millis))
+      )
       assert.isTrue(!response.meta.cached || (response.meta.ageMs ?? Infinity) <= minute, JSON.stringify(response.meta))
     })))
 

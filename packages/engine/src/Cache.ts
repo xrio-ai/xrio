@@ -2,6 +2,7 @@
 import { defaultCacheRetentionMs, type FetchRequest, FetchResponse, MaxAgeMs } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
+import type * as Stopwatch from "./Stopwatch.ts"
 import { makePrivateDirectory, privateFile, reasonOf, Storage } from "./Storage.ts"
 
 /** The cache's settings cannot be used. */
@@ -43,10 +44,10 @@ export interface CacheSettings {
   readonly partition?: string
 }
 
-/** What a Fetch is, for the cache: its id, and when it started. */
+/** What a Fetch is, for the cache: its id, and how long it has taken so far. */
 export interface CacheFetch {
   readonly requestId: string
-  readonly startedAt: number
+  readonly elapsed: Stopwatch.Elapsed
 }
 
 /**
@@ -218,7 +219,7 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     // Read once the file has been: a result never comes out older than the request allows.
     const readAt = yield* Clock.currentTimeMillis
     const ageMs = Math.max(0, readAt - storedAt)
-    return ageMs <= maxAgeMs ? Option.some({ response, ageMs, now: readAt }) : Option.none()
+    return ageMs <= maxAgeMs ? Option.some({ response, ageMs }) : Option.none()
   })
 
   /**
@@ -429,7 +430,7 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
         )
       )
       if (Option.isSome(found)) {
-        const { response, ageMs, now } = found.value
+        const { response, ageMs } = found.value
         const cached: FetchResponse = {
           data: response.data,
           meta: {
@@ -437,7 +438,7 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
             requestId: fetch.requestId,
             cached: true,
             ageMs,
-            timingsMs: { total: now - fetch.startedAt },
+            timingsMs: { total: yield* fetch.elapsed },
             cost: { bytes: 0, browserMs: 0, llmTokens: 0 }
           }
         }

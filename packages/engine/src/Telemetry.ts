@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { HttpUrl, Meta, ResolvedMode, Verdict } from "@xrio/contract"
-import { Cause, Clock, ConfigProvider, Duration, Effect, Exit, Layer, Metric, Option, Schema } from "effect"
+import { Cause, ConfigProvider, Duration, Effect, Exit, Layer, Metric, Option, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Otlp } from "effect/observability"
 import { randomUUID } from "node:crypto"
 import * as Site from "./Site.ts"
+import * as Stopwatch from "./Stopwatch.ts"
 
 // The Engine's metrics. Recording one is a step too small for a span of its
 // own, so the functions that record them are not traced.
@@ -88,16 +89,16 @@ export const timeFetch =
   <A extends { readonly meta: Pick<Meta, "cached"> }, E extends { readonly _tag: string }, R>(
     fetch: Effect.Effect<A, E, R>
   ): Effect.Effect<A, E, R> =>
-    Effect.flatMap(Clock.currentTimeMillis, (startedAt) =>
+    Effect.flatMap(Stopwatch.start, (elapsed) =>
       Effect.onExit(fetch, (exit) => {
         const outcome = Exit.isSuccess(exit)
           ? exit.value.meta.cached ? "cached" : "fetched"
           : Option.getOrUndefined(Cause.findErrorOption(exit.cause))?._tag
         if (outcome === undefined) return Effect.void
-        return Effect.flatMap(Clock.currentTimeMillis, (endedAt) =>
+        return Effect.flatMap(elapsed, (ms) =>
           Metric.update(
             Metric.withAttributes(fetchDuration, { site: Site.of(url), outcome }),
-            Duration.millis(endedAt - startedAt)
+            Duration.millis(ms)
           ))
       }))
 

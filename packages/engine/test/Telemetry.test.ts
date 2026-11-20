@@ -7,6 +7,7 @@ import { TestClock } from "effect/testing"
 import * as Site from "../src/Site.ts"
 import * as Telemetry from "../src/Telemetry.ts"
 import { exportedAt, isolated, makeCollector } from "./Collector.ts"
+import { stepWallClockBack } from "./WallClock.ts"
 
 const url = Schema.decodeUnknownSync(HttpUrl)("https://shop.example.com/rivers")
 const site = Site.of(url)
@@ -54,6 +55,17 @@ describe("Telemetry's metrics", () => {
       assert.deepStrictEqual(yield* timed("fetched"), { count: 1, sum: 1_500 })
       assert.deepStrictEqual(yield* timed("cached"), { count: 1, sum: 20 })
       assert.deepStrictEqual(yield* timed("Blocked"), { count: 1, sum: 3_000 })
+    }).pipe(isolated))
+
+  it.effect("times a Fetch on the monotonic clock, so that a step of the wall clock during it leaves its time", () =>
+    Effect.gen(function*() {
+      const fetch = Effect.gen(function*() {
+        yield* TestClock.adjust("400 millis")
+        yield* stepWallClockBack
+        return response(false)
+      })
+      yield* fetch.pipe(Telemetry.timeFetch(url))
+      assert.deepStrictEqual(yield* timed("fetched"), { count: 1, sum: 400 })
     }).pipe(isolated))
 
   it.effect("does not time a Fetch that is interrupted or dies, which has no outcome", () =>

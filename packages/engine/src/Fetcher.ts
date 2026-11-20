@@ -33,6 +33,7 @@ import { type Answer, NoTurnInTime, Politeness, type Turn, turnAfter } from "./P
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import { type CountryUnavailable, type OsUnavailable, type Session, SessionPool } from "./SessionPool.ts"
 import * as Site from "./Site.ts"
+import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
 import * as Verdict from "./Verdict.ts"
 import * as WaitCondition from "./WaitCondition.ts"
@@ -781,7 +782,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       let carried = noUsage
       let before: Ended<A, E> | undefined
       for (let attempts = 1;; attempts++) {
-        const attemptStartedAt = yield* Clock.currentTimeMillis
+        const attemptTook = yield* Stopwatch.start
         // Each attempt's Session in a scope of its own, so that it can be closed for the next.
         const own = yield* Scope.fork(scope)
         const taken = new Set<RetryAction>()
@@ -860,7 +861,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         yield* Effect.logInfo("The attempt's page was not ok, so the Retry Rules try again").pipe(
           Effect.annotateLogs({ session: session.id, attempt: attempts, verdict, action })
         )
-        retried.push({ verdict, action, tookMs: (yield* Clock.currentTimeMillis) - attemptStartedAt, begun: true })
+        retried.push({ verdict, action, tookMs: yield* attemptTook, begun: true })
         yield* Scope.close(own, Exit.void)
         carried = yield* usedBy(session, carried)
         before = { outcome, session, attempts, usage: Effect.succeed(carried), retried }
@@ -963,7 +964,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     }
 
     let read = yield* judged(request, page, snapshot)
-    const blockedAt = isBlock(read.verdict) ? yield* Clock.currentTimeMillis : undefined
+    const blockedFor = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
     // A check in a frame of another site can pass after the page's own
     // network has gone quiet, where the navigation ends; the page then
     // replaces itself. While the rules wait, each document the Verdict reads
@@ -980,9 +981,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       }
     }
     // How long a block took to clear, before any wait of the caller's.
-    const clearedAfterMs = blockedAt === undefined || isBlock(read.verdict)
-      ? undefined
-      : (yield* Clock.currentTimeMillis) - blockedAt
+    const clearedAfterMs = blockedFor === undefined || isBlock(read.verdict) ? undefined : yield* blockedFor
     if (ready !== undefined && !isBlock(read.verdict)) {
       if (!(yield* ready.until(deadline))) {
         return yield* new NotReady({ url: read.navigation.url, condition: ready.description })
@@ -1155,7 +1154,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     requestId: string,
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>
   ) {
-    const startedAt = yield* Clock.currentTimeMillis
+    const elapsed = yield* Stopwatch.start
     const { formats, fullPage, timeoutMs, url } = request
     yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
 
@@ -1199,7 +1198,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         },
         cached: false,
         attempts,
-        timingsMs: { total: (yield* Clock.currentTimeMillis) - startedAt },
+        timingsMs: { total: yield* elapsed },
         cost: { ...used, llmTokens: 0 }
       }
       // In `http` Mode, the HTML before cleaning is what the server sent, even text the page shows in a `<pre>`.
@@ -1217,7 +1216,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         orElse: () => Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
       })
     )
-    return yield* cache.through(request, { requestId, startedAt }, live).pipe(
+    return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({
         ...response,
@@ -1306,7 +1305,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   })
 
   const diagnose = Effect.fn("Fetcher.diagnose")(function*(request: FetchRequest, options: DiagnosticOptions) {
+    // The wall clock's time for the deadlines, which the politeness limits
+    // compare with moments such as a Site's hold, and the stopwatch for the
+    // timings.
     const startedAt = yield* Clock.currentTimeMillis
+    const elapsed = yield* Stopwatch.start
     if (request.mode !== "auto" && request.mode !== "headless") {
       return yield* new InvalidRequest({
         message: `A diagnostic attempt loads its page in headless Mode, not ${request.mode}: use auto or headless`
@@ -1331,14 +1334,14 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // The page opened and navigated while every target of the Session is set
       // up, as a Fetch's; a target that fails later leaves the page to be
       // read, with the error below.
-      const { page, snapshot, waitForNetwork, pageStartedAt, navigated } = yield* whileSetUp(
+      const { page, snapshot, waitForNetwork, pageStartedAfterMs, navigated } = yield* whileSetUp(
         session,
         Effect.gen(function*() {
           const opened = yield* session.openPage
           const openedSnapshot = yield* Page.observeDocument(opened)
           const openedNetwork = yield* Page.observeNetwork(opened)
           yield* turn.start
-          const openedAt = yield* Clock.currentTimeMillis
+          const openedAfterMs = yield* elapsed
           const loadBudget = Math.min(options.loadTimeoutMs, yield* remaining())
           const watched = yield* watchInTurn(turn, opened, request.url, {
             maxWait: Duration.millis(loadBudget),
@@ -1376,7 +1379,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             page: opened,
             snapshot: openedSnapshot,
             waitForNetwork: openedNetwork,
-            pageStartedAt: openedAt,
+            pageStartedAfterMs: openedAfterMs,
             navigated: reached
           }
         })
@@ -1511,7 +1514,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         if (Option.isNone(seen)) notes.push("assertion did not appear within the wait")
       }
       yield* capture()
-      const capturedAt = yield* Clock.currentTimeMillis
+      const capturedAfterMs = yield* elapsed
       const { navigation, html } = retained
       const url = navigation.url === "about:blank" ? request.url : navigation.url
       if (navigation.networkError !== undefined) {
@@ -1539,8 +1542,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         verdict,
         html,
         ...(screenshotBase64 === undefined ? {} : { screenshotBase64 }),
-        pageStartedAt,
-        capturedAt,
+        pageStartedAfterMs,
+        capturedAfterMs,
         notes,
         ...(operationError === undefined ? {} : { error: operationError })
       }
@@ -1553,7 +1556,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         diagnoseIn,
         diagnosticRetryVerdictOf
       )
-      const { pageStartedAt, capturedAt, notes, ...attempted } = yield* outcome
+      const { pageStartedAfterMs, capturedAfterMs, notes, ...attempted } = yield* outcome
       const result: DiagnosticResult = {
         ...attempted,
         notes: [
@@ -1571,9 +1574,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           ...(session.personaId === undefined ? {} : { personaId: session.personaId })
         },
         timingsMs: {
-          session: pageStartedAt - startedAt,
-          page: capturedAt - pageStartedAt,
-          total: (yield* Clock.currentTimeMillis) - startedAt
+          session: pageStartedAfterMs,
+          page: capturedAfterMs - pageStartedAfterMs,
+          total: yield* elapsed
         }
       }
       return result

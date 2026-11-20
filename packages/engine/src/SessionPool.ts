@@ -23,6 +23,7 @@ import * as PersonaLibrary from "./PersonaLibrary.ts"
 import { choose, type Host, memoryBucket, type PersonaUnavailable } from "./PersonaSelection.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayUnavailable, type Route } from "./Relay.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
+import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
 
 /**
@@ -668,17 +669,17 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const personaOses = [...new Set(library?.map((entry) => entry.device.operatingSystem.name))]
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
-      const openedAt = yield* Clock.monotonicTimeNanos
+      const opened = yield* Stopwatch.start
       const deadline = (yield* Clock.currentTimeMillis) +
         Duration.toMillis(freshOptions.checkMaxWait ?? ExitIp.defaultMaxWait)
       const sessionScope = yield* Scope.Scope
       // Added before anything of the Session's, so that it runs after all of
       // them have closed, and the browser time covers their closing.
-      let closedAt: bigint | undefined
+      let closedAfterMs: number | undefined
       yield* Scope.addFinalizer(
         sessionScope,
-        Effect.map(Clock.monotonicTimeNanos, (now) => {
-          closedAt = now
+        Effect.map(opened, (elapsed) => {
+          closedAfterMs = elapsed
         })
       )
 
@@ -827,9 +828,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         location,
         exitCountry,
         transferred: Effect.map(relayPort.transferred, (bytes) => bytes + carriedByClosed),
-        // In whole milliseconds, rounded down, so that Sessions one after
-        // another never add up to more than the time around them.
-        browserMs: Effect.map(Clock.monotonicTimeNanos, (now) => Number(((closedAt ?? now) - openedAt) / 1_000_000n)),
+        browserMs: Effect.suspend(() => closedAfterMs === undefined ? opened : Effect.succeed(closedAfterMs)),
         targets: followed.targets,
         failed: followed.failed,
         openPage
