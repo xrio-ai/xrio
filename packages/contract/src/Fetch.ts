@@ -520,6 +520,49 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
  */
 export const maxPageDepth = 4096
 
+/**
+ * The most elements Xrio's parse of a page of `characters` characters makes
+ * from the page's markup: one for each two of them, and 6. A page whose parse
+ * passes it is not read, as one past `maxPageDepth` is not: the Fetch fails
+ * with `InvalidRequest` naming the bound, not retried and not cached, so
+ * `auto` gets the same failure whichever Mode it read the page in. In `http`
+ * Mode it fails before its Verdict is read, whatever Formats are asked for.
+ *
+ * Markup makes at most one element for each three characters, as `<a>`, but
+ * for the few the parser adds itself, such as a `<body>` for a page with
+ * none, so that only the parser's own copies pass it. A formatting element
+ * such as `<b>` that a page leaves open is opened again inside each later
+ * block, as the HTML standard's algorithm says and browsers do, so a page of
+ * distinct unclosed `<b>`s and small blocks makes elements with the square of
+ * its size: 5 million from 64 KiB, a minute to read. Over about 8,900 saved
+ * pages of 134 real hosts, no parse made more than 0.077 elements a
+ * character, and an empty page makes 3, its `<html>`, `<head>` and `<body>`:
+ * the bound is at least twice what each of them made.
+ *
+ * It counts every element the parse makes, those it drops later included.
+ * The formatting elements it would open again are counted before they are
+ * made, so a page past the bound never makes them. Otherwise the parse stops
+ * in the token that passes the bound, which still finishes: its own element,
+ * those the parser adds with it, as a `<tbody>` and a `<tr>` for a `<td>`,
+ * and the copies the standard's adoption agency makes of misnested
+ * formatting elements for the token, at most 32, for an end tag or for an
+ * `<a>` or `<nobr>` that one still open makes it run.
+ *
+ * What a `<noscript>` holds, read as elements where `maxPageDepth` reads it
+ * so, counts against the page's bound, and in `http` Mode a page with a
+ * `<noscript>` is held to it as its Formats parse it too, with scripting off,
+ * where formatting the `<noscript>` leaves open goes on past it. A page with
+ * shadow roots is parsed again once they are in place, and that parse is
+ * held to the bound of its own length.
+ *
+ * The bound applies in every Mode to the markup Xrio parses, which in
+ * `headless` and `headed` is the document the browser built, written out, so
+ * a page a browser shows can pass it when that markup, parsed again, opens
+ * formatting again in each block, as when the page's script put blocks
+ * inside formatting elements or a shadow root wraps formatting around a slot.
+ */
+export const maxPageElements = (characters: number): number => Math.floor(characters / 2) + 6
+
 export const FetchResponse = Schema.Struct({ data: FetchData, meta: Meta })
 export type FetchResponse = typeof FetchResponse.Type
 

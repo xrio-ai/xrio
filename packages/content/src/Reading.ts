@@ -3,7 +3,7 @@ import { htmlToMarkdown } from "@mdream/js"
 import { FetchData, Format, ResolvedMode } from "@xrio/contract"
 import { Effect, Result, Schema, Struct } from "effect"
 import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.ts"
-import { type PageTooDeep, UnreadableContent } from "./Errors.ts"
+import { type PageRefused, UnreadableContent } from "./Errors.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
@@ -171,15 +171,18 @@ const mayParseOtherwise = (document: Document): boolean => madeNoscript(document
 /**
  * Parses a page as a browser running scripts or not, as `scripting` says,
  * with its shadow roots put where a browser shows them, or fails with
- * `PageTooDeep` for a page that nests deeper than `parseDocument` parses.
+ * `PageTooDeep` or `PageTooManyElements` for a page that nests deeper, or
+ * makes more elements, than `parseDocument` parses.
  */
-const parsePage = (html: string, options: { readonly scripting: boolean }): Result.Result<ParsedPage, PageTooDeep> =>
+const parsePage = (html: string, options: { readonly scripting: boolean }): Result.Result<ParsedPage, PageRefused> =>
   Result.flatMap(parseDocument(html, options), (parsed) => {
     const otherwise = mayParseOtherwise(parsed)
     // Shadow content moved into its host can form what no parser builds,
     // such as a table row outside any table, which the Markdown converter
     // fails on; parsed again, in the mode it was first read in, the page is
-    // one a browser could have parsed.
+    // one a browser could have parsed. It is held to the bounds too, as the
+    // page's first parse is: formatting a shadow root wraps around a slot is
+    // opened again there in each block slotted into it.
     const document = flattenShadowRoots(parsed)
       ? parseDocument(serialize(parsed, { ...options, keepQuirksMode: true }), options)
       : Result.succeed(parsed)
@@ -190,8 +193,8 @@ const parsePage = (html: string, options: { readonly scripting: boolean }): Resu
  * Parses a page as `parsePage` does, in a span of its own, which counts the
  * page's parses: a page read once is parsed once where the Mode allows. A
  * page with shadow roots is written out and parsed again within its parse,
- * as `parsePage` says. A page that nests deeper than Content parses fails
- * with `PageTooDeep`.
+ * as `parsePage` says. A page that nests deeper, or makes more elements,
+ * than Content parses fails with `PageTooDeep` or `PageTooManyElements`.
  */
 const parse = Effect.fn("Content.parse")(function*(html: string, options: { readonly scripting: boolean }) {
   return yield* Effect.try({ try: () => parsePage(html, options), catch: unreadable }).pipe(
@@ -314,10 +317,11 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
 interface InspectedPage {
   readonly signals: PageSignals
   /**
-   * The page as parsed for its signals, left as parsing built it, when the
-   * Formats of the Mode that read it parse it the same way: undefined in
-   * `http` Mode for a page that its Formats may parse otherwise
-   * (`mayParseOtherwise`).
+   * The page as its Formats parse it, left as parsing built it: the parse
+   * for its signals, but in `http` Mode for a page that its Formats parse
+   * otherwise (`mayParseOtherwise`), its parse with scripting off, which the
+   * inspection makes too; undefined for such a page whose parse with
+   * scripting off passes the depth's bound, which its Formats then meet.
    */
   readonly parsed: Document | undefined
 }
@@ -329,15 +333,27 @@ interface InspectedPage {
  * Mode, so that `<noscript>` keeps all it holds inside it, even in `<head>`,
  * and none of it counts. A browser Mode's Formats parse it the same way, and
  * so do `http` Mode's, with scripting off, for a page that `mayParseOtherwise`
- * finds would parse the same: that parse is kept for them.
+ * finds would parse the same: that parse is kept for them. For any other
+ * page in `http` Mode, the inspection parses it with scripting off too, as
+ * its Formats read it, and keeps that parse for them.
  */
 export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: Source, mode: ResolvedMode) {
   yield* pageUrlOf(source)
   const { document, mayParseOtherwise: parsesOtherwise } = yield* parse(source.html, { scripting: true })
+  // A page its Formats parse again with scripting off is parsed so here, as
+  // they will parse it, shadow roots and all, and the parse is kept for
+  // them: formatting its `<noscript>` leaves open goes on past it there, so
+  // that parse can make more elements than this one, and a page past the
+  // bound on elements is refused here, before its Verdict, whatever Formats
+  // are asked for. One past the depth's bound there is left to its Formats,
+  // as `maxPageDepth` says.
+  const formatsParse = mode === "http" && parsesOtherwise
+    ? yield* parse(source.html, { scripting: false }).pipe(
+      Effect.map(({ document: formatted }) => formatted),
+      Effect.catchTag("PageTooDeep", () => Effect.succeed(undefined))
+    )
+    : document
   const signals = yield* Effect.try({ try: () => signalsOf(document), catch: unreadable })
-  const inspected: InspectedPage = {
-    signals,
-    parsed: mode !== "http" || !parsesOtherwise ? document : undefined
-  }
+  const inspected: InspectedPage = { signals, parsed: formatsParse }
   return inspected
 })

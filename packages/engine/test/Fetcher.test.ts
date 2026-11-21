@@ -291,6 +291,7 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   PageCrashed: new Page.PageCrashed({ url: "https://a.test/" }),
   UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" }),
   PageTooDeep: new Content.PageTooDeep({ maxDepth: 4096 }),
+  PageTooManyElements: new Content.PageTooManyElements({ characters: 1022, maxElements: 517 }),
   InvalidSelector: new Page.InvalidSelector({ selector: "p[[" })
 }
 
@@ -323,6 +324,11 @@ describe("diagnosticError", () => {
           type: "InvalidRequest",
           message:
             "The page holds more than 4,096 elements open inside one another, more than Xrio parses, so no Format of it can be made"
+        },
+        PageTooManyElements: {
+          type: "InvalidRequest",
+          message:
+            "The page makes more than 517 elements from its 1,022 characters, one for each two characters and 6, more than Xrio parses, so no Format of it can be made"
         },
         InvalidSelector: { type: "InvalidRequest", message: "The browser cannot read the selector p[[" }
       }
@@ -503,7 +509,9 @@ describe("refusedPageOf", () => {
       )
       assert.isUndefined(carried)
       assert.deepStrictEqual(reasons, [
-        `it could not be read into its Formats: it holds more than ${maxPageDepth} elements open inside one another`
+        `it could not be read into its Formats: it holds more than ${
+          maxPageDepth.toLocaleString("en-US")
+        } elements open inside one another`
       ])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 

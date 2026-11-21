@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type Format, maxPageDepth, type ResolvedMode } from "@xrio/contract"
+import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "@xrio/contract"
 import { Duration, Effect, Fiber, Layer, Logger, Option, Scheduler, Tracer } from "effect"
 import { execFileSync, spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -47,14 +47,16 @@ const parses = (spans: ReadonlyArray<Tracer.Span>) => spans.filter((span) => spa
 const rendersParsed = (spans: ReadonlyArray<Tracer.Span>) =>
   spans.filter((span) => span.name === "Content.render").map((span) => span.attributes.get("content.parsed"))
 
-// Pages read once, and whether their Formats parse them again after their
-// inspection: only in `http` Mode, for a page whose parse made a `<noscript>`.
+// Pages read once, and whether their inspection parses them twice: only in
+// `http` Mode, for a page whose parse made a `<noscript>`, which is parsed
+// again with scripting off, as its Formats read it, and that parse kept for
+// them, so that they never parse it again.
 const articleWithoutNoscript = Pages.article.replace("<noscript>Please turn on JavaScript.</noscript>", "")
 const onceAndAgain: ReadonlyArray<
-  { readonly name: string; readonly html: string; readonly mode: ResolvedMode; readonly parsedAgain: boolean }
+  { readonly name: string; readonly html: string; readonly mode: ResolvedMode; readonly parsedTwice: boolean }
 > = [
-  { name: "in a browser Mode", html: Pages.article, mode: "headless", parsedAgain: false },
-  { name: "in http Mode without <noscript>", html: articleWithoutNoscript, mode: "http", parsedAgain: false },
+  { name: "in a browser Mode", html: Pages.article, mode: "headless", parsedTwice: false },
+  { name: "in http Mode without <noscript>", html: articleWithoutNoscript, mode: "http", parsedTwice: false },
   {
     name: "in http Mode with <noscript> written only in a comment and a script",
     html: Pages.articleWith(
@@ -62,24 +64,24 @@ const onceAndAgain: ReadonlyArray<
       `<!-- <noscript> --><script>const fallback = "<noscript>"</script><p>No fallback here.</p>`
     ),
     mode: "http",
-    parsedAgain: false
+    parsedTwice: false
   },
-  { name: "with shadow roots, in a browser Mode", html: Pages.webComponents, mode: "headless", parsedAgain: false },
+  { name: "with shadow roots, in a browser Mode", html: Pages.webComponents, mode: "headless", parsedTwice: false },
   {
     name: "in http Mode as a page of frames without <noscript>",
     html: `<head><title>Old site</title></head><frameset><frame src="/main.html"></frameset>`,
     mode: "http",
-    parsedAgain: false
+    parsedTwice: false
   },
   {
     name: "in http Mode as a page of frames that writes <noscript> only in a comment and a script",
     html:
       `<head><title>Old site</title><!-- <noscript> --><script>const fallback = "<noscript>"</script></head><frameset><frame src="/main.html"></frameset>`,
     mode: "http",
-    parsedAgain: false
+    parsedTwice: false
   },
-  { name: "with shadow roots, in http Mode", html: Pages.webComponents, mode: "http", parsedAgain: false },
-  { name: "in http Mode with <noscript>", html: Pages.articleInNoscript, mode: "http", parsedAgain: true },
+  { name: "with shadow roots, in http Mode", html: Pages.webComponents, mode: "http", parsedTwice: false },
+  { name: "in http Mode with <noscript>", html: Pages.articleInNoscript, mode: "http", parsedTwice: true },
   {
     // A host's children that fill no slot go when its shadow root is put in
     // place, and with them this `<noscript>`, which still changed the parse.
@@ -87,7 +89,7 @@ const onceAndAgain: ReadonlyArray<
     html:
       `<div><template shadowrootmode="open"><p>Shadow text.</p></template><noscript></div><p>Outside text.</p></noscript>`,
     mode: "http",
-    parsedAgain: true
+    parsedTwice: true
   },
   {
     // With scripting on, the `<frameset>` takes away the body that holds the
@@ -96,7 +98,7 @@ const onceAndAgain: ReadonlyArray<
     html:
       `<head><title>Old site</title></head><noscript>Please turn on JavaScript.</noscript><frameset><frame src="/main.html"></frameset>`,
     mode: "http",
-    parsedAgain: true
+    parsedTwice: true
   }
 ]
 
@@ -150,13 +152,14 @@ const startWorkersProcess = async () => {
 const inProcess: Layer.Layer<Content.Content> = Content.layer
 
 describe("Content.inspect", () => {
-  it.effect("parses a page once for its signals and its Formats, but an http page with <noscript>", () =>
+  it.effect("parses a page once for its signals and its Formats, and an http page with <noscript> twice, for both", () =>
     Effect.gen(function*() {
-      for (const { name, html, mode, parsedAgain } of onceAndAgain) {
+      for (const { name, html, mode, parsedTwice } of onceAndAgain) {
         const { spans, value } = yield* spansOf(readBothWays(html, mode))
-        // The inspected page and its render, then the page rendered on its own.
-        assert.strictEqual(parses(spans), parsedAgain ? 3 : 2, name)
-        assert.deepStrictEqual(rendersParsed(spans), [parsedAgain, true], name)
+        // The inspected page, parsed once or twice, and its render, which parses
+        // it no more, then the page rendered on its own.
+        assert.strictEqual(parses(spans), parsedTwice ? 3 : 2, name)
+        assert.deepStrictEqual(rendersParsed(spans), [false, true], name)
         assert.deepStrictEqual(value.rendered, value.renderedAlone, name)
       }
       // Its signals leave `<noscript>` out, and its Formats keep it.
@@ -223,13 +226,34 @@ describe("Content.layerWorkers", () => {
   )
 
   it.live(
-    "parses a page once in its worker for its signals and its Formats, but an http page with <noscript>",
+    "fails a page that makes more elements than Content parses with PageTooManyElements, in its inspection and its render",
     () =>
       Effect.gen(function*() {
-        for (const { name, html, mode, parsedAgain } of onceAndAgain) {
+        const content = yield* Content.Content
+        const html = `<!doctype html><body><p>${Array.from({ length: 38 }, (_, n) => `<b class=${n}>`).join("")}</p>${
+          "<p>x".repeat(130)
+        }`
+        const source = { html, url: pageUrl }
+        const expected = new Content.PageTooManyElements({
+          characters: html.length,
+          maxElements: maxPageElements(html.length)
+        })
+        const inspected = yield* Effect.flip(Effect.scoped(content.inspect(source, { mode: "http" })))
+        assert.deepStrictEqual(inspected, expected)
+        const rendered = yield* Effect.flip(content.render(source, { formats: ["text"], fullPage: true, mode: "http" }))
+        assert.deepStrictEqual(rendered, expected)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live(
+    "renders a page in its worker from the parse its inspection kept there, an http page with <noscript> too",
+    () =>
+      Effect.gen(function*() {
+        for (const { name, html, mode } of onceAndAgain) {
           const expected = yield* readBothWays(html, mode).pipe(Effect.provide(inProcess))
           const { spans, value } = yield* spansOf(readBothWays(html, mode))
-          assert.deepStrictEqual(rendersParsed(spans), [parsedAgain, true], name)
+          assert.deepStrictEqual(rendersParsed(spans), [false, true], name)
           assert.deepStrictEqual(value, expected, name)
         }
       }).pipe(Effect.provide(Content.layerWorkers({ size: 2, smallPage: 0 }))),

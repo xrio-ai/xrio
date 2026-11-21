@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { maxPageDepth } from "@xrio/contract"
+import { maxPageDepth, maxPageElements } from "@xrio/contract"
 import { Result } from "effect"
 import { parseHTML } from "linkedom"
 import {
@@ -10,7 +10,7 @@ import {
   Parser,
   type Token
 } from "parse5"
-import { PageTooDeep } from "./Errors.ts"
+import { PageTooDeep, PageTooManyElements } from "./Errors.ts"
 
 // DOM node types, from the DOM standard: Node has no DOM globals to name them.
 const elementNode = 1
@@ -144,9 +144,20 @@ const elementOf = (document: Document, source: Parse5.Element): Element => {
   return element
 }
 
-// The parsers that held more open than their bound allows, which build
-// nothing more.
+// The parsers that held more open than their bound allows, or made more
+// elements, which build nothing more.
 const pastTheBound = new WeakSet<Parser<DefaultTreeAdapterMap>>()
+
+/**
+ * How many more elements a page's parses may make, which `parseWithin`
+ * counts down as each is made: those of the page's document and of what each
+ * of its `<noscript>`s holds, read again as elements.
+ */
+export type ElementBudget = { left: number }
+
+// Each parser's budget, which `BoundedParser` reads before it opens again the
+// formatting elements its list holds.
+const budgets = new WeakMap<Parser<DefaultTreeAdapterMap>, ElementBudget>()
 
 /**
  * parse5's parser of documents and fragments, which builds nothing more once
@@ -184,6 +195,46 @@ class BoundedParser extends Parser<DefaultTreeAdapterMap> {
   override onEof(token: Token.EOFToken): void {
     if (!pastTheBound.has(this)) super.onEof(token)
   }
+  /**
+   * Opens again, as the HTML standard's algorithm does, each formatting
+   * element in the list that is no longer open, the newest first, up to a
+   * marker or to one still open: one call can open as many as the list
+   * holds. So the budget is checked first, and a call that would pass it
+   * opens none and stops the parse, which so never makes those elements.
+   * The name is parse5's, which its parser calls wherever the standard says
+   * to reconstruct them.
+   */
+  // oxlint-disable-next-line eslint/no-underscore-dangle
+  override _reconstructActiveFormattingElements(): void {
+    if (pastTheBound.has(this)) return
+    const budget = budgets.get(this)
+    if (budget !== undefined) {
+      let reopened = 0
+      for (const entry of this.activeFormattingElements.entries) {
+        if (!("element" in entry) || this.openElements.contains(entry.element)) break
+        reopened++
+      }
+      if (reopened > budget.left) {
+        budget.left = -1
+        pastTheBound.add(this)
+        this.tokenizer.pause()
+        return
+      }
+    }
+    // oxlint-disable-next-line eslint/no-underscore-dangle
+    super._reconstructActiveFormattingElements()
+  }
+  /**
+   * Inserts text, but nothing once the parse is past a bound: text a table
+   * held back is inserted in a loop within the one call that ends it, which
+   * goes on after the bound was passed, as the tokenizer's pause does not
+   * reach it.
+   */
+  // oxlint-disable-next-line eslint/no-underscore-dangle
+  override _insertCharacters(token: Token.CharacterToken): void {
+    // oxlint-disable-next-line eslint/no-underscore-dangle
+    if (!pastTheBound.has(this)) super._insertCharacters(token)
+  }
 }
 
 /**
@@ -191,7 +242,10 @@ class BoundedParser extends Parser<DefaultTreeAdapterMap> {
  * or off as `options` says, with the default tree adapter, as told of each
  * element the parse makes (`made`), and returns the parser once it
  * has read all of `html`, or undefined when it held more than `room`
- * elements open at once: the parse stops there. The parser's stack of open
+ * elements open at once, or made more than `options.elements` had left: the
+ * parse stops there. Each element the parse makes is counted as the tree
+ * adapter makes it, the parser's own copies included, such as the formatting
+ * elements it opens again, so that count is exact too. The parser's stack of open
  * elements tells its tree adapter of every element it pushes or pops, so the
  * count is exact. Past the bound, a `BoundedParser` drops every token handed
  * to it after the call in which the bound was passed, and the tokenizer
@@ -216,26 +270,39 @@ class BoundedParser extends Parser<DefaultTreeAdapterMap> {
 export const parseWithin = (
   html: string,
   room: number,
-  options: { readonly scripting: boolean; readonly fragment: boolean },
-  made: (element: Parse5.Element) => void = () => undefined
+  options: { readonly scripting: boolean; readonly fragment: boolean; readonly elements?: ElementBudget },
+  made: (element: Parse5.Element) => void = () => undefined,
+  inserted: () => void = () => undefined
 ): Parser<DefaultTreeAdapterMap> | undefined => {
   // A fragment's parser opens its own `<html>` as it is made, before it can
   // be stopped, so a bound that holds not even that is passed at once.
   if (room < 1) return undefined
   let open = 0
   let parser: Parser<DefaultTreeAdapterMap> | undefined
+  const { elements } = options
+  const stop = () => {
+    if (parser === undefined || pastTheBound.has(parser)) return
+    pastTheBound.add(parser)
+    parser.tokenizer.pause()
+  }
   const treeAdapter: typeof defaultTreeAdapter = {
     ...defaultTreeAdapter,
     createElement: (tagName, namespaceURI, attrs) => {
       const element = defaultTreeAdapter.createElement(tagName, namespaceURI, attrs)
       made(element)
+      if (elements !== undefined && --elements.left < 0) stop()
       return element
     },
+    insertText: (parent, text) => {
+      inserted()
+      defaultTreeAdapter.insertText(parent, text)
+    },
+    insertTextBefore: (parent, text, before) => {
+      inserted()
+      defaultTreeAdapter.insertTextBefore(parent, text, before)
+    },
     onItemPush: () => {
-      open++
-      if (open <= room || parser === undefined || pastTheBound.has(parser)) return
-      pastTheBound.add(parser)
-      parser.tokenizer.pause()
+      if (++open > room) stop()
     },
     onItemPop: () => void open--
   }
@@ -245,6 +312,9 @@ export const parseWithin = (
   parser = options.fragment
     ? BoundedParser.getFragmentParser(null, parserOptions)
     : new BoundedParser(parserOptions)
+  // A fragment's own `<html>`, made with its parser, can be the element past the budget.
+  if (elements !== undefined && elements.left < 0) return undefined
+  if (elements !== undefined) budgets.set(parser, elements)
   parser.tokenizer.write(html, true)
   return pastTheBound.has(parser) ? undefined : parser
 }
@@ -260,12 +330,19 @@ export const parseWithin = (
  * itself as the context, it reads it as text again. A fragment's parser
  * holds an `<html>` of its own open beneath what it reads, which takes no
  * level in the page.
+ *
+ * It makes at most what the page's budget, `elements`, has left, which the
+ * page's document's parse shares, or undefined when it makes more.
  */
-const noscriptContentOf = (noscript: Parse5.Element, depth: number): Parse5.DocumentFragment | undefined =>
+const noscriptContentOf = (
+  noscript: Parse5.Element,
+  depth: number,
+  elements: ElementBudget
+): Parse5.DocumentFragment | undefined =>
   parseWithin(
     noscript.childNodes.map((child) => "value" in child ? child.value : "").join(""),
     maxPageDepth - depth + 1,
-    { scripting: false, fragment: true }
+    { scripting: false, fragment: true, elements }
   )?.getFragment()
 
 // The documents `parseDocument` read in quirks mode, as an old or missing
@@ -323,25 +400,33 @@ export const madeNoscript = (document: Document): boolean => noscriptDocuments.h
  * A page whose parse holds more than `maxPageDepth` elements open inside one
  * another, counting those a `<noscript>` read again holds from where it
  * sits, is not parsed: its parse stops there, as `parseWithin` says, and it
- * fails with `PageTooDeep`.
+ * fails with `PageTooDeep`. So is one whose parse makes more elements than
+ * `maxPageElements` gives for its length: it fails with
+ * `PageTooManyElements`, counting with scripting what each `<noscript>`
+ * holds, read again, in whatever Mode the page was read.
  */
 export const parseDocument = (
   html: string,
   options: { readonly scripting: boolean }
-): Result.Result<Document, PageTooDeep> => {
+): Result.Result<Document, PageTooDeep | PageTooManyElements> => {
   let noscript = false
-  const tooDeep = Result.fail(new PageTooDeep({ maxDepth: maxPageDepth }))
+  const elements: ElementBudget = { left: maxPageElements(html.length) }
+  // Which bound the parse stopped at: the elements, when they ran out.
+  const refused = () =>
+    elements.left < 0
+      ? Result.fail(new PageTooManyElements({ characters: html.length, maxElements: maxPageElements(html.length) }))
+      : Result.fail(new PageTooDeep({ maxDepth: maxPageDepth }))
   // Told of each element the parse makes, which the copy below cannot see
   // once a `<frameset>` has taken it out.
   const parsed = parseWithin(
     html.toWellFormed(),
     maxPageDepth,
-    { scripting: options.scripting, fragment: false },
+    { scripting: options.scripting, fragment: false, elements },
     (element) => {
       if (element.tagName === "noscript" && element.namespaceURI === HtmlStandard.NS.HTML) noscript = true
     }
   )
-  if (parsed === undefined) return tooDeep
+  if (parsed === undefined) return refused()
   const source = parsed.document
   const hasDoctype = source.childNodes.some((node) => node.nodeName === "#documentType")
   const { document } = parseHTML(hasDoctype ? "<!DOCTYPE html><html></html>" : "<html></html>")
@@ -373,8 +458,8 @@ export const parseDocument = (
           pending.push({ from: child, into: copy, depth, scripting: entry.scripting })
           continue
         }
-        const content = noscriptContentOf(child, depth)
-        if (content === undefined) return tooDeep
+        const content = noscriptContentOf(child, depth, elements)
+        if (content === undefined) return refused()
         pending.push({ from: content, into: copy, depth, scripting: false })
       }
     }

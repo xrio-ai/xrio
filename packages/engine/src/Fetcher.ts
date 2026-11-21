@@ -256,9 +256,17 @@ export class Fetcher extends Context.Service<Fetcher, {
    * too large to read, is the error `InvalidRequest`, which says which,
    * whatever the Retry Rules say: another Session would get the same file.
    * So is a page whose elements nest deeper than Xrio parses
-   * (`maxPageDepth`), which names the bound: the parse its Verdict is read
-   * from stops there, so the attempt ends with no Verdict for the Retry Rules
-   * to act on.
+   * (`maxPageDepth`), or that makes more elements than Xrio parses for its
+   * length (`maxPageElements`), which names the bound: the parse its Verdict
+   * is read from stops there, so the attempt ends with no Verdict for the
+   * Retry Rules to act on. In `http` Mode, a page with a `<noscript>` is also
+   * parsed in its inspection with scripting off, as its Formats parse it: one
+   * that makes too many elements there ends the attempt the same way, before
+   * its Verdict, while one that nests too deep there is read for its Verdict,
+   * and fails the same way only once a Format other than `rawHtml`, which
+   * needs no parse, is made of it. A page whose Verdict was a refusal and
+   * whose Formats pass the depth's bound so ends `Blocked` all the same, with
+   * no `page`.
    *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn, though one the browser fails
@@ -990,11 +998,11 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
       })),
       // Whatever the render fails with, a defect included, the page is left out, and the block stays.
       Effect.catch((error) =>
-        leftOut(`it could not be read into its Formats: ${
-          error._tag === "PageTooDeep"
-            ? `it holds more than ${error.maxDepth} elements open inside one another`
-            : error.reason
-        }`)
+        leftOut(
+          `it could not be read into its Formats: ${
+            error._tag === "UnreadableContent" ? error.reason : `it ${Content.refusalOf(error)}`
+          }`
+        )
       ),
       // Nothing of a defect is put in the log, which it could carry the page's data into, or fail to be written as.
       Effect.catchDefect(() => leftOut("it could not be read into its Formats: an unexpected failure"))
@@ -1267,15 +1275,16 @@ export type DiagnosisFailure =
   | Page.PageCrashed
   | Content.UnreadableContent
   | Content.PageTooDeep
+  | Content.PageTooManyElements
   | Page.InvalidSelector
 
 /**
  * The errors of a diagnosis that it, and a Fetch, report as `Internal`: all
  * but a crashed renderer, which is `NavigationFailed`, and a selector the
- * browser cannot read, the caller's mistake, and a page that nests deeper
- * than Xrio parses, each `InvalidRequest`.
+ * browser cannot read, the caller's mistake, and a page that nests deeper,
+ * or makes more elements, than Xrio parses, each `InvalidRequest`.
  */
-type InternalFailure = Exclude<DiagnosisFailure, Page.PageCrashed | Page.InvalidSelector | Content.PageTooDeep>
+type InternalFailure = Exclude<DiagnosisFailure, Page.PageCrashed | Page.InvalidSelector | Content.PageRefused>
 
 /**
  * The message of the `Internal` error a Fetch reports for each of these
@@ -1363,17 +1372,18 @@ const actionsOnPdf = (url: string, actions: Action.Prepared) =>
 const selectorRefused = (error: Page.InvalidSelector) => `The browser cannot read the selector ${error.selector}`
 
 /**
- * The message of the `InvalidRequest` for a page that nests deeper than Xrio
- * parses, which `page` names: the bound, and that no Format of it can be made.
+ * The message of the `InvalidRequest` for a page that nests deeper, or makes
+ * more elements, than Xrio parses, which `page` names: the bound, and that no
+ * Format of it can be made.
  */
-const tooDeepRefusal = (page: string, error: Content.PageTooDeep) =>
-  `${Content.pageTooDeepMessage(page, error)}, so no Format of it can be made`
+const parseRefusal = (page: string, error: Content.PageRefused) =>
+  `${Content.refusalMessage(page, error)}, so no Format of it can be made`
 
 /**
  * A typed operation failure, without browser protocol payloads: a crashed
  * renderer is `NavigationFailed` with `PAGE_CRASHED`, a selector the browser
- * cannot read and a page that nests deeper than Xrio parses are
- * `InvalidRequest`, as in a Fetch, and every other error is `Internal`, with
+ * cannot read and a page that nests deeper, or makes more elements, than
+ * Xrio parses are `InvalidRequest`, as in a Fetch, and every other error is `Internal`, with
  * the message a Fetch's `Internal` gives it.
  */
 export const diagnosticError = (error: DiagnosisFailure): NonNullable<DiagnosticResult["error"]> =>
@@ -1381,8 +1391,8 @@ export const diagnosticError = (error: DiagnosisFailure): NonNullable<Diagnostic
     ? { type: "NavigationFailed", message: "PAGE_CRASHED" }
     : error._tag === "InvalidSelector"
     ? { type: "InvalidRequest", message: selectorRefused(error) }
-    : error._tag === "PageTooDeep"
-    ? { type: "InvalidRequest", message: tooDeepRefusal("The page", error) }
+    : error._tag === "PageTooDeep" || error._tag === "PageTooManyElements"
+    ? { type: "InvalidRequest", message: parseRefusal("The page", error) }
     : { type: "Internal", message: internalMessage(error) }
 
 /**
@@ -3153,8 +3163,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       ),
       Effect.catchTag("UnreadableContent", internal),
       Effect.catchTag(
-        "PageTooDeep",
-        (error) => Effect.fail(new InvalidRequest({ message: tooDeepRefusal(withoutQuery(url), error) }))
+        ["PageTooDeep", "PageTooManyElements"],
+        (error) => Effect.fail(new InvalidRequest({ message: parseRefusal(withoutQuery(url), error) }))
       ),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTags(failures()),

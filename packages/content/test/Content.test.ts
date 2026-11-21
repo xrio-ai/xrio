@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type Format, maxPageDepth, type ResolvedMode } from "@xrio/contract"
+import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "@xrio/contract"
 import { Effect } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
@@ -27,12 +27,24 @@ const render = (
     )
   }).pipe(Effect.provide(Content.layer))
 
-/** Measures what a page shows with the Content service that runs in this process. */
-const inspect = (html: string) =>
+/** Measures what a page shows, read in `mode`, with the Content service that runs in this process. */
+const inspect = (html: string, mode: ResolvedMode = "headless") =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    return (yield* Effect.scoped(content.inspect({ html, url: pageUrl }, { mode: "headless" }))).signals
+    return (yield* Effect.scoped(content.inspect({ html, url: pageUrl }, { mode }))).signals
   }).pipe(Effect.provide(Content.layer))
+
+// Refused at the bound of `characters`: the page's own length, or,
+// for a page with shadow roots, that of the page written out once
+// they are in place, which is parsed again and passes the bound.
+const refusedIn = (html: string, mode: ResolvedMode, characters = html.length) =>
+  Effect.gen(function*() {
+    const expected = new Content.PageTooManyElements({ characters, maxElements: maxPageElements(characters) })
+    const inspected = yield* Effect.flip(inspect(html, mode))
+    const rendered = yield* Effect.flip(render(html, ["text"], { mode, fullPage: true }))
+    assert.deepStrictEqual(inspected, expected, `${mode} inspection`)
+    assert.deepStrictEqual(rendered, expected, `${mode} render`)
+  })
 
 // What surrounds the article: navigation, a cookie banner, a sidebar, a
 // footer, the no-script message, scripts and an editor's comment.
@@ -729,6 +741,76 @@ describe("Content.render, large and deep pages", () => {
         assert.deepStrictEqual(inspected, new Content.PageTooDeep({ maxDepth: maxPageDepth }))
       }),
     { timeout: 60_000 }
+  )
+
+  it.effect(
+    "fails a page that makes more elements than Content parses with PageTooManyElements, in its render and its inspection",
+    () =>
+      Effect.gen(function*() {
+        // 38 `<b>`s, which the parser opens again in each `<p>x` after them.
+        const page = `<!doctype html><body><p>${Array.from({ length: 38 }, (_, n) => `<b class=${n}>`).join("")}</p>${
+          "<p>x".repeat(130)
+        }`
+        const expected = new Content.PageTooManyElements({
+          characters: page.length,
+          maxElements: maxPageElements(page.length)
+        })
+        for (const mode of ["http", "headless"] as const) {
+          assert.deepStrictEqual(yield* Effect.flip(render(page, ["text"], { mode, fullPage: true })), expected, mode)
+          const inspected = yield* Effect.flip(inspect(page, mode))
+          assert.deepStrictEqual(inspected, expected, mode)
+        }
+      })
+  )
+
+  it.effect(
+    "refuses in every Mode a page whose <noscript> or shadow roots make too many elements, in its inspection and its render",
+    () =>
+      Effect.gen(function*() {
+        const modes = ["http", "headless", "headed"] as const
+        // What a `<noscript>` holds is parsed as elements in every Mode, the
+        // text of one with scripting on, and counts against the page's bound.
+        const inside = `<p>${Array.from({ length: 38 }, (_, n) => `<b class=${n}>`).join("")}</p>${"<p>x".repeat(130)}`
+        const page = `<!doctype html><body><p>Shown</p><noscript>${inside}</noscript>`
+        // Without scripting, formatting a `<noscript>` leaves open goes on past
+        // it.
+        const across = `<!doctype html><body><noscript>${
+          Array.from({ length: 30 }, (_, n) => `<b class=${n}>`).join("")
+        }</noscript>${"<p>x".repeat(60)}`
+        // A shadow root, put in place, can put the host's paragraphs in a
+        // paragraph of open `<b>`s, which the parse of the page as it is
+        // composed opens again in each.
+        const slotted = `<!doctype html><body><div><template shadowrootmode="open"><p>${
+          Array.from({ length: 30 }, (_, n) => `<b class=${n}>`).join("")
+        }<slot></slot></p></template>${"<p>x</p>".repeat(40)}</div>`
+        const padded = slotted.replace("</div>", `<p slot="nowhere">${"y".repeat(2000)}</p></div>`)
+        const throughShadow = `<!doctype html><body><div><template shadowrootmode="open"><p>${
+          Array.from({ length: 30 }, (_, n) => `<b class=${n}>`).join("")
+        }<slot></slot></p></template><noscript>${"<p>x</p>".repeat(40)}</noscript></div>`
+        for (const mode of modes) {
+          yield* refusedIn(page, mode)
+          // 765 characters as sent, 922 written out with the shadow root in place.
+          yield* refusedIn(slotted, mode, 922)
+          // A child assigned to no slot, which the composed page leaves out,
+          // makes the page as sent long enough for its own bound to hold it:
+          // the parse of the composed page is what refuses it.
+          yield* refusedIn(padded, mode, 922)
+        }
+        yield* refusedIn(across, "http")
+        // 786 characters as sent, 943 written out with the shadow root in
+        // place and the `<noscript>` parsed with scripting off.
+        yield* refusedIn(throughShadow, "http", 943)
+        // Composed, a shadow root 2,050 deep with a slot at its bottom and the
+        // host's child 2,050 deep in it nest past the bound on depth, which
+        // the parse of the page as it is composed holds them to.
+        const composedDeep = `<!doctype html><body><div><template shadowrootmode="open">${
+          "<div>".repeat(2050)
+        }<slot></slot>${"</div>".repeat(2050)}</template>${"<div>".repeat(2050)}Bottom${"</div>".repeat(2050)}</div>`
+        for (const mode of modes) {
+          const refused = yield* Effect.flip(render(composedDeep, ["text"], { mode, fullPage: true }))
+          assert.deepStrictEqual(refused, new Content.PageTooDeep({ maxDepth: maxPageDepth }), mode)
+        }
+      })
   )
 })
 

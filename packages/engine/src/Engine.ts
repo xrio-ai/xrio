@@ -189,15 +189,16 @@ export interface EngineOptions {
    * for it, one such read at a time, each in a turn of the event loop of its
    * own; a page inspected in a worker is rendered there, from the parse that
    * worker holds. Nothing can stop a read on the Engine's thread once it
-   * runs, and every Fetch waits while it does. Under 1,024 characters, over
-   * the pages made to cost the most, the longest an inspection and its render
-   * took together in the CI runner's image was 55 ms, and 93 ms beside 64
-   * busy processes, and the thread takes each in a turn of its own. Ten such
-   * pages at once, read through Content's worker layer with its one worker
-   * kept busy, so that each was read on the calling thread, left at most
-   * 54 ms between the runs of a timer due every millisecond, and 44 to 94 ms
-   * beside 64 busy processes, but once 164 ms; such a gap can span more than
-   * one read, and the timer alone left up to 4.7 ms under load. The default
+   * runs, and every Fetch waits while it does. Under 1,024 characters, in
+   * its steady reads, the costliest page still read took at most 58 ms for
+   * an inspection and its render together in the CI runner's image, and
+   * 94 ms beside 64 busy processes, and the thread takes each in a turn of
+   * its own. Ten such pages at once, read through Content's worker layer
+   * with its one worker kept busy, so that each was read on the calling
+   * thread, each read timed, held it at most 96 ms for one read, and 114 ms
+   * beside the load. A major collection by V8 can add about a fifth of a
+   * second to any read on the Engine's thread, as to anything else it does,
+   * whatever the page's size. The default
    * politeness limits pace the starts of the attempts of a Fetch's Site, the
    * Site of the URL it asks for: at most one a second,
    * with at most two in flight. Each attempt can read its page more than

@@ -15,7 +15,16 @@ import {
 import type { PageSignals } from "./Signals.ts"
 import * as Workers from "./Workers.ts"
 
-export { PageTooDeep, pageTooDeepMessage, ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
+export {
+  type PageRefused,
+  PageTooDeep,
+  PageTooManyElements,
+  ReadFailure,
+  refusalMessage,
+  refusalOf,
+  UnreadableContent,
+  UnreadablePdf
+} from "./Errors.ts"
 export type { FormatOptions, Rendered, RenderOptions, Source } from "./Reading.ts"
 export { isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"
@@ -23,12 +32,14 @@ export { captchaSelector, refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"
 
 /**
- * A page measured for its Verdict, which renders from the parse its signals
- * were read from, so that a page read once is parsed once: in every browser
- * Mode, and in `http` Mode for a page whose Formats, parsed with scripting
- * off, would build the same tree: every page whose parse made no
- * `<noscript>` element, kept in the document or not. Its first render cleans
- * that parse; any later one parses the page again.
+ * A page measured for its Verdict, which keeps the parse its first render
+ * cleans, so that a page read once is parsed no more than its Formats need.
+ * In every browser Mode, and in `http` Mode for a page whose parse made no
+ * `<noscript>` element, kept in the document or not, that is the parse its
+ * signals were read from. In `http` Mode for any other page, whose Formats
+ * parse it with scripting off into another tree, the inspection makes that
+ * parse too and keeps it, but none when that parse passes `maxPageDepth`,
+ * which its render then meets. Any later render parses the page again.
  */
 export interface Inspected {
   /** What the whole page shows, for judging its Verdict. */
@@ -48,7 +59,9 @@ export class Content extends Context.Service<Content, {
    * Makes the requested Formats of a page. Any Format but `rawHtml` is made
    * from the page's parse, so a render that asks for one fails with
    * `PageTooDeep` for a page that holds more elements open inside one another
-   * than `maxPageDepth`, as an inspection, which always parses, does.
+   * than `maxPageDepth`, and with `PageTooManyElements` for one whose parse
+   * makes more than `maxPageElements` gives for its length, as an
+   * inspection, which always parses, does.
    */
   readonly render: (source: Source, options: RenderOptions) => Effect.Effect<Rendered, ReadFailure>
   /**
@@ -182,13 +195,19 @@ export const layer = Layer.effect(Content)(
 // it there. Nothing can stop a read on the calling thread, as a worker can be
 // ended, and every Fetch waits while it runs, so the threshold is set by what
 // the costliest page below it takes: a page of nested lists, tables or divs
-// within the depths Content searches costs far more than its size suggests. In
-// the CI runner's image, each page made to cost the most was read five times,
-// each read an inspection and its render, timed by the wall clock. The longest
-// read under 1,024 characters took 55 ms on a quiet host and 93 ms beside 64
-// busy processes, against 219 and 326 ms under 2,048 and 519 and 816 ms under
-// 16,384. What the calling thread is kept for, such as
-// the line of text a check of the Exit IP reads, is far under it.
+// within the depths Content searches costs far more than its size suggests, and
+// one that has the parser open its formatting elements again in every block
+// more still, until `maxPageElements` refuses it. In the CI runner's image,
+// each page made to cost the most was read five times, each read an inspection
+// and its render, timed by the wall clock. In its steady reads, the costliest
+// page under 1,024 characters still read, a chain of divs, took at most 58 ms
+// on a quiet host and 94 ms beside 64 busy processes, and every page that
+// opens its formatting elements again was refused in under 6 ms. A major
+// collection by V8 can add about a fifth of a second to any read on the
+// calling thread, as to anything else it does: that is set by the process's
+// heap, not by the page, and no threshold removes it. What the calling thread
+// is kept for, such as the line of text a check of the Exit IP reads, is far
+// under 1,024 characters.
 const defaultSmallPage = 1024
 
 /**

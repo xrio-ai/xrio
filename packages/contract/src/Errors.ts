@@ -44,7 +44,8 @@ const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
  * The request itself is malformed or asks for something unsupported, or its
  * URL answers with something Xrio cannot make Formats of, such as a file to
  * download, a PDF it cannot read, or a page whose elements nest deeper than
- * Xrio reads (`maxPageDepth`), or its page does not stay on one document
+ * Xrio reads (`maxPageDepth`) or that makes more elements than Xrio reads
+ * for its length (`maxPageElements`), or its page does not stay on one document
  * while its Screenshot is taken.
  */
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {

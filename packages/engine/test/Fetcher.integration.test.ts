@@ -227,6 +227,62 @@ const site = makeTextSite({
   // `<html>` and `<body>` beneath them. Chrome places elements past 512
   // levels beside their parent, so the page it shows nests no deeper.
   "/deep": html(200, page(`${"<div>".repeat(4096)}Bottom`)),
+  // 38 distinct `<b>`s left open in a closed `<p>`, then 200 blocks, inside
+  // each of which the parser opens all of them again: far more elements than
+  // the page's 1,300 or so characters, which a browser writes out as it built
+  // them, each `<b>` again in each block.
+  "/reopened": html(
+    200,
+    page(`<p>${Array.from({ length: 38 }, (_, n) => `<b class=${n}>`).join("")}</p>${"<p>x".repeat(200)}`)
+  ),
+  // A `<noscript>` that leaves 38 distinct `<b>`s open, then 200 blocks: with
+  // scripting off they are opened again in each block, with scripting on the
+  // `<noscript>` holds them as text.
+  "/reopened-after-noscript": html(
+    200,
+    page(`<noscript>${Array.from({ length: 38 }, (_, n) => `<b class=${n}>`).join("")}</noscript>${"<p>x".repeat(200)}`)
+  ),
+  // A shadow root that, put in place, puts a `<noscript>`'s paragraphs in a
+  // paragraph of 30 open `<b>`s, which the page parsed again opens in each.
+  "/reopened-through-shadow": html(
+    200,
+    page(
+      `<div><template shadowrootmode="open"><p>${
+        Array.from({ length: 30 }, (_, n) => `<b class=${n}>`).join("")
+      }<slot></slot></p></template><noscript>${"<p>x</p>".repeat(40)}</noscript></div>`
+    )
+  ),
+  // A shadow root whose slot sits in a paragraph of 30 open `<b>`s, and 40
+  // paragraphs slotted into it: put in place and parsed again, the `<b>`s are
+  // opened again in each.
+  "/reopened-in-slot": html(
+    200,
+    page(
+      `<div><template shadowrootmode="open"><p>${
+        Array.from({ length: 30 }, (_, n) => `<b class=${n}>`).join("")
+      }<slot></slot></p></template>${"<p>x</p>".repeat(40)}</div>`
+    )
+  ),
+  // A paragraph of 38 `<b>`s holding 200 paragraphs, which only a page's
+  // script can build: a browser writes it out as it is, and the paragraphs,
+  // parsed, open the `<b>`s again each.
+  "/reopened-by-script": html(
+    200,
+    page(
+      `<p id="top"></p><script>let at = document.getElementById("top"); for (let n = 0; n < 38; n++) { const b = document.createElement("b"); b.className = "c" + n; at.append(b); at = b } for (let n = 0; n < 200; n++) { const p = document.createElement("p"); p.textContent = "x"; at.append(p) }</script>`
+    )
+  ),
+  // The same inside a `<noscript>`, after a paragraph a page shows: a browser
+  // running scripts keeps what the `<noscript>` holds as text, which Content
+  // parses as elements.
+  "/reopened-in-noscript": html(
+    200,
+    page(
+      `<p>Shown</p><noscript><p>${Array.from({ length: 38 }, (_, n) => `<b class=${n}>`).join("")}</p>${
+        "<p>x".repeat(200)
+      }</noscript>`
+    )
+  ),
   "/screenshot-tall": html(200, tallPage(3_000)),
   "/screenshot-very-tall": html(200, tallPage(40_000)),
   // A page 3,000 CSS pixels tall that goes on to one 2,000 tall at the
@@ -5603,6 +5659,116 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         }
       }))
   })
+
+  layer(NodeServices.layer, { excludeTestServices: true })(
+    "and a page that makes more elements than Xrio parses",
+    (it) => {
+      it.effect("fails the page in http Mode with InvalidRequest naming the bound, and reads it in headless", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const fetcher = Context.get(
+            yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` })),
+            Fetcher.Fetcher
+          )
+          const fetchIn = (mode: "http" | "headless") =>
+            request({ url: `${origin}/reopened`, mode, formats: ["text"], fullPage: true }).pipe(
+              Effect.flatMap((reopened) => fetcher.fetch(reopened))
+            )
+          const error = yield* Effect.flip(fetchIn("http"))
+          assert.strictEqual(error._tag, "InvalidRequest")
+          assert.match(
+            error.message,
+            /\/reopened makes more than [\d,]+ elements from its [\d,]+ characters, one for each two characters and 6, more than Xrio parses, so no Format of it can be made$/
+          )
+          // In headless the browser writes out each `<b>` again in each block,
+          // so the markup Content parses holds every element it makes.
+          assert.strictEqual((yield* fetchIn("headless")).data.text?.split("x").length, 201)
+        }))
+
+      it.effect("fails it in headless too where what Content parses of the page passes the bound", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const fetcher = Context.get(
+            yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` })),
+            Fetcher.Fetcher
+          )
+          const failure = (path: string, mode: "http" | "headless", formats: ReadonlyArray<"text" | "rawHtml">) =>
+            request({ url: `${origin}${path}`, mode, formats: [...formats], fullPage: true }).pipe(
+              Effect.flatMap((sent) => Effect.flip(fetcher.fetch(sent)))
+            )
+          // What a `<noscript>` holds, which Content parses as elements in
+          // every Mode; a shadow root's slot in formatting, around the host's
+          // paragraphs once in place; and formatting a page's script builds
+          // around paragraphs, which the browser writes out as it is, and
+          // which `http` Mode, running no script, never sees: each, parsed,
+          // opens the formatting again in every paragraph.
+          for (
+            const [path, modes] of [
+              ["/reopened-in-noscript", ["http", "headless"]],
+              ["/reopened-in-slot", ["http", "headless"]],
+              ["/reopened-by-script", ["headless"]]
+            ] as const
+          ) {
+            for (const mode of modes) {
+              const error = yield* failure(path, mode, ["text"])
+              assert.strictEqual(error._tag, "InvalidRequest", `${path} ${mode}`)
+              assert.include(error.message, `${path} makes more than`, `${path} ${mode}`)
+            }
+          }
+          // In `http` Mode the inspection holds the page to the bound before
+          // its Verdict, whatever Formats are asked for, so `rawHtml`, which
+          // needs no parse, fails too: in the parse its Verdict is read from,
+          // where what the `<noscript>` holds counts against the page's bound,
+          // and in the one with scripting off it makes for the Formats: there
+          // formatting a `<noscript>` leaves open goes on past it, and a
+          // `<noscript>`'s paragraphs, slotted into a shadow root, land in the
+          // formatting the shadow root holds open around its slot.
+          for (const path of ["/reopened-in-noscript", "/reopened-after-noscript", "/reopened-through-shadow"]) {
+            assert.strictEqual((yield* failure(path, "http", ["rawHtml"]))._tag, "InvalidRequest", path)
+          }
+        }))
+
+      it.effect("fails it in auto on a Site that starts in http, with no other attempt, and caches nothing of it", () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* site
+          const fetcher = Context.get(
+            yield* Layer.build(
+              engineLayer({ echoEndpoint: `${origin}/trace`, playbooks: { pinnedModes: { "127.0.0.1": "http" } } })
+            ),
+            Fetcher.Fetcher
+          )
+          for (
+            const path of ["/reopened", "/reopened-in-noscript", "/reopened-after-noscript", "/reopened-through-shadow"]
+          ) {
+            const loads = () => received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
+            for (const fetched of [1, 2]) {
+              // Rules that escalate whatever the attempt's Verdict, so that one
+              // the failure had would show as a second load.
+              const reopened = yield* request({
+                url: `${origin}${path}`,
+                mode: "auto",
+                formats: ["text"],
+                maxAgeMs: 60_000,
+                retryRules: {
+                  error: ["escalate"],
+                  timeout: ["escalate"],
+                  empty: ["escalate"],
+                  challenge: ["escalate"],
+                  blocked: ["escalate"],
+                  captcha: ["escalate"]
+                }
+              })
+              const error = yield* Effect.flip(fetcher.fetch(reopened))
+              assert.strictEqual(error._tag, "InvalidRequest")
+              assert.include(error.message, `${path} makes more than`)
+              // One attempt for each Fetch: the Retry Rules try no other Mode
+              // after it, and the second Fetch finds nothing of the first cached.
+              assert.strictEqual(loads(), fetched, path)
+            }
+          }
+        }))
+    }
+  )
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a Playbook it cannot write, or a crash", (it) => {
     it.effect("logs a Playbook it cannot read or write, and returns the page, in headless or in a pin to headed", () =>
