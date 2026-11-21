@@ -6,14 +6,16 @@ import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import * as Engine from "../src/Engine.ts"
+import * as Fetcher from "../src/Fetcher.ts"
 import * as CacheKeyProcess from "./CacheKeyProcess.ts"
 
 /**
- * Starts the Engine with `jobs` and `rates` and gives why it could not: its
- * job settings or its rates, which it reads first, or else its state
- * directory, which is a file, and which it opens before the browser starts.
+ * Starts the Engine with `jobs`, `rates` and `maxBodyMiB` and gives why it
+ * could not: its job settings, its rates or its longest body, which it reads
+ * first, or else its state directory, which is a file, and which it opens
+ * before the browser starts.
  */
-const startWith = (jobs: Engine.JobSettingsInput, rates: Engine.EngineOptions["rates"] = {}) =>
+const startWith = (jobs: Engine.JobSettingsInput, rates: Engine.EngineOptions["rates"] = {}, maxBodyMiB?: number) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
@@ -30,7 +32,8 @@ const startWith = (jobs: Engine.JobSettingsInput, rates: Engine.EngineOptions["r
         stateDirectory,
         allow: [],
         jobs,
-        rates
+        rates,
+        ...(maxBodyMiB === undefined ? {} : { maxBodyMiB })
       })
     ))
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -82,6 +85,18 @@ describe("Engine.layer", () => {
       // Rates it can use leave the state directory, a file, as what stops it.
       const error = yield* startWith({}, { perGigabyte: 0, perBrowserHour: Number.MAX_SAFE_INTEGER })
       assert.strictEqual(error._tag, "StorageUnavailable")
+    }))
+
+  it.effect("refuses a longest body it cannot use before it starts anything", () =>
+    Effect.gen(function*() {
+      for (const maxBodyMiB of [0, -1, 1.5, 101, Number.NaN]) {
+        const error = yield* startWith({}, {}, maxBodyMiB)
+        assert.strictEqual(error._tag, "InvalidMaxBodyMiB", String(maxBodyMiB))
+      }
+      // One it can use leaves the state directory, a file, as what stops it.
+      for (const maxBodyMiB of [1, 100]) {
+        assert.strictEqual((yield* startWith({}, {}, maxBodyMiB))._tag, "StorageUnavailable", String(maxBodyMiB))
+      }
     }))
 
   it("gives each job setting left out its default", () => {
@@ -155,6 +170,18 @@ describe("cacheSettings", () => {
 })
 
 describe("cachePartition", () => {
+  it("parts the results of each longest body, its default included, from those kept before there was one", () => {
+    assert.notStrictEqual(Engine.cachePartition(options({ maxBodyMiB: 1 })), Engine.cachePartition(options()))
+    assert.notStrictEqual(
+      Engine.cachePartition(options({ maxBodyMiB: 1 })),
+      Engine.cachePartition(options({ maxBodyMiB: 50 }))
+    )
+    assert.strictEqual(Engine.cachePartition(options({ maxBodyMiB: 100 })), Engine.cachePartition(options()))
+    // The key results were kept under before the bound had none of it.
+    const key: unknown = JSON.parse(Engine.cachePartition(options()))
+    assert.deepInclude(key, { maxBodyMiB: Fetcher.defaultMaxBodyMiB })
+  })
+
   it.effect("gives the same key whatever the process's locale", () =>
     Effect.gen(function*() {
       const keyIn = Effect.fnUntraced(function*(locale: string) {

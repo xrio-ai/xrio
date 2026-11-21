@@ -64,8 +64,18 @@ export const Meta = Schema.Struct({
   status: Schema.Int,
   verdict: Verdict,
   /**
-   * The Mode of the attempt that gave the result, which in `auto` may be a
-   * later one than the first, after the Retry Rules' `escalate`.
+   * The Mode that read the page: that of the attempt that gave the result,
+   * which in `auto` may be a later one than the first, after the Retry Rules'
+   * `escalate`; or `http`, in an attempt of a browser Mode, for a page whose
+   * body the Engine read to give the browser and could not, sent without a
+   * type, with an unknown one, or as a PDF Chrome shows: one longer than
+   * 72 MiB, within the Engine's longest body (100 MiB unless its settings say
+   * otherwise), as Chrome reads at most 100 MiB of one message from the
+   * Engine and a body goes in one, a third longer as base64; or one the
+   * browser refused to take back, as when its navigation failed meanwhile.
+   * Such a page is read as `http` Mode reads one: none of its scripts ran, a
+   * PDF's Formats are made of its text as in any Mode, and the result has no
+   * `screenshot`.
    */
   mode: ResolvedMode,
   /** The Session of the attempt that gave the result. */

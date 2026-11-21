@@ -40,6 +40,7 @@ import {
   Cause,
   Clock,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -224,7 +225,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * cannot start. On Linux without Xvfb, a request in `headed`, and one in
    * `auto` for a Site pinned to `headed`, fail with `InvalidRequest`, naming
    * Xvfb, before the cache is read, as the command line refuses the first.
-   * `meta.mode` is the Mode of the attempt that gave the result. `headed`
+   * `meta.mode` is the Mode that read the page: the attempt's, or `http` for
+   * a body a browser Mode read as `http` Mode reads one, as below. `headed`
    * loads a page as `headless` does, in a browser with windows.
    *
    * In `http` Mode the Session's page navigates with its document held at
@@ -249,12 +251,21 @@ export class Fetcher extends Context.Service<Fetcher, {
    * made of the HTML that gives, all of it, as with `fullPage`. In `http`
    * Mode that is the body held; in the browser Modes, `headless` and
    * `headed`, the body of a document whose headers leave it to be a PDF is
-   * read as it arrives, before the page gets it, and the page then loads it
-   * in Chrome's PDF viewer, as Chrome does, but for a PDF Chrome would save
-   * as a file, which is held as in `http` Mode, so that the Session saves
-   * nothing. A PDF that needs a password to open, or that is too damaged or
-   * too large to read, is the error `InvalidRequest`, which says which,
-   * whatever the Retry Rules say: another Session would get the same file.
+   * read as it arrives, before the page gets it, and then handed to the page,
+   * which loads it in Chrome's PDF viewer, as Chrome does
+   * (`Page.readDocumentBodies`), but for a PDF Chrome would save as a file,
+   * which is held as in `http` Mode, so that the Session saves nothing, and a
+   * body longer than the browser can be handed (`Page.maxHandBackBytes`, 72
+   * MiB), which may be held and read as `http` Mode reads a body, as a PDF or
+   * a page: no script of it runs, its result's `meta.mode` is `http`, and it
+   * has no Screenshot. The request's `actions` give when such a body ends
+   * the attempt, and which action then fails. A PDF Chrome would save, met
+   * after the first document within the bound, leaves the page where it
+   * was, as in Chrome. A wait condition holds on a held PDF, as on a PDF
+   * shown, and cannot be checked on a held page (`InvalidRequest`). A PDF
+   * that needs a password to open, or that is too damaged or too large to
+   * read, is the error `InvalidRequest`, which says which, whatever the Retry
+   * Rules say: another Session would get the same file.
    * So is a page whose elements nest deeper than Xrio parses
    * (`maxPageDepth`), or that makes more elements than Xrio parses for its
    * length (`maxPageElements`), which names the bound: the parse its Verdict
@@ -267,6 +278,13 @@ export class Fetcher extends Context.Service<Fetcher, {
    * needs no parse, is made of it. A page whose Verdict was a refusal and
    * whose Formats pass the depth's bound so ends `Blocked` all the same, with
    * no `page`.
+   *
+   * A body the Engine reads, in either Mode, is read up to `maxBodyBytes`
+   * (see `FetcherOptions`), counted once the browser has undone its content
+   * encoding; one longer, or whose `Content-Length` says so, is failed
+   * without the page getting it, and is the error `InvalidRequest`, its
+   * message naming the bound, whatever the Retry Rules say; nothing of it is
+   * kept. The request's `actions` give the cases.
    *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn, though one the browser fails
@@ -456,6 +474,15 @@ export const pdfRefused = (url: string, error: Content.UnreadablePdf) => {
   return new InvalidRequest({ message: `${withoutQuery(url)} is a PDF ${why}` })
 }
 
+/** The error for a response whose body is longer than the Fetcher reads, which says how long it may be. */
+export const bodyRefused = (error: Page.BodyTooLarge) => {
+  const mebibytes = error.maxBodyBytes / mebibyte
+  const most = Number.isInteger(mebibytes) ? `${mebibytes} MiB` : `${error.maxBodyBytes} bytes`
+  return new InvalidRequest({
+    message: `${withoutQuery(error.url)} sent a body larger than ${most}, the most the Engine reads of one response`
+  })
+}
+
 /**
  * The error for a page that went on to another document during each of its
  * Screenshot's three captures in one Fetch, which the page did, not the
@@ -538,6 +565,29 @@ const browserLost = (session: Session, page: Page.Page, snapshot: Page.CurrentDo
  */
 const connectionLost = (session: Session, page: Page.Page) =>
   Effect.andThen(session.browserContext.connection.closed, Page.connectionEnded(page))
+
+/**
+ * `hold`, an `http` Mode attempt's held navigation, raced with `lost`, the
+ * loss of its browser's connection. A body past the bound the hold has
+ * found, as `tooLarge` gives it, is the attempt's end though the connection
+ * is then lost as the body is failed: the body, not the browser, ended it,
+ * so that no retry takes a new Session for it.
+ */
+export const heldOrLost = Effect.fn("Fetcher.heldOrLost")(function*<A, E, R, E2, R2>(
+  hold: Effect.Effect<A, E, R>,
+  lost: Effect.Effect<never, E2, R2>,
+  tooLarge: () => Page.BodyTooLarge | undefined
+) {
+  return yield* Effect.raceFirst(
+    hold,
+    lost.pipe(
+      Effect.catch((error) => {
+        const found = tooLarge()
+        return found === undefined ? Effect.fail(error) : Effect.succeed<Page.BodyTooLarge>(found)
+      })
+    )
+  )
+})
 
 /**
  * Starts the attempt's turn among its Site's requests unless the browser is
@@ -718,9 +768,255 @@ const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
       return answered() ? yield* Effect.never : new NoAnswer({ url })
     })
   )
-  if (reached instanceof NoAnswer) yield* Page.stopLoading(page)
+  // Stopped on a fiber of its own, so that the answer is given now, however late the browser answers the stop.
+  if (reached instanceof NoAnswer) yield* Effect.forkDetach(Page.stopLoading(page), { startImmediately: true })
   return reached
 })
+
+/**
+ * Runs `closing` on a fiber of its own, begun at once, and waits for it
+ * until `deadline` at most, a time in milliseconds on the Clock: so that
+ * what an attempt found is the answer by then, however late the browser
+ * answers what closing its page and Session asks of it. Past the deadline,
+ * `closing` goes on unwaited; a scope it has begun to close is closed
+ * already for its parent, which does not wait for it either. A failure of
+ * `closing`, which nothing may be waiting for, is logged as a warning when
+ * it ends (`loggedClose`), and leaves what the attempt found as it is.
+ */
+export const closeBy = Effect.fn("Fetcher.closeBy")(function*(closing: Effect.Effect<void>, deadline: number) {
+  const fiber = yield* Effect.forkDetach(loggedClose(closing), { startImmediately: true })
+  const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis))
+  yield* Fiber.await(fiber).pipe(Effect.timeoutOption(Duration.millis(left)))
+})
+
+/**
+ * `closing`, a failure of it logged as a warning, with its cause, rather
+ * than given: the close of an attempt's page and Session, whose failure,
+ * as a finalizer that dies, is reported so but changes no Fetch's answer.
+ */
+export const loggedClose = Effect.fn("Fetcher.loggedClose")(function*(closing: Effect.Effect<void>) {
+  yield* closing.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("A Fetch's page or Session did not close cleanly; what the Fetch found stands", cause)
+    )
+  )
+})
+
+/**
+ * Closes the scopes given, in their order, each even when closing one
+ * before it failed, as a finalizer that dies does, so that a Session and
+ * its Site's turn are let go however its page's close ends: fails, once all
+ * are closed, with the failures of those that failed.
+ */
+export const closeInOrder = Effect.fn("Fetcher.closeInOrder")(function*(scopes: ReadonlyArray<Scope.Closeable>) {
+  const failures: Array<Cause.Cause<never>> = []
+  for (const each of scopes) {
+    const exit = yield* Effect.exit(Scope.close(each, Exit.void))
+    if (Exit.isFailure(exit)) failures.push(exit.cause)
+  }
+  yield* (failures.length === 0
+    ? Effect.void
+    : Effect.failCause(failures.reduce((all, each) => Cause.combine(all, each))))
+})
+
+/**
+ * Closes an attempt's page and then its turn, by `deadline` (`closeBy`),
+ * for a Session kept for the next attempt: the turn though the page's close
+ * fails (`closeInOrder`), so that the next attempt, in the same Session,
+ * gets the Site's place this one held.
+ */
+export const closeKeptAttempt = Effect.fn("Fetcher.closeKeptAttempt")(function*(
+  page: Scope.Closeable | undefined,
+  turn: Scope.Closeable,
+  deadline: number
+) {
+  yield* closeBy(closeInOrder([...(page === undefined ? [] : [page]), turn]), deadline)
+})
+
+/**
+ * The one close of a Session's scopes, `closing`, begun at most once, by
+ * whichever of its two callers comes first, on a fiber of its own: `by`,
+ * an attempt's, which begins it if need be and waits for it until
+ * `deadline` at most (`closeBy`); and `last`, the request scope's
+ * finalizer, which begins it and waits for it only when nothing has begun
+ * it, as for a page the request read, and otherwise leaves it going
+ * unwaited. The scopes it closes are no other scope's children, so the
+ * request's scope never closes them itself, as it would a Session whose
+ * page had not finished closing by the deadline, past which the request
+ * would wait again. A failure of the close is logged once, as it ends
+ * (`loggedClose`), whichever began it, and changes no Fetch's answer.
+ */
+export const closeOnce = (closing: Effect.Effect<void>) => {
+  let begun = false
+  // That it has ended; a failure of it is logged once, by its own fiber, whichever caller began it.
+  const done = Deferred.makeUnsafe<void>()
+  // Whether this call began it.
+  const begin = Effect.suspend(() => {
+    if (begun) return Effect.succeed(false)
+    begun = true
+    return Effect.as(
+      Effect.forkDetach(
+        loggedClose(closing).pipe(
+          Effect.withSpan("Fetcher.closeOnce"),
+          Effect.ensuring(Deferred.done(done, Exit.void))
+        ),
+        { startImmediately: true }
+      ),
+      true
+    )
+  })
+  return {
+    by: (deadline: number) => closeBy(Effect.asVoid(begin).pipe(Effect.andThen(Deferred.await(done))), deadline),
+    last: Effect.gen(function*() {
+      if (yield* begin) yield* Deferred.await(done)
+    })
+  }
+}
+
+/**
+ * What a browser attempt ends with once a response the page did not get
+ * stops it, as one past the bound does: the one place that says so. It is
+ * set once, by whichever comes first: the first response the page stops on
+ * (`whenStopped`), or one still being failed when the deadline comes. A
+ * second set does nothing. Everything after reads it, so that no later
+ * response, no answer of the browser's to a failing, late or refused, no
+ * unwinding of what was stopped, and no deadline, changes what the attempt
+ * ends with.
+ */
+export interface AttemptEnd {
+  /** Sets it, unless it is set already. */
+  readonly set: (response: Page.HeldResponse | Page.BodyTooLarge) => void
+  /** What it is set to; `None` until it is. */
+  readonly get: () => Option.Option<Page.HeldResponse | Page.BodyTooLarge>
+  /** Waits until it is set, and gives what it was set to. */
+  readonly whenSet: Effect.Effect<Page.HeldResponse | Page.BodyTooLarge>
+}
+
+/**
+ * An attempt's end (`AttemptEnd`) on the page's `bodies`. The page's first
+ * stop is taken before anything else sets it, as it is read, so that a
+ * stop the page met first is what the attempt ends with, though nothing had
+ * read it yet when the deadline came. `onSet` hears what it is set to, as it
+ * is set, so that the Fetch's own deadline answers with it too.
+ */
+export const attemptEnd = (
+  bodies: Pick<Page.DocumentBodies, "whenStopped" | "firstStopped">,
+  onSet: (response: Page.HeldResponse | Page.BodyTooLarge) => void = () => {}
+): AttemptEnd => {
+  const once = Deferred.makeUnsafe<Page.HeldResponse | Page.BodyTooLarge>()
+  let value: Page.HeldResponse | Page.BodyTooLarge | undefined
+  // Published, and told, before any waiter wakes, as a waiter may resume at
+  // once and read it.
+  const setOnce = (response: Page.HeldResponse | Page.BodyTooLarge) => {
+    if (value !== undefined) return
+    value = response
+    onSet(response)
+    Deferred.doneUnsafe(once, Effect.succeed(response))
+  }
+  const takeFirstStop = () => Option.map(bodies.firstStopped(), setOnce)
+  return {
+    set: (response) => {
+      takeFirstStop()
+      setOnce(response)
+    },
+    get: () => {
+      takeFirstStop()
+      return Option.fromNullishOr(value)
+    },
+    whenSet: Effect.raceFirst(
+      Deferred.await(once),
+      Effect.flatMap(bodies.whenStopped, (response) => {
+        setOnce(response)
+        return Deferred.await(once)
+      })
+    )
+  }
+}
+
+/**
+ * Ends a browser attempt that may meet a response the page did not get:
+ * runs `attempt`, ended at once should the page meet one (`whenStopped`),
+ * or at `deadline` should one still be being failed then (`stopping`),
+ * and learns from its end as it ends unless such a response ended it, or is
+ * still being failed. Then, by `deadline`, it waits for the browser to answer
+ * any such failing (`settled`). A response that ended the attempt, stopped or
+ * still stopping when the deadline came, is given to `notGot`, whose
+ * result is the attempt's. Otherwise the browser refused the failing, as
+ * for a request a newer navigation replaced, and the attempt's own end
+ * stands: it is learned from, once, and given.
+ */
+export const endAttempt = Effect.fn("Fetcher.endAttempt")(function*<A, E, R, B, E2, R2>(
+  bodies: Pick<Page.DocumentBodies, "stopped" | "stopping" | "settled">,
+  end: AttemptEnd,
+  attempt: Effect.Effect<A, E, R>,
+  deadline: number,
+  learnOnce: (exit: Exit.Exit<A, E>) => Effect.Effect<void>,
+  notGot: (response: Page.HeldResponse | Page.BodyTooLarge) => Effect.Effect<B, E2, R2>
+) {
+  // The attempt's end, when it was not learned from as it ended.
+  let unlearned: Exit.Exit<A, E> | undefined
+  const attempted = yield* attempt.pipe(
+    Effect.onExit((exit) => {
+      if (Option.isNone(bodies.stopped()) && Option.isNone(bodies.stopping())) return learnOnce(exit)
+      return Effect.sync(() => {
+        unlearned = exit
+      })
+    }),
+    Effect.map(Option.some),
+    // The attempt ends as soon as its end is set (`AttemptEnd`): by the
+    // page's first stop, or by a response still being failed when the
+    // deadline comes, however long the page's own command and the failing
+    // go unanswered.
+    Effect.raceFirst(Effect.as(end.whenSet, Option.none())),
+    Effect.raceFirst(
+      Effect.gen(function*() {
+        yield* Effect.sleep(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+        Option.map(bodies.stopping(), end.set)
+        return Option.isSome(end.get()) ? Option.none() : yield* Effect.never
+      })
+    ),
+    Effect.exit
+  )
+  const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis))
+  // A response still being failed when the deadline comes counts as stopped,
+  // as it was then, though the browser refuses its failing after.
+  // Read in the timer's own arm, before the wait it ends is cut short.
+  // Not waited for at all once the attempt's end is set: a later failing,
+  // answered or not, changes nothing it ends with.
+  if (Option.isNone(end.get())) {
+    yield* Effect.raceFirst(
+      bodies.settled,
+      Effect.andThen(
+        Effect.sleep(Duration.millis(left)),
+        Effect.sync(() => void Option.map(bodies.stopping(), end.set))
+      )
+    ).pipe(Effect.raceFirst(Effect.asVoid(end.whenSet)))
+  }
+  // What the attempt ends with, read from its one place.
+  const stopped = end.get()
+  if (Option.isSome(stopped)) return { _tag: "NotGot" as const, value: yield* notGot(stopped.value) }
+  if (unlearned !== undefined) yield* learnOnce(unlearned)
+  const read = yield* attempted
+  if (Option.isNone(read)) return yield* new Internal({ message: "The page stopped with nothing to read" })
+  return { _tag: "Read" as const, value: read.value }
+})
+
+/**
+ * What a browser attempt's first navigation gives when a response the page
+ * did not get ended it first: that response, as it was when it ended the
+ * navigation, so that the browser's later answer to its failing, as a
+ * refusal of one still being failed at the deadline, changes nothing read.
+ */
+interface StoppedFirst {
+  readonly _tag: "StoppedFirst"
+  readonly response: Page.HeldResponse | Page.BodyTooLarge
+}
+const stoppedWith = (response: Page.HeldResponse | Page.BodyTooLarge): StoppedFirst => ({
+  _tag: "StoppedFirst",
+  response
+})
+const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
+  typeof navigation === "object" && navigation !== null && "_tag" in navigation && navigation._tag === "StoppedFirst"
 
 /**
  * Starts watching a navigation in a turn among the Site's requests, once it
@@ -833,15 +1129,21 @@ const asSettled = (refusal: Blocked, reason: string) =>
  * the Fetch with that `Blocked`, which says what the site did, and the reason
  * is logged. Only an interruption from outside, or a `Blocked` of its own,
  * passes as it is. The load is given its time limit (`TimeLimit.within`), so
- * that an attempt the limit stops is timed to the moment it ran out.
+ * that an attempt the limit stops is timed to the moment it ran out. Once an
+ * attempt was stopped on a body past the bound, `refusedWith`'s, the load
+ * ends with that refusal, whatever it settled on before and however it then
+ * ends, the end of `timeoutMs` included, as what was stopped may still be
+ * unwinding (`AttemptEnd`): a body past the bound ends the request, a block
+ * met before it too.
  */
 export const withinTimeLimit = <A, E, R>(
   timeoutMs: number,
   load: (
     settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
     limit: TimeLimit.TimeLimit
-  ) => Effect.Effect<A, E, R>
-): Effect.Effect<A, E | Blocked | Timeout, R> =>
+  ) => Effect.Effect<A, E, R>,
+  refusedWith: () => Page.BodyTooLarge | undefined = () => undefined
+): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
     const settle = (blocked: Blocked | undefined) =>
@@ -851,15 +1153,24 @@ export const withinTimeLimit = <A, E, R>(
     return TimeLimit.within(
       timeoutMs,
       (limit) => load(settle, limit),
-      (): Effect.Effect<never, Blocked | Timeout> =>
-        settled === undefined
+      (): Effect.Effect<never, Blocked | Timeout | InvalidRequest> => {
+        const refusal = refusedWith()
+        if (refusal !== undefined) return Effect.fail(bodyRefused(refusal))
+        return settled === undefined
           ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
           : asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
+      }
     ).pipe(
       Effect.catchCause((cause) => {
-        const refusal = settled
-        if (refusal === undefined || Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+        if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
         const failure = Option.getOrUndefined(Cause.findErrorOption(cause))
+        // A body past the bound an attempt was stopped on is the end, whatever came before it.
+        const tooLarge = refusedWith()
+        if (tooLarge !== undefined) {
+          return failure instanceof Page.BodyTooLarge ? Effect.failCause(cause) : Effect.fail(bodyRefused(tooLarge))
+        }
+        const refusal = settled
+        if (refusal === undefined) return Effect.failCause(cause)
         if (failure instanceof Blocked) return Effect.failCause(cause)
         // Nothing of a defect is put in the log, which it could carry a page's data into.
         return asSettled(refusal, failure === undefined ? "an unexpected failure" : `it then failed: ${tagOf(failure)}`)
@@ -913,6 +1224,12 @@ interface Fetched {
    * that shows nothing: there is no page of it to carry.
    */
   readonly noPage?: true
+  /**
+   * The Mode that read the page, when it is not the attempt's: `http` for one
+   * a browser Mode read as `http` Mode reads a body, its body too long to hand
+   * to the browser (`Page.maxHandBackBytes`), so that none of it ran.
+   */
+  readonly readAs?: "http"
 }
 
 /**
@@ -1202,14 +1519,18 @@ interface KeptSession {
   readonly session: Session
   readonly scope: Scope.Closeable
   readonly turns: Scope.Closeable
+  readonly closing: ReturnType<typeof closeOnce>
+  /** The scope of the page of its latest attempt, which its close closes first. */
+  readonly page: { current: Scope.Closeable | undefined }
 }
 
 /**
  * What to do with a response to a page's document in `headless` Mode, by its
- * headers: read the body of one that may be a PDF Chrome shows, and let it
- * through to the PDF viewer; hold one that may be a PDF Chrome would save as
- * a file, as `http` Mode holds a response, so that the Session saves nothing;
- * and let any other through unread (`Content.mayBePdf`).
+ * headers: read the body of one that may be a PDF Chrome shows, and hand it
+ * to the page, which loads it in its PDF viewer, or shows it as Chrome would
+ * when it is no PDF; hold one that may be a PDF Chrome would save as a file,
+ * as `http` Mode holds a response, so that the Session saves nothing; and
+ * let any other through unread (`Content.mayBePdf`).
  */
 const pdfReading = (response: Pick<Page.HeldResponse, "headers">): Page.BodyReading => {
   const pdf = Content.mayBePdf(response.headers)
@@ -1353,18 +1674,31 @@ const failures = () => ({
 })
 
 /**
- * The error of a request with actions whose page is a PDF, shown by Chrome or
- * one it would save: Xrio reads a PDF's text from its body, which is never in
- * the page, and Chrome's viewer holds nothing an action could reach, so the
- * actions cannot run. It names the first, `actions`' own description of it.
+ * Why a page's actions cannot reach it: it is a PDF, shown by Chrome or one it
+ * would save, whose text Xrio reads from its body, which is never in the page,
+ * and Chrome's viewer holds nothing an action could reach; or it is a page
+ * read from its body that the page was not given, as one too long to hand
+ * back, which has nothing at all.
  */
-const actionsOnPdf = (url: string, actions: Action.Prepared) =>
+type Unreached = "pdf" | "notGiven"
+
+const unreachedReason = (why: Unreached) =>
+  why === "pdf"
+    ? "is a PDF, whose text is read from its body"
+    : "was read from its body, which the page could not be given"
+
+/**
+ * The error of a request whose actions, from the one at `index` on, cannot
+ * reach its page, for `why`. It names that action, `actions`' own description
+ * of it, and its index.
+ */
+const actionsUnreached = (url: string, actions: Action.Prepared, index: number, why: Unreached) =>
   Effect.fail(
     new ActionFailed({
-      message: `${actions.first}: ${
-        withoutQuery(url)
-      } is a PDF, whose text is read from its body: actions do not reach it`,
-      index: 0
+      message: `${actions.descriptions[index] ?? actions.first}: ${withoutQuery(url)} ${
+        unreachedReason(why)
+      }: actions do not reach it`,
+      index
     })
   )
 
@@ -1465,7 +1799,8 @@ const failedAttemptInTheBrowser = (exit: Exit.Exit<unknown, { readonly _tag: str
  * block is no failure of the attempt but a page it judged, as one the site
  * refused in `http` Mode is (`attemptHeld`). The browser's failures
  * ({@link browserFailureOf}), a file to download, a PDF that cannot be read,
- * a page closed because one of its targets' set-up failed, a wait condition
+ * a body longer than the Fetcher reads, a page closed because one of its
+ * targets' set-up failed, a wait condition
  * the browser cannot read or that did not hold in the page's time, an action
  * whose element is not there or that did not end in the page's time, a
  * request with actions whose page is a PDF, a page that nests deeper than
@@ -1554,6 +1889,25 @@ export const verdictOf = (exit: AttemptExit<{ readonly pdf: boolean }>): Verdict
     : failedVerdictOf(exit.cause)
 }
 
+/** Bytes in a mebibyte, the unit the Engine's longest body is set in. */
+export const mebibyte = 1024 * 1024
+
+/** The longest body the Fetcher reads of one response unless told otherwise, and at most, in MiB. */
+export const defaultMaxBodyMiB = 100
+
+/**
+ * A bound the Fetcher can keep on a body: a whole number of bytes from 1 to
+ * `defaultMaxBodyMiB` MiB. A page of plain text becomes one string with each
+ * `&` escaped to 5 characters, which a longer body could make longer than V8
+ * allows; `Infinity` would bound nothing.
+ */
+export const MaxBodyBytes = Page.BodyBytes.check(Schema.isLessThanOrEqualTo(defaultMaxBodyMiB * mebibyte))
+
+/** The longest body the Fetcher is given cannot be used (`MaxBodyBytes`). */
+export class InvalidMaxBodyBytes extends Schema.TaggedError<InvalidMaxBodyBytes>()("InvalidMaxBodyBytes", {
+  reason: Schema.String
+}) {}
+
 /** How to build the Fetcher. */
 export interface FetcherOptions {
   /**
@@ -1561,6 +1915,15 @@ export interface FetcherOptions {
    * unless given, and then no result has a price.
    */
   readonly rates?: Cost.Rates
+  /**
+   * The longest body, in bytes, a Fetch reads of one response, once the
+   * browser has undone its content encoding: `defaultMaxBodyMiB` MiB unless
+   * given, and at most that (`MaxBodyBytes`); the Fetcher refuses another with
+   * `InvalidMaxBodyBytes` as it is made. Every body the Engine reads is
+   * held in its memory whole, so this bounds what one response can make it
+   * take.
+   */
+  readonly maxBodyBytes?: number
 }
 
 /**
@@ -1587,8 +1950,17 @@ const latestReadIn = (scope: Scope.Scope) => {
 /** How an attempt keeps its reads of its page (`latestReadIn`). */
 type KeepRead = ReturnType<typeof latestReadIn>
 
-/** Builds the Fetcher. */
-export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherOptions = {}) {
+/**
+ * Builds the Fetcher. Fails with `InvalidMaxBodyBytes` for a longest body it
+ * cannot keep, before it asks for any service, once, rather than on each
+ * Fetch.
+ */
+export const make = Effect.fn("Fetcher.make")(function*(
+  { maxBodyBytes: given = defaultMaxBodyMiB * mebibyte, rates = {} }: FetcherOptions = {}
+) {
+  const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
+    Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
+  )
   const pool = yield* SessionPool
   const content = yield* Content.Content
   const guard = yield* Guard
@@ -2123,18 +2495,25 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           attempt: attempts,
           refused: () => Effect.void
         }
-        // The turns' scope is forked before the Session's, so that the
-        // request's scope, closing, closes the Session before the turns.
-        const turns = kept?.turns ?? (yield* Scope.fork(scope))
-        // A new Session's scope is its own, which the request's scope closes
+        // The Session's scope and its turns', closed by one close alone
+        // (`closeOnce`): its latest page's first, then the Session's, then
+        // the turns'. The request's scope only calls it, as its finalizer,
         // unless the attempt has handed it off, to close without the Fetch
         // waiting (`handedOff`), as when its Session was not prepared.
         let handedOff = false
-        const sessionScope = kept?.scope ?? (yield* Effect.gen(function*() {
-          const own = yield* Scope.make()
-          yield* Scope.addFinalizer(scope, Effect.suspend(() => handedOff ? Effect.void : Scope.close(own, Exit.void)))
-          return own
-        }))
+        const turns = kept?.turns ?? Scope.makeUnsafe()
+        const sessionScope = kept?.scope ?? Scope.makeUnsafe()
+        const sessionPage = kept?.page ?? { current: undefined }
+        const sessionClosing = kept?.closing ?? closeOnce(Effect.suspend(() =>
+          closeInOrder([
+            ...(sessionPage.current === undefined ? [] : [sessionPage.current]),
+            sessionScope,
+            turns
+          ])
+        ))
+        if (kept === undefined) {
+          yield* Scope.addFinalizer(scope, Effect.suspend(() => handedOff ? Effect.void : sessionClosing.last))
+        }
         const turnScope = yield* Scope.fork(turns)
         // The attempt's Session, whose use counts from when it begins
         // preparing, even when its page then gets no turn, kept once it is
@@ -2186,6 +2565,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             attemptSession = session
             const pageScope = yield* Scope.fork(sessionScope)
             attemptScope = pageScope
+            sessionPage.current = pageScope
             const outcome = yield* Effect.exit(
               load(mode)(session, turn, plan).pipe(
                 Scope.provide(pageScope),
@@ -2208,15 +2588,20 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             return { session, outcome }
           })
         )
-        // Closes the attempt's page, then its Session unless `keepsSession`, then its turn.
+        // Closes the attempt's page, then its Session unless `keepsSession`,
+        // then its turn, by the deadline, as a page's freeze, close or
+        // detach, or a BrowserContext's disposal, may be answered late: the
+        // page and turn alone (`closeBy`) for a Session kept, or else the
+        // Session's one close (`closeOnce`), which closes the page first.
         const close = Effect.fn("Fetcher.closeAttempt")(function*(keepsSession: boolean) {
           // Annotated, since the assignment inside the effect above is not
           // one TypeScript narrows by.
           const pageScope: Scope.Closeable | undefined = attemptScope
-          if (pageScope !== undefined) yield* Scope.close(pageScope, Exit.void)
-          if (!keepsSession) yield* Scope.close(sessionScope, Exit.void)
-          yield* Scope.close(turnScope, Exit.void)
-          if (!keepsSession) yield* Scope.close(turns, Exit.void)
+          if (!keepsSession) {
+            yield* sessionClosing.by(deadline)
+          } else {
+            yield* closeKeptAttempt(pageScope, turnScope, deadline)
+          }
         })
         const failure = Exit.isSuccess(begun)
           ? Option.getOrUndefined(Exit.findErrorOption(begun.value.outcome))
@@ -2331,6 +2716,12 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
                 : reasonOf(Option.getOrUndefined(Exit.findErrorOption(outcome)))
             })
           }
+          // A failure needs nothing more of its page or Session: they close
+          // now, by the deadline, as a retried attempt's do, so that the
+          // request's scope finds them closed, and no late answer of the
+          // browser's to their closing turns the failure into the Fetch's
+          // timeout. A page that loaded stays open, for the Fetch to read.
+          if (Exit.isFailure(outcome)) yield* close(false)
           const last: Ended<A, E> = {
             outcome,
             session,
@@ -2395,7 +2786,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         retried.push({ ended: endedWith, action: retryAction, tookMs: yield* attemptTook })
         const keepsSession = escalatesInSession && cleared
         yield* close(keepsSession)
-        kept = keepsSession ? { session, scope: sessionScope, turns } : undefined
+        kept = keepsSession
+          ? { session, scope: sessionScope, turns, closing: sessionClosing, page: sessionPage }
+          : undefined
         if (retryAction === "escalate") {
           rung++
           takenInMode.clear()
@@ -2435,16 +2828,23 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * turn among its Site's requests, by `deadline`, watching its documents
    * from before the navigation, so that those the page goes on to after it
    * settles are seen too, and reading the body of each that may be a PDF as
-   * it arrives, or holding it (`pdfReading`), each such response the site's
-   * answer as its headers arrive. A navigation the browser could not load at
-   * all is returned, for the attempt to fail with, and so are a renderer that
-   * crashed while loading it and a page that gave no answer by the time
-   * `plan` gives it. The request's wait condition and actions, if any, are
-   * prepared from before the navigation, so that a selector the browser
-   * cannot read fails before the page is asked for.
+   * it arrives, up to `maxBodyBytes`, or holding it (`pdfReading`), each such
+   * response the site's answer as its headers arrive. A navigation the
+   * browser could not load at all is returned, for the attempt to fail with,
+   * and so are a renderer that crashed while loading it and a page that gave
+   * no answer by the time `plan` gives it. The request's wait condition and
+   * actions, if any, are prepared from before the navigation, so that a
+   * selector the browser cannot read fails before the page is asked for.
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
-    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number, plan: AttemptPlan) {
+    function*(
+      request: FetchRequest,
+      session: Session,
+      turn: Turn,
+      deadline: number,
+      plan: AttemptPlan,
+      refused: (refusal: Page.BodyTooLarge) => void
+    ) {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
@@ -2455,18 +2855,23 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           // answered as its headers arrive, before its body, which may be slow;
           // `watchInTurn` then tells them nothing more of it.
           const told = new Set<string>()
-          // A held response is read whole only when its headers and first bytes
-          // make it a PDF, as they do for `http` Mode's whole body: any other, such
-          // as a file sent as bytes of no stated kind, fails from its first bytes.
-          const bodies = yield* Page.readDocumentBodies(
-            page,
-            pdfReading,
-            (response) => {
+          // A response held as Chrome would save it is read whole only when its
+          // headers and first bytes make it a PDF, as they do for `http` Mode's
+          // whole body: any other, such as a file sent as bytes of no stated kind,
+          // fails from its first bytes. One read to be handed back is read whole.
+          const bodies = yield* Page.readDocumentBodies(page, {
+            decide: pdfReading,
+            onRead: (response) => {
               told.add(response.loaderId)
               return turn.answered(respondedPaused(response))
             },
-            ({ headers }, start) => Content.isPdf({ body: start, headers })
-          )
+            keepHeld: ({ headers }, start) => Content.isPdf({ body: start, headers }),
+            maxBodyBytes
+          })
+          // What the attempt ends with once a response stops it, set once (`AttemptEnd`).
+          const end = attemptEnd(bodies, (response) => {
+            if (response instanceof Page.BodyTooLarge) refused(response)
+          })
           const ready = request.waitFor === undefined
             ? undefined
             : yield* WaitCondition.watch(page, request.waitFor, request.url, content)
@@ -2494,9 +2899,22 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             Effect.catchTags({
               NavigationError: (error) => Effect.succeed(error),
               PageCrashed: (error) => Effect.succeed(error)
-            })
+            }),
+            // A response the page did not get ends the navigation at once, as it
+            // ends the attempt, however long the browser then takes to answer
+            // the navigation; and so does one still being failed when the
+            // deadline comes, which counts as stopped by then (`endAttempt`).
+            Effect.raceFirst(Effect.map(end.whenSet, stoppedWith)),
+            Effect.raceFirst(
+              Effect.gen(function*() {
+                yield* Effect.sleep(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+                Option.map(bodies.stopping(), end.set)
+                const ended = end.get()
+                return Option.isSome(ended) ? stoppedWith(ended.value) : yield* Effect.never
+              })
+            )
           )
-          return { page, snapshot, bodies, navigation, ready, actions }
+          return { page, snapshot, bodies, end, navigation, ready, actions }
         }),
         browserLost(session, page, snapshot)
       )
@@ -2561,7 +2979,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     const act = Effect.fn("Fetcher.act")(function*(page: Read, clearedAfterMs: number | undefined) {
       if (actions === undefined || acted) return page
       acted = true
-      if (page.pdf) return yield* actionsOnPdf(page.navigation.url, actions)
+      if (page.pdf) return yield* actionsUnreached(page.navigation.url, actions, 0, "pdf")
       const verdict = page.verdict
       scripts = yield* actions.run(
         deadline,
@@ -2741,13 +3159,23 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * for the attempt to fail with.
    */
   const holdIn = Effect.fn("Fetcher.holdIn")(
-    function*(request: FetchRequest, session: Session, turn: Turn, deadline: number, plan: AttemptPlan) {
+    function*(
+      request: FetchRequest,
+      session: Session,
+      turn: Turn,
+      deadline: number,
+      plan: AttemptPlan,
+      refused: (refusal: Page.BodyTooLarge) => void
+    ) {
       yield* checkTimeLeft(request, deadline)
       const page = yield* session.openPage
+      // A body past the bound, once the hold has found one: the attempt's end,
+      // though the browser's connection closes as it is failed.
+      let tooLarge: Page.BodyTooLarge | undefined
       // All that follows, the turn included, raced with the connection's
       // closing, so that a Session whose browser is gone takes no turn and
       // waits for nothing more.
-      return yield* Effect.raceFirst(
+      return yield* heldOrLost(
         Effect.gen(function*() {
           // Chrome acts on a 103 (Early Hints) before the final response: it
           // preloads and preconnects what the 103 names, outside DevTools, so the
@@ -2771,8 +3199,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
               return turn.answered(respondedPaused(response))
             },
             // Once interception is enabled, as the browser's connection takes the navigation's command.
-            onNavigating: plan.pageAskedFor
-          }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
+            onNavigating: plan.pageAskedFor,
+            onRefused: (refusal) => {
+              tooLarge = refusal
+              refused(refusal)
+            },
+            maxBodyBytes
+          }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge"], Effect.succeed))
           const answerBy = yield* answerByOf(plan, deadline)
           // The setting stays on after the hold: an escalation that keeps the
           // Session clears it first (`underRetryRules`), and any other end of the
@@ -2783,7 +3216,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           }
           return held
         }),
-        connectionLost(session, page)
+        connectionLost(session, page),
+        () => tooLarge
       )
     }
   )
@@ -2792,10 +3226,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * Reads the response a held navigation reached as a page and judges it as
    * sent: nothing of it ran, so a refusal cannot replace itself. A PDF is
    * read as the HTML made of its text. A navigation the browser could not
-   * load fails with its error, one that got no answer with `NoAnswer`, a
-   * response that is no page `NotAPage` unless it is a refusal, judged as a
-   * page that shows nothing and returned as one, as any block is, and a file
-   * to download `InvalidRequest`. A refusal settles the Fetch through
+   * load fails with its error, one that got no answer with `NoAnswer`, a body
+   * longer than the Fetcher reads with `BodyTooLarge`, a response that is no
+   * page `NotAPage` unless it is a refusal, judged as a page that shows
+   * nothing and returned as one, as any block is, and a file to download
+   * `InvalidRequest`. A refusal settles the Fetch through
    * `refused` as soon as it is judged, so that a time limit reached as the
    * Playbook learns of it, or as its Session closes, still says what the
    * site did.
@@ -2803,11 +3238,11 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(
       request: FetchRequest,
-      held: Option.Option<Page.HeldResponse> | Page.NavigationError | NoAnswer,
+      held: Option.Option<Page.HeldResponse> | Page.NavigationError | Page.BodyTooLarge | NoAnswer,
       keep: KeepRead,
       refused: AttemptPlan["refused"]
     ) {
-      if (held instanceof Page.NavigationError || held instanceof NoAnswer) return yield* held
+      if (!Option.isOption(held)) return yield* held
       if (Option.isNone(held)) return yield* new NoAnswer({ url: request.url })
       const { url, status, body } = held.value
       const headers = joinedHeaders(held.value.headers)
@@ -2844,59 +3279,147 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
   /**
    * An attempt in a browser Mode, `headless` or `headed`: the page its
-   * Session loads, judged; or a PDF Chrome would save as a file, held at its
-   * response, as `http` Mode holds a response, and read as one. Its Site's
-   * Playbook and the Engine's metrics learn how the page ended before the
-   * request's input, when it sent any, as the Retry Rules act on it: what the
-   * page did after is the caller's input's doing, which may take it to a page
-   * of another Site, or to a refusal of its own.
+   * Session loads, judged; or a response the page did not get, held at its
+   * response as `http` Mode holds one, and read as one: as the first
+   * document, a PDF Chrome would save as a file, or a file to download; and
+   * wherever the page met it, on its first document or one it went on to, as
+   * by a click, a body read that could not be handed back, whose result's
+   * `meta.mode` is then `http`, since no script of it ran. That, and a body
+   * longer than the Fetcher reads, ends the attempt at once, its waits and
+   * actions with it. Its Site's Playbook and the Engine's metrics learn how
+   * the page ended before the request's input, when it sent any, as the Retry
+   * Rules act on it: what the page did after is the caller's input's doing,
+   * which may take it to a page of another Site, or to a refusal of its own.
    */
-  const loadedPage = (request: FetchRequest, deadline: number, keep: KeepRead, mode: "headless" | "headed") =>
+  const loadedPage = (
+    request: FetchRequest,
+    deadline: number,
+    keep: KeepRead,
+    mode: "headless" | "headed",
+    refused: (refusal: Page.BodyTooLarge) => void
+  ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
-      const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan))
-      // Holding the response fails the navigation, which then has nothing more to say.
-      const held = loaded.navigation instanceof Page.NavigationError ? loaded.bodies.held() : Option.none()
-      if (Option.isSome(held)) {
-        const { actions } = loaded
-        // A held response is a PDF, whose text is read and which is never shown, so actions do not reach it: the
-        // attempt fails inside the step the Playbook learns from, which then learns nothing, as for a PDF Chrome shows.
-        const fetched: Fetched = yield* whileSetUp(
+      const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan, refused))
+      const { actions, bodies, ready } = loaded
+      let beforeInput: Learned | undefined
+      let learned = false
+      const learnOnce = <A extends Learned, E extends { readonly _tag: string }>(exit: Exit.Exit<A, E>) =>
+        Effect.suspend(() => {
+          if (learned) return Effect.void
+          learned = true
+          return learn(request, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+        })
+      // Which of the actions has begun, whether it has sent its input, and whether all have ended.
+      let running: number | undefined
+      let sentInput = false
+      let actionsEnded = false
+      /**
+       * The page of a response the page did not get, judged as sent. A
+       * refusal is the page it is, which ends the attempt before any action,
+       * as in a page Chrome shows. Otherwise the actions that did not lead to
+       * it do not reach it: the one running when it came, unless that one sent
+       * the input that led to it, and those after; the first of them fails. A
+       * wait condition cannot be checked on it unless it is a PDF, which it
+       * holds on as on a PDF shown. One read to be handed back was read as
+       * `http` Mode reads a body, which its result says.
+       */
+      const notGot = Effect.fn("Fetcher.notGot")(function*(response: Page.HeldResponse | Page.BodyTooLarge) {
+        if (response instanceof Page.BodyTooLarge) {
+          if (beforeInput !== undefined) yield* learnOnce(Exit.succeed<Learned>(beforeInput))
+          return yield* response
+        }
+        const readAs = pdfReading(response) === "read" ? { readAs: "http" as const } : {}
+        // The action running led here only if it had sent its input.
+        const next = actions === undefined || actionsEnded
+          ? undefined
+          : running === undefined
+          ? 0
+          : sentInput
+          ? running + 1
+          : running
+        return yield* whileSetUp(
           session,
           Effect.raceFirst(
-            attemptHeld(request, held, keep, plan.refused),
+            attemptHeld(request, Option.some(response), keep, plan.refused),
             browserLost(session, loaded.page, loaded.snapshot)
           )
         ).pipe(
-          // A refusal ends the attempt before any action, as in a page Chrome shows.
-          Effect.flatMap((heldPdf) =>
-            actions === undefined || isBlock(heldPdf.verdict)
-              ? Effect.succeed(heldPdf)
-              : actionsOnPdf(heldPdf.url, actions)
-          ),
-          Effect.onExit((exit) => learn(request, mode, exit))
-        )
-        return fetched
-      }
-      let beforeInput: Learned | undefined
-      // The attempt races the Session's set-up failure, and the browser's
-      // failure of the page, itself (`attempt`), so that a refused page whose
-      // drawing either ends stays refused.
-      const { navigation, pdf, response, source, verdict, inspected, screenshot, scripts } = yield* attempt(
-        request,
-        loaded,
-        plan,
-        deadline,
-        keep,
-        (page) =>
-          Effect.sync(() => {
-            beforeInput = page
+          Effect.flatMap((page): Effect.Effect<Fetched, ActionFailed | InvalidRequest> => {
+            // What the scripts returned, as they stand, which the result carries as any page's does, a refused
+            // one's included.
+            const scripts = actions?.scripts() ?? []
+            if (isBlock(page.verdict)) return Effect.succeed({ ...page, ...readAs, scripts })
+            const why: Unreached = page.pdf ? "pdf" : "notGiven"
+            if (actions !== undefined && next !== undefined && next < actions.descriptions.length) {
+              return actionsUnreached(response.url, actions, next, why)
+            }
+            if (!page.pdf && ready !== undefined) {
+              return Effect.fail(
+                new InvalidRequest({
+                  message: `${withoutQuery(response.url)} ${
+                    unreachedReason(why)
+                  }: ${ready.description} cannot be checked`
+                })
+              )
+            }
+            return Effect.succeed({ ...page, ...readAs, scripts })
           }),
-        Effect.raceFirst(session.failed, browserLost(session, loaded.page, loaded.snapshot))
-      ).pipe(
-        Effect.onExit((exit) =>
-          learn(request, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+          Effect.onExit(learnOnce)
         )
+      })
+      // Holding the response fails the navigation, which then has nothing more to say, and so does refusing it.
+      const firstNavigation = loaded.navigation
+      if (isStoppedFirst(firstNavigation)) return yield* notGot(firstNavigation.response)
+      // A body past the bound whose failing the browser refused is not this
+      // navigation's, but one a newer navigation replaced: only one stopped,
+      // or held for this navigation's own loader, is. One held for another
+      // loader, as one whose hand-back and failing the browser both refused,
+      // leaves the navigation's error as it is.
+      if (firstNavigation instanceof Page.NavigationError) {
+        const { loaderId } = firstNavigation
+        const first = loaded.end.get().pipe(
+          Option.orElse(() => loaderId === undefined ? Option.none() : bodies.heldOf(loaderId))
+        )
+        if (Option.isSome(first)) return yield* notGot(first.value)
+      }
+      // The actions, telling which has begun and when all have ended.
+      const followed: Action.Prepared | undefined = actions === undefined ? undefined : {
+        ...actions,
+        run: (actionsDeadline, beforeInputRuns) =>
+          actions.run(actionsDeadline, beforeInputRuns, (index, reached) => {
+            running = index
+            sentInput = reached === "sent"
+          }).pipe(Effect.tap(() =>
+            Effect.sync(() => {
+              actionsEnded = true
+            })
+          ))
+      }
+      // The attempt, ended as soon as the page meets a response it does not
+      // get, its body read. It races the Session's set-up failure, and the
+      // browser's failure of the page, itself (`attempt`), so that a refused
+      // page whose drawing either ends stays refused.
+      const ended = yield* endAttempt(
+        bodies,
+        loaded.end,
+        attempt(
+          request,
+          { ...loaded, navigation: firstNavigation, actions: followed },
+          plan,
+          deadline,
+          keep,
+          (page) =>
+            Effect.sync(() => {
+              beforeInput = page
+            }),
+          Effect.raceFirst(session.failed, browserLost(session, loaded.page, loaded.snapshot))
+        ),
+        deadline,
+        learnOnce,
+        notGot
       )
+      if (ended._tag === "NotGot") return ended.value
+      const { navigation, pdf, response, source, verdict, inspected, screenshot, scripts } = ended.value
       const fetched: Fetched = {
         url: navigation.url,
         status: response.status,
@@ -2911,9 +3434,14 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     })
 
   /** An attempt in `http` Mode: the page its Session's navigation held at its response gives, judged. */
-  const heldPage = (request: FetchRequest, deadline: number, keep: KeepRead) =>
+  const heldPage = (
+    request: FetchRequest,
+    deadline: number,
+    keep: KeepRead,
+    refused: (refusal: Page.BodyTooLarge) => void
+  ) =>
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
-      const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan))
+      const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
       const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
         Effect.onExit((exit) => learn(request, "http", exit))
       )
@@ -3005,6 +3533,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
     // Kept outside the live load, which its time limit can stop anywhere, for the `meta` of an error it ends with.
     const progress = noProgress()
+    // The size refusal an attempt was stopped on, once one is: what the
+    // Fetch ends with, though its own deadline comes while what was stopped
+    // still unwinds (`AttemptEnd`).
+    let refusedWith: Page.BodyTooLarge | undefined
+    const refuse = (refusal: Page.BodyTooLarge) => {
+      refusedWith ??= refusal
+    }
     const fetched = (settle: (blocked: Blocked | undefined) => Effect.Effect<void>, limit: TimeLimit.TimeLimit) =>
       Effect.scoped(Effect.gen(function*() {
         // The page's time counts from the live load's start, after any look
@@ -3026,8 +3561,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             turn: Turn,
             plan: AttemptPlan
           ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> = mode === "http"
-            ? heldPage(request, deadline, keep)
-            : loadedPage(request, deadline, keep, mode)
+            ? heldPage(request, deadline, keep, refuse)
+            : loadedPage(request, deadline, keep, mode, refuse)
           const refused = (refusal: Refusal | undefined) =>
             settle(
               refusal === undefined
@@ -3083,7 +3618,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           requestId,
           status: page.status,
           verdict,
-          mode,
+          // The Mode that read the page: `http` for one a browser Mode read as `http` Mode reads a body.
+          mode: page.readAs ?? mode,
           session: metaSessionOf(session),
           cached: false,
           attempts,
@@ -3097,7 +3633,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     // The time limit is the page's: a result loaded in time is returned
     // whether or not the cache then keeps it. A result from the cache loads
     // no page, so it takes no turn of its Site.
-    const live = withinTimeLimit(timeoutMs, fetched)
+    const live = withinTimeLimit(timeoutMs, fetched, () => refusedWith)
     return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({
@@ -3167,6 +3703,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         (error) => Effect.fail(new InvalidRequest({ message: parseRefusal(withoutQuery(url), error) }))
       ),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
+      Effect.catchTag("BodyTooLarge", (error) => Effect.fail(bodyRefused(error))),
       Effect.catchTags(failures()),
       // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
       Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime> =>

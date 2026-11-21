@@ -53,8 +53,9 @@ export interface SessionSettings {
 }
 
 /**
- * Creates a BrowserContext. Closing the scope disposes of it, with its pages
- * and everything they stored.
+ * Creates a BrowserContext. Closing the scope asks the browser to dispose of
+ * it, with its pages and everything they stored, without waiting for the
+ * browser's answer.
  *
  * With a proxy, every request goes through it, including requests to loopback
  * and link-local addresses (among them the cloud metadata address
@@ -80,7 +81,16 @@ export const make = Effect.fn("BrowserContext.make")(function*(
         ...(session.languages === undefined ? {} : { languages: session.languages }),
         ...(session.proxyCarriesUdp === undefined ? {} : { proxyCarriesUdp: session.proxyCarriesUdp })
       }),
-    ({ browserContextId }) => Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId }))
+    // Asked on a fiber of its own, started at once so that it goes before
+    // what follows, without waiting for the browser's answer: so that what
+    // the Session found is the answer at once, however late the browser
+    // answers its disposal.
+    ({ browserContextId }) =>
+      Effect.asVoid(
+        Effect.forkDetach(Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId })), {
+          startImmediately: true
+        })
+      )
   )
   const browserContext: BrowserContext = { id: created.browserContextId, connection }
   return browserContext

@@ -106,28 +106,51 @@ interface Step {
   readonly description: string
   /** Whether it sends input to the page, which may change something on the site. */
   readonly input: boolean
-  /** Runs it, by `deadline`, which it keeps to itself: whether it ended in time. */
-  readonly run: (deadline: number) => Effect.Effect<boolean, StepError>
+  /**
+   * Runs it, by `deadline`, which it keeps to itself: whether it ended in
+   * time. `reached` is told `sent`, for one that sends input, just before
+   * what changes the page goes to it: the press, or the scroll's first notch,
+   * once the pointer is where it acts; a script's code, as the driver sends
+   * it, and `began` again should the driver find that code never ran.
+   */
+  readonly run: (deadline: number, reached: (state: "began" | "sent") => void) => Effect.Effect<boolean, StepError>
 }
 
 /** The actions of a request, prepared on its page before the page is asked for. */
 export interface Prepared {
   /** The first action, as a message names it, such as `actions[0], a click on #buy`. */
   readonly first: string
+  /** Each action, in order, as a message names it. */
+  readonly descriptions: ReadonlyArray<string>
+  /**
+   * What the scripts returned so far, in order: each that has ended, and one
+   * whose code the driver has sent and whose value has not come, as
+   * `{ index }`, as for a script whose document went before its value did.
+   */
+  readonly scripts: () => ReadonlyArray<ScriptResult>
   /**
    * Runs the actions in order, each by `deadline`, in milliseconds since the
    * epoch, and returns what their scripts returned, in order; it runs them
    * once. `beforeInput` runs once, before the first action that sends input
-   * to the page, a script included. Fails with `ActionFailed` for an action
-   * whose element is not there or cannot be aimed at, and for a script that
-   * throws or whose value cannot be returned; with `ActionOutOfTime` for one
-   * that does not end by `deadline`, a script still running being stopped as
-   * the scope closes; and with `PageCrashed` as soon as the page's renderer
+   * to the page, a script included, and `onStep`, if given, with each
+   * action's index as it begins (`began`) and, for one that sends input, just
+   * before what changes the page goes to it (`sent`): a click's press or a
+   * scroll's first notch, the pointer moved there; for typing, after the
+   * click that focuses its element, its first character, as a key, after any
+   * Shift that key needs, or as text no key types, as `é`; for a script, its
+   * code, as the driver sends it, and `began` again should it find that the
+   * code never ran. `onStep` is called as each happens, in the same step, and
+   * must neither wait nor fail. Fails with `ActionFailed` for an action whose element is not there
+   * or cannot be aimed at, and for a script that throws or whose value cannot
+   * be returned; with `ActionOutOfTime` for one that does not end by
+   * `deadline`, a script still running being stopped as the scope closes;
+   * and with `PageCrashed` as soon as the page's renderer
    * has crashed.
    */
   readonly run: (
     deadline: number,
-    beforeInput: Effect.Effect<void>
+    beforeInput: Effect.Effect<void>,
+    onStep?: (index: number, reached: "began" | "sent") => void
   ) => Effect.Effect<ReadonlyArray<ScriptResult>, StepError | ActionOutOfTime>
 }
 
@@ -254,6 +277,8 @@ export const prepare: (
   // The world the page's scripts share, made with the first, and what they return.
   let world: IsolatedWorld.IsolatedWorld | undefined
   const scripts: Array<ScriptResult> = []
+  // The script whose code the driver has sent and whose value has not come yet.
+  let pendingScript: number | undefined
   let scriptBytesLeft = maxScriptBytes
   let scriptBegun = false
   for (const [index, action] of actions.entries()) {
@@ -261,15 +286,17 @@ export const prepare: (
     // Sends the input by the deadline, then waits for the page to settle wherever it took it.
     const inputStep = (
       description: string,
-      send: Effect.Effect<void, Input.ElementUnavailable | WaitCondition.CheckError>
+      send: (
+        dispatching: Effect.Effect<void>
+      ) => Effect.Effect<void, Input.ElementUnavailable | WaitCondition.CheckError>
     ): Step => ({
       description,
       input: true,
-      run: Effect.fn("Action.input")(function*(deadline: number) {
+      run: Effect.fn("Action.input")(function*(deadline: number, reached: (state: "began" | "sent") => void) {
         const read = yield* HeldRead.by(snapshot(), deadline)
         if (Option.isNone(read)) return false
         const before = read.value
-        const sent = yield* send.pipe(
+        const sent = yield* send(Effect.sync(() => reached("sent"))).pipe(
           Effect.catchTag(
             "ElementUnavailable",
             (error) => Effect.fail(new ActionFailed({ message: `${description}: ${error.message}`, index }))
@@ -283,7 +310,10 @@ export const prepare: (
       case "click": {
         yield* Input.checkSelectors(page, action)
         steps.push(
-          inputStep(`${name}, a click on ${Input.describe(action)}`, Input.click(page, action))
+          inputStep(
+            `${name}, a click on ${Input.describe(action)}`,
+            (dispatching) => Input.click(page, action, dispatching)
+          )
         )
         break
       }
@@ -291,7 +321,9 @@ export const prepare: (
         yield* Input.checkSelectors(page, action)
         steps.push(inputStep(
           `${name}, typing into ${Input.describe(action)}`,
-          Input.click(page, action).pipe(Effect.andThen(Input.typeText(page, action.text)))
+          // Sent once the text starts to go, not while the click that focuses the element does.
+          (dispatching) =>
+            Input.click(page, action).pipe(Effect.andThen(Input.typeText(page, action.text, dispatching)))
         ))
         break
       }
@@ -305,27 +337,28 @@ export const prepare: (
         if (over !== undefined) yield* Input.checkSelectors(page, over)
         steps.push(inputStep(
           `${name}, a scroll${over === undefined ? "" : ` over ${Input.describe(over)}`}`,
-          Input.scroll(page, scrollWorld, {
-            x: Input.ScrollDistance.make(x),
-            y: Input.ScrollDistance.make(y),
-            notch: wheelNotch[os],
-            ...(over === undefined ? {} : { over })
-          }).pipe(
-            // The driver's own code failing in its world, or its answer too large to take, a fault of the driver's:
-            // the page could not be read.
-            Effect.catchTags({
-              EvaluationError: (error) =>
-                Effect.fail(
-                  new Content.UnreadableContent({ reason: `the scroll's watch of the page: ${error.message}` })
-                ),
-              ValueTooLarge: (error) =>
-                Effect.fail(
-                  new Content.UnreadableContent({
-                    reason: `the scroll's watch of the page answered more than ${error.maxBytes} bytes`
-                  })
-                )
-            })
-          )
+          (dispatching) =>
+            Input.scroll(page, scrollWorld, {
+              x: Input.ScrollDistance.make(x),
+              y: Input.ScrollDistance.make(y),
+              notch: wheelNotch[os],
+              ...(over === undefined ? {} : { over })
+            }, dispatching).pipe(
+              // The driver's own code failing in its world, or its answer too large to take, a fault of the driver's:
+              // the page could not be read.
+              Effect.catchTags({
+                EvaluationError: (error) =>
+                  Effect.fail(
+                    new Content.UnreadableContent({ reason: `the scroll's watch of the page: ${error.message}` })
+                  ),
+                ValueTooLarge: (error) =>
+                  Effect.fail(
+                    new Content.UnreadableContent({
+                      reason: `the scroll's watch of the page answered more than ${error.maxBytes} bytes`
+                    })
+                  )
+              })
+            )
         ))
         break
       }
@@ -372,7 +405,7 @@ export const prepare: (
           description,
           // A script can send input of its own, such as a form's submission.
           input: true,
-          run: Effect.fn("Action.script")(function*(deadline: number) {
+          run: Effect.fn("Action.script")(function*(deadline: number, reached: (state: "began" | "sent") => void) {
             const read = yield* HeldRead.by(snapshot(), deadline)
             if (Option.isNone(read)) return false
             const before = read.value
@@ -381,6 +414,10 @@ export const prepare: (
             // earlier script armed it, when the code never ran: the browser answered so, or it was never sent.
             let armedHere = false
             const onRunning = (running: boolean) => {
+              // Its code is what goes to the page, and may change it, as a form
+              // sent: sent as the driver sends it, and not once it never ran.
+              reached(running ? "sent" : "began")
+              pendingScript = running ? index : undefined
               if (running && !scriptBegun) {
                 scriptBegun = true
                 armedHere = true
@@ -424,6 +461,7 @@ export const prepare: (
               scriptBytesLeft -= bytes
             }
             scripts.push(Option.isSome(value) ? { index, value: value.value } : { index })
+            pendingScript = undefined
             return yield* settle(page, snapshot, before, deadline)
           })
         })
@@ -435,9 +473,15 @@ export const prepare: (
   }
   const prepared: Prepared = {
     first: steps[0]?.description ?? "actions[0]",
-    run: Effect.fn("Action.run")(function*(deadline: number, beforeInput: Effect.Effect<void>) {
+    descriptions: steps.map((step) => step.description),
+    scripts: () => pendingScript === undefined ? [...scripts] : [...scripts, { index: pendingScript }],
+    run: Effect.fn("Action.run")(function*(
+      deadline: number,
+      beforeInput: Effect.Effect<void>,
+      onStep?: (index: number, reached: "began" | "sent") => void
+    ) {
       let inputSent = false
-      for (const step of steps) {
+      for (const [index, step] of steps.entries()) {
         // A crash already reported comes first, before the first input's bookkeeping and before a step that
         // would end at once for want of time.
         yield* crash.check
@@ -445,8 +489,10 @@ export const prepare: (
           inputSent = true
           yield* beforeInput
         }
+        onStep?.(index, "began")
+        const reached = (state: "began" | "sent") => onStep?.(index, state)
         const ended = (yield* Clock.currentTimeMillis) < deadline &&
-          (yield* Effect.raceFirst(step.run(deadline), crash.crashed))
+          (yield* Effect.raceFirst(step.run(deadline, reached), crash.crashed))
         if (!ended) {
           // A crash reported once the check above had passed, while the first input's bookkeeping ran or as the
           // step gave up for want of time, is still the crash.

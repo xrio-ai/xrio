@@ -29,12 +29,15 @@ const openPage = (options: BrowserContext.BrowserContextOptions = {}) =>
 
 const maxWait = "10 seconds"
 
+// A bound on a held body that only the pages made to pass it reach.
+const maxBodyBytes = Page.BodyBytes.make(1024 * 1024)
+
 /** A response's `Content-Type`, empty without one. */
 const typeOf = (headers: ReadonlyArray<{ readonly name: string; readonly value: string }>) =>
   headers.find(({ name }) => name.toLowerCase() === "content-type")?.value ?? ""
 
 /** A response's body as UTF-8 text, empty for none. */
-const textOf = (response: Option.Option<Page.HeldResponse>) =>
+const textOf = (response: Option.Option<Page.HeldResponse>): string =>
   Option.isSome(response) ? Buffer.from(response.value.body).toString("utf8") : ""
 
 layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
@@ -84,7 +87,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const page = yield* openPage()
-        const held = yield* Page.navigateHeld(page, `${server.origin}/held-hop-1`, { maxWait })
+        const held = yield* Page.navigateHeld(page, `${server.origin}/held-hop-1`, { maxWait, maxBodyBytes })
         assert.isTrue(Option.isSome(held))
         const response = Option.getOrThrow(held)
         assert.deepStrictEqual([response.url, response.status], [`${server.origin}/held`, 200])
@@ -105,20 +108,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "reads the body of each document response picked, letting it through to load as it would have, or holding it",
+    "reads the body of each document response picked, handing it to the page to load as it would have, or holding it",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const page = yield* openPage()
         const snapshot = yield* Page.observeDocument(page)
-        const bodies = yield* Page.readDocumentBodies(page, ({ headers }) =>
-          headers.some(({ name }) =>
-              name.toLowerCase() === "content-disposition"
-            )
-            ? "held"
-            : typeOf(headers).startsWith("text/plain")
-            ? "read"
-            : "unread")
+        const bodies = yield* Page.readDocumentBodies(page, {
+          decide: ({ headers }) =>
+            headers.some(({ name }) => name.toLowerCase() === "content-disposition")
+              ? "held"
+              : typeOf(headers).startsWith("text/plain")
+              ? "read"
+              : "unread",
+          maxBodyBytes
+        })
         // Read after a redirect, which goes through unread, and then loaded.
         const picked = yield* Page.navigate(page, `${server.origin}/redirect-to/${encodeURIComponent("/plain-text")}`, {
           maxWait
@@ -128,6 +132,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         assert.strictEqual(textOf(bodies.of(pickedLoader ?? "")), "Plain words, as sent")
         assert.include(yield* Page.content(page), "Plain words, as sent</pre>")
         assert.isTrue(Option.isNone(bodies.held()))
+        // Read and loaded too when it was sent compressed: the page gets the body decoded, and the
+        // cookie the response set is kept, as the network layer stored it, though it is not handed back.
+        yield* Page.navigate(page, `${server.origin}/gzipped/12`, { maxWait })
+        assert.include(yield* Page.content(page), "aaaaaaaaaaaa</pre>")
+        const { cookies } = yield* page.send("Network.getCookies", { urls: [server.origin] })
+        assert.deepStrictEqual(cookies.filter(({ name }) => name === "gzipped").map(({ httpOnly }) => httpOnly), [true])
         // A page not picked loads with its body unread.
         const home = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
         assert.strictEqual(home.response?.status, 200)
@@ -148,19 +158,89 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const page = yield* openPage()
-        const bodies = yield* Page.readDocumentBodies(
-          page,
-          () => "held",
-          () => Effect.void,
-          (_response, start) => Buffer.from(start).toString("latin1").startsWith("%PDF-")
-        )
+        const bodies = yield* Page.readDocumentBodies(page, {
+          decide: () => "held",
+          keepHeld: (_response, start) => Buffer.from(start).toString("latin1").startsWith("%PDF-"),
+          maxBodyBytes
+        })
         const started = Date.now()
         const error = yield* Effect.flip(Page.navigate(page, `${server.origin}/slow-bytes`, { maxWait }))
         assert.deepInclude(error, { _tag: "NavigationError", reason: "net::ERR_ABORTED", download: false })
         // Long before the rest of the body comes.
         assert.isBelow(Date.now() - started, 10_000)
-        const held = bodies.held()
-        assert.strictEqual(Option.isSome(held) ? Buffer.from(held.value.body).toString("latin1") : "", "PK\x03\x04\x00")
+        assert.strictEqual(textOf(bodies.held()), "PK\x03\x04\x00")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a held body up to its bound, counted once the browser has undone its content encoding, and fails a longer one",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        for (const kind of ["sized", "chunked", "gzipped"]) {
+          const whole = yield* Page.navigateHeld(page, `${server.origin}/${kind}/${maxBodyBytes}`, {
+            maxWait,
+            maxBodyBytes
+          })
+          assert.strictEqual(Option.getOrThrow(whole).body.length, maxBodyBytes, kind)
+          const longer = yield* Effect.flip(
+            Page.navigateHeld(page, `${server.origin}/${kind}/${maxBodyBytes + 1}`, { maxWait, maxBodyBytes })
+          )
+          assert.deepInclude(longer, {
+            _tag: "BodyTooLarge",
+            url: `${server.origin}/${kind}/${maxBodyBytes + 1}`,
+            maxBodyBytes
+          }, kind)
+        }
+        // Failed, not let through: the page is still on its first document, and loads the next.
+        const { frameTree } = yield* page.send("Page.getFrameTree")
+        assert.strictEqual(frameTree.frame.url, "about:blank")
+        const home = yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        assert.strictEqual(home.response?.status, 200)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "refuses a held body by its Content-Length alone, without waiting for it",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const started = Date.now()
+        // The server sends the headers and never the body.
+        const held = yield* Effect.flip(
+          Page.navigateHeld(page, `${server.origin}/declared-large`, { maxWait, maxBodyBytes })
+        )
+        assert.strictEqual(held._tag, "BodyTooLarge")
+        assert.isBelow(Date.now() - started, 5_000)
+        const bodies = yield* Page.readDocumentBodies(page, { decide: () => "read", maxBodyBytes })
+        const error = yield* Effect.flip(Page.navigate(page, `${server.origin}/declared-large`, { maxWait }))
+        assert.deepInclude(error, { _tag: "NavigationError", reason: "net::ERR_ABORTED" })
+        assert.strictEqual(Option.getOrUndefined(bodies.tooLarge())?._tag, "BodyTooLarge")
+        assert.isBelow(Date.now() - started, 10_000)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "fails a document response, read or held, whose body runs past the bound, keeping nothing of it and leaving the page on its document",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const bodies = yield* Page.readDocumentBodies(page, {
+          decide: ({ url }) => url.endsWith("/") ? "unread" : url.includes("chunked") ? "read" : "held",
+          maxBodyBytes
+        })
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        for (const kind of ["chunked", "gzipped"]) {
+          const error = yield* Effect.flip(
+            Page.navigate(page, `${server.origin}/${kind}/${maxBodyBytes + 1}`, { maxWait })
+          )
+          assert.deepInclude(error, { _tag: "NavigationError", reason: "net::ERR_ABORTED" }, kind)
+          assert.strictEqual(Option.getOrUndefined(bodies.tooLarge())?._tag, "BodyTooLarge", kind)
+          assert.include(yield* Page.content(page), "<p id=\"marker\">Home</p>", kind)
+        }
       })
   )
 
@@ -170,14 +250,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const refused = yield* Effect.flip(
-          Page.navigateHeld(yield* openPage(), `http://127.0.0.1:${unusedPort}/`, { maxWait })
+          Page.navigateHeld(yield* openPage(), `http://127.0.0.1:${unusedPort}/`, { maxWait, maxBodyBytes })
         )
         assert.deepInclude(refused, { reason: "net::ERR_CONNECTION_REFUSED", requestSent: false })
         const redirected = yield* Effect.flip(
           Page.navigateHeld(
             yield* openPage(),
             `${server.origin}/redirect-to/${encodeURIComponent(`http://127.0.0.1:${unusedPort}/`)}`,
-            { maxWait }
+            { maxWait, maxBodyBytes }
           )
         )
         assert.deepInclude(redirected, { reason: "net::ERR_CONNECTION_REFUSED", requestSent: true })
@@ -189,7 +269,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
-        const held = yield* Page.navigateHeld(yield* openPage(), `${server.origin}/held-choices`, { maxWait })
+        const held = yield* Page.navigateHeld(yield* openPage(), `${server.origin}/held-choices`, {
+          maxWait,
+          maxBodyBytes
+        })
         const response = Option.getOrThrow(held)
         assert.deepStrictEqual([response.url, response.status], [`${server.origin}/held-choices`, 300])
         assert.include(Buffer.from(response.body).toString("utf8"), "Choices")
@@ -204,7 +287,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const held = yield* Page.navigateHeld(yield* openPage(), `${server.origin}/held-slow-body`, {
-          maxWait: "50 seconds"
+          maxWait: "50 seconds",
+          maxBodyBytes
         })
         assert.strictEqual(
           Buffer.from(Option.getOrThrow(held).body).toString("utf8"),
@@ -221,7 +305,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const server = yield* makeTestServer
         const page = yield* openPage()
         // Held at its headers, its body still coming when the time runs out.
-        const held = yield* Page.navigateHeld(page, `${server.origin}/held-slow-body`, { maxWait: "1 second" })
+        const held = yield* Page.navigateHeld(page, `${server.origin}/held-slow-body`, {
+          maxWait: "1 second",
+          maxBodyBytes
+        })
         assert.isTrue(Option.isNone(held))
         yield* Effect.sleep("1 second")
         const { frameTree } = yield* page.send("Page.getFrameTree")
@@ -236,7 +323,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const page = yield* openPage()
-        const held = yield* Page.navigateHeld(page, `${server.origin}/hang`, { maxWait: "1 second" })
+        const held = yield* Page.navigateHeld(page, `${server.origin}/hang`, { maxWait: "1 second", maxBodyBytes })
         assert.isTrue(Option.isNone(held))
         const { frameTree } = yield* page.send("Page.getFrameTree")
         assert.strictEqual(frameTree.frame.url, "about:blank")

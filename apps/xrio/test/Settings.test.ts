@@ -12,6 +12,7 @@ const settings = (nameResolver: Option.Option<Relay.NameResolverUrl>): Settings 
   stateDirectory: "/var/xrio/state",
   maxAge: 0,
   contentWorkers: Option.none(),
+  maxBodyMiB: Option.none(),
   echoEndpoint: Option.none(),
   nameResolver,
   allow: [],
@@ -40,6 +41,14 @@ describe("engineOptions", () => {
       0
     )
     assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "contentWorkers")
+  })
+
+  it("gives the Engine the longest body the settings name, and leaves it to its default otherwise", () => {
+    assert.strictEqual(
+      engineOptions({ ...settings(Option.none()), maxBodyMiB: Option.some(8) }, Option.none()).maxBodyMiB,
+      8
+    )
+    assert.notProperty(engineOptions(settings(Option.none()), Option.none()), "maxBodyMiB")
   })
 
   it("gives the Engine each rate the settings set, and none they leave out", () => {

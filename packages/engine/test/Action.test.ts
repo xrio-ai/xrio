@@ -3,13 +3,26 @@ import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { type Action as ActionRequest } from "@xrio/contract"
 import { Page } from "@xrio/driver"
-import { Clock, Effect, Exit, Fiber, Schema, Scope } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as Action from "../src/Action.ts"
 import { type Emit, makeStandIn, type Received, Refusal } from "./StandIn.ts"
 
 const Released = Schema.Struct({ type: Schema.Literal("mouseReleased") })
 const isReleased = Schema.is(Released)
+
+/** Whether a command sends the key `key` down to the page. */
+const isKeyOf = (command: Received, key: string) =>
+  command.method === "Input.dispatchKeyEvent" && typeof command.params === "object" && command.params !== null &&
+  "key" in command.params && command.params.key === key && "type" in command.params &&
+  (command.params.type === "rawKeyDown" || command.params.type === "keyDown")
+
+const isShift = (command: Received) => isKeyOf(command, "Shift")
+const isCapitalA = (command: Received) => isKeyOf(command, "A")
+
+/** Whether a command sends a key, or text, to the page. */
+const isKey = (command: Received) =>
+  command.method === "Input.dispatchKeyEvent" || command.method === "Input.insertText"
 
 /** The page's frame, as `Page.getFrameTree` gives it, at each of its two documents. */
 const first = { id: "F1", loaderId: "L1", url: "https://a.test/" }
@@ -255,6 +268,32 @@ describe("Action", () => {
       assert.deepStrictEqual(stops(sent), [])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
+  it.live("gives a script whose code was sent and whose value has not come as one with no value", () =>
+    Effect.gen(function*() {
+      const { page, runDeadlines } = yield* heldPage()
+      const actions = yield* prepared(page, [looping])
+      // A deadline far past the wait below, so that the run is still under way when it is read.
+      const running = yield* Effect.forkChild(actions.run((yield* Clock.currentTimeMillis) + 10_000, Effect.void))
+      assert.deepStrictEqual(actions.scripts(), [])
+      // Its own run sent, which awaits its promise, and which the browser never answers: waited for a while at most.
+      for (let turn = 0; turn < 1_000 && runDeadlines.length === 0; turn++) yield* Effect.sleep("5 millis")
+      assert.deepStrictEqual(actions.scripts(), [{ index: 0 }])
+      yield* Fiber.interrupt(running)
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("counts a script sent while its code goes to the browser, and not once the browser says it never ran", () =>
+    Effect.gen(function*() {
+      const { page } = yield* heldPage(true)
+      const actions = yield* prepared(page, [looping])
+      const steps: Array<string> = []
+      const startedAt = yield* Clock.currentTimeMillis
+      yield* Effect.flip(
+        actions.run(startedAt + 300, Effect.void, (index, reached) => steps.push(`${index} ${reached}`))
+      )
+      // Sent as the code went out, then not, as the browser said it never ran, and the world made again never answered.
+      assert.deepStrictEqual(steps, ["0 began", "0 sent", "0 began"])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
   it.live("sends the script's code with the page's own deadline, not a share of it read later", () =>
     Effect.gen(function*() {
       const { page, runDeadlines } = yield* heldPage()
@@ -335,6 +374,129 @@ describe("Action", () => {
       yield* actions.run(startedAt + 500, Effect.void)
       // Not the two seconds the wait for an active page takes on its own.
       assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 1_000)
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("tells as each action begins, and as a click has sent its input, in that order", () =>
+    Effect.gen(function*() {
+      const page = yield* clickedPage("commits")
+      const actions = yield* prepared(page, [click])
+      const told: Array<string> = []
+      yield* actions.run(
+        (yield* Clock.currentTimeMillis) + 500,
+        Effect.void,
+        (index, reached) => void told.push(`${index} ${reached}`)
+      )
+      assert.deepStrictEqual(told, ["0 began", "0 sent"])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("tells a click as sent once the pointer is over its target, before the browser answers its press, and not before", () =>
+    Effect.gen(function*() {
+      const isPressed = Schema.is(Schema.Struct({ type: Schema.Literal("mousePressed") }))
+      const isMoved = Schema.is(Schema.Struct({ type: Schema.Literal("mouseMoved") }))
+      // Held where the browser has the command and gives no answer to it.
+      const cases: ReadonlyArray<readonly [string, (command: Received) => boolean, ReadonlyArray<string>]> = [
+        ["looking up its target", (command) => command.method === "DOM.querySelector", ["0 began"]],
+        [
+          "moving the pointer to it",
+          (command) => command.method === "Input.dispatchMouseEvent" && isMoved(command.params),
+          ["0 began"]
+        ],
+        [
+          "its input sent",
+          (command) => command.method === "Input.dispatchMouseEvent" && isReleased(command.params),
+          ["0 began", "0 sent"]
+        ],
+        [
+          "its first event sent",
+          (command) => command.method === "Input.dispatchMouseEvent" && isPressed(command.params),
+          ["0 began", "0 sent"]
+        ]
+      ]
+      for (const [name, withheld, expected] of cases) {
+        const reached = yield* Deferred.make<void>()
+        // From the run on, the actions' preparing having read the page.
+        let armed = false
+        let reported = false
+        const { page } = yield* makeStandIn((command, emit) =>
+          Effect.gen(function*() {
+            if (armed && withheld(command)) {
+              yield* Deferred.succeed(reached, undefined)
+              return undefined
+            }
+            if (command.method === "Page.getNavigationHistory") return undefined
+            if (command.method === "Page.getFrameTree") {
+              if (!reported) {
+                reported = true
+                yield* loadedAndQuiet(emit, first)
+              }
+              return { frameTree: { frame: first } }
+            }
+            return elementAnswers[command.method] ?? {}
+          })
+        )
+        const actions = yield* prepared(page, [click])
+        armed = true
+        const told: Array<string> = []
+        const running = yield* Effect.forkChild(actions.run(
+          (yield* Clock.currentTimeMillis) + 5_000,
+          Effect.void,
+          (index, step) => void told.push(`${index} ${step}`)
+        ))
+        yield* Deferred.await(reached)
+        assert.deepStrictEqual(told, expected, name)
+        yield* Fiber.interrupt(running)
+      }
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("tells typing as sent once its text starts to go, not while its click focuses the element", () =>
+    Effect.gen(function*() {
+      const cases: ReadonlyArray<readonly [string, (command: Received) => boolean, ReadonlyArray<string>]> = [
+        [
+          "its click's release",
+          (command) => command.method === "Input.dispatchMouseEvent" && isReleased(command.params),
+          ["0 began"]
+        ],
+        ["its first key", isKey, ["0 began", "0 sent"]]
+      ]
+      // A capital's Shift goes before its key, and is no character yet.
+      const all: ReadonlyArray<readonly [string, (command: Received) => boolean, ReadonlyArray<string>, string]> = [
+        ...cases.map(([name, withheld, expected]) => [name, withheld, expected, "hi"] as const),
+        ["a capital's Shift", isShift, ["0 began"], "A"],
+        ["a capital's own key", isCapitalA, ["0 began", "0 sent"], "A"]
+      ]
+      for (const [name, withheld, expected, text] of all) {
+        const reached = yield* Deferred.make<void>()
+        let armed = false
+        let reported = false
+        const { page } = yield* makeStandIn((command, emit) =>
+          Effect.gen(function*() {
+            if (armed && withheld(command)) {
+              yield* Deferred.succeed(reached, undefined)
+              return undefined
+            }
+            if (command.method === "Page.getNavigationHistory") return undefined
+            if (command.method === "Page.getFrameTree") {
+              if (!reported) {
+                reported = true
+                yield* loadedAndQuiet(emit, first)
+              }
+              return { frameTree: { frame: first } }
+            }
+            return elementAnswers[command.method] ?? {}
+          })
+        )
+        const actions = yield* prepared(page, [{ type: "type", selector: "a", text }])
+        armed = true
+        const told: Array<string> = []
+        const running = yield* Effect.forkChild(actions.run(
+          (yield* Clock.currentTimeMillis) + 5_000,
+          Effect.void,
+          (index, step) => void told.push(`${index} ${step}`)
+        ))
+        yield* Deferred.await(reached)
+        assert.deepStrictEqual(told, expected, name)
+        yield* Fiber.interrupt(running)
+      }
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
   it.live("ends with the click's own timeout when the navigation it started never commits, alone or before another", () =>

@@ -81,12 +81,13 @@ export const recordingLaunches = (executablePath: string) =>
  *   answered at once with an error and never reaches the browser.
  * - `withholdsChecks`: as `dropsAnswers`, and each `Page.getFrameTree` from
  *   the first capture on is answered by no one.
- * - `slowsClosing`: no Screenshot is kept; once the browser has paused a
+ * - `slowsOpening`: no Screenshot is kept; once the browser has paused a
  *   response of 403 (`Fetch.requestPaused`), each
- *   `Target.disposeBrowserContext`, with which a Session closes, reaches the
- *   browser ten seconds late, thirty for an ASan build (`timeScale`). A
- *   Session's Exit IP check before then, which closes a BrowserContext of its
- *   own, is not slowed.
+ *   `Target.createBrowserContext` and `Xrio.createSessionContext`, with which
+ *   a Session begins, its Exit IP check's included, reaches the browser ten
+ *   seconds late, thirty for an ASan build (`timeScale`). A Session made
+ *   before then is not slowed. A Session's close is no use for this: it
+ *   asks the browser to dispose of its BrowserContext without waiting.
  */
 export type KeptCaptures =
   | "fails"
@@ -95,7 +96,7 @@ export type KeptCaptures =
   | "crashes"
   | "failsChecks"
   | "withholdsChecks"
-  | "slowsClosing"
+  | "slowsOpening"
 
 /**
  * The browser at `executablePath` behind a relay of its DevTools pipes that
@@ -150,15 +151,17 @@ const dropped = new Set()
 // Ids of the relay's own commands, apart from the driver's, which count up.
 let ownIds = 2 ** 30
 let captured = false
-// How late \`slowsClosing\` passes a Session's closing on: past any request's time in its test.
-const closeLateMs = ${10_000 * timeScale}
-// Whether the browser has paused a response of 403, for \`slowsClosing\`.
+// How late \`slowsOpening\` passes a Session's making on: past any request's time in its test.
+const openLateMs = ${10_000 * timeScale}
+// Whether the browser has paused a response of 403, for \`slowsOpening\`.
 let refusedSeen = false
 messages(createReadStream(null, { fd: 3 }), (raw) => {
   const message = parsed(raw)
   const command = Number.isInteger(message?.id) ? message.method : undefined
-  if (keeps === "slowsClosing") {
-    if (refusedSeen && command === "Target.disposeBrowserContext") return setTimeout(() => toBrowser.write(raw), closeLateMs)
+  if (keeps === "slowsOpening") {
+    if (refusedSeen && (command === "Target.createBrowserContext" || command === "Xrio.createSessionContext")) {
+      return setTimeout(() => toBrowser.write(raw), openLateMs)
+    }
     return toBrowser.write(raw)
   }
   if (command === "Page.captureScreenshot") {

@@ -12,17 +12,27 @@ import {
   Timeout
 } from "@xrio/contract"
 import { CdpConnectionClosed, CdpProtocolError, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
-import { Cause, Clock, Effect, Exit, Fiber, Logger, Option, References, Schema } from "effect"
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Logger, Option, References, Result, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import {
+  attemptEnd,
   autoModesFrom,
   browserFailureOf,
   checkRequest,
+  closeBy,
+  closeInOrder,
+  closeKeptAttempt,
+  closeOnce,
   type DiagnosisFailure,
   diagnosticError,
   diagnosticRetryVerdictOf,
+  endAttempt,
   failedOnItsExit,
+  heldOrLost,
+  InvalidMaxBodyBytes,
   madeBy,
+  make,
+  mebibyte,
   NoAnswer,
   notSetUp,
   pdfRefused,
@@ -34,6 +44,8 @@ import {
   withinTimeLimit
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
+import * as Politeness from "../src/Politeness.ts"
+import { Site } from "../src/Site.ts"
 
 const failure = (reason: string, requestSent = false) =>
   new Page.NavigationError({ url: "https://a.test/", reason, download: false, requestSent })
@@ -336,6 +348,461 @@ describe("diagnosticError", () => {
   })
 })
 
+// The Fetcher made with no service: a bound it refuses fails it before it asks for one, and a bound it takes
+// then dies for the service missing.
+const madeWith = (maxBodyBytes: number) =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  Effect.exit(make({ maxBodyBytes }) as unknown as Effect.Effect<unknown, InvalidMaxBodyBytes>)
+
+/**
+ * A page's bodies as `endAttempt` reads them, a response being failed from
+ * the start, which the test then says the browser refused or took.
+ */
+const failingBodies = Effect.gen(function*() {
+  const settled = yield* Deferred.make<void>()
+  const firstStopped = yield* Deferred.make<Page.HeldResponse | Page.BodyTooLarge>()
+  let first: Page.HeldResponse | Page.BodyTooLarge | undefined
+  const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes: 1024 })
+  let stopping: Option.Option<Page.BodyTooLarge> = Option.some(tooLarge)
+  let stopped: Option.Option<Page.HeldResponse | Page.BodyTooLarge> = Option.none()
+  const bodies = {
+    stopped: () => stopped,
+    stopping: (): Option.Option<Page.HeldResponse | Page.BodyTooLarge> => stopping,
+    whenStopped: Deferred.await(firstStopped),
+    firstStopped: () => Option.fromNullishOr(first),
+    settled: Deferred.await(settled)
+  }
+  const answered = (taken: boolean) =>
+    Effect.gen(function*() {
+      stopping = Option.none()
+      if (taken) {
+        stopped = Option.some(tooLarge)
+        first ??= tooLarge
+        yield* Deferred.succeed(firstStopped, tooLarge)
+      }
+      yield* Deferred.succeed(settled, undefined)
+    })
+  // A later response stopped too, as one held past what can be handed back, which `stopped` then gives.
+  const next: Page.HeldResponse = { url: "https://a.test/next", status: 200, headers: [], body: new Uint8Array(1) }
+  const stoppedAgain = Effect.sync(() => {
+    stopped = Option.some(next)
+  })
+  // A later response being failed, its failing unanswered.
+  let nextStopping: Option.Option<Page.HeldResponse> = Option.none()
+  const stoppingAgain = Effect.sync(() => {
+    nextStopping = Option.some(next)
+  })
+  bodies.stopping = () => Option.orElse(stopping, () => nextStopping)
+  const end = attemptEnd(bodies)
+  return { bodies, end, answered, stoppedAgain, stoppingAgain }
+})
+
+describe("closeBy", () => {
+  it.effect("waits for a close until the deadline, and leaves the scope it began closing closed for its parent", () =>
+    Effect.gen(function*() {
+      // A request's scope, and an attempt's Session in it whose closing the browser answers only much later.
+      const request = yield* Scope.make()
+      const session = yield* Scope.fork(request)
+      const answered = yield* Deferred.make<void>()
+      yield* Scope.addFinalizer(session, Deferred.await(answered))
+      const order: Array<string> = []
+      const closing = yield* Effect.forkChild(closeBy(
+        Effect.gen(function*() {
+          order.push("page")
+          yield* Scope.close(session, Exit.void)
+          order.push("turn")
+        }),
+        (yield* Clock.currentTimeMillis) + 1_000
+      ))
+      yield* TestClock.adjust("999 millis")
+      assert.isUndefined(closing.pollUnsafe())
+      yield* TestClock.adjust("1 millis")
+      assert.deepStrictEqual(yield* Fiber.await(closing), Exit.void)
+      assert.deepStrictEqual(order, ["page"])
+      // The request's scope closes at once, the Session's closing going on unwaited.
+      const closed = yield* Effect.forkChild(Scope.close(request, Exit.void))
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(closed.pollUnsafe(), Exit.void)
+      // Its closing goes on in its order once the browser answers.
+      yield* Deferred.succeed(answered, undefined)
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(order, ["page", "turn"])
+    }))
+
+  it.effect("ends with a close that ends before the deadline", () =>
+    Effect.gen(function*() {
+      const closing = yield* Effect.forkChild(closeBy(Effect.void, (yield* Clock.currentTimeMillis) + 1_000))
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(closing.pollUnsafe(), Exit.void)
+    }))
+})
+
+describe("closeInOrder", () => {
+  it.effect("closes each scope in order though closing the first fails, and then fails with that failure", () =>
+    Effect.gen(function*() {
+      const order: Array<string> = []
+      const page = yield* Scope.make()
+      const session = yield* Scope.make()
+      const turns = yield* Scope.make()
+      yield* Scope.addFinalizer(page, Effect.die("the page's close failed"))
+      yield* Scope.addFinalizer(session, Effect.sync(() => order.push("session")))
+      // As the Site's turn is given back when its scope closes.
+      yield* Scope.addFinalizer(turns, Effect.sync(() => order.push("turn given back")))
+      const exit = yield* Effect.exit(closeInOrder([page, session, turns]))
+      assert.deepStrictEqual(order, ["session", "turn given back"])
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause))
+    }))
+})
+
+describe("closeKeptAttempt", () => {
+  it.effect("gives back the Site's one place though the page's close fails, so that the next attempt starts", () =>
+    Effect.gen(function*() {
+      const site = Site.make("shop.test")
+      const politeness = yield* Politeness.make({ maxInFlight: 1, intervalMs: 0 })
+      const now = yield* Clock.currentTimeMillis
+      // The attempt's turn, which holds the Site's one place, and its page, whose close fails.
+      const turnScope = yield* Scope.make()
+      const turn = yield* politeness.turn(site, now + 10_000).pipe(Scope.provide(turnScope))
+      yield* turn.start
+      const page = yield* Scope.make()
+      yield* Scope.addFinalizer(page, Effect.die("the page's close failed"))
+      yield* closeKeptAttempt(page, turnScope, now + 1_000)
+      // The next attempt, in the same Session, has the place at once.
+      const next = yield* Effect.forkChild(
+        Effect.scoped(Effect.flatMap(politeness.turn(site, now + 5_000), (each) => each.start))
+      )
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(yield* Fiber.await(next), Exit.void)
+    }))
+})
+
+describe("closeOnce", () => {
+  // As an attempt's scopes are: a Session's, its page's inside it, and the request's, which calls the close last.
+  const scopes = Effect.gen(function*() {
+    const request = yield* Scope.make()
+    const session = Scope.makeUnsafe()
+    const page = yield* Scope.fork(session)
+    const pageAnswered = yield* Deferred.make<void>()
+    const sessionAnswered = yield* Deferred.make<void>()
+    const order: Array<string> = []
+    yield* Scope.addFinalizer(
+      session,
+      Effect.andThen(Deferred.await(sessionAnswered), Effect.sync(() => order.push("session")))
+    )
+    yield* Scope.addFinalizer(page, Effect.andThen(Deferred.await(pageAnswered), Effect.sync(() => order.push("page"))))
+    // The page's scope first, and then the Session's, as the Fetcher's close does.
+    const closing = closeOnce(Effect.andThen(Scope.close(page, Exit.void), Scope.close(session, Exit.void)))
+    yield* Scope.addFinalizer(request, closing.last)
+    return { request, closing, order, pageAnswered, sessionAnswered }
+  })
+
+  it.effect("leaves a close it began by the deadline going, its page's and its Session's held, and the request's close waits for neither", () =>
+    Effect.gen(function*() {
+      const { closing, order, pageAnswered, request, sessionAnswered } = yield* scopes
+      const attempt = yield* Effect.forkChild(closing.by((yield* Clock.currentTimeMillis) + 1_000))
+      yield* TestClock.adjust("999 millis")
+      assert.isUndefined(attempt.pollUnsafe())
+      yield* TestClock.adjust("1 millis")
+      assert.deepStrictEqual(yield* Fiber.await(attempt), Exit.void)
+      // The Session's scope is no child of the request's, which closes at once.
+      const closed = yield* Effect.forkChild(Scope.close(request, Exit.void))
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(closed.pollUnsafe(), Exit.void)
+      // The one close goes on, the page first, once the browser answers.
+      yield* Deferred.succeed(sessionAnswered, undefined)
+      yield* Deferred.succeed(pageAnswered, undefined)
+      for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow
+      assert.deepStrictEqual(order, ["page", "session"])
+    }))
+
+  it.effect.each(["the request's scope", "an attempt"] as const)(
+    "logs once a close that fails, all of it run, when %s began it, and lets the request's scope close",
+    (began) => {
+      const warned: Array<unknown> = []
+      const logger = Logger.make((options) => {
+        if (options.logLevel === "Warn") warned.push(options.message)
+      })
+      return Effect.gen(function*() {
+        const order: Array<string> = []
+        const request = yield* Scope.make()
+        const page = Scope.makeUnsafe()
+        const session = Scope.makeUnsafe()
+        yield* Scope.addFinalizer(page, Effect.die("the page's close failed"))
+        yield* Scope.addFinalizer(session, Effect.sync(() => order.push("session")))
+        const closing = closeOnce(closeInOrder([page, session]))
+        yield* Scope.addFinalizer(request, closing.last)
+        if (began === "an attempt") yield* closing.by((yield* Clock.currentTimeMillis) + 1_000)
+        const exit = yield* Effect.exit(Scope.close(request, Exit.void))
+        yield* Effect.yieldNow
+        assert.deepStrictEqual(order, ["session"])
+        assert.deepStrictEqual(exit, Exit.void)
+        assert.lengthOf(warned, 1)
+      }).pipe(Effect.provide(Logger.layer([logger])))
+    }
+  )
+
+  it.effect("closes the Session as the request's scope closes when no attempt began it, waiting for it", () =>
+    Effect.gen(function*() {
+      const { order, pageAnswered, request, sessionAnswered } = yield* scopes
+      const closed = yield* Effect.forkChild(Scope.close(request, Exit.void))
+      yield* TestClock.adjust("1 hour")
+      assert.isUndefined(closed.pollUnsafe())
+      yield* Deferred.succeed(pageAnswered, undefined)
+      yield* Deferred.succeed(sessionAnswered, undefined)
+      assert.deepStrictEqual(yield* Fiber.await(closed), Exit.void)
+      assert.deepStrictEqual(order, ["page", "session"])
+    }))
+})
+
+describe("attemptEnd", () => {
+  it.effect("is set once, and tells what it is set to once, to the first response", () =>
+    Effect.gen(function*() {
+      const heard: Array<string> = []
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes: 1024 })
+      const end = attemptEnd(
+        { whenStopped: Effect.never, firstStopped: () => Option.none() },
+        (response) => void heard.push(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      )
+      end.set(tooLarge)
+      end.set({ url: "https://a.test/next", status: 200, headers: [], body: new Uint8Array(1) })
+      assert.deepStrictEqual(end.get(), Option.some(tooLarge))
+      assert.deepStrictEqual(heard, ["too large"])
+      assert.strictEqual(yield* end.whenSet, tooLarge)
+    }))
+
+  it.effect("gives a waiter that wakes as it is set what it is set to", () =>
+    Effect.gen(function*() {
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes: 1024 })
+      const end = attemptEnd({ whenStopped: Effect.never, firstStopped: () => Option.none() })
+      // A waiter registered before it is set, which reads it the moment it wakes.
+      const read = yield* Effect.forkChild(Effect.map(end.whenSet, () => end.get()))
+      yield* Effect.yieldNow
+      end.set(tooLarge)
+      assert.deepStrictEqual(yield* Fiber.join(read), Option.some(tooLarge))
+    }))
+
+  it.effect("takes the page's first stop before a response still being failed at the deadline, though nothing heard of the stop yet", () =>
+    Effect.gen(function*() {
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes: 1024 })
+      const next: Page.HeldResponse = { url: "https://a.test/next", status: 200, headers: [], body: new Uint8Array(1) }
+      // The page stopped first, but nothing waiting on the stop has resumed; another response is being failed.
+      const bodies = {
+        stopped: () => Option.some(tooLarge),
+        stopping: (): Option.Option<Page.HeldResponse | Page.BodyTooLarge> => Option.some(next),
+        settled: Effect.never,
+        whenStopped: Effect.never,
+        firstStopped: () => Option.some(tooLarge)
+      }
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        attemptEnd(bodies),
+        Effect.never,
+        (yield* Clock.currentTimeMillis) + 1_000,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      ))
+      yield* TestClock.adjust("1 second")
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "too large" })
+    }))
+})
+
+describe("endAttempt", () => {
+  it.effect("keeps the first response stopped, though a later one is stopped as the attempt unwinds", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, stoppedAgain, end } = yield* failingBodies
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.never.pipe(Effect.onInterrupt(() => stoppedAgain)),
+        (yield* Clock.currentTimeMillis) + 10_000,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      ))
+      yield* Effect.yieldNow
+      yield* answered(true)
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "too large" })
+      assert.isFalse(Option.exists(bodies.stopped(), (response) => response instanceof Page.BodyTooLarge))
+    }))
+
+  it.effect("keeps the first response stopped, though the deadline comes with a later one being failed as the attempt unwinds", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, stoppingAgain, end } = yield* failingBodies
+      // The cut-short attempt takes 2 s to unwind, a later response being failed meanwhile, past the deadline.
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.never.pipe(Effect.onInterrupt(() => Effect.andThen(stoppingAgain, Effect.sleep("2 seconds")))),
+        (yield* Clock.currentTimeMillis) + 1_000,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      ))
+      yield* Effect.yieldNow
+      yield* answered(true)
+      yield* TestClock.adjust("3 seconds")
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "too large" })
+    }))
+
+  it.effect("ends at once with the first response stopped, though a later one's failing goes unanswered", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, end, stoppingAgain } = yield* failingBodies
+      // The cut-short attempt unwinds in 10 ms, a later response's failing begun meanwhile, never answered.
+      const ending = yield* Effect.forkChild(endAttempt(
+        { ...bodies, settled: Effect.never },
+        end,
+        Effect.never.pipe(Effect.onInterrupt(() => Effect.andThen(stoppingAgain, Effect.sleep("10 millis")))),
+        (yield* Clock.currentTimeMillis) + 10_000,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      ))
+      yield* Effect.yieldNow
+      yield* answered(true)
+      yield* TestClock.adjust("100 millis")
+      assert.deepStrictEqual(ending.pollUnsafe(), Exit.succeed({ _tag: "NotGot" as const, value: "too large" }))
+    }))
+
+  it.effect("keeps the first response stopped, the page read, though a second is stopped before the attempt ends", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, end, stoppedAgain } = yield* failingBodies
+      // The page is read; then the browser takes the first failing, and a second response is stopped too.
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.succeed("the page"),
+        (yield* Clock.currentTimeMillis) + 10_000,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      ))
+      yield* Effect.yieldNow
+      yield* answered(true)
+      yield* stoppedAgain
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "too large" })
+    }))
+
+  it.effect("keeps a response still being failed at the deadline, the page read, though the browser refuses it just after", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, end } = yield* failingBodies
+      const deadline = (yield* Clock.currentTimeMillis) + 1_000
+      // The refusal comes as the wait for the browser's answer is cut at the deadline.
+      const ending = yield* Effect.forkChild(endAttempt(
+        { ...bodies, settled: bodies.settled.pipe(Effect.onInterrupt(() => answered(false))) },
+        end,
+        Effect.succeed("the page"),
+        deadline,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      ))
+      yield* TestClock.adjust("1 second")
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "too large" })
+      assert.isTrue(Option.isNone(bodies.stopping()))
+    }))
+
+  it.effect("keeps the response the deadline ended the attempt for, though the browser refuses its failing after", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, end } = yield* failingBodies
+      // The refusal comes as the cut-short attempt unwinds, before the response is read again.
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.never.pipe(Effect.onInterrupt(() => answered(false))),
+        (yield* Clock.currentTimeMillis) + 1_000,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "too large" : "held")
+      ))
+      yield* TestClock.adjust("1 second")
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "too large" })
+      assert.isTrue(Option.isNone(bodies.stopping()))
+    }))
+
+  it.effect("ends at the deadline an attempt that hangs while a response is still being failed, as not got", () =>
+    Effect.gen(function*() {
+      const { bodies, end } = yield* failingBodies
+      // The page's own command and the failing, both unanswered.
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.never,
+        (yield* Clock.currentTimeMillis) + 1_000,
+        () => Effect.void,
+        () => Effect.succeed("not got")
+      ))
+      yield* TestClock.adjust("999 millis")
+      assert.isUndefined(ending.pollUnsafe())
+      yield* TestClock.adjust("1 millis")
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "not got" })
+    }))
+
+  it.effect("learns from an attempt that ended while its response was failed, once the browser refuses the failing", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, end } = yield* failingBodies
+      const learned: Array<Exit.Exit<string>> = []
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.succeed("the page"),
+        (yield* Clock.currentTimeMillis) + 10_000,
+        (exit) => Effect.sync(() => void learned.push(exit)),
+        () => Effect.succeed("not got")
+      ))
+      yield* Effect.yieldNow
+      // Not learned from while the failing is unanswered.
+      assert.lengthOf(learned, 0)
+      yield* answered(false)
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "Read", value: "the page" })
+      assert.deepStrictEqual(learned, [Exit.succeed("the page")])
+    }))
+
+  it.effect("gives the response's end, and learns nothing, when the browser takes the failing", () =>
+    Effect.gen(function*() {
+      const { answered, bodies, end } = yield* failingBodies
+      const learned: Array<Exit.Exit<string>> = []
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.succeed("the page"),
+        (yield* Clock.currentTimeMillis) + 10_000,
+        (exit) => Effect.sync(() => void learned.push(exit)),
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "BodyTooLarge" : "held")
+      ))
+      yield* Effect.yieldNow
+      yield* answered(true)
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "BodyTooLarge" })
+      assert.lengthOf(learned, 0)
+    }))
+
+  it.effect("gives the response's end when the browser has not answered the failing by the deadline", () =>
+    Effect.gen(function*() {
+      const { bodies, end } = yield* failingBodies
+      const ending = yield* Effect.forkChild(endAttempt(
+        bodies,
+        end,
+        Effect.succeed("the page"),
+        (yield* Clock.currentTimeMillis) + 1_000,
+        () => Effect.void,
+        (response) => Effect.succeed(response instanceof Page.BodyTooLarge ? "BodyTooLarge" : "held")
+      ))
+      yield* TestClock.adjust("1 second")
+      assert.deepStrictEqual(yield* Fiber.join(ending), { _tag: "NotGot", value: "BodyTooLarge" })
+    }))
+})
+
+describe("Fetcher.make", () => {
+  it.effect("refuses with InvalidMaxBodyBytes a longest body that is no whole number of bytes from 1 to 100 MiB", () =>
+    Effect.gen(function*() {
+      for (const bytes of [0, 1.5, 100 * mebibyte + 1, 103 * mebibyte, Number.POSITIVE_INFINITY, Number.NaN]) {
+        const exit = yield* madeWith(bytes)
+        assert.isTrue(
+          Exit.isFailure(exit) &&
+            Cause.findErrorOption(exit.cause).pipe(Option.exists((e) => e instanceof InvalidMaxBodyBytes)),
+          String(bytes)
+        )
+      }
+      for (const bytes of [1, 1024, 100 * mebibyte]) {
+        const exit = yield* madeWith(bytes)
+        assert.isTrue(Exit.isFailure(exit) && Exit.hasDies(exit), String(bytes))
+      }
+    }))
+})
+
 describe("checkRequest", () => {
   it.effect("names a URL the Guard refuses without its query, which can hold a token, keeping it whole in url", () =>
     Effect.gen(function*() {
@@ -411,6 +878,43 @@ const endOf = (ms: number, ...settled: ReadonlyArray<Blocked | undefined>) =>
     return yield* Fiber.join(fiber)
   })
 
+/**
+ * What a load that never ends, settling on `settled` first if given, fails
+ * with within one second, an attempt having been stopped on `refusedWith`.
+ */
+const endedWith = (refusedWith: Page.BodyTooLarge | undefined, settled?: Blocked) =>
+  Effect.gen(function*() {
+    const fiber = yield* withinTimeLimit(
+      1_000,
+      (settle) => (settled === undefined ? Effect.void : settle(settled)).pipe(Effect.andThen(Effect.never)),
+      () => refusedWith
+    ).pipe(Effect.flip, Effect.forkChild)
+    yield* TestClock.adjust(2_000)
+    return yield* Fiber.join(fiber)
+  })
+
+describe("heldOrLost", () => {
+  it.effect("ends a hold with the body past the bound it found, though the connection is then lost, and otherwise with the loss", () =>
+    Effect.gen(function*() {
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/big", maxBodyBytes: 1024 })
+      const closed = new CdpConnectionClosed({ reason: "The browser closed the connection" })
+      // A hold that finds the body, or not, and then waits on its failing, which the loss of the connection ends.
+      const ended = (finds: boolean) =>
+        Effect.gen(function*() {
+          let found: Page.BodyTooLarge | undefined
+          const lose = yield* Deferred.make<void>()
+          const hold = Effect.sync(() => {
+            if (finds) found = tooLarge
+          }).pipe(Effect.andThen(Deferred.succeed(lose, undefined)), Effect.andThen(Effect.never))
+          const lost = Deferred.await(lose).pipe(Effect.andThen(Effect.fail(closed)))
+          return yield* Effect.result(heldOrLost(hold, lost, () => found))
+        })
+      // What it ends with, not the trace its failure's cause carries.
+      assert.deepStrictEqual(yield* ended(true), Result.succeed(tooLarge))
+      assert.deepStrictEqual(yield* ended(false), Result.fail(closed))
+    }))
+})
+
 describe("withinTimeLimit", () => {
   const refusal = { message: "refused", verdict: "captcha", status: 200, attempts: 2 } as const
   const refused = new Blocked(refusal)
@@ -432,6 +936,35 @@ describe("withinTimeLimit", () => {
     Effect.gen(function*() {
       assert.deepStrictEqual(yield* endOf(1_500, refused), Exit.fail(refused))
       assert.deepStrictEqual(yield* endOf(1_500, refused, withPage), Exit.fail(withPage))
+    }))
+
+  it.effect("fails with the size refusal an attempt was stopped on when the time runs out, settled or not", () =>
+    Effect.gen(function*() {
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/big?k=v", maxBodyBytes: 100 * 1024 * 1024 })
+      const refusedBody = yield* endedWith(tooLarge)
+      assert.deepStrictEqual([refusedBody._tag, refusedBody.message], [
+        "InvalidRequest",
+        "https://a.test/big sent a body larger than 100 MiB, the most the Engine reads of one response"
+      ])
+      assert.strictEqual((yield* endedWith(undefined))._tag, "Timeout")
+      // A body past the bound ends the request, a block met before it too.
+      assert.deepStrictEqual(yield* endedWith(tooLarge, refused), refusedBody)
+      assert.deepStrictEqual(yield* endedWith(undefined, refused), refused)
+    }))
+
+  it.effect("fails with the size refusal an attempt was stopped on, though it settled on a block before", () =>
+    Effect.gen(function*() {
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/big", maxBodyBytes: 1024 })
+      const ended = (then: Effect.Effect<never, Page.BodyTooLarge | Internal>) =>
+        withinTimeLimit(1_000, (settle) => settle(refused).pipe(Effect.andThen(then)), () => tooLarge).pipe(
+          Effect.flip
+        )
+      // The load's own refusal, or any other failure once the attempt was stopped on it.
+      assert.deepStrictEqual(yield* ended(Effect.fail(tooLarge)), tooLarge)
+      assert.deepStrictEqual(
+        (yield* ended(Effect.fail(new Internal({ message: "after" }))))._tag,
+        "InvalidRequest"
+      )
     }))
 
   it.effect("fails with the block it settled on whatever the load then fails with, a defect included", () =>

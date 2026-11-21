@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Effect, Exit, Fiber, Scheduler, Scope, Stream } from "effect"
+import { Clock, Effect, Exit, Fiber, Option, Scheduler, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
@@ -346,7 +346,9 @@ describe("Page.navigate", () => {
   it.effect("ends a held navigation with PageCrashed at once when the renderer crashes before anything is held", () =>
     Effect.gen(function*() {
       const { browser, crashed, page } = yield* openPage({ unanswered: ["Page.navigate"] })
-      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigateHeld(page, "https://a.test/", { maxWait })))
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(Page.navigateHeld(page, "https://a.test/", { maxWait, maxBodyBytes: Page.BodyBytes.make(1024) }))
+      )
       yield* browser.waitFor("Page.navigate")
       yield* crashed
       assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
@@ -354,8 +356,12 @@ describe("Page.navigate", () => {
 
   it.effect("ends a held navigation with PageCrashed when the renderer crashes after its response is held", () =>
     Effect.gen(function*() {
-      const { browser, crashed, page } = yield* openPage({ unanswered: ["Page.navigate", "Fetch.getResponseBody"] })
-      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigateHeld(page, "https://a.test/", { maxWait })))
+      const { browser, crashed, page } = yield* openPage({
+        unanswered: ["Page.navigate", "Fetch.takeResponseBodyAsStream", "IO.read"]
+      })
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(Page.navigateHeld(page, "https://a.test/", { maxWait, maxBodyBytes: Page.BodyBytes.make(1024) }))
+      )
       yield* browser.waitFor("Page.navigate")
       // The document's response, held, read and failed; the browser then owes the navigation's answer.
       yield* browser.emit("Fetch.requestPaused", {
@@ -366,8 +372,15 @@ describe("Page.navigate", () => {
         responseStatusCode: 200,
         responseHeaders: []
       }, "S1")
-      const body = yield* browser.waitFor("Fetch.getResponseBody")
-      yield* browser.reply({ id: body.id, result: { body: "Hello", base64Encoded: false }, sessionId: "S1" })
+      // Its body read as a stream, as a held body is, up to its bound.
+      const stream = yield* browser.waitFor("Fetch.takeResponseBodyAsStream")
+      yield* browser.reply({ id: stream.id, result: { stream: "H1" }, sessionId: "S1" })
+      const read = yield* browser.waitFor("IO.read")
+      yield* browser.reply({
+        id: read.id,
+        result: { data: Buffer.from("Hello").toString("base64"), base64Encoded: true, eof: true },
+        sessionId: "S1"
+      })
       yield* browser.waitFor("Fetch.failRequest")
       yield* crashed
       assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
@@ -657,7 +670,9 @@ describe("Page.navigate", () => {
       })
       const asked: Array<string> = []
       const onNavigating = Effect.sync(() => asked.push("https://a.test/"))
-      const fiber = yield* Effect.forkChild(Page.navigateHeld(page, "https://a.test/", { maxWait, onNavigating }))
+      const fiber = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait, onNavigating, maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
       const enable = yield* browser.waitFor("Fetch.enable")
       // Stopped before the browser answers, as by a Fetch's timeout, which takes effect once it has: the page was
       // never asked for.
@@ -704,6 +719,15 @@ describe("Page.navigate", () => {
       )
     }))
 
+  it.effect("names the loader of a navigation that failed, which the browser gave", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({})
+      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigate(page, "https://a.test/", { maxWait })))
+      const command = yield* browser.waitFor("Page.navigate")
+      yield* browser.reply({ id: command.id, result: tlsFailure, sessionId: "S1" })
+      const error = yield* Fiber.join(fiber)
+      assert.strictEqual(error._tag === "NavigationError" ? error.loaderId : undefined, "L1")
+    }).pipe(Effect.scoped))
   it.effect("reads the report of a failed navigation's request that the browser makes after its answer", () =>
     Effect.gen(function*() {
       // As Chrome may: its report takes three tasks of its main thread, and the
@@ -1264,6 +1288,47 @@ describe("Page", () => {
     }))
 })
 
+describe("Page.navigate and Page.open, when the browser does not answer their cleanup", () => {
+  it.effect("gives a navigation up by its time though the browser does not answer the stop of its loading", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.navigate", "Page.stopLoading"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const navigating = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait: "100 millis" }))
+      yield* browser.waitFor("Page.navigate")
+      yield* TestClock.adjust("150 millis")
+      yield* browser.waitFor("Page.stopLoading")
+      yield* settle(() => navigating.pollUnsafe() !== undefined)
+      const ended = navigating.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isSuccess(ended) && !ended.value.loaded)
+    }).pipe(Effect.scoped))
+
+  it.effect("closes a BrowserContext's scope though the browser does not answer its disposal", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Target.disposeBrowserContext"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const scope = yield* Scope.make()
+      yield* BrowserContext.make(connection).pipe(Scope.provide(scope))
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* browser.waitFor("Target.disposeBrowserContext")
+      yield* settle(() => closing.pollUnsafe() !== undefined)
+      assert.isDefined(closing.pollUnsafe())
+    }).pipe(Effect.scoped))
+
+  it.effect("closes a page's scope though the browser does not answer the close of its target", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Target.closeTarget"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const context = yield* BrowserContext.make(connection)
+      const scope = yield* Scope.make()
+      yield* Page.open(context).pipe(Scope.provide(scope))
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void))
+      yield* browser.waitFor("Target.closeTarget")
+      yield* settle(() => closing.pollUnsafe() !== undefined)
+      assert.isDefined(closing.pollUnsafe())
+    }).pipe(Effect.scoped))
+})
+
 describe("BrowserContext", () => {
   it.effect("sends all of a proxied BrowserContext's traffic through the proxy, loopback included", () =>
     Effect.gen(function*() {
@@ -1273,4 +1338,969 @@ describe("BrowserContext", () => {
       const created = yield* browser.waitFor("Target.createBrowserContext")
       assert.deepStrictEqual(created.params, { proxyServer: "http://127.0.0.1:8080", proxyBypassList: "<-loopback>" })
     }))
+})
+
+/**
+ * A page whose browser answers a held document's body as `body`, as much
+ * of it at a time as is asked for, refuses to take it back when told to, or
+ * only the second time,
+ * refuses to give the body as a stream when told to, and refuses to fail
+ * the request when told to.
+ */
+const pageHolding = (
+  body: string,
+  refuseHandBack: boolean | "second",
+  refuseStream = false,
+  refuseFail = false
+) =>
+  Effect.gen(function*() {
+    const page = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
+    const bytes = Buffer.from(body)
+    let read = 0
+    let handedBack = 0
+    const browser = yield* makeFakeBrowser((command) => {
+      switch (command.method) {
+        case "Fetch.takeResponseBodyAsStream":
+          return refuseStream
+            ? {
+              error: {
+                code: -32000,
+                message: "Can only get response body on HeadersReceived pattern matched requests."
+              }
+            }
+            : { result: { stream: "H1" } }
+        case "IO.read": {
+          // As much as was asked for, as the browser gives it.
+          const asked = command.params
+          const size = typeof asked === "object" && asked !== null && "size" in asked && typeof asked.size === "number"
+            ? asked.size
+            : bytes.length
+          const piece = bytes.subarray(read, read + size)
+          read += piece.length
+          return { result: { data: piece.toString("base64"), base64Encoded: true, eof: read >= bytes.length } }
+        }
+        case "Fetch.fulfillRequest":
+          handedBack++
+          return refuseHandBack === true || (refuseHandBack === "second" && handedBack === 2)
+            ? { error: { code: -32000, message: "Invalid InterceptionId." } }
+            : { result: {} }
+        case "Fetch.failRequest":
+          return refuseFail ? { error: { code: -32000, message: "Invalid InterceptionId." } } : { result: {} }
+        default:
+          return page(command)
+      }
+    })
+    const connection = yield* Connection.make(browser.transport)
+    return { browser, page: yield* Page.open(yield* BrowserContext.make(connection)) }
+  })
+
+/** The browser pausing a response to the page's document, `L1` unless `networkId` says another loader's. */
+const paused = (browser: FakeBrowser, networkId = "L1") =>
+  browser.emit("Fetch.requestPaused", {
+    requestId: `R${networkId.slice(1)}`,
+    request: { url: "https://a.test/", method: "GET", headers: {} },
+    frameId: "F1",
+    resourceType: "Document",
+    responseStatusCode: 200,
+    responseHeaders: [{ name: "content-type", value: "application/pdf" }],
+    networkId
+  }, "S1")
+
+/** The browser pausing the held navigation's response, `R1`, as a PDF of `length` bytes by its headers. */
+const pausedHeld = (browser: FakeBrowser, length?: number) =>
+  browser.emit("Fetch.requestPaused", {
+    requestId: "R1",
+    request: { url: "https://a.test/", method: "GET", headers: {} },
+    frameId: "F1",
+    resourceType: "Document",
+    responseStatusCode: 200,
+    responseHeaders: [
+      { name: "content-type", value: "application/pdf" },
+      ...(length === undefined ? [] : [{ name: "content-length", value: String(length) }])
+    ],
+    networkId: "L1"
+  }, "S1")
+
+/** Lets the fibers the browser's messages woke run, until `done` or a while has gone by. */
+const settle = (done: () => boolean) =>
+  Effect.gen(function*() {
+    for (let turn = 0; turn < 200 && !done(); turn++) yield* Effect.yieldNow
+  })
+
+/** The browser pausing a response to the page's document `networkId`, a PDF by its headers, with `status`. */
+const pausedDocument = (browser: FakeBrowser, requestId: string, networkId: string, status = 200) =>
+  browser.emit("Fetch.requestPaused", {
+    requestId,
+    request: { url: "https://a.test/", method: "GET", headers: {} },
+    frameId: "F1",
+    resourceType: "Document",
+    responseStatusCode: status,
+    responseHeaders: [{ name: "content-type", value: "application/pdf" }],
+    networkId
+  }, "S1")
+
+/** The browser committing the document `loaderId` in the frame `frameId`, the main frame unless `parentId` is given. */
+const commits = (browser: FakeBrowser, loaderId: string, frameId = "F1", parentId?: string) =>
+  browser.emit("Page.frameNavigated", {
+    frame: { id: frameId, loaderId, url: "https://a.test/", ...(parentId === undefined ? {} : { parentId }) },
+    type: "Navigation"
+  }, "S1")
+
+describe("Page.navigateHeld, reading its body", () => {
+  it.effect("gives up within its time a body the browser does not give", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(
+        answers({ unanswered: ["Page.navigate", "Fetch.takeResponseBodyAsStream"] })
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser)
+      yield* browser.waitFor("Fetch.takeResponseBodyAsStream")
+      yield* TestClock.adjust("200 millis")
+      assert.isTrue(Option.isNone(yield* Fiber.join(holding)))
+    }).pipe(Effect.scoped))
+
+  it.effect("ends within its time when the browser does not answer the closing of a body's stream", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Fetch.takeResponseBodyAsStream"
+          ? { result: { stream: "H1" } }
+          : answers({ unanswered: ["Page.navigate", "IO.read", "IO.close"] })(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser)
+      yield* browser.waitFor("IO.read")
+      yield* TestClock.adjust("200 millis")
+      yield* browser.waitFor("IO.close")
+      // The close is never answered; the navigation ends without its answer.
+      yield* settle(() => holding.pollUnsafe() !== undefined)
+      const ended = holding.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isSuccess(ended) && Option.isNone(ended.value))
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with BodyTooLarge though failing its request takes past its time", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.navigate", "Fetch.failRequest"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser, 2048)
+      yield* browser.waitFor("Fetch.failRequest")
+      yield* TestClock.adjust("200 millis")
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with BodyTooLarge, not PageCrashed, when the renderer crashes while the refused body's failing waits", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.navigate", "Fetch.failRequest"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "30 seconds", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser, 2048)
+      yield* browser.waitFor("Fetch.failRequest")
+      // The crash comes while the failing of the body found past the bound waits for the browser's answer.
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with BodyTooLarge when the connection closes while the refused body's failing waits", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.navigate", "Fetch.failRequest"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const refused: Array<string> = []
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "30 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024),
+          onRefused: (refusal) => void refused.push(refusal.url)
+        })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser, 2048)
+      yield* browser.waitFor("Fetch.failRequest")
+      // Told before its failing went to the browser.
+      assert.deepStrictEqual(refused, ["https://a.test/"])
+      yield* browser.close
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with BodyTooLarge when the connection closes as the stream of a body read past its bound closes", () =>
+    Effect.gen(function*() {
+      const script = answers({ unanswered: ["Page.navigate", "IO.close", "Fetch.failRequest"] })
+      const refused: Array<string> = []
+      // How many refusals the caller had been told of as the stream's close reached the browser.
+      const toldByClose: Array<number> = []
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "IO.close") toldByClose.push(refused.length)
+        return command.method === "Fetch.takeResponseBodyAsStream"
+          ? { result: { stream: "H1" } }
+          : command.method === "IO.read"
+          // A byte past the bound in one read, with no Content-Length to say so first.
+          ? { result: { data: Buffer.alloc(1025, "a").toString("base64"), base64Encoded: true, eof: false } }
+          : script(command)
+      })
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "30 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024),
+          onRefused: (refusal) => void refused.push(refusal.url)
+        })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser)
+      yield* browser.waitFor("IO.close")
+      // Told as the reader found it, before the stream's close went to the browser, which closes the connection.
+      assert.deepStrictEqual([toldByClose, refused], [[1], ["https://a.test/"]])
+      yield* browser.close
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with BodyTooLarge by its time though the browser does not answer the stop of its loading", () =>
+    Effect.gen(function*() {
+      // The first stop of the page's loading left for the test to answer; those after, answered.
+      let stops = 0
+      const script = answers({ unanswered: ["Page.navigate"] })
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Page.stopLoading" && stops++ === 0 ? undefined : script(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser, 2048)
+      yield* browser.waitFor("Fetch.failRequest")
+      yield* TestClock.adjust("200 millis")
+      const stop = yield* browser.waitFor("Page.stopLoading")
+      // The stop is not answered; the hold ends without it.
+      yield* settle(() => holding.pollUnsafe() !== undefined)
+      const ended = holding.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isFailure(ended))
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
+      // What reads the page's bodies next waits for the release to end before it enables the domain again, as a
+      // later hold does.
+      const next = yield* Effect.forkChild(
+        Page.readDocumentBodies(page, { decide: () => "read", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* settle(() => false)
+      yield* browser.reply({ id: stop.id, result: {}, sessionId: "S1" })
+      assert.deepStrictEqual(yield* sentUntil(browser, "Fetch.enable"), ["Fetch.disable", "Fetch.enable"])
+      yield* Fiber.interrupt(next)
+    }).pipe(Effect.scoped))
+
+  it.effect("gives up within its own time, counting its wait for an earlier hold's release", () =>
+    Effect.gen(function*() {
+      let stops = 0
+      const script = answers({ unanswered: ["Page.navigate"] })
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Page.stopLoading" && stops++ === 0 ? undefined : script(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const first = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* TestClock.adjust("200 millis")
+      yield* browser.waitFor("Page.stopLoading")
+      yield* settle(() => first.pollUnsafe() !== undefined)
+      // The first hold's release unanswered: the second waits for it, but no longer than its own 100 ms.
+      const second = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* settle(() => false)
+      yield* TestClock.adjust("150 millis")
+      yield* settle(() => second.pollUnsafe() !== undefined)
+      const ended = second.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isSuccess(ended) && Option.isNone(ended.value))
+    }).pipe(Effect.scoped))
+
+  it.effect("counts its wait for an earlier release on the monotonic clock, though the wall clock steps back", () =>
+    Effect.gen(function*() {
+      let stops = 0
+      const script = answers({ unanswered: ["Page.navigate"] })
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Page.stopLoading" && stops++ === 0 ? undefined : script(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const first = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* TestClock.adjust("200 millis")
+      const stop = yield* browser.waitFor("Page.stopLoading")
+      yield* settle(() => first.pollUnsafe() !== undefined)
+      const { clock, step } = yield* steppableWallClock
+      const second = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "100 millis", maxBodyBytes: Page.BodyBytes.make(1024) })
+          .pipe(Effect.provideService(Clock.Clock, clock))
+      )
+      yield* settle(() => false)
+      // The release ends 40 ms in, the wall clock having stepped back a second meanwhile.
+      yield* TestClock.adjust("40 millis")
+      step(-1000)
+      yield* browser.reply({ id: stop.id, result: {}, sessionId: "S1" })
+      yield* settle(() => false)
+      yield* TestClock.adjust("70 millis")
+      yield* settle(() => second.pollUnsafe() !== undefined)
+      const ended = second.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isSuccess(ended) && Option.isNone(ended.value))
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with BodyTooLarge though the browser refuses to fail its request", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Fetch.failRequest"
+          ? { error: { code: -32000, message: "Invalid InterceptionId." } }
+          : answers({ unanswered: ["Page.navigate"] })(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "30 seconds", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser, 2048)
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with BodyTooLarge though the navigation it fails is answered first", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.navigate", "Fetch.failRequest"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", { maxWait: "30 seconds", maxBodyBytes: Page.BodyBytes.make(1024) })
+      )
+      const navigate = yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser, 2048)
+      const fail = yield* browser.waitFor("Fetch.failRequest")
+      // The navigation the failure ends, answered before the failure is.
+      yield* browser.reply({
+        id: navigate.id,
+        result: { frameId: "F1", loaderId: "L1", errorText: "net::ERR_ABORTED" },
+        sessionId: "S1"
+      })
+      yield* browser.reply({ id: fail.id, result: {}, sessionId: "S1" })
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "BodyTooLarge")
+    }).pipe(Effect.scoped))
+})
+
+describe("Page.readDocumentBodies", () => {
+  it.effect("gives a body read past its bound as too large before its stream's close reaches the browser", () =>
+    Effect.gen(function*() {
+      const script = answers({ unanswered: ["Page.navigate", "IO.close", "Fetch.failRequest"] })
+      // Whether the reader gave the refusal as the stream's close reached the browser.
+      const givenByClose: Array<boolean> = []
+      let read: Page.DocumentBodies | undefined
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "IO.close") givenByClose.push(read !== undefined && Option.isSome(read.tooLarge()))
+        return command.method === "Fetch.takeResponseBodyAsStream"
+          ? { result: { stream: "H1" } }
+          : command.method === "IO.read"
+          // A byte past the bound in one read, with no Content-Length to say so first.
+          ? { result: { data: Buffer.alloc(1025, "a").toString("base64"), base64Encoded: true, eof: false } }
+          : script(command)
+      })
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      read = yield* Page.readDocumentBodies(page, { decide: () => "read", maxBodyBytes: Page.BodyBytes.make(1024) })
+      yield* paused(browser)
+      yield* browser.waitFor("IO.close")
+      assert.deepStrictEqual(givenByClose, [true])
+    }).pipe(Effect.scoped))
+
+  it.effect("holds a body it read when the browser refuses to take it back, and fails its request", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", true)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* paused(browser)
+      yield* browser.waitFor("Fetch.failRequest")
+      const held = bodies.held()
+      assert.strictEqual(Option.isSome(held) ? Buffer.from(held.value.body).toString() : "", "%PDF-1.4")
+      assert.isTrue(Option.isNone(bodies.of("L1")))
+      // Not stopped: Chrome refuses a request it no longer has, as when a newer navigation replaced it.
+      assert.isTrue(Option.isNone(bodies.stopped()))
+      // Held for its own loader alone.
+      assert.deepStrictEqual(bodies.heldOf("L1"), held)
+      assert.isTrue(Option.isNone(bodies.heldOf("L2")))
+    }).pipe(Effect.scoped))
+
+  it.effect("gives a navigation that failed none of another loader's body, whose hand-back and failing were refused", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", true, false, true)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      // The first navigation, L1, failed with no response held; a second loader's then held, as refused.
+      yield* paused(browser, "L2")
+      yield* browser.waitFor("Fetch.failRequest")
+      yield* bodies.settled
+      assert.isTrue(Option.isSome(bodies.held()))
+      assert.isTrue(Option.isNone(bodies.stopped()))
+      assert.isTrue(Option.isNone(bodies.heldOf("L1")))
+      assert.deepStrictEqual(bodies.heldOf("L2"), bodies.held())
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps the bodies it handed back until the page's main frame commits one, then that one's alone", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      const kept = () => [Option.isSome(bodies.of("L1")), Option.isSome(bodies.of("L2"))]
+      yield* pausedDocument(browser, "R1", "L1")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* commits(browser, "L1")
+      yield* pausedDocument(browser, "R2", "L2")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* settle(() => kept().every(Boolean))
+      assert.deepStrictEqual(kept(), [true, true])
+      // A frame's document is not the page's.
+      yield* commits(browser, "L2", "F2", "F1")
+      yield* settle(() => !kept()[0])
+      assert.deepStrictEqual(kept(), [true, true])
+      yield* commits(browser, "L2")
+      yield* settle(() => !kept()[0])
+      assert.deepStrictEqual(kept(), [false, true])
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps the page's body, and nothing of the responses the page does not load, however many", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* pausedDocument(browser, "R1", "L1")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* commits(browser, "L1")
+      // Three taken back that the page stays on its document through, as 204s.
+      for (const [requestId, networkId] of [["R2", "L2"], ["R3", "L3"], ["R4", "L4"]] as const) {
+        yield* pausedDocument(browser, requestId, networkId, 204)
+        yield* browser.waitFor("Fetch.fulfillRequest")
+      }
+      const kept = () => ["L1", "L2", "L3", "L4"].map((loaderId) => Option.isSome(bodies.of(loaderId)))
+      yield* settle(() => kept()[1] === false && kept()[3] === false)
+      assert.deepStrictEqual(kept(), [true, false, false, false])
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps the page's body when the browser takes back one the page does not load, as a 204", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* pausedDocument(browser, "R1", "L1")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* commits(browser, "L1")
+      // Taken back, and the page stays on its document.
+      yield* pausedDocument(browser, "R2", "L2", 204)
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* settle(() => Option.isNone(bodies.of("L1")))
+      assert.isTrue(Option.isSome(bodies.of("L1")))
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps the body the page has until the browser takes the next one back", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", "second")
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      for (const [requestId, networkId] of [["R1", "L1"], ["R2", "L2"]] as const) {
+        yield* browser.emit("Fetch.requestPaused", {
+          requestId,
+          request: { url: "https://a.test/", method: "GET", headers: {} },
+          frameId: "F1",
+          resourceType: "Document",
+          responseStatusCode: 200,
+          responseHeaders: [{ name: "content-type", value: "application/pdf" }],
+          networkId
+        }, "S1")
+        yield* browser.waitFor("Fetch.fulfillRequest")
+      }
+      yield* browser.waitFor("Fetch.failRequest")
+      // The second refused: the first, the page's still, is kept.
+      assert.deepStrictEqual([Option.isSome(bodies.of("L1")), Option.isSome(bodies.of("L2"))], [true, false])
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses by its Content-Length a body kept from its first bytes, though they are all of it", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "held",
+        // Kept from its bytes alone, not from its headers.
+        keepHeld: (_, start) => Buffer.from(start).toString("latin1") === "%PDF-",
+        maxBodyBytes: Page.BodyBytes.make(16)
+      })
+      yield* browser.emit("Fetch.requestPaused", {
+        requestId: "R1",
+        request: { url: "https://a.test/", method: "GET", headers: {} },
+        frameId: "F1",
+        resourceType: "Document",
+        responseStatusCode: 200,
+        responseHeaders: [{ name: "content-type", value: "application/octet-stream" }, {
+          name: "content-length",
+          value: "25"
+        }],
+        networkId: "L1"
+      }, "S1")
+      yield* browser.waitFor("Fetch.failRequest")
+      assert.isTrue(Option.isSome(bodies.tooLarge()))
+      assert.isTrue(Option.isNone(bodies.held()))
+    }).pipe(Effect.scoped))
+
+  it.effect("holds a body too long to hand back rather than hand it back", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024),
+        maxHandBackBytes: Page.BodyBytes.make(4)
+      })
+      yield* paused(browser)
+      const sent = yield* sentUntil(browser, "Fetch.failRequest")
+      assert.notInclude(sent, "Fetch.fulfillRequest")
+      assert.isTrue(Option.isSome(bodies.held()))
+      // The page did not get it: stopped, wherever the page met it, once its request was failed.
+      yield* bodies.whenStopped
+      assert.deepStrictEqual(bodies.stopped(), bodies.held())
+    }).pipe(Effect.scoped))
+
+  it.effect("holds a response it was told to hold without stopping, as Chrome leaves the page where it was", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "held",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* paused(browser)
+      yield* browser.waitFor("Fetch.failRequest")
+      assert.isTrue(Option.isSome(bodies.held()))
+      assert.isTrue(Option.isNone(bodies.stopped()))
+    }).pipe(Effect.scoped))
+
+  it.effect("lets a response through when the browser will not give its body, rather than fail it", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false, true)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* paused(browser)
+      const sent = yield* sentUntil(browser, "Fetch.continueRequest")
+      assert.notInclude(sent, "Fetch.failRequest")
+      assert.isTrue(Option.isNone(bodies.stopped()))
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a body that ends past its bound within its first bytes, read or held", () =>
+    Effect.gen(function*() {
+      for (const reading of ["read", "held"] as const) {
+        const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+        const bodies = yield* Page.readDocumentBodies(page, {
+          decide: () => reading,
+          keepHeld: () => false,
+          maxBodyBytes: Page.BodyBytes.make(3)
+        })
+        yield* paused(browser)
+        const read = yield* browser.waitFor("IO.read")
+        // A held body's first read asks for no more than one byte past the bound, enough to refuse it.
+        if (reading === "held") assert.deepInclude(read.params, { size: 4 })
+        yield* browser.waitFor("Fetch.failRequest")
+        assert.deepInclude(Option.getOrUndefined(bodies.tooLarge()), {
+          _tag: "BodyTooLarge",
+          maxBodyBytes: Page.BodyBytes.make(3)
+        }, reading)
+        // Stopped, read or held: a body past the bound ends the page's attempt wherever the page met it.
+        assert.deepStrictEqual(bodies.stopped(), bodies.tooLarge(), reading)
+        assert.isTrue(Option.isNone(bodies.held()), reading)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("decides a held response from its first bytes before refusing it by its Content-Length", () =>
+    Effect.gen(function*() {
+      for (const kept of [false, true]) {
+        const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+        const bodies = yield* Page.readDocumentBodies(page, {
+          decide: () => "held",
+          keepHeld: () => kept,
+          maxBodyBytes: Page.BodyBytes.make(1024)
+        })
+        yield* browser.emit("Fetch.requestPaused", {
+          requestId: "R1",
+          request: { url: "https://a.test/", method: "GET", headers: {} },
+          frameId: "F1",
+          resourceType: "Document",
+          responseStatusCode: 200,
+          responseHeaders: [{ name: "content-type", value: "application/octet-stream" }, {
+            name: "content-length",
+            value: "209715200"
+          }],
+          networkId: "L1"
+        }, "S1")
+        yield* browser.waitFor("Fetch.failRequest")
+        // Not kept: held with its first bytes, as a file to download is, and nothing stopped. Kept: refused by
+        // its length, and stopped once the browser has failed it.
+        if (kept) yield* bodies.whenStopped
+        assert.strictEqual(Option.isSome(bodies.held()), !kept, `kept ${kept}`)
+        assert.strictEqual(Option.isSome(bodies.tooLarge()), kept, `kept ${kept}`)
+        assert.deepStrictEqual(bodies.stopped(), bodies.tooLarge(), `kept ${kept}`)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a body its headers alone keep by its Content-Length before reading any of it", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "held",
+        // As a PDF's type is kept, whatever its bytes.
+        keepHeld: () => true,
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* browser.emit("Fetch.requestPaused", {
+        requestId: "R1",
+        request: { url: "https://a.test/", method: "GET", headers: {} },
+        frameId: "F1",
+        resourceType: "Document",
+        responseStatusCode: 200,
+        responseHeaders: [{ name: "content-type", value: "application/pdf" }, {
+          name: "content-length",
+          value: "2048"
+        }],
+        networkId: "L1"
+      }, "S1")
+      const sent = yield* sentUntil(browser, "Fetch.failRequest")
+      assert.notInclude(sent, "Fetch.takeResponseBodyAsStream")
+      yield* bodies.whenStopped
+      assert.isTrue(Option.isSome(bodies.stopped()))
+    }).pipe(Effect.scoped))
+
+  it.effect("gives the response it is failing as stopping until the browser answers, and then as stopped", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Fetch.failRequest"
+          ? undefined
+          : answers({ navigate: { frameId: "F1", loaderId: "L1" } })(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* browser.emit("Fetch.requestPaused", {
+        requestId: "R1",
+        request: { url: "https://a.test/", method: "GET", headers: {} },
+        frameId: "F1",
+        resourceType: "Document",
+        responseStatusCode: 200,
+        responseHeaders: [{ name: "content-type", value: "application/pdf" }, {
+          name: "content-length",
+          value: "2048"
+        }],
+        networkId: "L1"
+      }, "S1")
+      const failing = yield* browser.waitFor("Fetch.failRequest")
+      const settled = yield* Effect.forkChild(bodies.settled)
+      yield* settle(() => false)
+      assert.deepStrictEqual(
+        [
+          bodies.stopping().pipe(Option.map((it) => it instanceof Page.BodyTooLarge)),
+          Option.isNone(bodies.stopped()),
+          settled.pollUnsafe()
+        ],
+        [Option.some(true), true, undefined]
+      )
+      yield* browser.reply({ id: failing.id, result: {}, sessionId: "S1" })
+      yield* Fiber.join(settled)
+      assert.deepStrictEqual(
+        [Option.isNone(bodies.stopping()), bodies.stopped().pipe(Option.map((it) => it instanceof Page.BodyTooLarge))],
+        [true, Option.some(true)]
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect("stops a response past its bound whose failing the browser never answers", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Fetch.failRequest"
+          ? undefined
+          : answers({ navigate: { frameId: "F1", loaderId: "L1" } })(command)
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* browser.emit("Fetch.requestPaused", {
+        requestId: "R1",
+        request: { url: "https://a.test/", method: "GET", headers: {} },
+        frameId: "F1",
+        resourceType: "Document",
+        responseStatusCode: 200,
+        responseHeaders: [{ name: "content-type", value: "application/pdf" }, {
+          name: "content-length",
+          value: "2048"
+        }],
+        networkId: "L1"
+      }, "S1")
+      yield* browser.waitFor("Fetch.failRequest")
+      // Past the command's own 30 seconds: no answer is no refusal.
+      yield* TestClock.adjust("31 seconds")
+      yield* bodies.settled
+      assert.isTrue(Option.isSome(bodies.stopped()))
+    }).pipe(Effect.scoped))
+
+  it.effect("ends its reading without waiting for the browser to answer the stop of the page's loading", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ unanswered: ["Page.stopLoading"] }))
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const reading = yield* Scope.make()
+      yield* Page.readDocumentBodies(page, { decide: () => "read", maxBodyBytes: Page.BodyBytes.make(1024) }).pipe(
+        Scope.provide(reading)
+      )
+      const closing = yield* Effect.forkChild(Scope.close(reading, Exit.void))
+      yield* browser.waitFor("Page.stopLoading")
+      yield* settle(() => closing.pollUnsafe() !== undefined)
+      assert.isDefined(closing.pollUnsafe())
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a PDF's body whose commit comes after two 204s, or a refused hand-back and a 204, were taken", () =>
+    Effect.gen(function*() {
+      for (const before of ["two 204s", "a refused hand-back and a 204"] as const) {
+        const { browser, page } = yield* pageHolding("%PDF-1.4", before === "two 204s" ? false : "second")
+        const bodies = yield* Page.readDocumentBodies(page, {
+          decide: () => "read",
+          maxBodyBytes: Page.BodyBytes.make(1024)
+        })
+        yield* pausedDocument(browser, "R1", "L1")
+        yield* browser.waitFor("Fetch.fulfillRequest")
+        yield* pausedDocument(browser, "R2", "L2", before === "two 204s" ? 204 : 200)
+        yield* browser.waitFor("Fetch.fulfillRequest")
+        yield* pausedDocument(browser, "R3", "L3", 204)
+        yield* browser.waitFor("Fetch.fulfillRequest")
+        yield* settle(() => false)
+        // The PDF's commit only now.
+        yield* commits(browser, "L1")
+        yield* settle(() => false)
+        assert.isTrue(Option.isSome(bodies.of("L1")), before)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps three bodies at most of documents handed back that the page has not committed", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      const loaders = ["L1", "L2", "L3", "L4", "L5"]
+      for (const [index, loaderId] of loaders.entries()) {
+        yield* pausedDocument(browser, `R${index + 1}`, loaderId)
+        yield* browser.waitFor("Fetch.fulfillRequest")
+      }
+      yield* settle(() => false)
+      const kept = loaders.filter((loaderId) => Option.isSome(bodies.of(loaderId)))
+      assert.isAtMost(kept.length, 3)
+      assert.include(kept, "L5")
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a PDF's body whose commit is reported after a 204 handed back behind it was taken", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* pausedDocument(browser, "R1", "L1")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* pausedDocument(browser, "R2", "L2", 204)
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* settle(() => false)
+      // The PDF's commit only now; the 204 never commits.
+      yield* commits(browser, "L1")
+      yield* settle(() => false)
+      assert.isTrue(Option.isSome(bodies.of("L1")))
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps the body of a document that committed though its hand-back's answer never came", () =>
+    Effect.gen(function*() {
+      const page0 = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
+      const browser = yield* makeFakeBrowser((command) => {
+        switch (command.method) {
+          case "Fetch.takeResponseBodyAsStream":
+            return { result: { stream: "H1" } }
+          case "IO.read":
+            return { result: { data: Buffer.from("%PDF-1.4").toString("base64"), base64Encoded: true, eof: true } }
+          case "Fetch.fulfillRequest":
+            return undefined
+          default:
+            return page0(command)
+        }
+      })
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* pausedDocument(browser, "R1", "L1")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* commits(browser, "L1")
+      yield* settle(() => false)
+      // Past the command's own 30 seconds.
+      yield* TestClock.adjust("31 seconds")
+      yield* settle(() => false)
+      assert.isTrue(Option.isSome(bodies.of("L1")))
+      assert.isTrue(Option.isNone(bodies.held()))
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a body handed back though the commit of the document before it is reported after", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* pausedDocument(browser, "R1", "L1")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* pausedDocument(browser, "R2", "L2")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* settle(() => false)
+      // Both taken back, and only then the first document's commit reported.
+      yield* commits(browser, "L1")
+      yield* settle(() => false)
+      assert.isTrue(Option.isSome(bodies.of("L2")))
+      yield* commits(browser, "L2")
+      yield* settle(() => Option.isNone(bodies.of("L1")))
+      assert.deepStrictEqual([Option.isSome(bodies.of("L1")), Option.isSome(bodies.of("L2"))], [false, true])
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a body it is handing back though the page commits another document meanwhile", () =>
+    Effect.gen(function*() {
+      let fulfilled = 0
+      const page0 = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
+      const browser = yield* makeFakeBrowser((command) => {
+        switch (command.method) {
+          case "Fetch.takeResponseBodyAsStream":
+            return { result: { stream: "H1" } }
+          case "IO.read":
+            return { result: { data: Buffer.from("%PDF-1.4").toString("base64"), base64Encoded: true, eof: true } }
+          case "Fetch.fulfillRequest":
+            // The second left for the test to answer.
+            return fulfilled++ === 1 ? undefined : { result: {} }
+          default:
+            return page0(command)
+        }
+      })
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(1024)
+      })
+      yield* pausedDocument(browser, "R1", "L1")
+      yield* browser.waitFor("Fetch.fulfillRequest")
+      yield* pausedDocument(browser, "R2", "L2")
+      const second = yield* browser.waitFor("Fetch.fulfillRequest")
+      // The first document's commit reported while the second is being handed back.
+      yield* commits(browser, "L1")
+      yield* settle(() => false)
+      yield* browser.reply({ id: second.id, result: {}, sessionId: "S1" })
+      yield* commits(browser, "L2")
+      yield* settle(() => Option.isNone(bodies.of("L1")))
+      assert.deepStrictEqual([Option.isSome(bodies.of("L1")), Option.isSome(bodies.of("L2"))], [false, true])
+    }).pipe(Effect.scoped))
+
+  it.effect("stops nothing for a response the browser will not fail, as one a newer navigation replaced", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* pageHolding("%PDF-1.4", false, false, true)
+      const bodies = yield* Page.readDocumentBodies(page, {
+        decide: () => "read",
+        maxBodyBytes: Page.BodyBytes.make(3)
+      })
+      yield* paused(browser)
+      yield* browser.waitFor("Fetch.failRequest")
+      yield* Effect.yieldNow
+      assert.isTrue(Option.isSome(bodies.tooLarge()))
+      assert.isTrue(Option.isNone(bodies.stopped()))
+    }).pipe(Effect.scoped))
+})
+
+describe("Page.BodyBytes", () => {
+  it.effect("decodes a whole number of bytes from 1, and refuses any other, as Infinity is", () =>
+    Effect.gen(function*() {
+      for (const bytes of [1, 1024, Number.MAX_SAFE_INTEGER]) {
+        assert.strictEqual(yield* Schema.decodeUnknownEffect(Page.BodyBytes)(bytes), bytes)
+      }
+      for (const bytes of [Number.POSITIVE_INFINITY, Number.NaN, 0, -1, 1.5]) {
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(Page.BodyBytes)(bytes))),
+          String(bytes)
+        )
+      }
+    }))
+})
+
+describe("Page.declaredLength", () => {
+  it.prop(
+    "reads a Content-Length, sent once or repeated alike, under any case of its name",
+    {
+      length: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+      name: Schema.Literals(["Content-Length", "content-length", "CONTENT-LENGTH"]),
+      times: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 }))
+    },
+    ({ length, name, times }) => {
+      const headers = Array.from({ length: times }, () => ({ name, value: String(length) }))
+      assert.strictEqual(Page.declaredLength(headers), length)
+      assert.strictEqual(
+        Page.declaredLength([{ name, value: Array.from({ length: times }, () => length).join(", ") }]),
+        length
+      )
+    }
+  )
+
+  it("gives none for a body without a length, or with lengths that disagree or do not parse", () => {
+    for (
+      const headers of [
+        [],
+        [{ name: "content-type", value: "text/html" }],
+        [{ name: "content-length", value: "10" }, { name: "content-length", value: "11" }],
+        [{ name: "content-length", value: "10, 11" }],
+        [{ name: "content-length", value: "-1" }],
+        [{ name: "content-length", value: "1e3" }],
+        [{ name: "content-length", value: "" }]
+      ]
+    ) {
+      assert.isUndefined(Page.declaredLength(headers), JSON.stringify(headers))
+    }
+  })
 })

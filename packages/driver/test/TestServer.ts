@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { gzipSync } from "node:zlib"
 
 const html = (body: string) => `<!DOCTYPE html><html><head><title>Test</title></head><body>${body}</body></html>`
 
@@ -701,9 +702,36 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
     response.writeHead(302, { location: decodeURIComponent(target.slice("/redirect-to/".length)) })
     return response.end()
   }
+  // A body of as many bytes as the path's number: `/sized/` with a
+  // `Content-Length`, `/chunked/` without one, `/gzipped/` compressed with
+  // gzip, whose `Content-Length` is the compressed length.
+  const sized = /^\/(sized|chunked|gzipped)\/(\d+)$/.exec(target)
+  if (sized !== null) {
+    const body = Buffer.alloc(Number(sized[2]), "a")
+    const plain = { "content-type": "text/plain; charset=utf-8" }
+    if (sized[1] === "sized") response.writeHead(200, { ...plain, "content-length": body.length })
+    if (sized[1] === "chunked") response.writeHead(200, plain)
+    if (sized[1] === "gzipped") {
+      const compressed = gzipSync(body)
+      response.writeHead(200, {
+        ...plain,
+        "content-encoding": "gzip",
+        "content-length": compressed.length,
+        "set-cookie": "gzipped=1; Path=/; HttpOnly"
+      })
+      return response.end(compressed)
+    }
+    return response.end(body)
+  }
   switch (target) {
     case "/":
       return send(response, 200, "<p id=\"marker\">Home</p>")
+    case "/declared-large":
+      // Headers that give a gigabyte's length, and then no body: one the reader refuses by its length alone.
+      // A type the browser does not sniff, which it would wait for the body's first bytes to do.
+      response.writeHead(200, { "content-type": "application/pdf", "content-length": 1024 * 1024 * 1024 })
+      response.flushHeaders()
+      return
     case "/stores":
       return send(response, 200, stores)
     case "/tall":

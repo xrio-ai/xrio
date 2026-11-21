@@ -184,6 +184,10 @@ export const startProblem = (error: Engine.EngineUnavailable, input: Pick<FetchI
       return `The job settings cannot be used: ${error.reason}`
     case "InvalidContentWorkers":
       return `--content-workers cannot be used: ${error.reason}`
+    case "InvalidMaxBodyMiB":
+    // The Fetcher's own refusal of the same setting, which the Engine reads as MiB first.
+    case "InvalidMaxBodyBytes":
+      return `--max-body-mib cannot be used: ${error.reason}`
     case "StorageUnavailable":
       // Its path is the state directory or its database; its reason says
       // which failed, SQLite itself included.

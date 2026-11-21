@@ -359,7 +359,10 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * as one sent as `application/octet-stream` or as an attachment is, shows
    * no page, so its result has its Formats and no `screenshot`: a result
    * without one, when the request asked for one, is of a response that
-   * showed no page.
+   * showed no page. So is one a browser Mode could not give the browser, a
+   * PDF Chrome shows or a page sent without a type or with an unknown one,
+   * longer than 72 MiB or refused by the browser as it was handed back,
+   * whose `meta.mode` is `http` (see `Meta.mode`).
    */
   screenshot: Schema.optionalKey(ScreenshotRequest),
   timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).pipe(
@@ -382,7 +385,11 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * the Retry Rules try no other attempt, since that time has run out. Only
    * a browser Mode renders the page, so `auto` then uses one, and `http`
    * fails the request with `InvalidRequest`. A PDF is read once its body has
-   * arrived, without the condition: its text is never in the page.
+   * arrived, without the condition: its text is never in the page. A page
+   * that is no PDF and that a browser Mode could not give the browser, as one
+   * of over 72 MiB (see `Meta.mode`), cannot have the condition checked, and
+   * fails the request with `InvalidRequest`, in `headless` and `headed` Mode
+   * alike, rather than with `Timeout`.
    */
   waitFor: Schema.optionalKey(WaitCondition),
   /**
@@ -426,6 +433,30 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * the document the actions left, without `waitFor`; the actions after it
    * act on Chrome's viewer, which holds none of the PDF's text. A PDF Chrome
    * would save leaves the page where it was, as in Chrome.
+   *
+   * A response the Engine reads whole (see `InvalidRequest`) that is past
+   * the body's bound (`maxBodyMiB`) ends the request with `InvalidRequest`.
+   * A browser Mode reads some responses as `http` Mode reads one, in place of
+   * giving them to the browser (see `Meta.mode`): one within the bound of
+   * over 72 MiB, and, as the request's own page, one the browser refused to
+   * take back as its first navigation failed. Such a page is judged as any
+   * page is, so a page the site refused is `Blocked`. Otherwise it ends the
+   * actions, and one fails with `ActionFailed`: the one after the action in
+   * progress once that action has sent its input, as a click its press; the
+   * action in progress, as a `wait`, before then; or, for the request's own
+   * page, the first, and none runs. None fails once every action has ended,
+   * or the last has sent its input.
+   *
+   * This is the one place these cases are given; the rest of the contract
+   * refers here. The Engine asks the browser to fail each response they
+   * name, and the browser may refuse, as it does a response a newer
+   * navigation replaced. The request's own page, of over 72 MiB or refused
+   * as it was handed back, is read as above whatever the browser answers.
+   * For any other, the browser's answer races the page's time and its
+   * command's own: the request then ends as above, or goes on as the browser
+   * left the page, and the caller does not control which. A later
+   * navigation's response that the browser refuses to take back goes on as
+   * the browser left the page.
    */
   actions: Schema.optionalKey(
     Schema.Array(Action).check(

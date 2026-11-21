@@ -380,11 +380,19 @@ const moveTo = Effect.fn("Input.moveTo")(function*(page: Page.Page, { x, y }: Po
  * Fails with `ElementUnavailable` when no element matches, or the element has
  * no box on screen, and with `InvalidSelector` for a selector the browser
  * cannot read. Its commands wait as long as the page takes to answer them,
- * so the caller bounds the click. No script runs in the page.
+ * so the caller bounds the click. `dispatching` runs once the pointer is
+ * over the element, just before the press goes to the page. No script runs
+ * in the page.
  */
-export const click = Effect.fn("Input.click")(function*(page: Page.Page, element: ElementSelector) {
+export const click = Effect.fn("Input.click")(function*(
+  page: Page.Page,
+  element: ElementSelector,
+  dispatching: Effect.Effect<void> = Effect.void
+) {
   const point = yield* pointOn(page, element)
   yield* moveTo(page, point)
+  // The pointer over the element, the click itself now goes to the page.
+  yield* dispatching
   yield* page.send("Input.dispatchMouseEvent", {
     ...point,
     type: "mousePressed",
@@ -472,8 +480,11 @@ const shiftModifier = 8
 /** The left Shift key, as keyboard events name it. */
 const shiftKey = { key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16, location: 1 } as const
 
-/** Presses and releases `key`, with Shift held around it when it needs it. */
-const press = Effect.fn("Input.press")(function*(page: Page.Page, key: Key) {
+/**
+ * Presses and releases `key`, with Shift held around it when it needs it;
+ * `before` runs just before the key itself goes down, Shift already held.
+ */
+const press = Effect.fn("Input.press")(function*(page: Page.Page, key: Key, before: Effect.Effect<void>) {
   const modifiers = key.shift ? shiftModifier : 0
   const keyUp: Input.DispatchKeyEventParams = {
     type: "keyUp",
@@ -485,6 +496,7 @@ const press = Effect.fn("Input.press")(function*(page: Page.Page, key: Key) {
   if (key.shift) {
     yield* page.send("Input.dispatchKeyEvent", { ...shiftKey, type: "rawKeyDown", modifiers }, untilHandled)
   }
+  yield* before
   // A key that types sends its text with its press, which the page reads as `keypress` and `input`.
   yield* page.send(
     "Input.dispatchKeyEvent",
@@ -503,14 +515,28 @@ const press = Effect.fn("Input.press")(function*(page: Page.Page, key: Key) {
  * A run of characters it has no key for, such as `é` or an emoji, is
  * committed whole, as an input method commits text: the page reads an
  * `input` event, with no key's. Each key waits as long as the page takes to
- * handle it, so the caller bounds the typing. No script runs in the page.
+ * handle it, so the caller bounds the typing. `dispatching` runs once, just
+ * before the first character goes to the page, as a key or as text, after
+ * any Shift that key needs. No script runs in the page.
  */
-export const typeText = Effect.fn("Input.typeText")(function*(page: Page.Page, text: string) {
+export const typeText = Effect.fn("Input.typeText")(function*(
+  page: Page.Page,
+  text: string,
+  dispatching: Effect.Effect<void> = Effect.void
+) {
+  let dispatched = false
+  const first = Effect.suspend(() => {
+    if (dispatched) return Effect.void
+    dispatched = true
+    return dispatching
+  })
   let uncommitted = ""
   const commit = Effect.suspend(() => {
     const committed = uncommitted
     uncommitted = ""
-    return committed === "" ? Effect.void : page.send("Input.insertText", { text: committed }, untilHandled)
+    return committed === ""
+      ? Effect.void
+      : Effect.andThen(first, page.send("Input.insertText", { text: committed }, untilHandled))
   })
   for (const character of text.replaceAll(/\r\n?/g, "\n")) {
     const key = usKeys.get(character)
@@ -519,7 +545,7 @@ export const typeText = Effect.fn("Input.typeText")(function*(page: Page.Page, t
       continue
     }
     yield* commit
-    yield* press(page, key)
+    yield* press(page, key, first)
   }
   yield* commit
 })
@@ -641,22 +667,38 @@ const notchesOf = (distance: ScrollDistance, notch: WheelNotch): ReadonlyArray<n
  * found the scroll ended 0 times in 20, and one after the page's next frame
  * 20 times in 20. Its commands wait as long as the page takes, and its
  * caller bounds them, as it bounds a click and typing. Fails as `click` does
- * for `over`. No script runs in the page's own world, with the one
+ * for `over`. `dispatching` runs once, just before the first notch goes to
+ * the page, as `click`'s runs before its press. No script runs in the page's
+ * own world, with the one
  * exception the world's making has: its check reads a single global of a
  * random name, changing nothing, and can land in the page's own world only
  * if the page goes to another site at that moment.
  */
 export const scroll = Effect.fn("Input.scroll")(
-  function*(page: Page.Page, world: IsolatedWorld.IsolatedWorld, options: ScrollOptions) {
+  function*(
+    page: Page.Page,
+    world: IsolatedWorld.IsolatedWorld,
+    options: ScrollOptions,
+    dispatching: Effect.Effect<void> = Effect.void
+  ) {
     const point = options.over === undefined ? yield* viewportCenter(page) : yield* pointOn(page, options.over)
     yield* moveTo(page, point)
+    // The pointer where it scrolls, the first notch is what goes to the page.
+    let dispatched = false
     const turn = (axis: "x" | "y", delta: number) =>
-      page.send("Input.dispatchMouseEvent", {
-        type: "mouseWheel",
-        ...point,
-        deltaX: axis === "x" ? delta : 0,
-        deltaY: axis === "y" ? delta : 0
-      }, untilHandled)
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (dispatched) return Effect.void
+          dispatched = true
+          return dispatching
+        }),
+        page.send("Input.dispatchMouseEvent", {
+          type: "mouseWheel",
+          ...point,
+          deltaX: axis === "x" ? delta : 0,
+          deltaY: axis === "y" ? delta : 0
+        }, untilHandled)
+      )
     const read = (expression: string) =>
       world.evaluate(expression, untilHandled).pipe(Effect.map(Option.flatMap(decodeAnswer)), unreadAsNone)
     for (const axis of ["x", "y"] as const) {

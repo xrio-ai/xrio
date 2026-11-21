@@ -57,8 +57,10 @@ export const FetchData = Schema.Struct({
   /**
    * The page's HTML before any cleaning: in a browser Mode, the document as
    * the browser built it, the content of shadow roots included; in `http`
-   * Mode, what the server sent. For a PDF, in every Mode, the HTML document
-   * Xrio makes of its text, which the other Formats come from.
+   * Mode, what the server sent, and so whenever `meta.mode` is `http`, as for
+   * a page a browser Mode could not be given (see `Meta.mode`). For a PDF, in
+   * every Mode, the HTML document Xrio makes of its text, which the other
+   * Formats come from.
    */
   rawHtml: Schema.optionalKey(Schema.String),
   /** The same content as `markdown`, as plain text. */

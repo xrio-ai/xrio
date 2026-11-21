@@ -102,6 +102,21 @@ export const settingsFlags = {
         + "(or XRIO_CONTENT_WORKERS)"
     )
   ),
+  maxBodyMiB: Flag.Int("max-body-mib").pipe(
+    Flag.withSchema(Engine.MaxBodyMiB),
+    Flag.withFallbackConfig(Config.schema(Engine.MaxBodyMiB, "XRIO_MAX_BODY_MIB")),
+    Flag.optional,
+    Flag.withDescription(
+      "The longest body, in MiB, a Fetch reads whole of one response, from 1 to 100: 100 by default. A response "
+        + "read whole whose Content-Length is longer, or whose body is once its content encoding is undone, fails as "
+        + "an invalid request, and nothing of it is kept. In http Mode every page's body is read whole; in a browser "
+        + "Mode, only one that may be a PDF: sent without a type, with an unknown one, or as a PDF, or as a file to "
+        + "save that starts as a PDF does. The browser loads any other itself, an HTML page included. One read to be "
+        + "handed to the browser, sent without a type, with an unknown one, or as a PDF the browser shows, of over 72 "
+        + "MiB within the bound may be read as http Mode reads it, without running, its result's mode then saying "
+        + "http. The Fetch request's actions give the cases (or XRIO_MAX_BODY_MIB)"
+    )
+  ),
   echoEndpoint: Flag.String("echo-endpoint").pipe(
     Flag.withSchema(HttpUrl),
     Flag.withFallbackConfig(Config.schema(HttpUrl, "XRIO_ECHO_ENDPOINT")),
@@ -213,6 +228,7 @@ export const engineOptions = (
   stateDirectory: settings.stateDirectory,
   maxAgeMs: settings.maxAge * 1_000,
   ...Option.match(settings.contentWorkers, { onNone: () => ({}), onSome: (contentWorkers) => ({ contentWorkers }) }),
+  ...Option.match(settings.maxBodyMiB, { onNone: () => ({}), onSome: (maxBodyMiB) => ({ maxBodyMiB }) }),
   // A command that answers one Fetch leaves jobs to an Engine that serves them.
   jobs: { concurrency: 0 },
   ...Option.match(source, { onNone: () => ({}), onSome: (found) => ({ proxySource: found }) }),

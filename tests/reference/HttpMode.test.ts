@@ -45,7 +45,11 @@ const read = (fixture: Fixture, connection: Browser.Browser["connection"], metho
     if (method === "navigate") {
       yield* Page.navigate(page, fixture.tlsUrl(run), options)
     } else {
-      assert.isTrue(Option.isSome(yield* Page.navigateHeld(page, fixture.tlsUrl(run), options)), run)
+      const held = yield* Page.navigateHeld(page, fixture.tlsUrl(run), {
+        ...options,
+        maxBodyBytes: Page.BodyBytes.make(1024 * 1024)
+      })
+      assert.isTrue(Option.isSome(held), run)
     }
     yield* fixture.settle(run)
     const network = fixture.network(run)

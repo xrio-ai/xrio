@@ -36,6 +36,7 @@ import {
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
+import { gzipSync } from "node:zlib"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
 import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
@@ -128,6 +129,43 @@ const reportBlocks: ReadonlyArray<Block> = [
   { numbered: "Read its length." }
 ]
 const report = pdfOf({ title: "A report on rivers", pages: layOut(reportBlocks) })
+
+/** A script that returns 42, then one that goes on to `path` and never settles, its document gone before its value. */
+const goingOnTo = (path: string) => [
+  { type: "script" as const, code: "return 42" },
+  { type: "script" as const, code: `location.assign(${JSON.stringify(path)}); await new Promise(() => {})` }
+]
+
+/**
+ * The report, with an object no page uses of `bytes` spaces before its
+ * cross-reference table, which a reader passes over.
+ */
+const padded = (pdf: Uint8Array, bytes: number) => {
+  const text = Buffer.from(pdf).toString("latin1")
+  const table = text.lastIndexOf("xref\n")
+  const start = text.lastIndexOf("startxref\n")
+  const filler = Buffer.concat([
+    Buffer.from(`999 0 obj\n<< /Length ${bytes} >>\nstream\n`, "latin1"),
+    Buffer.alloc(bytes, " "),
+    Buffer.from("\nendstream\nendobj\n", "latin1")
+  ])
+  return Buffer.concat([
+    Buffer.from(text.slice(0, table), "latin1"),
+    filler,
+    Buffer.from(`${text.slice(table, start)}startxref\n${table + filler.length}\n%%EOF\n`, "latin1")
+  ])
+}
+
+/** A page sent without a type, mostly a comment, whose script writes its text, of `mebibytes` and more. */
+const untypedOf = (mebibytes: number, title: string) =>
+  Buffer.concat([
+    Buffer.from(
+      `<!doctype html><title>${title}</title><p id="long">A long page</p><p id=s></p>` +
+        "<script>s.textContent = 'Written by its script'</script><!--"
+    ),
+    Buffer.alloc(Fetcher.mebibyte * mebibytes, " "),
+    Buffer.from("-->")
+  ])
 
 // A PDF with no text, as a scan is.
 const scannedPdf = {
@@ -614,6 +652,7 @@ const engineLayer = (options: {
   readonly playbooks?: PlaybookSettingsInput
   readonly stateDirectory?: string
   readonly rates?: Cost.RatesSettings
+  readonly maxBodyMiB?: number
   readonly environment?: Readonly<Record<string, string>>
   readonly locationDatabase?: string
   readonly browserLimits?: BrowserLimitsSettings
@@ -635,6 +674,7 @@ const engineLayer = (options: {
       // that each loads in headless, as most tests read it.
       playbooks: { probeShare: 0, ...options.playbooks },
       ...(options.rates === undefined ? {} : { rates: options.rates }),
+      ...(options.maxBodyMiB === undefined ? {} : { maxBodyMiB: options.maxBodyMiB }),
       ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits })
     })
   }))
@@ -642,11 +682,16 @@ const engineLayer = (options: {
 /**
  * The Engine with the local site beside it, which stands in for the web.
  * `echo` gives the IP echo endpoint; the Engine has `siteLimits`, or else
- * none, and Playbooks with `playbooks`, as `engineLayer` takes them.
+ * none, Playbooks with `playbooks`, and its longest body `maxBodyMiB`, as
+ * `engineLayer` takes them.
  */
 const fetcherLayer = (
   echo: (origin: string) => Effect.Effect<string, never, Scope.Scope>,
-  options: { readonly siteLimits?: SiteLimitsSettings; readonly playbooks?: PlaybookSettingsInput } = {}
+  options: {
+    readonly siteLimits?: SiteLimitsSettings
+    readonly playbooks?: PlaybookSettingsInput
+    readonly maxBodyMiB?: number
+  } = {}
 ) =>
   Layer.unwrap(Effect.gen(function*() {
     const { origin, received } = yield* site
@@ -2034,7 +2079,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // Mac used up 0.3 s of 3 s, and once 0.6 s of 6 s, and ended the
           // Fetch as a Timeout; it used up to 0.31 s of 1 s of 10 s.
           const error = yield* Effect.flip(fetchPath("/diagnostic-refusal", { timeoutMs: 10_000 * timeScale }))
-          assert.strictEqual(error._tag, "Blocked")
+          assert.strictEqual(error._tag, "Blocked", error.message)
         }))
 
       it.effect("names the library device of a Session's Persona, and none for a Session that presents the machine", () =>
@@ -2400,7 +2445,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const error = yield* Effect.flip(
               fetchPath("/cached-refusal", { maxAgeMs: 60_000, retryRules: { blocked: [] } })
             )
-            assert.strictEqual(error._tag, "Blocked")
+            assert.strictEqual(error._tag, "Blocked", error.message)
           }
           assert.strictEqual(requestsFor("/cached-refusal"), 2)
         }))
@@ -3167,7 +3212,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               })
             )
           )
-          assert.strictEqual(error._tag, "Blocked")
+          assert.strictEqual(error._tag, "Blocked", error.message)
         }))
 
       it.effect("reads the document a page goes on to while its wait condition is waited for, with that document's status", () =>
@@ -5107,7 +5152,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })(
-    "and a browser that does not draw Screenshots, or closes Sessions slowly",
+    "and a browser that does not draw Screenshots, or makes Sessions slowly",
     (it) => {
       // The relay is a POSIX script, which Windows does not run.
       const unlessWindows = it.effect.skipIf(process.platform === "win32")
@@ -5253,25 +5298,22 @@ return { title: document.title, heading: document.querySelector("h1").textConten
       )
 
       unlessWindows(
-        "ends a refusal in http Mode Blocked when the request's time runs out as its Session closes for a retry",
+        "ends a refusal in http Mode Blocked when the Session for its retry cannot be made in the request's time",
         () =>
           Effect.gen(function*() {
             const { origin } = yield* site
-            const browser = yield* keepingCaptures(executablePath ?? "", "slowsClosing")
+            const browser = yield* keepingCaptures(executablePath ?? "", "slowsOpening")
             const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, browser }))
             const refusing = yield* refusingEvery()
-            // The Retry Rules take a new Session for the refusal, and the
-            // request's time runs out as the first one closes, which the relay
-            // holds for more than all of that time.
-            // Each message logged, and the reason the Fetch ended on its settled refusal for.
+            // The Retry Rules take a new Session for the refusal, which the
+            // relay holds the making of for more than all of the request's
+            // time, before the retry's turn starts. A time limit reached while
+            // the Fetch is settled on the refusal is `withinTimeLimit`'s, which
+            // its own tests drive; every wait before a retry's turn here ends by
+            // the page's deadline.
             const messages: Array<string> = []
-            const endedFor: Array<unknown> = []
             const logger = Logger.make((options) => {
-              const message = String(options.message)
-              messages.push(message)
-              if (message === "The Fetch ends with the refusal it settled on") {
-                endedFor.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
-              }
+              messages.push(String(options.message))
             })
             const timeoutMs = 3_000 * timeScale
             const refused = yield* Effect.flip(
@@ -5284,10 +5326,13 @@ return { title: document.title, heading: document.querySelector("h1").textConten
               [refused._tag, blocked?.verdict, blocked?.status, blocked?.attempts, refusing.refusals()],
               ["Blocked", "blocked", 403, 1, 1]
             )
-            // The Rules chose a retry, and the request's time, not their end on
-            // the refusal nor a failure, ended the Fetch on the block it had settled on.
+            // The Rules chose a retry, whose Session could not be made in time,
+            // so the Fetch ended with the refusal before it.
             assert.include(messages, "The attempt's page was not ok, so the Retry Rules try again")
-            assert.deepStrictEqual(endedFor, [`the request's time of ${timeoutMs} ms ran out`])
+            assert.include(
+              messages,
+              "The next attempt's Session could not be prepared, so the Fetch ends with the attempt before it"
+            )
           })
       )
     }
@@ -6282,6 +6327,460 @@ return { title: document.title, heading: document.querySelector("h1").textConten
             { headless: { attempts: 1, succeeded: 1, successRate: 1 } }
           )
         })
+    )
+  })
+
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { maxBodyMiB: 1 }), {
+    excludeTestServices: true
+  })("and a longest body of 1 MiB", (it) => {
+    /**
+     * A site whose pages are larger than 1 MiB, but for `/small`, a page sent
+     * without a type whose script writes its text, `/link`, which links to a
+     * PDF, and `/goes-on`, which goes on to it itself: as HTML with a
+     * `Content-Length` (`/sized`), in chunks (`/chunked`), compressed with
+     * gzip to a few kilobytes (`/gzip`); without a type, in chunks
+     * (`/untyped`) or compressed (`/untyped-gzip`); and a PDF, with a
+     * `Content-Length` (`/pdf-sized`), in chunks (`/pdf-chunked`), or as a
+     * type Chrome saves as a file (`/octet-pdf`).
+     */
+    const largeSite = Effect.gen(function*() {
+      const largePage = Buffer.from(page(`<p>${"Rivers run to the sea. ".repeat(48_000)}</p>`))
+      const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(1024 * 1024 + 1, " ")])
+      // A zip's start, then as much again: a file to download, no PDF.
+      const archive = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(1024 * 1024 + 1)])
+      const server = createServer((incoming, response) => {
+        const send = (headers: Record<string, string | number>, body: Buffer) => {
+          response.writeHead(200, headers)
+          response.end(body)
+        }
+        switch (incoming.url) {
+          case "/link":
+            return send(
+              { "content-type": "text/html" },
+              Buffer.from(page("<a id=\"report\" href=\"/pdf-chunked\">The report</a>"))
+            )
+          case "/goes-on":
+            return send(
+              { "content-type": "text/html" },
+              Buffer.from(
+                page("<p>Leaving</p><script>setTimeout(() => location.assign('/pdf-chunked'), 2000)</script>")
+              )
+            )
+          case "/small":
+            return send(
+              {},
+              Buffer.from(
+                "<!doctype html><title>Small</title><p id=s></p><script>s.textContent = 'Written by its script'</script>"
+              )
+            )
+          case "/sized":
+            return send({ "content-type": "text/html", "content-length": largePage.length }, largePage)
+          case "/chunked":
+            return send({ "content-type": "text/html" }, largePage)
+          case "/gzip":
+            return send({ "content-type": "text/html", "content-encoding": "gzip" }, gzipSync(largePage))
+          case "/untyped":
+            return send({}, largePage)
+          case "/untyped-gzip":
+            return send({ "content-encoding": "gzip" }, gzipSync(largePage))
+          case "/pdf-sized":
+            return send({ "content-type": "application/pdf", "content-length": pdf.length }, pdf)
+          case "/pdf-chunked":
+            return send({ "content-type": "application/pdf" }, pdf)
+          case "/octet-pdf":
+            return send({ "content-type": "application/octet-stream" }, pdf)
+          case "/octet-sized":
+            return send({ "content-type": "application/octet-stream", "content-length": archive.length }, archive)
+          case "/pdf-attachment":
+            return send({ "content-type": "application/pdf", "content-disposition": "attachment; filename=a.pdf" }, pdf)
+          case "/to-pdf-attachment":
+            return send(
+              { "content-type": "text/html" },
+              Buffer.from(page("<a id=\"report\" href=\"/pdf-attachment\">The report</a>"))
+            )
+          case "/pdf-attachment-stalled":
+            // Its headers, which make it a PDF and give a length past the bound, and its first byte, so that the
+            // headers reach the page however the Relay passes them on, and then nothing: fewer than the five bytes
+            // a held body is decided from.
+            response.writeHead(200, {
+              "content-type": "application/pdf",
+              "content-disposition": "attachment; filename=a.pdf",
+              "content-length": 2 * 1024 * 1024
+            })
+            return response.write("%")
+          case "/to-download":
+            return send(
+              { "content-type": "text/html" },
+              Buffer.from(page("<a id=\"download\" href=\"/octet-sized\">The file</a>"))
+            )
+          default:
+            response.writeHead(404).end()
+        }
+      })
+      return `http://127.0.0.1:${yield* listen(server, new Set())}`
+    })
+
+    it.effect(
+      "fails a body past it as an invalid request in both Modes, counted once decompressed, and reads the pages after it",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* largeSite
+          const large = {
+            http: ["/sized", "/chunked", "/gzip", "/pdf-chunked"],
+            headless: ["/untyped", "/untyped-gzip", "/pdf-sized", "/pdf-chunked", "/octet-pdf"]
+          } as const
+          for (const mode of ["http", "headless"] as const) {
+            for (const path of large[mode]) {
+              const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}${path}`, mode })))
+              assert.deepStrictEqual([error._tag, error.message], [
+                "InvalidRequest",
+                `${origin}${path} sent a body larger than 1 MiB, the most the Engine reads of one response`
+              ], `${mode} ${path}`)
+            }
+          }
+          // One the page goes on to, as by a click, ends the Fetch too, rather than leave it the page it left.
+          const clicked = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/link`,
+                mode: "headless",
+                actions: [{ type: "click", selector: "#report" }]
+              })
+            )
+          )
+          assert.deepStrictEqual([clicked._tag, clicked.message], [
+            "InvalidRequest",
+            `${origin}/pdf-chunked sent a body larger than 1 MiB, the most the Engine reads of one response`
+          ])
+          // So does one the page goes on to itself, two seconds after it loaded, while its wait condition is waited
+          // for, at once.
+          const started = yield* Clock.currentTimeMillis
+          const waited = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/goes-on`,
+                mode: "headless",
+                timeoutMs: 20_000 * timeScale,
+                waitFor: { type: "selector", selector: "#never-there" }
+              })
+            )
+          )
+          assert.deepStrictEqual([waited._tag, waited.message], [
+            "InvalidRequest",
+            `${origin}/pdf-chunked sent a body larger than 1 MiB, the most the Engine reads of one response`
+          ])
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, 10_000 * timeScale)
+          // A file to download past it, by its Content-Length, is a file to download, decided from its first bytes,
+          // and a click that leads to it leaves the page where it was, as in Chrome.
+          const download = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${origin}/octet-sized`, mode: "headless" }))
+          )
+          assert.include(download.message, `${origin}/octet-sized is a file to download, application/octet-stream`)
+          const stayed = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/to-download`,
+              mode: "headless",
+              formats: ["text"],
+              fullPage: true,
+              actions: [{ type: "click", selector: "#download" }]
+            })
+          )
+          assert.deepStrictEqual([stayed.data.url, stayed.meta.verdict], [`${origin}/to-download`, "ok"])
+          // A PDF Chrome would save, past it, read whole as a PDF: past it after a click too, and at once, from its
+          // headers, when its Content-Length says so, though its body never comes.
+          const attached = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/to-pdf-attachment`,
+                mode: "headless",
+                actions: [{ type: "click", selector: "#report" }]
+              })
+            )
+          )
+          assert.deepStrictEqual([attached._tag, attached.message], [
+            "InvalidRequest",
+            `${origin}/pdf-attachment sent a body larger than 1 MiB, the most the Engine reads of one response`
+          ])
+          const stalledAt = yield* Clock.currentTimeMillis
+          const stalled = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/pdf-attachment-stalled`,
+                mode: "headless",
+                timeoutMs: 30_000 * timeScale
+              })
+            )
+          )
+          assert.deepStrictEqual([stalled._tag, stalled.message], [
+            "InvalidRequest",
+            `${origin}/pdf-attachment-stalled sent a body larger than 1 MiB, the most the Engine reads of one response`
+          ])
+          assert.isBelow((yield* Clock.currentTimeMillis) - stalledAt, 15_000 * timeScale)
+          // A page within it is read in both Modes; in headless Mode, handed back to the page, which runs it.
+          const small = yield* fetcher.fetch(
+            yield* request({ url: `${origin}/small`, mode: "headless", formats: ["text"] })
+          )
+          assert.include(small.data.text, "Written by its script")
+          const { origin: siteOrigin } = yield* LocalSite
+          for (const mode of ["http", "headless"] as const) {
+            const read = yield* fetcher.fetch(
+              yield* request({ url: `${siteOrigin}/report.pdf`, mode, formats: ["markdown"] })
+            )
+            assert.strictEqual(read.data.markdown, reportMarkdown, mode)
+          }
+        }),
+      { timeout: 120_000 }
+    )
+  })
+
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), {
+    excludeTestServices: true
+  })("and a PDF or a page longer than the browser can be handed", (it) => {
+    /**
+     * A site whose `/long.pdf` is the report made 73 MiB long; whose
+     * `/long-page` is a page sent without a type and as long, mostly a
+     * comment, and `/near-page` the same at 71 MiB, each with a script that
+     * writes its text; whose `/long-refusal` is a refusal as long, sent with
+     * 429; whose `/goes-on` goes on to the PDF itself; and whose other pages
+     * link to the PDF.
+     */
+    const longSite = Effect.gen(function*() {
+      const long = padded(report, Fetcher.mebibyte * 73)
+      const longPage = untypedOf(73, "Long")
+      // Just within what the browser can be handed.
+      const nearPage = untypedOf(71, "Near")
+      // A refusal as long, as a site that refuses with a page of its own may send one.
+      const refusal = Buffer.concat([
+        Buffer.from("<!doctype html><title>Too many requests</title><p>Too many requests</p><!--"),
+        Buffer.alloc(Fetcher.mebibyte * 73, " "),
+        Buffer.from("-->")
+      ])
+      const links = Buffer.from(page("<h1>Reports</h1><a id=\"long\" href=\"/long.pdf\">The long report</a>"))
+      // A page that goes on to the PDF itself, two seconds after it loaded.
+      const goesOn = Buffer.from(
+        page("<p>Leaving</p><script>setTimeout(() => location.assign('/long.pdf'), 2000)</script>")
+      )
+      const server = createServer((incoming, response) => {
+        const [status, headers, body] = incoming.url === "/long.pdf"
+          ? [200, { "content-type": "application/pdf" }, long]
+          : incoming.url === "/long-page"
+          ? [200, {}, longPage]
+          : incoming.url === "/near-page"
+          ? [200, {}, nearPage]
+          : incoming.url === "/long-refusal"
+          ? [429, {}, refusal]
+          : incoming.url === "/goes-on"
+          ? [200, { "content-type": "text/html" }, goesOn]
+          : [200, { "content-type": "text/html" }, links]
+        response.writeHead(status, headers)
+        response.end(body)
+      })
+      return `http://127.0.0.1:${yield* listen(server, new Set())}`
+    })
+
+    it.effect(
+      "reads the PDF a click leads on to from its body, and fails the actions after it",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* longSite
+          const fetchClicking = (actions: ReadonlyArray<{ readonly type: "click"; readonly selector: string }>) =>
+            Effect.gen(function*() {
+              return yield* fetcher.fetch(
+                yield* request({
+                  url: `${origin}/`,
+                  mode: "headless",
+                  formats: ["markdown"],
+                  timeoutMs: 90_000 * timeScale,
+                  actions
+                })
+              )
+            })
+          const { data, meta } = yield* fetchClicking([{ type: "click", selector: "#long" }])
+          assert.deepStrictEqual([data.url, meta.verdict, data.markdown], [`${origin}/long.pdf`, "ok", reportMarkdown])
+          // An action after the one that led to it does not reach it.
+          const error = yield* Effect.flip(
+            fetchClicking([{ type: "click", selector: "#long" }, { type: "click", selector: "#next" }])
+          )
+          assert.deepStrictEqual([error._tag, error.message, error._tag === "ActionFailed" ? error.index : -1], [
+            "ActionFailed",
+            `actions[1], a click on #next: ${origin}/long.pdf is a PDF, whose text is read from its body: actions do not reach it`,
+            1
+          ])
+        }),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "keeps what a script returned before a click leads on to a PDF read from its body",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* longSite
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/`,
+              mode: "headless",
+              formats: ["markdown"],
+              timeoutMs: 90_000 * timeScale,
+              actions: [{ type: "script", code: "return 42" }, { type: "click", selector: "#long" }]
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.mode, data.markdown, data.scripts], [
+            `${origin}/long.pdf`,
+            "http",
+            reportMarkdown,
+            [{ index: 0, value: 42 }]
+          ])
+        }),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "keeps what the scripts returned, and the one whose navigation leads on, on a page read from its body, refused or not",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* longSite
+          const scripts = [{ index: 0, value: 42 }, { index: 1 }]
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/`,
+              mode: "headless",
+              formats: ["markdown"],
+              timeoutMs: 90_000 * timeScale,
+              actions: goingOnTo("/long.pdf")
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.mode, data.scripts], [`${origin}/long.pdf`, "http", scripts])
+          const refused = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/`,
+              mode: "headless",
+              formats: ["markdown"],
+              timeoutMs: 90_000 * timeScale,
+              blockedPage: true,
+              actions: goingOnTo("/long-refusal")
+            })
+          ))
+          const blocked = refused instanceof Blocked ? refused : undefined
+          assert.deepStrictEqual([refused._tag, blocked?.page?.url, blocked?.page?.scripts], [
+            "Blocked",
+            `${origin}/long-refusal`,
+            scripts
+          ])
+        }),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "fails a page it could not hand back for its actions, and for its wait condition, which cannot reach it",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* longSite
+          const acted = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/long-page`,
+              mode: "headless",
+              timeoutMs: 90_000 * timeScale,
+              actions: [{ type: "click", selector: "#long" }]
+            })
+          ))
+          assert.deepStrictEqual([acted._tag, acted.message, acted._tag === "ActionFailed" ? acted.index : -1], [
+            "ActionFailed",
+            `actions[0], a click on #long: ${origin}/long-page was read from its body, which the page could not be given: actions do not reach it`,
+            0
+          ])
+          const waited = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/long-page`,
+              mode: "headless",
+              timeoutMs: 90_000 * timeScale,
+              waitFor: { type: "selector", selector: "#long" }
+            })
+          ))
+          assert.deepStrictEqual([waited._tag, waited.message], [
+            "InvalidRequest",
+            `${origin}/long-page was read from its body, which the page could not be given: the element #long cannot be checked`
+          ])
+        }),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "hands a page just within 72 MiB to the browser, which runs it, and reads one past it as sent, without running it",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* longSite
+          const fetchText = (path: string) =>
+            Effect.gen(function*() {
+              return yield* fetcher.fetch(
+                yield* request({
+                  url: `${origin}${path}`,
+                  mode: "headless",
+                  formats: ["text"],
+                  timeoutMs: 90_000 * timeScale
+                })
+              )
+            })
+          const near = yield* fetchText("/near-page")
+          assert.deepStrictEqual([near.meta.mode, near.data.text?.includes("Written by its script")], [
+            "headless",
+            true
+          ])
+          // Read as http Mode reads it, which the result's Mode says: its script never ran.
+          const long = yield* fetchText("/long-page")
+          assert.deepStrictEqual([long.meta.mode, long.data.text?.includes("Written by its script")], ["http", false])
+          assert.include(long.data.text, "A long page")
+        }),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "fails a wait action the page left for the PDF itself, at that action, rather than count it done",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* longSite
+          const error = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/goes-on`,
+              mode: "headless",
+              timeoutMs: 90_000 * timeScale,
+              actions: [{ type: "wait", for: { type: "selector", selector: "#never-there" } }]
+            })
+          ))
+          assert.deepStrictEqual([error._tag, error.message, error._tag === "ActionFailed" ? error.index : -1], [
+            "ActionFailed",
+            `actions[0], the wait for the element #never-there: ${origin}/long.pdf is a PDF, whose text is read from its body: actions do not reach it`,
+            0
+          ])
+        }),
+      { timeout: 300_000 }
+    )
+
+    it.effect(
+      "judges a refusal it could not hand back as a block before its actions",
+      () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const origin = yield* longSite
+          const error = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/long-refusal`,
+              mode: "headless",
+              timeoutMs: 60_000 * timeScale,
+              actions: [{ type: "click", selector: "#long" }],
+              // One attempt, so that the block is what it ends with.
+              retryRules: { maxAttempts: 1 }
+            })
+          ))
+          assert.strictEqual(error._tag, "Blocked", error.message)
+        }),
+      { timeout: 300_000 }
     )
   })
 

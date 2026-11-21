@@ -43,10 +43,29 @@ const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
 /**
  * The request itself is malformed or asks for something unsupported, or its
  * URL answers with something Xrio cannot make Formats of, such as a file to
- * download, a PDF it cannot read, or a page whose elements nest deeper than
- * Xrio reads (`maxPageDepth`) or that makes more elements than Xrio reads
- * for its length (`maxPageElements`), or its page does not stay on one document
- * while its Screenshot is taken.
+ * download, a PDF it cannot read (one that needs a password, is too damaged,
+ * or takes more memory to read than its reader has), a page whose elements
+ * nest deeper than Xrio reads (`maxPageDepth`) or that makes more elements
+ * than Xrio reads for its length (`maxPageElements`), or one that does not
+ * stay on one document while its Screenshot is taken, or a response whose
+ * `Content-Length` is longer than the Engine reads of one response (100 MiB
+ * unless its settings say otherwise), or whose body is once its content
+ * encoding is undone, which is failed without being kept. The bound is on a
+ * body the Engine reads whole: in `http` Mode, every page's; in a browser
+ * Mode, `headless` or `headed`, one that may be a PDF, sent without a type,
+ * with an unknown one, or as a PDF, or as a file to save whose first bytes
+ * are a PDF's. A response past the bound ends the Fetch with this error,
+ * whose message names the bound; the request's `actions` give the cases.
+ * The browser itself loads any other, such
+ * as an HTML document, and a file to download that is no PDF is the request's
+ * `InvalidRequest` as a file, or, after an action, leaves the page where it
+ * was. One read to be given to the browser, sent without a type, with an
+ * unknown one, or as a PDF the browser shows, within the bound but longer
+ * than 72 MiB, which a browser Mode cannot give the browser, may be read as
+ * `http` Mode reads it instead (see `Meta.mode`, and the request's `actions`
+ * for when). A PDF the browser would save is never given to it, and stays a
+ * browser Mode's. A wait condition that cannot be checked on such a page
+ * is this error too, as the request's `waitFor` says.
  */
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
   message: Schema.String,
@@ -144,9 +163,13 @@ export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {
  * element was not there, had no box to aim at, or was in a frame the action
  * cannot reach; a script threw, or returned a value JSON cannot hold or one
  * too large; or the page the request asks for is a PDF, whose text no action
- * reaches, and the first action fails before any runs. A selector the browser
- * cannot read, and a script's code that is no function body, are
- * `InvalidRequest` instead, and an action that runs out of time is `Timeout`.
+ * reaches; or it, or one the page goes to while the actions run, by an action
+ * or on its own, is a page whose body was read and that the browser could not
+ * be given, as one too long to hand back; the request's `actions` give which
+ * action fails. A PDF an action leads to that Chrome shows fails no action:
+ * the actions after it act on Chrome's viewer. A selector the browser cannot
+ * read, and a script's code that is no function body, are `InvalidRequest`
+ * instead, and an action that runs out of time is `Timeout`.
  */
 export class ActionFailed extends Schema.TaggedError<ActionFailed>()("ActionFailed", {
   message: Schema.String,

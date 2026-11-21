@@ -132,6 +132,21 @@ const contentLayer = (workers: number | undefined) =>
     )
   )
 
+/**
+ * The longest body, in MiB, a Fetch reads of one response, once the browser
+ * has undone its content encoding: a whole number from 1 to 100. A body is
+ * held whole in the Engine's memory, and a page of plain text becomes one
+ * JavaScript string, its `&` escaped as 5 characters, which V8 holds up to
+ * 2^29 - 24 characters long: 100 MiB of `&` leaves room for the markup
+ * around it, 103 MiB would not.
+ */
+export const MaxBodyMiB = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))
+
+/** The longest body cannot be used. */
+export class InvalidMaxBodyMiB extends Schema.TaggedError<InvalidMaxBodyMiB>()("InvalidMaxBodyMiB", {
+  reason: Schema.String
+}) {}
+
 /** The job settings cannot be used. */
 export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()("InvalidJobSettings", {
   reason: Schema.String
@@ -239,6 +254,20 @@ export interface EngineOptions {
    */
   readonly contentWorkers?: number
   /**
+   * The longest body, in MiB, a Fetch reads whole of one response, once the
+   * browser has undone its content encoding (`MaxBodyMiB`): 100 unless given.
+   * A response read whole whose body is longer, or whose `Content-Length`
+   * says so, fails its Fetch with `InvalidRequest`, whatever the Retry Rules
+   * say, its message naming the bound, and nothing of it is kept; the
+   * request's `actions` give the cases. In `http` Mode every page's body is read
+   * whole; in a browser Mode, only one that may be a PDF (see
+   * `InvalidRequest`), while the browser loads any other itself, and a file
+   * to download that is no PDF, reached by an action, leaves the page where
+   * it was. Each body the Engine reads is held in its memory whole, so this
+   * bounds what one response can make it take.
+   */
+  readonly maxBodyMiB?: number
+  /**
    * The rates from which each result's `meta.cost` gives an estimated
    * price: none unless given, and then no result has a price.
    */
@@ -266,9 +295,10 @@ const pageVariable = (name: string) =>
  * environment that set its locale, time zone and fonts, `LANG`, `LANGUAGE`,
  * `TZ`, `LC_*` and `FONTCONFIG_*`; the location database, which gives a
  * Session its timezone and languages; how Sessions leave, Direct or through
- * which Proxy Source, without its password; and the private destinations
- * the Guard lets through, so that a page it no longer allows is never
- * returned from the cache.
+ * which Proxy Source, without its password; the private destinations the
+ * Guard lets through, so that a page it no longer allows is never returned
+ * from the cache; and the longest body a Fetch reads, its default
+ * included, so that no result kept before there was a bound is returned.
  *
  * Runs whose home or XDG folders differ share their results, so a run that
  * changes the user's own fonts should use a state directory of its own.
@@ -294,7 +324,11 @@ export const cachePartition = (options: EngineOptions): string => {
     },
     locationDatabase: options.locationDatabase,
     route: source === undefined ? "direct" : `${parsed?.protocol}//${parsed?.username}@${parsed?.host}`,
-    allow: options.allow.toSorted()
+    allow: options.allow.toSorted(),
+    // The longest body read, which decides whether a page is a result at
+    // all, and which Mode reads it: its default included, so that a result
+    // kept before there was a bound, under a key without one, is not found.
+    maxBodyMiB: options.maxBodyMiB ?? Fetcher.defaultMaxBodyMiB
   })
 }
 
@@ -312,6 +346,8 @@ export const cacheSettings = (options: EngineOptions): Cache.CacheSettings => ({
 export type EngineUnavailable =
   | Guard.InvalidAllowEntry
   | InvalidContentWorkers
+  | InvalidMaxBodyMiB
+  | Fetcher.InvalidMaxBodyBytes
   | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
@@ -393,17 +429,17 @@ export const layer = (
   const cache = Cache.layer(options.stateDirectory, cacheSettings(options))
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
-  const fetcher = (rates: Cost.Rates) =>
-    Fetcher.layer({ rates }).pipe(
+  const fetcher = (rates: Cost.Rates, maxBodyMiB: number) =>
+    Fetcher.layer({ rates, maxBodyBytes: maxBodyMiB * Fetcher.mebibyte }).pipe(
       Layer.provide(Layer.mergeAll(pool, content, guard, cache)),
       Layer.provideMerge(Layer.merge(playbooks, Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
     )
-  // The job settings and the rates are read before anything starts. The job
-  // queue is built after the Fetcher, so closed before it: no page of a job
-  // is left running in a browser that has stopped. Storage is opened first,
-  // so that a state directory it cannot use stops the Engine before the
-  // browser starts, and closed last.
+  // The job settings, the rates and the longest body are read before
+  // anything starts. The job queue is built after the Fetcher, so closed
+  // before it: no page of a job is left running in a browser that has
+  // stopped. Storage is opened first, so that a state directory it cannot use
+  // stops the Engine before the browser starts, and closed last.
   return Layer.unwrap(
     Effect.all([
       Schema.decodeEffect(JobSettings)(options.jobs ?? {}).pipe(
@@ -411,12 +447,15 @@ export const layer = (
       ),
       Schema.decodeEffect(Cost.Rates)(options.rates ?? {}).pipe(
         Effect.mapError((error) => new Cost.InvalidRates({ reason: error.message }))
+      ),
+      Schema.decodeEffect(MaxBodyMiB)(options.maxBodyMiB ?? Fetcher.defaultMaxBodyMiB).pipe(
+        Effect.mapError((error) => new InvalidMaxBodyMiB({ reason: error.message }))
       )
     ]).pipe(
-      Effect.map(([settings, rates]) =>
+      Effect.map(([settings, rates, maxBodyMiB]) =>
         Batcher.layer.pipe(
           Layer.provide(jobQueue(settings)),
-          Layer.provideMerge(fetcher(rates)),
+          Layer.provideMerge(fetcher(rates, maxBodyMiB)),
           Layer.provide(storage)
         )
       )
