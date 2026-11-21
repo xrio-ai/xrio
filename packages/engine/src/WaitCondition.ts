@@ -13,7 +13,7 @@ import * as HeldRead from "./HeldRead.ts"
 const checkInterval = 100
 
 /** How checking a condition can fail. */
-export type CheckError = CdpError | Page.InvalidSelector | Content.UnreadableContent
+export type CheckError = CdpError | Page.InvalidSelector | Content.ReadFailure
 
 /** A condition watched on a page, from before its navigation on. */
 export interface Watched {

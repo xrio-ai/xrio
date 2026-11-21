@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ResolvedMode } from "@xrio/contract"
 import { Context, Effect, Layer, type Scope } from "effect"
-import type { UnreadableContent, UnreadablePdf } from "./Errors.ts"
+import type { ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
   inspectPage,
@@ -15,7 +15,7 @@ import {
 import type { PageSignals } from "./Signals.ts"
 import * as Workers from "./Workers.ts"
 
-export { UnreadableContent, UnreadablePdf } from "./Errors.ts"
+export { PageTooDeep, pageTooDeepMessage, ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 export type { FormatOptions, Rendered, RenderOptions, Source } from "./Reading.ts"
 export { isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"
@@ -34,7 +34,7 @@ export interface Inspected {
   /** What the whole page shows, for judging its Verdict. */
   readonly signals: PageSignals
   /** The page in the requested Formats, as the Mode it was inspected for reads it. */
-  readonly render: (options: FormatOptions) => Effect.Effect<Rendered, UnreadableContent>
+  readonly render: (options: FormatOptions) => Effect.Effect<Rendered, ReadFailure>
 }
 
 /**
@@ -44,7 +44,13 @@ export interface Inspected {
  * judged by, and reads a PDF's text as a page to render.
  */
 export class Content extends Context.Service<Content, {
-  readonly render: (source: Source, options: RenderOptions) => Effect.Effect<Rendered, UnreadableContent>
+  /**
+   * Makes the requested Formats of a page. Any Format but `rawHtml` is made
+   * from the page's parse, so a render that asks for one fails with
+   * `PageTooDeep` for a page that holds more elements open inside one another
+   * than `maxPageDepth`, as an inspection, which always parses, does.
+   */
+  readonly render: (source: Source, options: RenderOptions) => Effect.Effect<Rendered, ReadFailure>
   /**
    * Measures what the whole page shows, for judging its Verdict, as read in
    * `mode`, and keeps the page's parse for its render, where the render can
@@ -53,7 +59,7 @@ export class Content extends Context.Service<Content, {
   readonly inspect: (
     source: Source,
     options: { readonly mode: ResolvedMode }
-  ) => Effect.Effect<Inspected, UnreadableContent, Scope.Scope>
+  ) => Effect.Effect<Inspected, ReadFailure, Scope.Scope>
   /**
    * The text of a PDF, given as its bytes, as an HTML document to render:
    * its headings, paragraphs and lists, in reading order, read from how its

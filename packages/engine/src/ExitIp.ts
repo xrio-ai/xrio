@@ -98,6 +98,10 @@ export const check = Effect.fn("ExitIp.check")(
   (effect) =>
     effect.pipe(
       Effect.catchTag("UnreadableContent", (error) => Effect.fail(unknown(error.reason))),
+      Effect.catchTag(
+        "PageTooDeep",
+        (error) => Effect.fail(unknown(Content.pageTooDeepMessage("the endpoint's answer", error)))
+      ),
       Effect.scoped
     )
 )

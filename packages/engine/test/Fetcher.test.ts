@@ -224,6 +224,7 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   UnreadableEvent: new Page.UnreadableEvent({ method: "Page.frameNavigated" }),
   PageCrashed: new Page.PageCrashed({ url: "https://a.test/" }),
   UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" }),
+  PageTooDeep: new Content.PageTooDeep({ maxDepth: 4096 }),
   InvalidSelector: new Page.InvalidSelector({ selector: "p[[" })
 }
 
@@ -251,6 +252,11 @@ describe("diagnosticError", () => {
         UnreadableContent: {
           type: "Internal",
           message: "The page could not be read: the page's URL is not http or https"
+        },
+        PageTooDeep: {
+          type: "InvalidRequest",
+          message:
+            "The page holds more than 4,096 elements open inside one another, more than Xrio parses, so no Format of it can be made"
         },
         InvalidSelector: { type: "InvalidRequest", message: "The browser cannot read the selector p[[" }
       }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import type { Format, ResolvedMode } from "@xrio/contract"
+import { type Format, maxPageDepth, type ResolvedMode } from "@xrio/contract"
 import { Effect } from "effect"
 import * as Content from "../src/Content.ts"
 import * as Pages from "./Pages.ts"
@@ -704,14 +704,30 @@ describe("Content.render, large and deep pages", () => {
     { timeout: 120_000 }
   )
 
-  it.effect("renders a page nested 50,000 elements deep", () =>
+  it.effect("renders a page nested as deep as Content parses", () =>
     Effect.gen(function*() {
-      // Deep enough to overflow any stack a recursive walk would use.
-      const page = `${"<div>".repeat(50_000)}Bottom <a href="/deep">link</a>${"</div>".repeat(50_000)}`
+      // `<html>` and `<body>` are open beneath the divs, and the link above them.
+      const depth = maxPageDepth - 3
+      const page = `${"<div>".repeat(depth)}Bottom <a href="/deep">link</a>${"</div>".repeat(depth)}`
       const { text, links } = yield* render(page, ["text", "links"], { fullPage: true })
       assert.strictEqual(text, "Bottom link")
       assert.deepStrictEqual(links, ["https://example.com/deep"])
     }), { timeout: 60_000 })
+
+  it.effect(
+    "fails a page nested deeper than Content parses with PageTooDeep, in its render and its inspection",
+    () =>
+      Effect.gen(function*() {
+        const page = `${"<div>".repeat(maxPageDepth)}Bottom`
+        for (const mode of ["http", "headless"] as const) {
+          const error = yield* Effect.flip(render(page, ["text"], { mode, fullPage: true }))
+          assert.deepStrictEqual(error, new Content.PageTooDeep({ maxDepth: maxPageDepth }), mode)
+        }
+        const inspected = yield* Effect.flip(inspect(page))
+        assert.deepStrictEqual(inspected, new Content.PageTooDeep({ maxDepth: maxPageDepth }))
+      }),
+    { timeout: 60_000 }
+  )
 })
 
 /** How each render of `effect` found what Markdown and text cover, as its span records it. */

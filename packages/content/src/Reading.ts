@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
 import { FetchData, Format, ResolvedMode } from "@xrio/contract"
-import { Effect, Schema, Struct } from "effect"
+import { Effect, Result, Schema, Struct } from "effect"
 import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.ts"
-import { UnreadableContent } from "./Errors.ts"
+import { type PageTooDeep, UnreadableContent } from "./Errors.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
@@ -168,29 +168,33 @@ const mayParseOtherwise = (document: Document): boolean => madeNoscript(document
 
 /**
  * Parses a page as a browser running scripts or not, as `scripting` says,
- * with its shadow roots put where a browser shows them.
+ * with its shadow roots put where a browser shows them, or fails with
+ * `PageTooDeep` for a page that nests deeper than `parseDocument` parses.
  */
-const parsePage = (html: string, options: { readonly scripting: boolean }): ParsedPage => {
-  const parsed = parseDocument(html, options)
-  const otherwise = mayParseOtherwise(parsed)
-  // Shadow content moved into its host can form what no parser builds, such
-  // as a table row outside any table, which the Markdown converter fails on;
-  // parsed again, in the mode it was first read in, the page is one a browser
-  // could have parsed.
-  const document = flattenShadowRoots(parsed)
-    ? parseDocument(serialize(parsed, { ...options, keepQuirksMode: true }), options)
-    : parsed
-  return { document, mayParseOtherwise: otherwise }
-}
+const parsePage = (html: string, options: { readonly scripting: boolean }): Result.Result<ParsedPage, PageTooDeep> =>
+  Result.flatMap(parseDocument(html, options), (parsed) => {
+    const otherwise = mayParseOtherwise(parsed)
+    // Shadow content moved into its host can form what no parser builds,
+    // such as a table row outside any table, which the Markdown converter
+    // fails on; parsed again, in the mode it was first read in, the page is
+    // one a browser could have parsed.
+    const document = flattenShadowRoots(parsed)
+      ? parseDocument(serialize(parsed, { ...options, keepQuirksMode: true }), options)
+      : Result.succeed(parsed)
+    return Result.map(document, (flattened) => ({ document: flattened, mayParseOtherwise: otherwise }))
+  })
 
 /**
  * Parses a page as `parsePage` does, in a span of its own, which counts the
  * page's parses: a page read once is parsed once where the Mode allows. A
  * page with shadow roots is written out and parsed again within its parse,
- * as `parsePage` says.
+ * as `parsePage` says. A page that nests deeper than Content parses fails
+ * with `PageTooDeep`.
  */
 const parse = Effect.fn("Content.parse")(function*(html: string, options: { readonly scripting: boolean }) {
-  return yield* Effect.try({ try: () => parsePage(html, options), catch: unreadable })
+  return yield* Effect.try({ try: () => parsePage(html, options), catch: unreadable }).pipe(
+    Effect.flatMap(Effect.fromResult)
+  )
 })
 
 /**

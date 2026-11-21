@@ -196,6 +196,10 @@ const site = makeTextSite({
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
   "/blank": html(200, page("")),
+  // More unclosed elements than the 4,096 Xrio parses open at once, with
+  // `<html>` and `<body>` beneath them. Chrome places elements past 512
+  // levels beside their parent, so the page it shows nests no deeper.
+  "/deep": html(200, page(`${"<div>".repeat(4096)}Bottom`)),
   "/screenshot-tall": html(200, tallPage(3_000)),
   "/screenshot-very-tall": html(200, tallPage(40_000)),
   // A page 3,000 CSS pixels tall that goes on to one 2,000 tall at the
@@ -4367,6 +4371,57 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           )
         })
     )
+  })
+
+  layer(NodeServices.layer, { excludeTestServices: true })("and a page nested deeper than Xrio parses", (it) => {
+    // What a Fetch of /deep says of it.
+    const tooDeep = "/deep holds more than 4,096 elements open inside one another, more than Xrio parses"
+
+    it.effect("fails the page in http Mode with InvalidRequest naming the bound, and reads it in headless", () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const fetcher = Context.get(
+          yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` })),
+          Fetcher.Fetcher
+        )
+        const fetchIn = (mode: "http" | "headless") =>
+          request({ url: `${origin}/deep`, mode, formats: ["text"], fullPage: true }).pipe(
+            Effect.flatMap((deep) => fetcher.fetch(deep))
+          )
+        const error = yield* Effect.flip(fetchIn("http"))
+        assert.strictEqual(error._tag, "InvalidRequest")
+        assert.include(error.message, tooDeep)
+        assert.strictEqual((yield* fetchIn("headless")).data.text, "Bottom")
+      }))
+
+    it.effect("fails it in auto on a Site that starts in http, with no other attempt, and caches nothing of it", () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* site
+        const fetcher = Context.get(
+          yield* Layer.build(
+            engineLayer({ echoEndpoint: `${origin}/trace`, playbooks: { pinnedModes: { "127.0.0.1": "http" } } })
+          ),
+          Fetcher.Fetcher
+        )
+        const loads = () => received.filter(({ line }) => line.startsWith("GET /deep ")).length
+        for (const fetched of [1, 2]) {
+          // Rules that escalate whatever the attempt's Verdict, so that one
+          // the failure had would show as a second load.
+          const deep = yield* request({
+            url: `${origin}/deep`,
+            mode: "auto",
+            formats: ["text"],
+            maxAgeMs: 60_000,
+            retryRules: { error: ["escalate"], timeout: ["escalate"], empty: ["escalate"] }
+          })
+          const error = yield* Effect.flip(fetcher.fetch(deep))
+          assert.strictEqual(error._tag, "InvalidRequest")
+          assert.include(error.message, tooDeep)
+          // One attempt for each Fetch: the Retry Rules try no other Mode
+          // after it, and the second Fetch finds nothing of the first cached.
+          assert.strictEqual(loads(), fetched)
+        }
+      }))
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a Playbook it cannot write, or a crash", (it) => {

@@ -3,7 +3,7 @@ import { ResolvedMode } from "@xrio/contract"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { Transferable } from "effect/workers"
-import { UnreadableContent, UnreadablePdf } from "./Errors.ts"
+import { ReadFailure, UnreadablePdf } from "./Errors.ts"
 import { RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { PageSignals } from "./Signals.ts"
 
@@ -23,12 +23,12 @@ export class ContentRpcs extends RpcGroup.make(
   Rpc.make("Inspect", {
     payload: { page: HeldPage, source: Source, mode: ResolvedMode },
     success: PageSignals,
-    error: UnreadableContent
+    error: ReadFailure
   }),
   Rpc.make("Render", {
     payload: { page: Schema.optionalKey(HeldPage), source: Source, options: RenderOptions },
     success: RenderedPage,
-    error: UnreadableContent
+    error: ReadFailure
   }),
   Rpc.make("Release", { payload: { page: HeldPage } }),
   // As bytes: `Schema.Uint8Array` would cross as base64, a third longer, and as

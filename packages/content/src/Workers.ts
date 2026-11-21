@@ -17,7 +17,7 @@ import {
 import { RpcClient, type RpcClientError } from "effect/rpc"
 import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { UnreadableContent, UnreadablePdf } from "./Errors.ts"
+import { type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
 import type { FormatOptions, RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { ContentRpcs } from "./Rpcs.ts"
@@ -57,7 +57,7 @@ export interface WorkersOptions {
 /** A page a worker inspected, which renders from the parse that worker holds. */
 interface WorkerInspected {
   readonly signals: PageSignals
-  readonly render: (options: FormatOptions) => Effect.Effect<RenderedPage, UnreadableContent>
+  readonly render: (options: FormatOptions) => Effect.Effect<RenderedPage, ReadFailure>
 }
 
 /** Pages read in worker processes, as `Reading.ts` reads them in the calling one, and PDFs as `PdfReading.ts` reads them. */
@@ -65,8 +65,11 @@ interface Workers {
   readonly inspect: (
     source: Source,
     mode: ResolvedMode
-  ) => Effect.Effect<WorkerInspected, UnreadableContent, Scope.Scope>
-  readonly render: (source: Source, options: RenderOptions) => Effect.Effect<RenderedPage, UnreadableContent>
+  ) => Effect.Effect<WorkerInspected, ReadFailure, Scope.Scope>
+  readonly render: (
+    source: Source,
+    options: RenderOptions
+  ) => Effect.Effect<RenderedPage, ReadFailure>
   /**
    * A PDF's text as an HTML document, as `PdfReading.readPdfText` reads it.
    * A PDF that runs its worker out of memory, its heap or its budget, is
@@ -514,8 +517,8 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
    */
   const callOn = <A, R>(
     choose: () => Slot,
-    call: (worker: Started, slot: Slot) => Effect.Effect<A, UnreadableContent | RpcClientError.RpcClientError, R>
-  ): Effect.Effect<A, UnreadableContent, R> =>
+    call: (worker: Started, slot: Slot) => Effect.Effect<A, ReadFailure | RpcClientError.RpcClientError, R>
+  ): Effect.Effect<A, ReadFailure, R> =>
     onSlot(choose, (worker, slot) =>
       call(worker, slot).pipe(
         Effect.catchTag(

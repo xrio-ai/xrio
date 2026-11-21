@@ -1,19 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { parseDocument } from "../src/Parsing.ts"
 import { signalsOf } from "../src/Signals.ts"
+import { parsed } from "./Parsed.ts"
 
 // A ratio of processor times, run in a project of its own, after the unit
 // tests and with nothing beside it, as vitest.config.ts says.
-/** A page nested `depth` elements deep, each with a class, parsed. */
-const nested = (depth: number) =>
-  parseDocument(`${"<div class=\"c\">".repeat(depth)}Bottom <input type="password">${"</div>".repeat(depth)}`, {
-    scripting: true
-  })
+/**
+ * A page nested `depth` elements deep, each with a class. It is built
+ * element by element, since Content parses no page that deep: the signals
+ * are measured on a tree deeper than any parse makes.
+ */
+const nested = (depth: number) => {
+  const document = parsed("<body>", { scripting: true })
+  let parent: Element = document.querySelector("body") ?? document.documentElement
+  for (let level = 0; level < depth; level++) {
+    const div = document.createElement("div")
+    div.setAttribute("class", "c")
+    parent.appendChild(div)
+    parent = div
+  }
+  parent.appendChild(document.createTextNode("Bottom "))
+  const input = document.createElement("input")
+  input.setAttribute("type", "password")
+  parent.appendChild(input)
+  return document
+}
 
 describe("signalsOf, on deep pages", () => {
   it("measures a page nested 50,000 elements deep, each with a class, in time that grows with its depth", () => {
-    // Parsed once, outside the measure, which is of the signals alone.
+    // Built once, outside the measure, which is of the signals alone.
     // Eight times as deep, so that time that grows with the square stands
     // far from time that grows with the depth.
     const pages = { shallow: nested(6_250), deep: nested(50_000) }

@@ -220,6 +220,10 @@ export class Fetcher extends Context.Service<Fetcher, {
    * nothing. A PDF that needs a password to open, or that is too damaged or
    * too large to read, is the error `InvalidRequest`, which says which,
    * whatever the Retry Rules say: another Session would get the same file.
+   * So is a page whose elements nest deeper than Xrio parses
+   * (`maxPageDepth`), which names the bound: the parse its Verdict is read
+   * from stops there, so the attempt ends with no Verdict for the Retry Rules
+   * to act on.
    *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn. A Fetch whose first attempt gets
@@ -882,14 +886,16 @@ export type DiagnosisFailure =
   | Page.UnreadableEvent
   | Page.PageCrashed
   | Content.UnreadableContent
+  | Content.PageTooDeep
   | Page.InvalidSelector
 
 /**
  * The errors of a diagnosis that it, and a Fetch, report as `Internal`: all
  * but a crashed renderer, which is `NavigationFailed`, and a selector the
- * browser cannot read, the caller's mistake.
+ * browser cannot read, the caller's mistake, and a page that nests deeper
+ * than Xrio parses, each `InvalidRequest`.
  */
-type InternalFailure = Exclude<DiagnosisFailure, Page.PageCrashed | Page.InvalidSelector>
+type InternalFailure = Exclude<DiagnosisFailure, Page.PageCrashed | Page.InvalidSelector | Content.PageTooDeep>
 
 /**
  * The message of the `Internal` error a Fetch reports for each of these
@@ -948,16 +954,26 @@ const actionsOnPdf = (url: string, actions: Action.Prepared) =>
 const selectorRefused = (error: Page.InvalidSelector) => `The browser cannot read the selector ${error.selector}`
 
 /**
+ * The message of the `InvalidRequest` for a page that nests deeper than Xrio
+ * parses, which `page` names: the bound, and that no Format of it can be made.
+ */
+const tooDeepRefusal = (page: string, error: Content.PageTooDeep) =>
+  `${Content.pageTooDeepMessage(page, error)}, so no Format of it can be made`
+
+/**
  * A typed operation failure, without browser protocol payloads: a crashed
  * renderer is `NavigationFailed` with `PAGE_CRASHED`, a selector the browser
- * cannot read is the caller's `InvalidRequest`, as in a Fetch, and every other
- * error is `Internal`, with the message a Fetch's `Internal` gives it.
+ * cannot read and a page that nests deeper than Xrio parses are
+ * `InvalidRequest`, as in a Fetch, and every other error is `Internal`, with
+ * the message a Fetch's `Internal` gives it.
  */
 export const diagnosticError = (error: DiagnosisFailure): NonNullable<DiagnosticResult["error"]> =>
   error._tag === "PageCrashed"
     ? { type: "NavigationFailed", message: "PAGE_CRASHED" }
     : error._tag === "InvalidSelector"
     ? { type: "InvalidRequest", message: selectorRefused(error) }
+    : error._tag === "PageTooDeep"
+    ? { type: "InvalidRequest", message: tooDeepRefusal("The page", error) }
     : { type: "Internal", message: internalMessage(error) }
 
 /**
@@ -985,8 +1001,8 @@ type AttemptExit<A> = Exit.Exit<A & { readonly verdict: VerdictName }, { readonl
  * page closed because one of its targets was not set up, a wait condition the
  * browser cannot read or that did not hold in the page's time, an action whose
  * element is not there or that did not end in the page's time, a request with
- * actions whose page is a PDF, a failure of the Engine's own, and an attempt
- * cut short have none.
+ * actions whose page is a PDF, a page that nests deeper than Xrio parses, a
+ * failure of the Engine's own, and an attempt cut short have none.
  */
 const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): VerdictName | undefined => {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause))
@@ -2135,6 +2151,10 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         () => Effect.fail(new Internal({ message: `The browser loaded ${withoutQuery(url)} instead of holding it` }))
       ),
       Effect.catchTag("UnreadableContent", internal),
+      Effect.catchTag(
+        "PageTooDeep",
+        (error) => Effect.fail(new InvalidRequest({ message: tooDeepRefusal(withoutQuery(url), error) }))
+      ),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTags(failures()),
       Effect.catchTag("NoTurnInTime", whenNoTurn)

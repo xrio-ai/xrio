@@ -438,6 +438,36 @@ export const PageMetadata = Schema.Struct({
 })
 export type PageMetadata = typeof PageMetadata.Type
 
+/**
+ * The most elements a page may hold open inside one another as Xrio parses
+ * it: 4,096. A page whose elements nest deeper, as a page made of tags it
+ * never closes can, fails with `InvalidRequest`, which names the bound.
+ * Parsing an element takes time that grows with how many are open around
+ * it, in browsers too, so a deeper page would hold the reader for minutes.
+ *
+ * Xrio parses every page it fetches to read its Verdict, in every Mode and
+ * whatever Formats are asked for, so the bound applies to every Fetch. In
+ * `http` Mode it applies to the HTML the server sent; in `headless` and
+ * `headed`, to the document the browser built, which Chrome's parser builds
+ * with no element deeper than 512, placing deeper ones beside their parent,
+ * but which the page's scripts can make deeper. It applies too to what a
+ * `<noscript>` holds, read as elements from where it sits, though a browser
+ * running scripts keeps it as text, and to the page with its shadow roots
+ * put where a browser shows them, which can nest far deeper than the markup
+ * that holds them.
+ *
+ * Formats other than `rawHtml` are made from a parse too: in `http` Mode, a
+ * page whose `<noscript>` reads otherwise with scripting off is parsed again
+ * for them, which can pass the bound after its Verdict was read.
+ *
+ * So a page of markup nested past the bound fails in `http` Mode and can be
+ * read in a browser Mode. A request in `auto` that reads it in `http` Mode,
+ * as on a Site whose pages it has read there, fails with it too, since the
+ * attempt ends with no Verdict for the Retry Rules to act on. The failure is
+ * not cached.
+ */
+export const maxPageDepth = 4096
+
 /** What one `script` action returned. */
 export const ScriptResult = Schema.Struct({
   /** The action's place in the request's `actions`, from 0, as `ActionFailed`'s `index` counts it. */

@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { maxPageDepth } from "@xrio/contract"
+import { Result } from "effect"
 import { parseHTML } from "linkedom"
 import {
   defaultTreeAdapter,
+  type DefaultTreeAdapterMap,
   type DefaultTreeAdapterTypes as Parse5,
   html as HtmlStandard,
-  parse,
-  parseFragment
+  Parser,
+  type Token
 } from "parse5"
+import { PageTooDeep } from "./Errors.ts"
 
 // DOM node types, from the DOM standard: Node has no DOM globals to name them.
 const elementNode = 1
@@ -140,19 +144,129 @@ const elementOf = (document: Document, source: Parse5.Element): Element => {
   return element
 }
 
+// The parsers that held more open than their bound allows, which build
+// nothing more.
+const pastTheBound = new WeakSet<Parser<DefaultTreeAdapterMap>>()
+
+/**
+ * parse5's parser of documents and fragments, which builds nothing more once
+ * it is in `pastTheBound`: every token it is handed after that is dropped.
+ * The tokenizer can hand it more than one token in a step, as pending text
+ * and then the tag after it, so pausing the tokenizer alone would still build
+ * the second. parse5 exports `Parser` but marks it internal, and its own
+ * `parse` and `parseFragment` run it the same way. The eight handlers are
+ * parse5's `TokenHandler`, the only way its tokenizer reaches the parser:
+ * `override` catches one a new version removes, and only the tests of the
+ * bound one it adds, so a new version of parse5 is checked against them.
+ */
+class BoundedParser extends Parser<DefaultTreeAdapterMap> {
+  override onCharacter(token: Token.CharacterToken): void {
+    if (!pastTheBound.has(this)) super.onCharacter(token)
+  }
+  override onNullCharacter(token: Token.CharacterToken): void {
+    if (!pastTheBound.has(this)) super.onNullCharacter(token)
+  }
+  override onWhitespaceCharacter(token: Token.CharacterToken): void {
+    if (!pastTheBound.has(this)) super.onWhitespaceCharacter(token)
+  }
+  override onComment(token: Token.CommentToken): void {
+    if (!pastTheBound.has(this)) super.onComment(token)
+  }
+  override onDoctype(token: Token.DoctypeToken): void {
+    if (!pastTheBound.has(this)) super.onDoctype(token)
+  }
+  override onStartTag(token: Token.TagToken): void {
+    if (!pastTheBound.has(this)) super.onStartTag(token)
+  }
+  override onEndTag(token: Token.TagToken): void {
+    if (!pastTheBound.has(this)) super.onEndTag(token)
+  }
+  override onEof(token: Token.EOFToken): void {
+    if (!pastTheBound.has(this)) super.onEof(token)
+  }
+}
+
+/**
+ * Parses `html` as a document, or as a fragment with no context, scripting on
+ * or off as `options` says, with the default tree adapter, as told of each
+ * element the parse makes (`made`), and returns the parser once it
+ * has read all of `html`, or undefined when it held more than `room`
+ * elements open at once: the parse stops there. The parser's stack of open
+ * elements tells its tree adapter of every element it pushes or pops, so the
+ * count is exact. Past the bound, a `BoundedParser` drops every token handed
+ * to it after the call in which the bound was passed, and the tokenizer
+ * pauses, so that nothing after it is read.
+ *
+ * That call still finishes: the element its token opens, the elements the
+ * HTML standard has it open first, such as a `<tbody>` for a `<tr>`, and the
+ * formatting elements, such as `<b>`, it opens again where the standard says
+ * to reconstruct them. Text inside a table is handled in the call for the
+ * token after it, which then opens that token's element too. Stopping at the
+ * very element would take throwing out of the tree adapter. A formatting element joins the list of
+ * those to reconstruct only through a start tag that first opens again every
+ * one the list holds, so the list holds no more than were open at once,
+ * within the bound, and the token opens at most that many again, once each.
+ *
+ * The parse is bounded because the parser looks through the elements open
+ * around each element it opens, as the HTML standard's algorithm does, so
+ * that each level deeper costs every element after it more: a page of
+ * unclosed `<div>`s 65,536 deep took 12 seconds to parse, against
+ * milliseconds at 4,096.
+ */
+export const parseWithin = (
+  html: string,
+  room: number,
+  options: { readonly scripting: boolean; readonly fragment: boolean },
+  made: (element: Parse5.Element) => void = () => undefined
+): Parser<DefaultTreeAdapterMap> | undefined => {
+  // A fragment's parser opens its own `<html>` as it is made, before it can
+  // be stopped, so a bound that holds not even that is passed at once.
+  if (room < 1) return undefined
+  let open = 0
+  let parser: Parser<DefaultTreeAdapterMap> | undefined
+  const treeAdapter: typeof defaultTreeAdapter = {
+    ...defaultTreeAdapter,
+    createElement: (tagName, namespaceURI, attrs) => {
+      const element = defaultTreeAdapter.createElement(tagName, namespaceURI, attrs)
+      made(element)
+      return element
+    },
+    onItemPush: () => {
+      open++
+      if (open <= room || parser === undefined || pastTheBound.has(parser)) return
+      pastTheBound.add(parser)
+      parser.tokenizer.pause()
+    },
+    onItemPop: () => void open--
+  }
+  const parserOptions = { scriptingEnabled: options.scripting, treeAdapter }
+  // parse5 makes the fragment's parser as `new this`, so called on
+  // `BoundedParser` it makes one, though its type names the class it extends.
+  parser = options.fragment
+    ? BoundedParser.getFragmentParser(null, parserOptions)
+    : new BoundedParser(parserOptions)
+  parser.tokenizer.write(html, true)
+  return pastTheBound.has(parser) ? undefined : parser
+}
+
 /**
  * What `<noscript>` holds, from a parse with scripting on, which keeps it as
  * text where the page wrote it: read again as elements, so that Readability
- * can recover the images kept there. Text from such a parse is raw, its
- * character references not yet decoded, so it reads as the page wrote it.
- * Given no context, parse5 parses it as a template's content, which takes any
- * element: with the `<noscript>` itself as the context, it reads it as text
- * again.
+ * can recover the images kept there, with as many levels as are left below
+ * `maxPageDepth` where it sits, `depth` deep, or undefined when it nests
+ * deeper. Text from such a parse is raw, its character references not yet
+ * decoded, so it reads as the page wrote it. Given no context, parse5 parses
+ * it as a template's content, which takes any element: with the `<noscript>`
+ * itself as the context, it reads it as text again. A fragment's parser
+ * holds an `<html>` of its own open beneath what it reads, which takes no
+ * level in the page.
  */
-const noscriptContentOf = (noscript: Parse5.Element): Parse5.DocumentFragment =>
-  parseFragment(noscript.childNodes.map((child) => "value" in child ? child.value : "").join(""), {
-    scriptingEnabled: false
-  })
+const noscriptContentOf = (noscript: Parse5.Element, depth: number): Parse5.DocumentFragment | undefined =>
+  parseWithin(
+    noscript.childNodes.map((child) => "value" in child ? child.value : "").join(""),
+    maxPageDepth - depth + 1,
+    { scripting: false, fragment: true }
+  )?.getFragment()
 
 // The documents `parseDocument` read in quirks mode, as an old or missing
 // document type asks; a linkedom document keeps no mode of its own.
@@ -205,31 +319,45 @@ export const madeNoscript = (document: Document): boolean => noscriptDocuments.h
  * as elements, still inside it, so that Readability can still recover the
  * images kept there. Only HTML's `<noscript>` is read again: one in SVG or
  * MathML is an element of theirs, whose text is already text.
+ *
+ * A page whose parse holds more than `maxPageDepth` elements open inside one
+ * another, counting those a `<noscript>` read again holds from where it
+ * sits, is not parsed: its parse stops there, as `parseWithin` says, and it
+ * fails with `PageTooDeep`.
  */
-export const parseDocument = (html: string, options: { readonly scripting: boolean }): Document => {
+export const parseDocument = (
+  html: string,
+  options: { readonly scripting: boolean }
+): Result.Result<Document, PageTooDeep> => {
   let noscript = false
-  // The default tree, told of each element it makes, which the copy below
-  // cannot see once a `<frameset>` has taken it out.
-  const treeAdapter: typeof defaultTreeAdapter = {
-    ...defaultTreeAdapter,
-    createElement: (tagName, namespaceURI, attrs) => {
-      if (tagName === "noscript" && namespaceURI === HtmlStandard.NS.HTML) noscript = true
-      return defaultTreeAdapter.createElement(tagName, namespaceURI, attrs)
+  const tooDeep = Result.fail(new PageTooDeep({ maxDepth: maxPageDepth }))
+  // Told of each element the parse makes, which the copy below cannot see
+  // once a `<frameset>` has taken it out.
+  const parsed = parseWithin(
+    html.toWellFormed(),
+    maxPageDepth,
+    { scripting: options.scripting, fragment: false },
+    (element) => {
+      if (element.tagName === "noscript" && element.namespaceURI === HtmlStandard.NS.HTML) noscript = true
     }
-  }
-  const source = parse(html.toWellFormed(), { scriptingEnabled: options.scripting, treeAdapter })
+  )
+  if (parsed === undefined) return tooDeep
+  const source = parsed.document
   const hasDoctype = source.childNodes.some((node) => node.nodeName === "#documentType")
   const { document } = parseHTML(hasDoctype ? "<!DOCTYPE html><html></html>" : "<html></html>")
   document.documentElement.remove()
   if (source.mode === HtmlStandard.DOCUMENT_MODE.QUIRKS) quirksModeDocuments.add(document)
   if (noscript) noscriptDocuments.add(document)
   // Each entry: a parse5 node whose children are still to copy, the copy
-  // they go into, and whether it was parsed with scripting on, so that only
-  // a `<noscript>` from that parse is read again. A template's children live
-  // in its content.
-  const pending: Array<{ readonly from: Parse5.ParentNode; readonly into: Node; readonly scripting: boolean }> = [
-    { from: source, into: document, scripting: options.scripting }
-  ]
+  // they go into, how deep it is, the document being 0, and whether it was
+  // parsed with scripting on, so that only a `<noscript>` from that parse is
+  // read again. A template's children live in its content.
+  const pending: Array<{
+    readonly from: Parse5.ParentNode
+    readonly into: Node
+    readonly depth: number
+    readonly scripting: boolean
+  }> = [{ from: source, into: document, depth: 0, scripting: options.scripting }]
   for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
     const children = "content" in entry.from ? entry.from.content.childNodes : entry.from.childNodes
     for (const child of children) {
@@ -240,15 +368,18 @@ export const parseDocument = (html: string, options: { readonly scripting: boole
       } else if ("tagName" in child) {
         const copy = elementOf(document, child)
         entry.into.appendChild(copy)
-        pending.push(
-          entry.scripting && child.tagName === "noscript" && child.namespaceURI === HtmlStandard.NS.HTML
-            ? { from: noscriptContentOf(child), into: copy, scripting: false }
-            : { from: child, into: copy, scripting: entry.scripting }
-        )
+        const depth = entry.depth + 1
+        if (!entry.scripting || child.tagName !== "noscript" || child.namespaceURI !== HtmlStandard.NS.HTML) {
+          pending.push({ from: child, into: copy, depth, scripting: entry.scripting })
+          continue
+        }
+        const content = noscriptContentOf(child, depth)
+        if (content === undefined) return tooDeep
+        pending.push({ from: content, into: copy, depth, scripting: false })
       }
     }
   }
-  return document
+  return Result.succeed(document)
 }
 
 /** Whether an element is inside an HTML `<noscript>`. */

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import type { Format, ResolvedMode } from "@xrio/contract"
+import { type Format, maxPageDepth, type ResolvedMode } from "@xrio/contract"
 import { Duration, Effect, Fiber, Layer, Logger, Option, Tracer } from "effect"
 import { execFileSync, spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -204,6 +204,21 @@ describe("Content.layerWorkers", () => {
     }), 60_000)
 
   it.live(
+    "fails a page nested deeper than Content parses with PageTooDeep, in its inspection and its render",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        const source = { html: `${"<div>".repeat(maxPageDepth)}Bottom`, url: pageUrl }
+        const expected = new Content.PageTooDeep({ maxDepth: maxPageDepth })
+        const inspected = yield* Effect.flip(Effect.scoped(content.inspect(source, { mode: "http" })))
+        assert.deepStrictEqual(inspected, expected)
+        const rendered = yield* Effect.flip(content.render(source, { formats: ["text"], fullPage: true, mode: "http" }))
+        assert.deepStrictEqual(rendered, expected)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live(
     "parses a page once in its worker for its signals and its Formats, but an http page with <noscript>",
     () =>
       Effect.gen(function*() {
@@ -336,7 +351,7 @@ describe("Content.layerWorkers", () => {
         const [large, small] = yield* Effect.all([render(largeArticle(4)).pipe(Effect.flip), render(Pages.article)], {
           concurrency: "unbounded"
         })
-        assert.strictEqual(large._tag, "UnreadableContent")
+        assert(large._tag === "UnreadableContent")
         assert.strictEqual(large.reason, "reading the page took more memory than its worker has")
         assert.include(small.markdown ?? "", "How tides work")
         // Both workers read pages again, the one that started again included.
