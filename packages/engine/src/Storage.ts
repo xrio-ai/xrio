@@ -194,6 +194,19 @@ export const reasonOf = (error: { readonly message: string }) => {
   return cause instanceof Error ? `${error.message}: ${cause.message}` : error.message
 }
 
+/**
+ * SQLite's result code of a statement it refused, as Node's driver gives it:
+ * an extended code, whose low byte is its primary code, such as 13,
+ * `SQLITE_FULL`, for a full disk or database. Effect's client sorts most
+ * refusals into one kind of error, a full disk and a failed write among
+ * them, so only this number tells them apart.
+ */
+export const sqliteCodeOf = (error: SqlError): number | undefined => {
+  const cause: unknown = error.reason.cause
+  if (typeof cause !== "object" || cause === null || !("errcode" in cause)) return undefined
+  return typeof cause.errcode === "number" && Number.isInteger(cause.errcode) ? cause.errcode : undefined
+}
+
 const failed = (reason: string) => new MigrationFailed({ reason })
 
 /**

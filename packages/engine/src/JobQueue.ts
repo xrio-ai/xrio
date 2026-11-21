@@ -19,7 +19,7 @@ import { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
 import { randomUUID } from "node:crypto"
 import { Site } from "./Site.ts"
-import { reasonOf, Storage } from "./Storage.ts"
+import { reasonOf, sqliteCodeOf, Storage } from "./Storage.ts"
 
 export { JobId, JobStatus }
 
@@ -34,14 +34,20 @@ export class JobNotFound extends Schema.TaggedError<JobNotFound>()("JobNotFound"
  * of items it was asked for is not one.
  */
 export class JobQueueFailed extends Schema.TaggedError<JobQueueFailed>()("JobQueueFailed", {
-  reason: Schema.String
+  reason: Schema.String,
+  /**
+   * SQLite's result code, when the database refused a statement, such as 13
+   * for a full disk: an extended code carries its primary one in its low byte.
+   */
+  sqliteCode: Schema.optionalKey(Schema.Int)
 }) {}
 
 /**
  * How an item ended: with its kind's result or error, or abandoned by the
  * queue, which gives the reason: its handler died with a defect, its input no
- * longer reads as its kind's item, its outcome could not be kept, or its lease
- * ran out each of the `maxAttempts` times it started.
+ * longer reads as its kind's item, its outcome could not be encoded or the
+ * database refused to write it, or its lease ran out each of the
+ * `maxAttempts` times it started.
  */
 export type ItemOutcome<Result, Failure> =
   | { readonly _tag: "Succeeded"; readonly result: Result }
@@ -519,7 +525,23 @@ const cancellationOf = (cancelled: PubSub.Subscription<JobId>, job: JobId) =>
     }
   })
 
-const storageFailed = (error: SqlError) => new JobQueueFailed({ reason: reasonOf(error) })
+const storageFailed = (error: SqlError, reason = reasonOf(error)) => {
+  const sqliteCode = sqliteCodeOf(error)
+  return new JobQueueFailed(sqliteCode === undefined ? { reason } : { reason, sqliteCode })
+}
+
+// SQLite's primary result codes of the refusals an item's outcome would most
+// likely meet again at each of its few starts, each start running its handler
+// again, as a Batch's fetches its page again: a full disk or database, which clears only as room is freed, a value
+// past SQLite's length limit, and a constraint the write breaks. A lock
+// another connection holds may pass, and so may an I/O error, which a full
+// disk can also give, as when the write-ahead log's shared memory cannot
+// grow: those leave the item to its lease.
+const sqliteFull = 13
+const sqliteTooBig = 18
+const sqliteConstraint = 19
+const refusedForGood = (error: JobQueueFailed) =>
+  error.sqliteCode !== undefined && [sqliteFull, sqliteTooBig, sqliteConstraint].includes(error.sqliteCode & 0xff)
 
 // Reads what the queue keeps, which a bug or another program could have left
 // unreadable.
@@ -579,9 +601,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           Effect.catchDefect((defect) =>
             defect instanceof SqlError
               ? Effect.fail(
-                new JobQueueFailed({
-                  reason: `a transaction could not be committed or rolled back: ${reasonOf(defect)}`
-                })
+                storageFailed(defect, `a transaction could not be committed or rolled back: ${reasonOf(defect)}`)
               )
               : Effect.die(defect)
           )
@@ -1014,7 +1034,28 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           return
         }
         const now = yield* Clock.currentTimeMillis
-        const recorded = yield* transaction(endItem(claim.job, claim.position, claim.lease, outcome.value.value, now))
+        const end = (ended: EndedItem) => transaction(endItem(claim.job, claim.position, claim.lease, ended, now))
+        // An outcome the database refuses for good, as a full disk refuses a
+        // large one, gives way to a short one that says why: left to its
+        // lease, the item would start again and lose its outcome each time,
+        // until its last start was abandoned for a reason that is not why.
+        // Should the short outcome be refused too, or the first refusal be
+        // one that may pass, the item is left to its lease.
+        const record = end(outcome.value.value).pipe(
+          Effect.catchIf(refusedForGood, (error) =>
+            Effect.logWarning(
+              "A job's item's outcome could not be written, so the queue tries to write why in its place",
+              error
+            ).pipe(Effect.andThen(end(abandoned(`its outcome could not be written: ${error.reason}`)))))
+        )
+        // The lease is renewed while its outcome is written, as while its
+        // handler ran, so that no other loop takes the item between the two
+        // writes.
+        const recorded = yield* Effect.scoped(
+          Effect.forkScoped(Effect.sleep(renewEvery).pipe(Effect.andThen(renew(claim)), Effect.forever)).pipe(
+            Effect.andThen(record)
+          )
+        )
         if (recorded) yield* notify
       })
 

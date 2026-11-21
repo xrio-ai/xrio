@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import {
+  Cause,
   Clock,
   Context,
   Deferred,
@@ -23,6 +24,7 @@ import {
 } from "effect"
 import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
+import { SqlError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { DatabaseSync } from "node:sqlite"
 import * as JobQueue from "../src/JobQueue.ts"
@@ -56,15 +58,24 @@ const echo = (word: string) =>
     : Effect.succeed(word.toUpperCase())
 
 /**
- * A logger that counts the warnings logged with `message`, and a way to read
- * the count.
+ * A logger of the warnings logged with `message`, as a logger and as a
+ * Layer: how many there were, and the reason of the error each carries.
  */
 const warningsOf = (message: string) => {
-  let count = 0
-  const logger = Logger.make(({ logLevel, message: logged }) => {
-    if (logLevel === "Warn" && (Array.isArray(logged) ? logged[0] : logged) === message) count++
+  const reasons: Array<string> = []
+  const logger = Logger.make(({ cause, logLevel, message: logged }) => {
+    if (logLevel !== "Warn" || (Array.isArray(logged) ? logged[0] : logged) !== message) return
+    // The error, logged beside the message or as its cause.
+    const error = Array.isArray(logged) ? logged.find((part) => part instanceof JobQueue.JobQueueFailed) : undefined
+    const failure = error ?? Cause.squash(cause)
+    reasons.push(failure instanceof JobQueue.JobQueueFailed ? failure.reason : Cause.pretty(cause))
   })
-  return { logger: Logger.layer([logger]), count: Effect.sync(() => count) }
+  return {
+    logger,
+    layer: Logger.layer([logger]),
+    reasons: Effect.sync(() => [...reasons]),
+    count: Effect.sync(() => reasons.length)
+  }
 }
 
 /** Storage in memory, open until the scope closes. */
@@ -128,6 +139,9 @@ const heldHandler = Effect.gen(function*() {
     release: (word: string) => Deferred.succeed(releaseOf(word), undefined)
   }
 })
+
+/** Whether `error` is SQLite refusing a write for a full disk or database, SQLITE_FULL. */
+const isFull = (error: unknown) => error instanceof SqlError && ((Storage.sqliteCodeOf(error) ?? 0) & 0xff) === 13
 
 /** Moves the test clock on by `duration`, and lets what it wakes run. */
 const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
@@ -497,11 +511,52 @@ describe("JobQueue", () => {
       yield* Deferred.await(stopped).pipe(Effect.timeout("2 seconds"))
     }).pipe(Effect.scoped))
 
-  it.live("goes on running items after a transaction of the queue fails to commit", () =>
+  it.live("ends an item whose outcome fails to commit with why, and goes on running items", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
-      // A deferred foreign key that recording `break`'s first start breaks,
-      // which SQLite reports only when the transaction commits.
+      // A deferred foreign key that recording `break`'s result breaks, which
+      // SQLite reports only when the transaction commits.
+      yield* storage.sql`PRAGMA foreign_keys = ON`
+      yield* storage.sql`CREATE TABLE parents (id TEXT PRIMARY KEY)`
+      yield* storage.sql`CREATE TABLE children (
+        parent TEXT REFERENCES parents (id) DEFERRABLE INITIALLY DEFERRED
+      )`
+      yield* storage.sql`CREATE TRIGGER break_commit AFTER UPDATE OF status ON job_items
+        WHEN NEW.input = '"break"' AND NEW.status = 'succeeded'
+        BEGIN INSERT INTO children (parent) VALUES ('missing'); END`
+      const warnings = warningsOf(
+        "A job's item's outcome could not be written, so the queue tries to write why in its place"
+      )
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        lease: "300 millis"
+      }).pipe(Effect.provide(warnings.layer))
+      const broken = yield* queue.submit(Echo, ["break"])
+      yield* eventsOf(queue, broken).pipe(Effect.timeout("4 seconds"))
+      const [item] = yield* everyItem(queue, Echo, broken)
+      assert.strictEqual(item?.status, "abandoned")
+      assert.strictEqual(item?.attempts, 1)
+      assert.match(
+        item?.outcome?._tag === "Abandoned" ? item.outcome.reason : "",
+        /^its outcome could not be written: .*FOREIGN KEY constraint failed/
+      )
+      assert.strictEqual(yield* warnings.count, 1)
+      // The item loop went on.
+      const after = yield* queue.submit(Echo, ["one"])
+      yield* eventsOf(queue, after).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* outcomesOf(queue, after), [{
+        status: "succeeded",
+        outcome: { _tag: "Succeeded", result: "ONE" }
+      }])
+    }).pipe(Effect.scoped))
+
+  it.live("leaves an item to its lease when its short outcome is refused too, and goes on running items", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // Recording `break`'s result breaks a deferred foreign key, and its
+      // short outcome in its place is refused for a reason of its own, both
+      // at its first start.
       yield* storage.sql`PRAGMA foreign_keys = ON`
       yield* storage.sql`CREATE TABLE parents (id TEXT PRIMARY KEY)`
       yield* storage.sql`CREATE TABLE children (
@@ -510,16 +565,28 @@ describe("JobQueue", () => {
       yield* storage.sql`CREATE TRIGGER break_commit AFTER UPDATE OF status ON job_items
         WHEN NEW.input = '"break"' AND NEW.status = 'succeeded' AND NEW.attempts = 1
         BEGIN INSERT INTO children (parent) VALUES ('missing'); END`
-      const warnings = warningsOf("The job queue could not run its items")
+      yield* storage.sql`CREATE TRIGGER refuse_short AFTER UPDATE OF status ON job_items
+        WHEN NEW.input = '"break"' AND NEW.status = 'abandoned' AND NEW.attempts = 1
+        BEGIN SELECT RAISE(ABORT, 'the short outcome is refused'); END`
+      const tried = warningsOf(
+        "A job's item's outcome could not be written, so the queue tries to write why in its place"
+      )
+      const failedRounds = warningsOf("The job queue could not run its items")
       const queue = yield* openQueue(storage, {
         handlers: [JobQueue.handle(Echo, echo)],
         concurrency: 1,
         lease: "300 millis"
-      }).pipe(Effect.provide(warnings.logger))
+      }).pipe(Effect.provide(Logger.layer([tried.logger, failedRounds.logger])))
       const broken = yield* queue.submit(Echo, ["break"])
-      // Its record failed to commit, and the item loop went on: the item runs
-      // again once its lease runs out, and its second record commits.
-      yield* warnings.count.pipe(Effect.repeat({ until: (count) => count > 0 }), Effect.timeout("4 seconds"))
+      // The short outcome was tried and refused, and the item loop went on:
+      // the item runs again once its lease runs out, and its second record
+      // commits.
+      const reasons = yield* failedRounds.reasons.pipe(
+        Effect.repeat({ until: (logged) => logged.length > 0 }),
+        Effect.timeout("4 seconds")
+      )
+      assert.strictEqual(yield* tried.count, 1)
+      assert.match(reasons[0] ?? "", /the short outcome is refused/)
       const after = yield* queue.submit(Echo, ["one"])
       yield* eventsOf(queue, after).pipe(Effect.timeout("4 seconds"))
       yield* eventsOf(queue, broken).pipe(Effect.timeout("4 seconds"))
@@ -529,6 +596,77 @@ describe("JobQueue", () => {
       )
     }).pipe(Effect.scoped))
 
+  it.live("writes why in an outcome's place for a full database, and leaves to its lease an outcome whose refusal may pass", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // Recording `flaky`'s result fails at its first start with a plain
+      // SQLITE_ERROR, malformed JSON, which a retry need not meet again.
+      yield* storage.sql`CREATE TRIGGER flaky AFTER UPDATE OF status ON job_items
+        WHEN NEW.input = '"flaky"' AND NEW.status = 'succeeded' AND NEW.attempts = 1
+        BEGIN SELECT json(NEW.input || '{'); END`
+      const tried = warningsOf(
+        "A job's item's outcome could not be written, so the queue tries to write why in its place"
+      )
+      const failedRounds = warningsOf("The job queue could not run its items")
+      // `large` gives a result far larger than the room the database is left below.
+      const handler = JobQueue.handle(Echo, (word) => Effect.succeed(word === "large" ? "x".repeat(1_000_000) : word))
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, lease: "300 millis" }).pipe(
+        Effect.provide(Logger.layer([tried.logger, failedRounds.logger]))
+      )
+      const [counted] = yield* storage.sql<
+        { readonly pages: number }
+      >`SELECT page_count AS pages FROM pragma_page_count()`
+      // A pragma takes no parameters; the number is the test's own. SQLite
+      // refuses a write past it as it refuses one on a full disk.
+      yield* storage.sql.unsafe(`PRAGMA max_page_count = ${(counted?.pages ?? 0) + 64}`)
+      const job = yield* queue.submit(Echo, ["flaky", "large"])
+      yield* eventsOf(queue, job).pipe(Effect.timeout("4 seconds"))
+      const [flaky, large] = yield* everyItem(queue, Echo, job)
+      // The refusal that may pass: no short outcome, and the item's second start recorded.
+      assert.deepStrictEqual([flaky?.status, flaky?.attempts], ["succeeded", 2])
+      assert.strictEqual(yield* failedRounds.count, 1)
+      // The full database: why, in the outcome's place, at the first start.
+      assert.deepStrictEqual([large?.status, large?.attempts], ["abandoned", 1])
+      assert.match(
+        large?.outcome?._tag === "Abandoned" ? large.outcome.reason : "",
+        /^its outcome could not be written: .*database or disk is full/
+      )
+      // Tried once, for the full database alone.
+      const reasons = yield* tried.reasons
+      assert.strictEqual(reasons.length, 1)
+      assert.match(reasons[0] ?? "", /database or disk is full/)
+    }).pipe(Effect.scoped))
+
+  it.live("ends an item whose outcome a full database refuses with why, written in its place, and starts it once", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const runs = yield* Ref.make(0)
+      // A result far larger than the room the database is left below.
+      const large = JobQueue.handle(
+        Echo,
+        (word) =>
+          Ref.update(runs, (count) => count + 1).pipe(Effect.as(word === "large" ? "x".repeat(1_000_000) : word))
+      )
+      const queue = yield* openQueue(storage, { handlers: [large], concurrency: 1, lease: "300 millis" })
+      // SQLite refuses a write past this as it refuses one on a full disk,
+      // with SQLITE_FULL: the database stands in for a small disk.
+      const [counted] = yield* storage.sql<
+        { readonly pages: number }
+      >`SELECT page_count AS pages FROM pragma_page_count()`
+      // A pragma takes no parameters; the number is the test's own.
+      yield* storage.sql.unsafe(`PRAGMA max_page_count = ${(counted?.pages ?? 0) + 64}`)
+      const job = yield* queue.submit(Echo, ["large"])
+      yield* eventsOf(queue, job).pipe(Effect.timeout("4 seconds"))
+      const [item] = yield* everyItem(queue, Echo, job)
+      assert.strictEqual(item?.status, "abandoned")
+      assert.match(
+        item?.outcome?._tag === "Abandoned" ? item.outcome.reason : "",
+        /^its outcome could not be written: .*database or disk is full/
+      )
+      assert.strictEqual(yield* Ref.get(runs), 1)
+      assert.strictEqual((yield* queue.get(job)).status, "completed")
+    }).pipe(Effect.scoped))
+
   it.live("waits a second between failed reads of other Engines' changes", () =>
     Effect.gen(function*() {
       const warnings = warningsOf("The job queue could not look for other Engines' changes")
@@ -536,11 +674,59 @@ describe("JobQueue", () => {
       const storage = yield* memoryStorage.pipe(Scope.provide(storageScope))
       // Closed before the queue opens, so that every read it makes fails.
       yield* Scope.close(storageScope, Exit.void)
-      yield* openQueue<never>(storage, { handlers: [], concurrency: 1 }).pipe(Effect.provide(warnings.logger))
+      yield* openQueue<never>(storage, { handlers: [], concurrency: 1 }).pipe(Effect.provide(warnings.layer))
       yield* Effect.sleep("500 millis")
       const count = yield* warnings.count
       assert.isAtLeast(count, 1)
       assert.isAtMost(count, 2)
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps an item's lease between a refused outcome and the short one in its place, so that no other Engine starts it again", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const starts = yield* Ref.make(0)
+      const handler = JobQueue.handle(
+        Echo,
+        (word) =>
+          Ref.update(starts, (count) => count + 1).pipe(Effect.as(word === "large" ? "x".repeat(1_000_000) : word))
+      )
+      // The first Engine's client, paused after its first transaction the
+      // full database refuses, until the test lets it go on: after the
+      // rollback, so the connection is free for renewals and other claims.
+      const refused = yield* Deferred.make<void>()
+      const goOn = yield* Deferred.make<void>()
+      let paused = false
+      const pausing = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(Effect.tapError((error) => {
+                if (paused || !isFull(error)) return Effect.void
+                paused = true
+                return Deferred.succeed(refused, undefined).pipe(Effect.andThen(Deferred.await(goOn)))
+              }))
+            : Reflect.get(target, property, receiver)
+      })
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+        handlers: [handler],
+        concurrency: 1,
+        lease: "900 millis"
+      })
+      const [counted] = yield* storage.sql<
+        { readonly pages: number }
+      >`SELECT page_count AS pages FROM pragma_page_count()`
+      // A pragma takes no parameters; the number is the test's own.
+      yield* storage.sql.unsafe(`PRAGMA max_page_count = ${(counted?.pages ?? 0) + 64}`)
+      const job = yield* first.submit(Echo, ["large"])
+      yield* Deferred.await(refused)
+      // Another Engine on the same database, and twice the lease gone by.
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, lease: "900 millis" })
+      yield* later("1800 millis")
+      yield* Deferred.succeed(goOn, undefined)
+      yield* eventsOf(first, job)
+      const [item] = yield* everyItem(first, Echo, job)
+      assert.deepStrictEqual([item?.status, item?.attempts], ["abandoned", 1])
+      assert.strictEqual(yield* Ref.get(starts), 1)
     }).pipe(Effect.scoped))
 
   it.effect("keeps a job for keepEndedFor once it has ended, then removes it with its items and events", () =>
@@ -862,7 +1048,7 @@ describe("JobQueue", () => {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const storage = yield* diskStorage(directory)
       const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 hour" }).pipe(
-        Effect.provide(warnings.logger)
+        Effect.provide(warnings.layer)
       )
       const job = yield* queue.submit(Echo, ["one"])
       yield* queue.cancel(job)
