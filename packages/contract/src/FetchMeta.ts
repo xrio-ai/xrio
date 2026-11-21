@@ -27,7 +27,9 @@ export const Cost = Schema.Struct({
   /**
    * Browser time, in milliseconds: how long the request's Sessions held a
    * place in the browser, each from when it began preparing, its Exit IP's
-   * check included, until it closed, or until the result was made. Summed
+   * check included, until it closed, or, for one still open or closing then,
+   * as the Session that gave the result or one whose preparing the Fetch gave
+   * up, until the result or the error was made. Summed
    * over every Session the request used, the ones its Retry Rules closed
    * included, in every Mode, since `http` Mode also loads its page in a
    * Session. A wait for the browser itself to start is not counted.
@@ -90,9 +92,10 @@ export type Meta = typeof Meta.Type
 /**
  * How a Fetch that ended with an error ran, once at least one of its
  * attempts began: its fields mean what a result's `meta` holds under the same
- * names. `mode` and `session` are those of the Fetch's last attempt that
- * began; `attempts`, `timingsMs` and `cost` are the whole Fetch's. It has no `status` or
- * `verdict`, which an error that has them, such as `Blocked`, gives itself,
+ * names, but for `attempts`. `mode` and `session` are those of the Fetch's
+ * last attempt that began, and `attempts` is that attempt's number, where a
+ * result's counts an attempt after it too; `timingsMs` and `cost` are the
+ * whole Fetch's. It has no `status` or `verdict`, which an error that has them, such as `Blocked`, gives itself,
  * nor the cache's fields, since an error is never cached; and the request's
  * id is the error's own (`ErrorReport.requestId`). A request refused before
  * any attempt began, as a malformed one, a target the Engine refuses or one
@@ -108,15 +111,18 @@ export const FailureMeta = Schema.Struct({
   /** The Session of the last attempt that began, when one opened. */
   session: Schema.optionalKey(MetaSession),
   /**
-   * How many attempts the Fetch made, the first included (see `RetryRules`):
-   * at least one, since one began.
+   * The number of the last attempt that began, every attempt before it
+   * counted, the first included (see `RetryRules`): at least one, since one
+   * began. A later attempt that did not begin, as one whose page the browser
+   * failed before it was asked for, is not counted.
    */
   attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   /** From the Fetch's start until it ended with the error. */
   timingsMs: Schema.Struct({ total: Schema.Finite }),
   /**
    * What every attempt cost, as a result's `cost` counts it: every Session
-   * the Fetch used, each until it closed.
+   * the Fetch used, each until it closed, or, for one still closing as the
+   * Fetch ended, until then.
    */
   cost: Cost
 })

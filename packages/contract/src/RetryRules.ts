@@ -83,15 +83,31 @@ const defaultWaitMs = Effect.succeed(15_000)
  * error `Blocked`, which counts the attempts made, and an `empty` page is a
  * result.
  *
- * A new attempt starts only within `maxAttempts`, and while the request has
- * time left for its page and a turn among its Site's requests; otherwise the
- * Fetch ends with the attempt before it.
+ * A new attempt starts only within `maxAttempts`, while the request has
+ * time left for its page and a turn among its Site's requests, and once its
+ * Session is prepared in that time; otherwise, as when its browser fails to
+ * launch, the Fetch ends with the attempt before it.
+ *
+ * An attempt the browser failed, its renderer crashed, a target of its
+ * Session was not set up in time, its page went away or the browser's
+ * connection closed, has no Verdict: whatever the rules say, the Fetch loads
+ * the page again in a new Session, within the same limits, and only until
+ * the request's first input action, a click, typing, a scroll or a script,
+ * has begun, since another attempt would send its input again. With
+ * `maxAttempts` at 1 it does not. A refused page a request asks for
+ * (`blockedPage`), whose drawing the browser fails once the attempt has
+ * judged it, stays that refusal, with no Screenshot: the rule for its block
+ * acts on it, as on any other.
  */
 export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
   /**
    * The most attempts a Fetch makes, the first included. At most 10, since
-   * each attempt is another request to the Site, and the request's time
-   * bounds them all.
+   * almost every attempt is another request to the Site, and the request's
+   * time bounds them all. An attempt the browser fails before its page is
+   * asked for, as when its connection closes while the page opens, spends one
+   * without a request, and a result's `meta.attempts` counts it. A failed
+   * Fetch's `meta` gives the number of its last attempt that began, which
+   * counts it only when a later attempt began.
    */
   maxAttempts: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })).pipe(
     Schema.withDecodingDefault(defaultMaxAttempts),
@@ -138,7 +154,13 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * cannot change the result.
    */
   empty: rule(ActionWithoutWait, ["escalate"]),
-  /** A page that could not be loaded, or whose renderer crashed: by default `new-exit`. */
+  /**
+   * A page that could not be loaded: by default `new-exit`. A page the
+   * browser failed, as when its renderer crashed, is no `error` of the
+   * page's: it is loaded again in a new Session whatever the rules say, but
+   * for a refused page asked for whose drawing it failed, which stays
+   * refused (see `RetryRules`).
+   */
   error: rule(ActionWithoutWait, ["new-exit"]),
   /** A page that did not answer in time: by default `new-exit`. */
   timeout: rule(ActionWithoutWait, ["new-exit"])

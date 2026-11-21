@@ -19,6 +19,7 @@ import { Browser, BrowserContext, Page, Png } from "@xrio/driver"
 import {
   Clock,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -32,9 +33,10 @@ import {
   Schema,
   Scope
 } from "effect"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { basename, dirname } from "node:path"
+import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
 import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
@@ -197,6 +199,12 @@ const arrival = html(
 )
 
 // The pages of a local site, and an IP echo endpoint.
+/**
+ * A page's script that takes memory until the renderer's V8 heap runs out,
+ * which crashes the renderer in a browser that gives it little.
+ */
+const outOfMemory = "const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random()))"
+
 const site = makeTextSite({
   "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
   "/article": html(
@@ -328,17 +336,12 @@ const site = makeTextSite({
       `<h1>Dialogs</h1><p>${paragraph}</p><p id="answers"></p><script>alert("Hello"); const confirmed = confirm("Go on?"); const named = prompt("Your name?", "Ada"); document.getElementById("answers").textContent = "Answered: confirm " + confirmed + ", prompt " + named</script>`
     )
   ),
-  // A page that takes memory until the renderer's V8 heap runs out, which
-  // crashes the renderer while the page loads.
-  "/out-of-memory": html(
-    200,
-    page("<script>const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random()))</script>")
-  ),
-  // The same, a second after the page has loaded.
+  // A page that takes memory until the renderer's V8 heap runs out
+  // (`outOfMemory`), a second after the page has loaded.
   "/out-of-memory-after-load": html(
     200,
     page(
-      `<p>${paragraph}</p><script>addEventListener("load", () => setTimeout(() => { const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random())) }, 1_000))</script>`
+      `<p>${paragraph}</p><script>addEventListener("load", () => setTimeout(() => { ${outOfMemory} }, 1_000))</script>`
     )
   ),
   // A page whose button's click takes memory until the renderer's V8 heap
@@ -346,7 +349,7 @@ const site = makeTextSite({
   "/out-of-memory-on-click": html(
     200,
     page(
-      `<h1>Grow</h1><p>${paragraph}</p><button id="grow" style="width: 200px; height: 60px">Grow</button><script>document.getElementById("grow").addEventListener("click", () => { const kept = []; for (;;) kept.push(new Array(1_000_000).fill(Math.random())) })</script>`
+      `<h1>Grow</h1><p>${paragraph}</p><button id="grow" style="width: 200px; height: 60px">Grow</button><script>document.getElementById("grow").addEventListener("click", () => { ${outOfMemory} })</script>`
     )
   ),
   // One for each Fetch that reads what its requests carried.
@@ -442,6 +445,7 @@ const site = makeTextSite({
   },
   ...redirectChains,
   "/held-refusal": html(403, page("<h1>Request refused</h1>")),
+  "/refused-before-a-failed-launch": html(403, page("<h1>Request refused</h1>")),
   "/held-json": { status: 200, type: "application/json", body: "{\"river\":\"<Danube>\"}" },
   "/held-text": { status: 200, type: "text/plain; charset=utf-8", body: "The Danube & the Rhine\n" },
   "/held-image": { status: 200, type: "image/png", body: onePixel },
@@ -556,6 +560,7 @@ const engineLayer = (options: {
   readonly rates?: Cost.RatesSettings
   readonly environment?: Readonly<Record<string, string>>
   readonly locationDatabase?: string
+  readonly browserLimits?: BrowserLimitsSettings
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     return Engine.layer({
@@ -573,7 +578,8 @@ const engineLayer = (options: {
       // Unless a test asks for probes, no request in auto probes http, so
       // that each loads in headless, as most tests read it.
       playbooks: { probeShare: 0, ...options.playbooks },
-      ...(options.rates === undefined ? {} : { rates: options.rates })
+      ...(options.rates === undefined ? {} : { rates: options.rates }),
+      ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits })
     })
   }))
 
@@ -681,6 +687,9 @@ const credentials = (user: string) => `Proxy-Authorization: Basic ${Buffer.from(
 
 const retryMessage = "The attempt's page was not ok, so the Retry Rules try again"
 
+/** The end of an attempt the browser failed, which a new Session follows. */
+const browserFailedMessage = "The browser failed the attempt's page, so the Fetch tries again in a new Session"
+
 /** What `effect` gives, with the messages it logged. */
 const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
@@ -719,16 +728,159 @@ const waitsOf = <A, E, R>(
       if (message === "The Retry Rules' wait began") began.push({ drawn, verdict })
       if (message === "The Retry Rules' wait ended") waits.push({ drawn, outcome, verdict, waitedMs })
       if (message === retryMessage) attempts.push({ action, attempt, mode, tookMs, verdict })
-      if (message === "The request's last attempt ended") attempts.push({ attempt, mode, requestId, tookMs, verdict })
-      if (message === "The request's attempt did not begin") notBegun.push({ attempt, mode, reason })
-      if (message === "The request's attempt began") started.push({ attempt, mode, requestId, startedAfterMs, tookMs })
-      if (message === "The request's attempt was stopped") stopped.push({ attempt, mode, tookMs })
+      if (message === "The request's last attempt ended") {
+        attempts.push({ attempt, mode, requestId, tookMs, verdict, ...(reason === undefined ? {} : { reason }) })
+      }
+      if (message === browserFailedMessage) attempts.push({ action, attempt, mode, reason, tookMs, verdict })
+      if (message === "The request's attempt did not begin") {
+        notBegun.push({ attempt, mode, reason, ...(verdict === undefined ? {} : { verdict }) })
+      }
+      if (message === "The request's attempt began") {
+        started.push({ attempt, mode, requestId, startedAfterMs, tookMs })
+      }
+      if (message === "The request's attempt was stopped") {
+        stopped.push({ attempt, mode, tookMs })
+      }
     })
     const value = yield* make({ began }).pipe(Effect.provide(Logger.layer([logger])))
     return { value, began, waits, attempts, notBegun, started, stopped }
   })
 
 const request = Schema.decodeUnknownEffect(FetchRequest)
+
+/**
+ * `browser`, the browser under test unless named, through a wrapper in
+ * `directory` that passes the driver's commands, which the browser reads on
+ * fd 3, through `filter`, and, with `answersFilter`, the browser's answers and
+ * events, which it writes on fd 4, through that: each a Perl program, run with
+ * `marker` and the wrapper's process, the same for both of one browser, as its
+ * arguments, that reads each message from its input and prints those to
+ * pass. The commands' substitution closes fd 4, the event
+ * pipe, as `diagnosedThroughABrowserExit`'s does, and the answers' closes fd
+ * 3, so that neither holds the other's pipe.
+ */
+const browserReadingThrough = (
+  directory: string,
+  filter: ReadonlyArray<string>,
+  marker: string,
+  browser = executablePath ?? "",
+  answersFilter?: ReadonlyArray<string>
+) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    // Each message ends with a NUL, and is passed on at once.
+    const program = (name: string, lines: ReadonlyArray<string>) =>
+      Effect.as(
+        fileSystem.writeFileString(
+          `${directory}/${name}`,
+          ["$/ = \"\\0\";", "$| = 1;", "sub mark { open(my $file, '>', $_[0]); close($file); }", ...lines]
+            .join("\n") + "\n"
+        ),
+        `${directory}/${name}`
+      )
+    const commands = yield* program("commands.pl", filter)
+    const answers = answersFilter === undefined ? undefined : yield* program("answers.pl", answersFilter)
+    const wrapper = `${directory}/browser`
+    yield* fileSystem.writeFileString(
+      wrapper,
+      [
+        "#!/usr/bin/env bash",
+        `exec 3< <(exec 4>&-; exec perl ${quote(commands)} ${quote(marker)} "$$" <&3)`,
+        ...(answers === undefined ? [] : [
+          "exec 5>&4",
+          `exec 4> >(exec 3<&-; exec perl ${quote(answers)} ${quote(marker)} "$$" >&5 5>&-)`,
+          "exec 5>&-"
+        ]),
+        `exec ${quote(browser)} "$@"`
+      ].join("\n") + "\n"
+    )
+    yield* fileSystem.chmod(wrapper, 0o755)
+    return wrapper
+  })
+
+/** A command that creates a BrowserContext, a Session's own or its Exit IP check's, as a Perl pattern. */
+const creatingAContext = String.raw`/"method":"(?:Target\.createBrowserContext|Xrio\.createSessionContext)"/`
+
+/**
+ * A diagnosis of an article that waits for a selector it never has, in
+ * an Engine whose browser is killed once that wait has begun, with
+ * `maxAttempts`.
+ */
+const diagnosedThroughABrowserExit = (maxAttempts: number) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-exit-" })
+    const wrapper = `${directory}/browser`
+    const processFile = `${directory}/process`
+    const commandsFile = `${directory}/commands`
+    // The browser reads the driver's commands on fd 3; tee keeps a copy.
+    // The driver sees the browser gone only when fd 4, the event pipe,
+    // reaches its end, so the substitution closes it before it becomes
+    // tee: neither tee nor a shell left behind by an older Bash holds it.
+    // The close is a command of its own because Bash 3.2 keeps a saved
+    // copy of fd 4 for a redirection on the exec of tee itself.
+    yield* fileSystem.writeFileString(
+      wrapper,
+      [
+        "#!/usr/bin/env bash",
+        `printf '%s' "$$" > ${quote(processFile)}`,
+        `exec 3< <(exec 4>&-; exec tee ${quote(commandsFile)} <&3)`,
+        `exec ${quote(executablePath ?? "")} "$@"`
+      ].join("\n") + "\n"
+    )
+    yield* fileSystem.chmod(wrapper, 0o700)
+    const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+    const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+    const { origin } = yield* LocalSite
+    const diagnosticRequest = yield* request({
+      url: `${origin}/article`,
+      timeoutMs: 20_000,
+      retryRules: { maxAttempts }
+    })
+    const options = new DiagnosticOptions({
+      loadTimeoutMs: 3_000,
+      networkIdleTimeoutMs: 1_000,
+      assertionTimeoutMs: 15_000,
+      selector: "#never"
+    })
+    const query = `"selector":${JSON.stringify(options.selector)}`
+    const result = yield* Effect.gen(function*() {
+      const fetcher = yield* Fetcher.Fetcher
+      const operations = yield* Effect.all({
+        attempt: fetcher.diagnose(diagnosticRequest, options),
+        exit: Effect.gen(function*() {
+          // The Fetcher asks for the selector only once it has captured
+          // the page and waited for the network: its first such command
+          // is sent once the assertion wait has begun.
+          yield* eventually(
+            () => existsSync(commandsFile) && readFileSync(commandsFile, "utf8").includes(query),
+            Duration.millis(diagnosticRequest.timeoutMs)
+          )
+          const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
+            Number(yield* fileSystem.readFileString(processFile))
+          )
+          yield* Effect.try({
+            try: () => process.kill(processId, "SIGKILL"),
+            catch: (error) => new DiagnosticFixtureError({ message: String(error) })
+          })
+        })
+      }, { concurrency: 2 })
+      return operations.attempt
+    }).pipe(Effect.provide(
+      Engine.layer({
+        browser: {
+          executablePath: wrapper,
+          screen: { width: 1920, height: 1080 },
+          environment: Browser.environmentFrom(process.env)
+        },
+        locationDatabase: database,
+        stateDirectory,
+        echoEndpoint: `${origin}/trace`,
+        allow: ["127.0.0.1"]
+      }).pipe(Layer.fresh)
+    ))
+    return result
+  })
 
 /**
  * The error of the first of up to 20 Fetches of `url` that the Site's hold
@@ -1106,6 +1258,51 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
 })
 
 /**
+ * A site whose pages crash their renderer, by taking memory until its V8
+ * heap runs out in a browser that gives it little: each path that starts with
+ * `/crashes-once` the first time it is loaded, and is an article after, each
+ * that starts with `/crashes-once-waiting` three seconds after its first
+ * page's script runs, once the Fetch, done loading that page, checks its
+ * wait condition or a diagnosis its assertion; `/crashes-once-busy` two
+ * seconds after its first page's script runs, which leaves a request in
+ * flight, `/never`, that is never answered; `/crashes-on-click` once its
+ * button is clicked; and `/out-of-memory` every time. With how many requests
+ * each path received.
+ */
+const makeCrashingSite = Effect.gen(function*() {
+  const received = new Map<string, number>()
+  const article = `<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`
+  const server = createServer((incoming, response) => {
+    const { pathname } = new URL(incoming.url ?? "/", "http://127.0.0.1")
+    const count = (received.get(pathname) ?? 0) + 1
+    received.set(pathname, count)
+    // Asked for by `/crashes-once-busy`, and never answered.
+    if (pathname === "/never") return
+    const body = pathname.startsWith("/crashes-once-busy")
+      ? page(
+        count === 1
+          ? `<p>Busy</p><script>fetch("/never"); setTimeout(() => { ${outOfMemory} }, 2000)</script>`
+          : article
+      )
+      : pathname.startsWith("/crashes-once-waiting")
+      ? page(count === 1 ? `<p>Waiting</p><script>setTimeout(() => { ${outOfMemory} }, 3000)</script>` : article)
+      : pathname.startsWith("/crashes-once")
+      ? page(count === 1 ? `<script>${outOfMemory}</script>` : article)
+      : pathname === "/crashes-on-click"
+      ? page(`${article}<button id="crash" onclick="${outOfMemory}">Crash</button>`)
+      : pathname === "/out-of-memory"
+      ? page(`<script>${outOfMemory}</script>`)
+      : undefined
+    response.writeHead(body === undefined ? 404 : 200, { "content-type": "text/html; charset=utf-8" })
+      .end(body ?? page("<h1>Not found</h1>"))
+  })
+  return {
+    origin: `http://127.0.0.1:${yield* listen(server, new Set())}`,
+    received: (path: string) => received.get(path) ?? 0
+  }
+})
+
+/**
  * A site whose page has globals of its own and reports what its own world
  * sees: a click on `#look` writes, in `#seen`, the globals its window gained
  * since it loaded, and whether `fromCaller`, `declared` and `alsoCaller` are
@@ -1362,50 +1559,142 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("retains observed HTML when its own browser process exits during an assertion wait", () =>
         Effect.scoped(Effect.gen(function*() {
-          const fileSystem = yield* FileSystem.FileSystem
-          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-exit-" })
-          const wrapper = `${directory}/browser`
-          const processFile = `${directory}/process`
-          const commandsFile = `${directory}/commands`
-          // The browser reads the driver's commands on fd 3; tee keeps a copy.
-          // The driver sees the browser gone only when fd 4, the event pipe,
-          // reaches its end, so the substitution closes it before it becomes
-          // tee: neither tee nor a shell left behind by an older Bash holds it.
-          // The close is a command of its own because Bash 3.2 keeps a saved
-          // copy of fd 4 for a redirection on the exec of tee itself.
-          yield* fileSystem.writeFileString(
-            wrapper,
-            [
-              "#!/usr/bin/env bash",
-              `printf '%s' "$$" > ${quote(processFile)}`,
-              `exec 3< <(exec 4>&-; exec tee ${quote(commandsFile)} <&3)`,
-              `exec ${quote(executablePath ?? "")} "$@"`
-            ].join("\n") + "\n"
+          // One attempt: a browser that exits is the browser's own failure,
+          // which another attempt would meet in a new browser; this reads
+          // what the attempt it ended retained.
+          const { value: result, attempts } = yield* waitsOf(() => diagnosedThroughABrowserExit(1))
+          // Its record gives the browser's failure, which has no Verdict, though the result's is `error`.
+          assert.deepStrictEqual(
+            attempts.map(({ attempt, reason, verdict }) => ({ attempt, reason, verdict })),
+            [{ attempt: 1, reason: "the browser's connection closed", verdict: undefined }]
           )
-          yield* fileSystem.chmod(wrapper, 0o700)
+          assert.include(result.html, "old stone bridges")
+          assert.strictEqual(result.status, 200)
+          assert.strictEqual(result.verdict, "error")
+          assert.strictEqual(result.error?.type, "Internal")
+          // The exit ended the wait, rather than its timeout, as the browser's failure, which the attempt notes.
+          assert.notInclude(result.notes, "assertion did not appear within the wait")
+          assert.include(result.notes, "the browser failed the attempt; retained the last observed document")
+          assert.isAbove(result.timingsMs.page, 0)
+        })))
+
+      it.effect("tries a page whose browser exited again in a new Session, in the browser that replaces it", () =>
+        Effect.scoped(Effect.gen(function*() {
+          // The lost connection is the browser's failure, which the second attempt does not meet: it reads the
+          // article in the browser launched in place of the one that exited, and waits out its assertion there.
+          const { value: result, attempts, started } = yield* waitsOf(() => diagnosedThroughABrowserExit(2))
+          assert.deepStrictEqual([result.status, result.verdict, result.error], [200, "ok", undefined])
+          // Each attempt began and ended in the log: the first as the browser's failure, the second as the last.
+          assert.deepStrictEqual(started.map(({ attempt }) => attempt), [1, 2])
+          assert.deepStrictEqual(
+            attempts.map(({ attempt, action, reason, verdict }) => ({ attempt, action, reason, verdict })),
+            [
+              { attempt: 1, action: "new-session", reason: "the browser's connection closed", verdict: undefined },
+              { attempt: 2, action: undefined, reason: undefined, verdict: "ok" }
+            ]
+          )
+          assert.include(result.html, "old stone bridges")
+          assert.match(
+            result.notes[0] ?? "",
+            /^attempt 1 failed in the browser, as the browser's connection closed, after \d+ ms; it took a new Session$/
+          )
+          assert.include(result.notes, "assertion did not appear within the wait")
+        })))
+
+      it.effect("records a diagnosis whose browser exits before its page is asked for as an attempt that did not begin", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-unbegun-" })
+          // The first read of a page's frame is the diagnosis's document observer setting up, before its page is
+          // asked for: the filter kills the browser there, by the wrapper's process, which the browser's is.
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $killed = 0;",
+            "while (my $message = <STDIN>) {",
+            String.raw`  if (!$killed && $message =~ /"method":"Page\.getFrameTree"/) {`,
+            "    $killed = 1;",
+            "    kill 'KILL', $ARGV[1];",
+            "    next;",
+            "  }",
+            "  print $message;",
+            "}"
+          ], `${directory}/unused`)
           const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
           const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
           const { origin } = yield* LocalSite
-          const diagnosticRequest = yield* request({ url: `${origin}/article`, timeoutMs: 20_000 })
-          const options = new DiagnosticOptions({
-            loadTimeoutMs: 3_000,
-            networkIdleTimeoutMs: 1_000,
-            assertionTimeoutMs: 15_000,
-            selector: "#never"
+          const { value: error, notBegun, started } = yield* waitsOf(() =>
+            Effect.gen(function*() {
+              const fetcher = yield* Fetcher.Fetcher
+              return yield* Effect.flip(fetcher.diagnose(
+                yield* request({ url: `${origin}/article`, timeoutMs: 20_000, retryRules: { maxAttempts: 1 } }),
+                new DiagnosticOptions({ loadTimeoutMs: 5_000, networkIdleTimeoutMs: 1_000, assertionTimeoutMs: 0 })
+              ))
+            }).pipe(Effect.provide(
+              Engine.layer({
+                browser: {
+                  executablePath: wrapper,
+                  screen: { width: 1920, height: 1080 },
+                  environment: Browser.environmentFrom(process.env)
+                },
+                locationDatabase: database,
+                stateDirectory,
+                echoEndpoint: `${origin}/trace`,
+                allow: ["127.0.0.1"]
+              }).pipe(Layer.fresh)
+            ))
+          )
+          // The lost connection, before the page was asked for: no attempt began, and the one that did not gives
+          // the browser's failure as the retry reads it, where it gave the error's tag.
+          assert.strictEqual(error._tag, "Internal")
+          assert.deepStrictEqual(started, [])
+          assert.deepStrictEqual(notBegun.map(({ attempt, reason, verdict }) => ({ attempt, reason, verdict })), [
+            { attempt: 1, reason: "the browser's connection closed", verdict: undefined }
+          ])
+        })))
+
+      it.effect("tries a diagnosis whose browser exits before its page answers again in a new Session", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-start-" })
+          // A browser that records its process, so that it can be killed: each launch, the replacement's included.
+          const wrapper = `${directory}/browser`
+          const processFile = `${directory}/process`
+          yield* fileSystem.writeFileString(
+            wrapper,
+            ["#!/bin/sh", `printf '%s' "$$" > ${quote(processFile)}`, `exec ${quote(executablePath ?? "")} "$@"`]
+              .join("\n") + "\n"
+          )
+          yield* fileSystem.chmod(wrapper, 0o700)
+          // An article that answers its first request never, so that the attempt's navigation is still waiting
+          // for it, inside the attempt's start, when its browser exits; and every later one at once.
+          const asked = yield* Deferred.make<void>()
+          let requests = 0
+          const articles = createServer((incoming, response) => {
+            // The browser's own requests, as for a favicon, are none of the article's.
+            if (incoming.url !== "/article") {
+              response.writeHead(404).end()
+              return
+            }
+            requests++
+            if (requests === 1) {
+              Deferred.doneUnsafe(asked, Exit.void)
+              return
+            }
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+              .end(page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))
           })
-          const query = `"selector":${JSON.stringify(options.selector)}`
+          const articleUrl = `http://127.0.0.1:${yield* listen(articles, new Set())}/article`
+          const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+          const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+          const { origin } = yield* LocalSite
           const result = yield* Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
             const operations = yield* Effect.all({
-              attempt: fetcher.diagnose(diagnosticRequest, options),
+              attempt: fetcher.diagnose(
+                yield* request({ url: articleUrl, timeoutMs: 20_000, retryRules: { maxAttempts: 2 } }),
+                new DiagnosticOptions({ loadTimeoutMs: 8_000, networkIdleTimeoutMs: 1_000, assertionTimeoutMs: 0 })
+              ),
               exit: Effect.gen(function*() {
-                // The Fetcher asks for the selector only once it has captured
-                // the page and waited for the network: its first such command
-                // is sent once the assertion wait has begun.
-                yield* eventually(
-                  () => existsSync(commandsFile) && readFileSync(commandsFile, "utf8").includes(query),
-                  Duration.millis(diagnosticRequest.timeoutMs)
-                )
+                yield* Deferred.await(asked)
                 const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
                   Number(yield* fileSystem.readFileString(processFile))
                 )
@@ -1429,14 +1718,245 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               allow: ["127.0.0.1"]
             }).pipe(Layer.fresh)
           ))
-          assert.include(result.html, "old stone bridges")
-          assert.strictEqual(result.status, 200)
-          assert.strictEqual(result.verdict, "error")
+          assert.deepStrictEqual([result.status, result.verdict, result.error], [200, "ok", undefined])
+          assert.include(result.html, "Rivers of Europe")
+          assert.strictEqual(requests, 2)
+          assert.match(
+            result.notes[0] ?? "",
+            /^attempt 1 failed in the browser, as the browser's connection closed, after \d+ ms; it took a new Session$/
+          )
+        })))
+
+      it.effect("tries a Fetch whose browser exits while it waits for the network to go quiet again in a new Session", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-quiet-exit-" })
+          // A browser that records its process, so that it can be killed: each launch, the replacement's included.
+          const wrapper = `${directory}/browser`
+          const processFile = `${directory}/process`
+          yield* fileSystem.writeFileString(
+            wrapper,
+            ["#!/bin/sh", `printf '%s' "$$" > ${quote(processFile)}`, `exec ${quote(executablePath ?? "")} "$@"`]
+              .join("\n") + "\n"
+          )
+          yield* fileSystem.chmod(wrapper, 0o700)
+          // An article whose script asks for `/later`, which keeps the network busy the first time, never answered,
+          // and is answered at once after.
+          const asked = yield* Deferred.make<void>()
+          let later = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/article") {
+              response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(
+                `<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article><script>fetch("/later")</script>`
+              ))
+              return
+            }
+            if (incoming.url === "/later") {
+              later++
+              if (later === 1) {
+                Deferred.doneUnsafe(asked, Exit.void)
+                return
+              }
+            }
+            response.writeHead(incoming.url === "/later" ? 200 : 404).end()
+          })
+          const port = yield* listen(server, new Set())
+          const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+          const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+          const { origin } = yield* LocalSite
+          const { meta } = yield* Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const operations = yield* Effect.all({
+              fetched: fetcher.fetch(
+                yield* request({
+                  url: `http://127.0.0.1:${port}/article`,
+                  timeoutMs: 20_000,
+                  waitFor: { type: "networkQuiet" },
+                  retryRules: { maxAttempts: 2 }
+                })
+              ),
+              // Once the page's request is in flight, while the Fetch waits for the network to go quiet.
+              exit: Effect.gen(function*() {
+                yield* Deferred.await(asked)
+                const processId = yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)))(
+                  Number(yield* fileSystem.readFileString(processFile))
+                )
+                yield* Effect.try({
+                  try: () => process.kill(processId, "SIGKILL"),
+                  catch: (error) => new DiagnosticFixtureError({ message: String(error) })
+                })
+              })
+            }, { concurrency: 2 })
+            return operations.fetched
+          }).pipe(Effect.provide(
+            Engine.layer({
+              browser: {
+                executablePath: wrapper,
+                screen: { width: 1920, height: 1080 },
+                environment: Browser.environmentFrom(process.env)
+              },
+              locationDatabase: database,
+              stateDirectory,
+              echoEndpoint: `${origin}/trace`,
+              allow: ["127.0.0.1"],
+              playbooks: { probeShare: 0 }
+            }).pipe(Layer.fresh)
+          ))
+          // The lost connection, the browser's failure, which the replacement browser does not meet: the page loads
+          // there, with its request answered. The kill comes once the page's request is in flight, which may be
+          // while the Fetch still navigates rather than in its wait for the network to go quiet; and a real browser
+          // ends that wait at a closed connection by itself. So this shows the retry with a request in flight, not
+          // the attempt's race with the browser's failure, which a browser that held the wait would need.
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 2])
+          assert.strictEqual(later, 2)
+        })))
+
+      it.effect("notes a diagnosis whose connection closed on the driver's own defect as no failure of the browser's", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-defect-" })
+          const asked = `${directory}/asked`
+          // An article that adds a frame of its own a second after it loads, while the diagnosis waits for its
+          // assertion.
+          let articles = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/article") {
+              articles++
+              writeFileSync(asked, "")
+              response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(
+                `<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article><script>addEventListener("load", () => setTimeout(() => { const frame = document.createElement("iframe"); frame.src = "/frame"; document.body.append(frame) }, 1000))</script>`
+              ))
+              return
+            }
+            response.writeHead(incoming.url === "/frame" ? 200 : 404, { "content-type": "text/html; charset=utf-8" })
+              .end(page("<p>A frame</p>"))
+          })
+          const port = yield* listen(server, new Set())
+          // The browser's report of that frame's commit reaches the driver with its params emptied, which the
+          // document observer cannot read: its handler throws, and the connection closes on that defect of the
+          // driver's.
+          const wrapper = yield* browserReadingThrough(
+            directory,
+            ["while (my $message = <STDIN>) {", "  print $message;", "}"],
+            asked,
+            executablePath,
+            [
+              "my $broken = 0;",
+              "while (my $message = <STDIN>) {",
+              String
+                .raw`  if (!$broken && -e $ARGV[0] && $message =~ /"method":"Page\.frameNavigated"/ && $message =~ /\/frame"/) {`,
+              "    $broken = 1;",
+              String.raw`    $message =~ s/"params":\{/"params":{},"withheld":{/;`,
+              "  }",
+              "  print $message;",
+              "}"
+            ]
+          )
+          const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+          const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+          const { origin } = yield* LocalSite
+          const result = yield* Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            return yield* fetcher.diagnose(
+              yield* request({ url: `http://127.0.0.1:${port}/article`, timeoutMs: 20_000 }),
+              new DiagnosticOptions({
+                loadTimeoutMs: 5_000,
+                networkIdleTimeoutMs: 0,
+                assertionTimeoutMs: 8_000,
+                selector: "#never"
+              })
+            )
+          }).pipe(Effect.provide(
+            Engine.layer({
+              browser: {
+                executablePath: wrapper,
+                screen: { width: 1920, height: 1080 },
+                environment: Browser.environmentFrom(process.env)
+              },
+              locationDatabase: database,
+              stateDirectory,
+              echoEndpoint: `${origin}/trace`,
+              allow: ["127.0.0.1"]
+            }).pipe(Layer.fresh)
+          ))
+          // The Engine's own failure, in one Session, with the document read before it, noted as no browser's.
           assert.strictEqual(result.error?.type, "Internal")
-          // The exit ended the wait, rather than its timeout.
-          assert.notInclude(result.notes, "assertion did not appear within the wait")
-          assert.include(result.notes, "final capture failed; retained the last observed document")
-          assert.isAbove(result.timingsMs.page, 0)
+          assert.include(result.html, "Rivers of Europe")
+          assert.strictEqual(articles, 1)
+          assert.include(result.notes, "the page could not be read any more; retained the last observed document")
+          assert.isFalse(result.notes.some((note) => note.includes("browser failed")), result.notes.join("; "))
+        })))
+
+      it.effect("tries a diagnosis whose frame's set-up the browser refused in no other Session, though its page went away", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-set-up-" })
+          const asked = `${directory}/asked`
+          // An article that adds a frame of another site a second after it loads, its own target, while the
+          // diagnosis waits for its assertion; and that frame.
+          let articles = 0
+          let port = 0
+          const server = createServer((incoming, response) => {
+            if (incoming.url === "/article") {
+              articles++
+              writeFileSync(asked, "")
+              response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(
+                `<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article><script>addEventListener("load", () => setTimeout(() => { const frame = document.createElement("iframe"); frame.src = "http://localhost:${port}/frame"; document.body.append(frame) }, 1000))</script>`
+              ))
+              return
+            }
+            response.writeHead(incoming.url === "/frame" ? 200 : 404, { "content-type": "text/html; charset=utf-8" })
+              .end(page("<p>A frame</p>"))
+          })
+          port = yield* listen(server, new Set())
+          // Once the article was asked for, the first command that sets up a target is renamed to one the browser
+          // does not know, which it refuses: the frame's set-up fails while the frame is still there, the Engine's
+          // failure, and the driver closes the page for it.
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $refused = 0;",
+            "while (my $message = <STDIN>) {",
+            String
+              .raw`  if (!$refused && -e $ARGV[0] && $message =~ s/"method":"Target\.setAutoAttach"/"method":"Target.setAutoAttachRefused"/) {`,
+            "    $refused = 1;",
+            "  }",
+            "  print $message;",
+            "}"
+          ], asked)
+          const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+          const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+          const { origin } = yield* LocalSite
+          const result = yield* Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            return yield* fetcher.diagnose(
+              // No rule for an error, and attempts left: only the browser's failure could take another Session.
+              yield* request({
+                url: `http://127.0.0.1:${port}/article`,
+                timeoutMs: 20_000,
+                retryRules: { maxAttempts: 2, error: [] }
+              }),
+              new DiagnosticOptions({
+                loadTimeoutMs: 5_000,
+                networkIdleTimeoutMs: 1_000,
+                assertionTimeoutMs: 8_000,
+                selector: "#never"
+              })
+            )
+          }).pipe(Effect.provide(
+            Engine.layer({
+              browser: {
+                executablePath: wrapper,
+                screen: { width: 1920, height: 1080 },
+                environment: Browser.environmentFrom(process.env)
+              },
+              locationDatabase: database,
+              stateDirectory,
+              echoEndpoint: `${origin}/trace`,
+              allow: ["127.0.0.1", "localhost"]
+            }).pipe(Layer.fresh)
+          ))
+          assert.deepStrictEqual(result.error, { type: "NavigationFailed", message: "TARGET_NOT_SET_UP" })
+          assert.strictEqual(articles, 1)
+          assert.isFalse(result.notes.some((note) => note.includes("failed in the browser")), result.notes.join("; "))
         })))
 
       it.effect("retains a refused page and viewport JPEG without changing the Fetch error contract", () =>
@@ -5114,27 +5634,423 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         assert.include(headed.messages, "The Site's Playbook could not be read, so the Fetch starts in headed")
       }))
 
+    it.effect(
+      "ends a Fetch with the attempt before when the next attempt's Session cannot be prepared, as when its browser fails to launch",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* site
+          // A browser that launches once: its wrapper removes itself as it starts the browser.
+          const wrapper = `${yield* fileSystem.makeTempDirectoryScoped()}/browser`
+          yield* fileSystem.writeFileString(
+            wrapper,
+            `#!/bin/sh\nrm -f "$0"\nexec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"\n`
+          )
+          yield* fileSystem.chmod(wrapper, 0o755)
+          // One Session per browser, so that the Session of the attempt after the first needs a browser launched.
+          const engine = yield* Layer.build(engineLayer({
+            browser: wrapper,
+            echoEndpoint: `${origin}/trace`,
+            browserLimits: { sessionsPerBrowser: 1 }
+          }))
+          const { value: error, messages } = yield* logging(Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${origin}/refused-before-a-failed-launch`,
+                retryRules: { blocked: ["new-session"] }
+              })
+            )
+          ))
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "Blocked" ? error.attempts : error.message],
+            ["Blocked", 1]
+          )
+          assert.include(
+            messages,
+            "The next attempt's Session could not be prepared, so the Fetch ends with the attempt before it"
+          )
+        })
+    )
+
+    it.effect(
+      "ends a Fetch with the attempt before when the next attempt's Session is not prepared in the page's time, as when its browser never finishes launching",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* site
+          // A browser that launches once: its wrapper replaces itself, as it starts the browser, with one that
+          // starts nothing and never ends, until the Engine stops it.
+          const wrapper = `${yield* fileSystem.makeTempDirectoryScoped()}/browser`
+          yield* fileSystem.writeFileString(
+            wrapper,
+            [
+              "#!/bin/sh",
+              `printf '#!/bin/sh\\nexec sleep 600\\n' > "$0.next" && chmod 755 "$0.next" && mv "$0.next" "$0"`,
+              `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"`
+            ].join("\n") + "\n"
+          )
+          yield* fileSystem.chmod(wrapper, 0o755)
+          // One Session per browser, so that the Session of the attempt after the first needs a browser launched.
+          const engine = yield* Layer.build(engineLayer({
+            browser: wrapper,
+            echoEndpoint: `${origin}/trace`,
+            browserLimits: { sessionsPerBrowser: 1 }
+          }))
+          const timeoutMs = 10_000
+          const started = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${origin}/refused-before-a-failed-launch`,
+                timeoutMs,
+                retryRules: { blocked: ["new-session"] }
+              })
+            )
+          )
+          // The refusal, within the request's time, where the Fetch's own timeout would have ended it with `Timeout`.
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "Blocked" ? error.attempts : error.message],
+            ["Blocked", 1]
+          )
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
+        })
+    )
+
+    it.effect(
+      "ends a Fetch with the attempt before when the browser does not answer the creation of the next attempt's BrowserContext",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* site
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const refused = `${directory}/refused`
+          // A refusal that marks, as it is served, that the next BrowserContext the browser is asked for goes unanswered.
+          const refusing = createServer((_, response) => {
+            writeFileSync(refused, "")
+            response.writeHead(403, { "content-type": "text/html; charset=utf-8" })
+              .end(page("<h1>Request refused</h1>"))
+          })
+          const refusal = `http://127.0.0.1:${yield* listen(refusing, new Set())}/refused`
+          // The first creation of a BrowserContext once the refusal was served is dropped, so that the browser never
+          // answers it.
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $dropped = 0;",
+            "while (my $message = <STDIN>) {",
+            `  if (!$dropped && -e $ARGV[0] && $message =~ ${creatingAContext}) {`,
+            "    $dropped = 1;",
+            "    next;",
+            "  }",
+            "  print $message;",
+            "}"
+          ], refused)
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const timeoutMs = 10_000
+          const started = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({ url: refusal, timeoutMs, retryRules: { blocked: ["new-session"] } })
+            )
+          )
+          // The refusal, within the request's time, though the browser holds the creation that the next Session
+          // waits for, which no timeout cuts short.
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "Blocked" ? error.attempts : error.message],
+            ["Blocked", 1]
+          )
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
+        })
+    )
+
+    it.effect(
+      "ends a Fetch with the attempt before when the browser holds the next Session once its BrowserContext is made, and disposes of it after",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* site
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const refused = `${directory}/refused`
+          const refusing = createServer((_, response) => {
+            writeFileSync(refused, "")
+            response.writeHead(403, { "content-type": "text/html; charset=utf-8" })
+              .end(page("<h1>Request refused</h1>"))
+          })
+          const refusal = `http://127.0.0.1:${yield* listen(refusing, new Set())}/refused`
+          // One Session per browser, so that the next Session's browser is a fresh one, whose first following of a
+          // BrowserContext's targets asks it to discover them, once the Session's own BrowserContext is made. Once the
+          // refusal was served, that command is dropped, which the browser never answers, so the Session's
+          // preparation waits on it with its BrowserContext made; and the BrowserContext's disposal after it is
+          // passed on only after 3 s, as a browser slow to answer would take. The filters mark when the command is
+          // held, and when the browser has answered the disposal.
+          const wrapper = yield* browserReadingThrough(
+            directory,
+            [
+              "my $held = 0;",
+              "while (my $message = <STDIN>) {",
+              String
+                .raw`  if (!$held && -e $ARGV[0] && $message =~ /"method":"Target\.setDiscoverTargets".*"discover":true/) {`,
+              "    $held = 1;",
+              "    mark(\"$ARGV[0].held\");",
+              "    next;",
+              "  }",
+              String.raw`  if ($held && $message =~ /"method":"Target\.disposeBrowserContext"/) {`,
+              String.raw`    my ($id) = $message =~ /"id":(\d+)/;`,
+              "    sleep 3;",
+              "    open(my $file, '>', \"$ARGV[0].disposal.$ARGV[1]\");",
+              "    print $file $id;",
+              "    close($file);",
+              "  }",
+              "  print $message;",
+              "}"
+            ],
+            refused,
+            executablePath,
+            // This browser's answer to the disposal, by its command's id: a result, not an error.
+            [
+              "my $answered = 0;",
+              "while (my $message = <STDIN>) {",
+              "  if (!$answered && -e \"$ARGV[0].disposal.$ARGV[1]\") {",
+              "    open(my $file, '<', \"$ARGV[0].disposal.$ARGV[1]\");",
+              "    my $id = <$file>;",
+              "    close($file);",
+              String.raw`    if ($message =~ /^\{"id":\Q$id\E,"result":/) {`,
+              "      $answered = 1;",
+              "      mark(\"$ARGV[0].disposed\");",
+              "    }",
+              "  }",
+              "  print $message;",
+              "}"
+            ]
+          )
+          const engine = yield* Layer.build(engineLayer({
+            browser: wrapper,
+            echoEndpoint: `${origin}/trace`,
+            browserLimits: { sessionsPerBrowser: 1 }
+          }))
+          const timeoutMs = 10_000
+          const started = yield* Clock.currentTimeMillis
+          // A stopwatch on the monotonic clock, as the browser time's, started once a look, about every 10 ms, sees
+          // that the command has been held.
+          const sinceHeld = yield* Effect.forkChild(
+            Effect.andThen(eventually(() => existsSync(`${refused}.held`), Duration.seconds(15)), Stopwatch.start)
+          )
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({ url: refusal, timeoutMs, retryRules: { blocked: ["new-session"] } })
+            )
+          )
+          const heldMs = yield* Effect.flatten(Fiber.join(sinceHeld))
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "Blocked" ? error.attempts : error.message],
+            ["Blocked", 1]
+          )
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
+          // The next Session's preparation reached the held command, and the Fetch ended before the browser answered
+          // the disposal of the Session's BrowserContext, which it then does, with a result.
+          assert.isTrue(existsSync(`${refused}.held`))
+          // The cost counts the next Session's browser time, which runs from before the command was held until the
+          // Fetch ended, though the Session was never prepared and was still closing. The command is held seconds
+          // before the page's time runs out, so a look that saw it only as the Fetch returned fails here.
+          assert.isAtLeast(heldMs, 1_000)
+          assert.isAtLeast(error._tag === "Blocked" ? error.meta?.cost.browserMs ?? 0 : 0, heldMs)
+          assert.isFalse(existsSync(`${refused}.disposed`))
+          yield* eventually(() => existsSync(`${refused}.disposed`), Duration.seconds(15))
+        })
+    )
+
+    it.effect(
+      "ends a Fetch with the attempt before when the browser holds the next Session's check, and disposes of what the check made after",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* site
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const refused = `${directory}/refused`
+          const refusing = createServer((_, response) => {
+            writeFileSync(refused, "")
+            response.writeHead(403, { "content-type": "text/html; charset=utf-8" })
+              .end(page("<h1>Request refused</h1>"))
+          })
+          const refusal = `http://127.0.0.1:${yield* listen(refusing, new Set())}/refused`
+          // Once the refusal was served, the next Session's Exit IP check creates its BrowserContext, whose first page
+          // is then dropped, which the browser never answers: the preparation waits on it, and its BrowserContext is
+          // disposed of only once that command has failed. The filter marks when it holds the page and when the
+          // disposal comes after it, which it passes on.
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $created = 0;",
+            "my $held = 0;",
+            "while (my $message = <STDIN>) {",
+            `  $created = 1 if -e $ARGV[0] && $message =~ ${creatingAContext};`,
+            String.raw`  if ($created && !$held && $message =~ /"method":"Target\.createTarget"/) {`,
+            "    $held = 1;",
+            "    mark(\"$ARGV[0].held\");",
+            "    next;",
+            "  }",
+            String.raw`  mark("$ARGV[0].disposed") if $held && $message =~ /"method":"Target\.disposeBrowserContext"/;`,
+            "  print $message;",
+            "}"
+          ], refused)
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const timeoutMs = 10_000
+          const started = yield* Clock.currentTimeMillis
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({ url: refusal, timeoutMs, retryRules: { blocked: ["new-session"] } })
+            )
+          )
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "Blocked" ? error.attempts : error.message],
+            ["Blocked", 1]
+          )
+          assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
+          // The next Session's preparation reached the page that the browser holds, and the Fetch ended without
+          // waiting for the BrowserContext's disposal, which comes once the held command fails, at its 30 s limit.
+          assert.isTrue(existsSync(`${refused}.held`))
+          assert.isFalse(existsSync(`${refused}.disposed`))
+          yield* eventually(() => existsSync(`${refused}.disposed`), Duration.seconds(45))
+        })
+    )
+
     it.effect.skipIf(!crashingTakesHeapLimit)(
-      "teaches the Site's Playbook an error when the renderer crashes while the page loads",
+      "takes no viewport capture of a diagnostic attempt whose renderer crashed, and one in the Session after it",
       () =>
         Effect.gen(function*() {
           const { origin } = yield* site
+          const crashing = yield* makeCrashingSite
+          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          // Each capture the driver asks of the browser, a line each.
+          const captures = `${directory}/captures`
+          const wrapper = yield* browserReadingThrough(
+            directory,
+            [
+              "while (my $message = <STDIN>) {",
+              String.raw`  if ($message =~ /"method":"Page\.captureScreenshot"/) {`,
+              "    open(my $log, '>>', $ARGV[0]);",
+              String.raw`    print $log "capture\n";`,
+              "    close($log);",
+              "  }",
+              "  print $message;",
+              "}"
+            ],
+            captures,
+            yield* browserWith(crashingPath ?? "", ["--js-flags=--max-old-space-size=32"])
+          )
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const diagnosed = yield* Context.get(engine, Fetcher.Fetcher).diagnose(
+            yield* request({ url: `${crashing.origin}/crashes-once-captured`, retryRules: { error: [] } }),
+            new DiagnosticOptions({ loadTimeoutMs: 5_000, networkIdleTimeoutMs: 1_000, assertionTimeoutMs: 0 })
+          )
+          assert.strictEqual(diagnosed.verdict, "ok")
+          assert.isDefined(diagnosed.screenshotBase64)
+          // One capture, the next Session's page's: none of the crashed one's, which a browser could hold.
+          assert.strictEqual(readFileSync(captures, "utf8"), "capture\n")
+        })
+    )
+
+    it.effect.skipIf(!crashingTakesHeapLimit)(
+      "loads a page whose renderer crashed again in a new Session, whatever its rules say, and teaches its Playbook nothing of it",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const crashing = yield* makeCrashingSite
           const engine = yield* Layer.build(engineLayer({
             browser: yield* browserWith(crashingPath ?? "", ["--js-flags=--max-old-space-size=32"]),
             echoEndpoint: `${origin}/trace`
           }))
+          const fetcher = Context.get(engine, Fetcher.Fetcher)
+          const learned = Effect.map(
+            Context.get(engine, Playbooks).show(Site.Site.make("127.0.0.1")),
+            (playbook) => playbook.modes
+          )
+          const succeededOnce = { headless: { attempts: 1, succeeded: 1, successRate: 1 } }
+          // The browser's failure, which the next Session does not meet: its page loads, though the request's
+          // rule for an error takes nothing, and Sessions go Direct, so that none could take another exit.
+          const { meta } = yield* fetcher.fetch(
+            yield* request({ url: `${crashing.origin}/crashes-once`, retryRules: { error: [] } })
+          )
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 2])
+          assert.deepStrictEqual(yield* learned, succeededOnce)
+          // A crash while the request's wait condition is waited for, which ends the wait at once, and is tried
+          // again as any other crash is.
+          const waited = yield* fetcher.fetch(
+            yield* request({
+              url: `${crashing.origin}/crashes-once-waiting`,
+              waitFor: { type: "selector", selector: "h1" },
+              retryRules: { error: [] }
+            })
+          )
+          assert.deepStrictEqual([waited.meta.verdict, waited.meta.attempts], ["ok", 2])
+          const succeededTwice = { headless: { attempts: 2, succeeded: 2, successRate: 1 } }
+          assert.deepStrictEqual(yield* learned, succeededTwice)
+          // A page that crashes every renderer that loads it, up to the attempt limit.
           const error = yield* Effect.flip(
-            Context.get(engine, Fetcher.Fetcher).fetch(yield* request({ url: `${origin}/out-of-memory` }))
+            fetcher.fetch(yield* request({ url: `${crashing.origin}/out-of-memory`, retryRules: { maxAttempts: 2 } }))
           )
           assert.deepStrictEqual(
             [error._tag, error._tag === "NavigationFailed" ? error.reason : ""],
             ["NavigationFailed", "PAGE_CRASHED"]
           )
-          assert.deepStrictEqual(
-            (yield* Context.get(engine, Playbooks).show(Site.Site.make("127.0.0.1"))).modes,
-            { headless: { attempts: 1, succeeded: 0, successRate: 0 } }
+          assert.strictEqual(crashing.received("/out-of-memory"), 2)
+          assert.deepStrictEqual(yield* learned, succeededTwice)
+          // A diagnosis does the same, and notes it.
+          const diagnosed = yield* fetcher.diagnose(
+            yield* request({ url: `${crashing.origin}/crashes-once-diagnosed`, retryRules: { error: [] } }),
+            new DiagnosticOptions({ loadTimeoutMs: 5_000, networkIdleTimeoutMs: 1_000, assertionTimeoutMs: 0 })
           )
-        })
+          assert.strictEqual(diagnosed.verdict, "ok")
+          assert.match(
+            diagnosed.notes[0] ?? "",
+            /^attempt 1 failed in the browser, as its renderer crashed, after \d+ ms; it took a new Session$/
+          )
+          // A crash while a diagnosis waits for its assertion ends the wait at once, which the crashed page would
+          // otherwise hold for the rest of its time, leaving another Session none, and a new Session reads the page.
+          const asserted = yield* fetcher.diagnose(
+            yield* request({
+              url: `${crashing.origin}/crashes-once-waiting-diagnosed`,
+              timeoutMs: 14_000,
+              retryRules: { error: [] }
+            }),
+            new DiagnosticOptions({
+              loadTimeoutMs: 5_000,
+              networkIdleTimeoutMs: 1_000,
+              assertionTimeoutMs: 15_000,
+              selector: "h1"
+            })
+          )
+          assert.deepStrictEqual([asserted.verdict, asserted.error], ["ok", undefined])
+          assert.match(
+            asserted.notes[0] ?? "",
+            /^attempt 1 failed in the browser, as its renderer crashed, after \d+ ms; it took a new Session$/
+          )
+          // So does a crash while a diagnosis waits for the network, which a request in flight keeps busy for good.
+          const quieted = yield* fetcher.diagnose(
+            yield* request({
+              url: `${crashing.origin}/crashes-once-busy`,
+              timeoutMs: 14_000,
+              retryRules: { error: [] }
+            }),
+            new DiagnosticOptions({ loadTimeoutMs: 5_000, networkIdleTimeoutMs: 12_000, assertionTimeoutMs: 0 })
+          )
+          assert.deepStrictEqual([quieted.verdict, quieted.error], ["ok", undefined])
+          assert.match(
+            quieted.notes[0] ?? "",
+            /^attempt 1 failed in the browser, as its renderer crashed, after \d+ ms; it took a new Session$/
+          )
+          // Once the request's input has begun, nothing is tried again, which would send that input again.
+          const afterInput = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${crashing.origin}/crashes-on-click`,
+                actions: [{ type: "click", selector: "#crash" }]
+              })
+            )
+          )
+          assert.deepStrictEqual(
+            [afterInput._tag, afterInput._tag === "NavigationFailed" ? afterInput.reason : afterInput.message],
+            ["NavigationFailed", "PAGE_CRASHED"]
+          )
+          assert.strictEqual(crashing.received("/crashes-on-click"), 1)
+        }),
+      { timeout: 120_000 * timeScale }
     )
 
     it.effect.skipIf(!crashingTakesHeapLimit)(

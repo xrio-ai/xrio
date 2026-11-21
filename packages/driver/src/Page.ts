@@ -3,7 +3,7 @@ import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schedule, 
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connection.ts"
 import { defaultTimeout } from "./Connection.ts"
-import { CdpConnectionClosed } from "./Errors.ts"
+import { CdpConnectionClosed, type CdpTargetGone } from "./Errors.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import * as Png from "./Png.ts"
 import { releaseOnFailure } from "./Scopes.ts"
@@ -535,6 +535,9 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
     const sentRequests = yield* watchSentRequests(page)
+    // A crashed renderer leaves the navigation's command unanswered, which
+    // would otherwise wait out `maxWait`: the crash ends it at once.
+    const crash = yield* watchCrash(page, url)
     const until = options.until ?? "networkQuiet"
     // On the monotonic clock, so that a step of the system's clock, such as
     // a time sync makes, changes neither how long the page waits to settle
@@ -542,7 +545,9 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const startedAt = yield* Clock.monotonicTimeNanos
 
     // Bounded by `maxWait`, not by a timeout of its own.
-    const answer = yield* startNavigation(page, url, options).pipe(Effect.timeoutOption(options.maxWait))
+    const answer = yield* Effect.raceFirst(startNavigation(page, url, options), crash.crashed).pipe(
+      Effect.timeoutOption(options.maxWait)
+    )
     if (Option.isNone(answer)) {
       // The server never answered: stop the navigation, so that the page does
       // not change after it has been given up.
@@ -583,15 +588,37 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       const reached = yield* Ref.get(progress)
       if (reached.crashed) return yield* new PageCrashed({ url })
       // The events end before the page settles only when the connection closes.
-      if (!isSettled(reached, until)) {
-        return yield* new CdpConnectionClosed({ reason: "The connection closed while the page was loading" })
-      }
-      yield* untilActive(page)
+      if (!isSettled(reached, until)) return yield* connectionEnded(page)
+      // The browser answers the page's history itself, not the renderer; the
+      // read races the crash still, should a browser leave it unanswered once
+      // the renderer has gone.
+      yield* Effect.raceFirst(untilActive(page), crash.crashed)
       return toNavigation(reached)
     }).pipe(Effect.timeoutOption(left))
     return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
   }))
 })
+
+/**
+ * Fails with what ended a page's connection, once it has ended, as when its
+ * events end before what they were awaited for: the connection's closing,
+ * with why it closed, a defect of its own included, as a command sent now
+ * fails with it at once; or its target gone. Should the command be answered
+ * after all, the connection closed for no reason it gives.
+ */
+export const connectionEnded: (page: Page) => Effect.Effect<never, CdpConnectionClosed | CdpTargetGone> = Effect.fn(
+  "Page.connectionEnded"
+)((page: Page) =>
+  page.send("Page.getFrameTree").pipe(
+    Effect.matchEffect({
+      onFailure: (error) =>
+        error._tag === "CdpConnectionClosed" || error._tag === "CdpTargetGone"
+          ? Effect.fail(error)
+          : Effect.fail(new CdpConnectionClosed({ reason: "The connection to the browser closed" })),
+      onSuccess: () => Effect.fail(new CdpConnectionClosed({ reason: "The connection to the browser closed" }))
+    })
+  )
+)
 
 /** The response a held navigation stopped at: the document as the server sent it. */
 export interface HeldResponse {
@@ -651,7 +678,8 @@ const isRedirectTarget = (headers: ReadonlyArray<Fetch.HeaderEntry>) =>
  *
  * `None` when no final response arrived within `maxWait`; the navigation is
  * then stopped. Fails as `navigate` does when the browser cannot load the
- * page at all, a redirect the network refuses included, and with `NotHeld`
+ * page at all, a redirect the network refuses included, with `PageCrashed`
+ * at once when the page's renderer crashes, and with `NotHeld`
  * should the browser load the page without holding it.
  */
 export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page, url: string, options: HoldOptions) {
@@ -659,6 +687,10 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
   return yield* Effect.scoped(Effect.gen(function*() {
     const paused = yield* page.listen("Fetch.requestPaused")
     const sentRequests = yield* watchSentRequests(page)
+    // A crashed renderer answers neither the navigation nor anything the hold
+    // asks of the page, which would otherwise wait out `maxWait`: the crash
+    // ends it at once.
+    const crash = yield* watchCrash(page, url)
     // Released by stopping the navigation first: the Fetch domain lets a
     // response it holds through when it is disabled, and the page then
     // renders it, as Chrome for Testing 156 did with a response whose body
@@ -706,8 +738,7 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
       Stream.runHead,
       // The events end before a response is held only when the connection closes.
       Effect.flatMap(Option.match({
-        onNone: () =>
-          Effect.fail(new CdpConnectionClosed({ reason: "The connection closed while the page was loading" })),
+        onNone: () => connectionEnded(page),
         onSome: Effect.succeed
       }))
     )
@@ -715,8 +746,8 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     // before a response is held is a failure.
     const ended = Fiber.join(navigating).pipe(Effect.map((answer) => ({ _tag: "Ended" as const, answer })))
     const reached = yield* Effect.raceFirst(
-      held.pipe(Effect.map((response) => ({ _tag: "Held" as const, response }))),
-      ended
+      Effect.raceFirst(held.pipe(Effect.map((response) => ({ _tag: "Held" as const, response }))), ended),
+      crash.crashed
     ).pipe(Effect.timeoutOption(options.maxWait))
     if (Option.isNone(reached)) return Option.none<HeldResponse>()
     if (reached.value._tag === "Ended") {
@@ -726,8 +757,9 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     }
     // The failed response ends the navigation, which the browser answers at
     // once; within a command's usual time, so that a browser that stops
-    // answering cannot hold the caller. The release stops it if need be.
-    yield* Fiber.join(navigating).pipe(Effect.timeoutOption(defaultTimeout))
+    // answering cannot hold the caller, and raced with the crash, whose
+    // renderer answers never. The release stops it if need be.
+    yield* Effect.raceFirst(Fiber.join(navigating), crash.crashed).pipe(Effect.timeoutOption(defaultTimeout))
     return Option.some(reached.value.response)
   }))
 })
@@ -931,13 +963,34 @@ export const observeDocument = Effect.fn("Page.observeDocument")(function*(page:
 
 const watchDocument = (page: Page) =>
   Effect.gen(function*() {
+    // Done once the page's renderer has crashed: the browser never answers a
+    // command it would pass to that renderer, so a read waiting on one ends
+    // with the crash rather than a command's whole limit later. Set as each
+    // crash event arrives, before the first read of the frame too, and by the
+    // same handler as `progress` after it, so that no crash goes unseen.
+    const crash = yield* Deferred.make<void>()
     // The events that come before the first read of the frame, taken once it is known.
     const early: Array<Observed> = []
     let take: (item: Observed) => void = (item) => {
       early.push(item)
+      if (item.method === "Inspector.targetCrashed") Deferred.doneUnsafe(crash, Exit.void)
     }
     yield* page.observe(observedEvents, (item) => take(item))
-    const { frameTree: { frame } } = yield* page.send("Page.getFrameTree")
+    // The first read, raced with the crash, of a page that is at its blank
+    // document until it reports another.
+    const crashedFirst = Deferred.await(crash).pipe(
+      Effect.andThen(Effect.suspend(() => {
+        const committed = early.findLast((item) =>
+          item.method === "Page.frameNavigated" && item.params.frame.parentId === undefined
+        )
+        return Effect.fail(
+          new PageCrashed({
+            url: committed?.method === "Page.frameNavigated" ? committed.params.frame.url : "about:blank"
+          })
+        )
+      }))
+    )
+    const { frameTree: { frame } } = yield* Effect.raceFirst(page.send("Page.getFrameTree"), crashedFirst)
     let progress: Progress = {
       frameId: frame.id,
       loaderId: frame.loaderId,
@@ -949,12 +1002,6 @@ const watchDocument = (page: Page) =>
     }
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
-    // Done once the page's renderer has crashed: the browser never answers a
-    // command it would pass to that renderer, so a read waiting on one ends
-    // with the crash rather than a command's whole limit later. Set by the
-    // same handler as `progress`, which takes the events from before the
-    // first read too, so that no crash goes unseen by either.
-    const crash = yield* Deferred.make<void>()
     // From the page's request to take the main frame to another document, as a
     // click on a link or a form's submission makes, until a document commits or
     // the frame stops loading, as it does for a response that is no page, such

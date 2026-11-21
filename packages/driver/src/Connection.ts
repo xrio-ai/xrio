@@ -217,7 +217,8 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   // attached below, which the browser may report alone.
   const channels = new Map<CdpSessionId, CdpSessionId | undefined>()
   let nextId = 1
-  let closedReason: string | undefined
+  // Why the connection closed, once it has, which every command after fails with.
+  let closedBy: CdpConnectionClosed | undefined
 
   // When the connection read each command's answer, a result or a refusal, by the clock of the connection's
   // own fiber, which reads them: only an answer can be late, not a target's detach, and only by when it was read,
@@ -301,12 +302,13 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   }
 
   // Synchronous, so that no command or listener can register halfway through.
-  const shutDown = (reason: string) =>
+  const shutDown = (reason: string, defect = false) =>
     Effect.sync(() => {
-      if (closedReason !== undefined) return
-      closedReason = reason
+      if (closedBy !== undefined) return
+      const closing = new CdpConnectionClosed(defect ? { reason, defect } : { reason })
+      closedBy = closing
       for (const request of pending.values()) {
-        request.settle(Exit.fail(new CdpConnectionClosed({ reason })))
+        request.settle(Exit.fail(closing))
       }
       pending.clear()
       for (const group of listeners.values()) {
@@ -331,7 +333,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         // One step, uninterrupted, so that a scope closing as soon as the
         // connection has closed does not cut the log short.
         : Effect.uninterruptible(
-          shutDown("The connection stopped reading the browser's messages").pipe(
+          shutDown("The connection stopped reading the browser's messages", true).pipe(
             Effect.andThen(Effect.logError("The connection stopped reading the browser's messages", cause))
           )
         )
@@ -349,7 +351,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
     waiting: () => { readonly entry: Pending; readonly deferred: Deferred.Deferred<unknown, Failure> }
   ): Effect.Effect<unknown, Failure | CdpConnectionClosed | CdpTimeout> =>
     Effect.suspend(() => {
-      if (closedReason !== undefined) return Effect.fail(new CdpConnectionClosed({ reason: closedReason }))
+      if (closedBy !== undefined) return Effect.fail(closedBy)
       // Registered in the same step as the check above, so that a connection
       // closing later always finds this command and fails it.
       const id = nextId++
@@ -399,7 +401,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   const register = (events: ReadonlyArray<string>, listener: Listener) =>
     Effect.acquireRelease(
       Effect.sync(() => {
-        if (closedReason !== undefined) {
+        if (closedBy !== undefined) {
           listener.end()
           return
         }

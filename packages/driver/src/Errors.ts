@@ -14,7 +14,14 @@ export class CdpProtocolError extends Schema.TaggedError<CdpProtocolError>()("Cd
  * connection ended, so no answer can arrive, or the browser is closing.
  */
 export class CdpConnectionClosed extends Schema.TaggedError<CdpConnectionClosed>()("CdpConnectionClosed", {
-  reason: Schema.String
+  reason: Schema.String,
+  /**
+   * True when the connection closed itself on a defect in reading the
+   * browser's messages, such as an observer's handler that throws: the
+   * driver's own failure, which another browser would meet too, not the
+   * browser's.
+   */
+  defect: Schema.optionalKey(Schema.Boolean)
 }) {}
 
 /** The browser did not answer a command in time. */

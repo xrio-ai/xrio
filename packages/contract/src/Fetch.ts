@@ -401,13 +401,17 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * `InvalidRequest`. The actions run within the time the request gives the
    * page, as `waitFor` does, and one that does not end by then fails the
    * Fetch with `Timeout`; a script still running then is stopped. A page
-   * whose renderer crashes while they run fails it at once, with
-   * `NavigationFailed` and `PAGE_CRASHED`.
+   * whose renderer crashes while they run ends its attempt at once; the
+   * Fetch fails with `NavigationFailed` and `PAGE_CRASHED` once an input
+   * action has begun, or when no attempt is left.
    *
    * An action can change something on the site, such as a form sent, so a
-   * page whose actions have begun takes no other attempt, whatever it ends
-   * with: the Retry Rules act only on how the page ended before them. A
-   * caller whose action leads to a page that runs a check can end with a
+   * page whose first input action, a click, typing, a scroll or a script, has begun
+   * takes no other attempt, whatever it ends with: the Retry Rules act only on
+   * how the page ended before it. A `wait` sends nothing to the site, so a
+   * page whose actions so far are waits can still be tried again, as after a
+   * renderer's crash. A caller whose action leads to a page that runs a
+   * check can end with a
    * `wait` for what the page after it holds. Each page of a request of
    * several URLs, and of a Batch, runs them all in its own Session; a Batch's
    * page that its Engine stopped while fetching, and that another fetches

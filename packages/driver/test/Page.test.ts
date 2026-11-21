@@ -314,6 +314,85 @@ describe("Page.navigate", () => {
       })
     }))
 
+  it.effect("fails with the connection's own closing when it closes on a defect while the page loads", () =>
+    Effect.gen(function*() {
+      const { browser, committed, page } = yield* openPage()
+      // An observer whose handler throws on the page's commit, as one that cannot read an event would.
+      yield* page.observe(["Page.frameNavigated"], () => {
+        throw new Error("An event it cannot read")
+      })
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(Page.navigate(page, "https://a.test/", { maxWait, until: "load" }))
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* committed("https://a.test/")
+      const error = yield* Fiber.join(fiber)
+      // The driver's own failure, as the connection says it closed, not the browser's.
+      assert.deepStrictEqual([error._tag, error._tag === "CdpConnectionClosed" ? error.defect : undefined], [
+        "CdpConnectionClosed",
+        true
+      ])
+    }))
+
+  it.effect("fails with PageCrashed at once when the renderer crashes before the browser answers the navigation", () =>
+    Effect.gen(function*() {
+      const { browser, crashed, page } = yield* openPage({ unanswered: ["Page.navigate"] })
+      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigate(page, "https://a.test/", { maxWait })))
+      yield* browser.waitFor("Page.navigate")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
+    }))
+
+  it.effect("ends a held navigation with PageCrashed at once when the renderer crashes before anything is held", () =>
+    Effect.gen(function*() {
+      const { browser, crashed, page } = yield* openPage({ unanswered: ["Page.navigate"] })
+      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigateHeld(page, "https://a.test/", { maxWait })))
+      yield* browser.waitFor("Page.navigate")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
+    }))
+
+  it.effect("ends a held navigation with PageCrashed when the renderer crashes after its response is held", () =>
+    Effect.gen(function*() {
+      const { browser, crashed, page } = yield* openPage({ unanswered: ["Page.navigate", "Fetch.getResponseBody"] })
+      const fiber = yield* Effect.forkChild(Effect.flip(Page.navigateHeld(page, "https://a.test/", { maxWait })))
+      yield* browser.waitFor("Page.navigate")
+      // The document's response, held, read and failed; the browser then owes the navigation's answer.
+      yield* browser.emit("Fetch.requestPaused", {
+        requestId: "R1",
+        request: { url: "https://a.test/", method: "GET", headers: {} },
+        frameId: "F1",
+        resourceType: "Document",
+        responseStatusCode: 200,
+        responseHeaders: []
+      }, "S1")
+      const body = yield* browser.waitFor("Fetch.getResponseBody")
+      yield* browser.reply({ id: body.id, result: { body: "Hello", base64Encoded: false }, sessionId: "S1" })
+      yield* browser.waitFor("Fetch.failRequest")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
+    }))
+
+  it.effect("fails with PageCrashed when the renderer crashes as the page's history is read after its load", () =>
+    Effect.gen(function*() {
+      const { browser, committed, crashed, lifecycle, page, responded } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        unanswered: ["Page.getNavigationHistory"]
+      })
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(Page.navigate(page, "https://a.test/", { maxWait, until: "load" }))
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("load")
+      // Loaded: the browser is asked for the page's history, which this stand-in leaves unanswered, as a browser
+      // could once the renderer has gone; the crash ends the wait.
+      yield* browser.waitFor("Page.getNavigationHistory")
+      yield* crashed
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "PageCrashed")
+    }))
+
   it.effect("stops at the load event when asked to", () =>
     Effect.gen(function*() {
       const { browser, committed, lifecycle, page, responded } = yield* openPage()
@@ -794,22 +873,22 @@ describe("Page", () => {
       assert.strictEqual((yield* Effect.flip(snapshot()))._tag, "PageCrashed")
     }))
 
-  it.live("ends a snapshot with PageCrashed for a crash reported before the observer's first read was answered", () =>
+  it.live("ends the observer's first read with PageCrashed once the renderer crashes before the browser answers it", () =>
     Effect.gen(function*() {
       const { browser, page, crashed } = yield* openPage({
         document: { loaderId: "L1", url: "https://a.test/" },
         unanswered: ["Page.getFrameTree"]
       })
-      const observing = yield* Effect.forkChild(Page.observeDocument(page))
-      const first = yield* browser.waitFor("Page.getFrameTree")
+      const observing = yield* Effect.forkChild(Effect.flip(Page.observeDocument(page)))
+      yield* browser.waitFor("Page.getFrameTree")
+      // A crashed renderer answers the read never.
       yield* crashed
-      yield* browser.reply({
-        id: first.id,
-        result: { frameTree: { frame: { id: "F1", loaderId: "L1", url: "https://a.test/" } } },
-        sessionId: "S1"
-      })
-      const snapshot = yield* Fiber.join(observing)
-      assert.strictEqual((yield* Effect.flip(snapshot()))._tag, "PageCrashed")
+      const error = yield* Fiber.join(observing)
+      // The page had reported no document of its own: it is at its blank one.
+      assert.deepStrictEqual([error._tag, error._tag === "PageCrashed" ? error.url : ""], [
+        "PageCrashed",
+        "about:blank"
+      ])
     }))
 
   it.live("ends a read of the sizes a page draws with PageCrashed once the page's renderer crashes", () =>

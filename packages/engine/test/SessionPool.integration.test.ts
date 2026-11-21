@@ -967,6 +967,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "goes on without an Exit IP when the check's page goes away while the browser holds its read",
+    () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* site
+        // An answer that loads at once, then keeps its page busy for four seconds, which the read of its text waits
+        // for: a command the page's target leaves unanswered when it goes away.
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace-busy` })
+        // A Session with no check, so that its browser, which the next Session shares, can be reached.
+        const first = yield* pool.fresh({ checkMaxWait: Duration.zero })
+        const { connection } = first.browserContext
+        const pagesBefore = new Set(
+          (yield* connection.send("Target.getTargets")).targetInfos.map((target) => target.targetId)
+        )
+        const askedFor = () => received.filter(({ line }) => line.startsWith("GET /trace-busy ")).length
+        const askedBefore = askedFor()
+        const asked = () => askedFor() > askedBefore
+        const checking = yield* Effect.forkChild(withWarnings(pool.fresh({ checkMaxWait: "20 seconds" })))
+        yield* eventually(asked, Duration.seconds(10))
+        // Well within the four seconds, once the page has loaded and its read is held.
+        yield* Effect.sleep("1 second")
+        // The check's page: the one page that came since. Detached, it is gone for the driver.
+        const { targetInfos } = yield* connection.send("Target.getTargets")
+        const checks = targetInfos.filter((target) => target.type === "page" && !pagesBefore.has(target.targetId))
+        assert.lengthOf(checks, 1)
+        yield* connection.send("Target.detachFromTarget", { targetId: checks[0]?.targetId ?? "" })
+        const { value: session, reasons } = yield* Fiber.join(checking)
+        assert.isUndefined(session.exitIp)
+        assert.deepStrictEqual(
+          reasons.filter(({ message }) => message.startsWith("The Session's Exit IP could not be learned")),
+          [{
+            message: "The Session's Exit IP could not be learned, so it keeps the browser's own timezone",
+            reason: "the check's page went away"
+          }]
+        )
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "starts a Session without what the check of its Exit IP left behind",
     () =>
       Effect.gen(function*() {

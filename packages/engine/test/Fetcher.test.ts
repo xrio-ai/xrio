@@ -12,10 +12,11 @@ import {
   Timeout
 } from "@xrio/contract"
 import { CdpConnectionClosed, CdpProtocolError, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
-import { Clock, Effect, Exit, Fiber, Logger, Option, References, Schema } from "effect"
+import { Cause, Clock, Effect, Exit, Fiber, Logger, Option, References, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import {
   autoModesFrom,
+  browserFailureOf,
   checkRequest,
   type DiagnosisFailure,
   diagnosticError,
@@ -80,6 +81,14 @@ const notSetUpFrame = new Targets.TargetNotSetUp({
   message: "Setting up the page's frame took longer than 30s, so the page is closed rather than run"
 })
 
+/** One of each of the browser's failures, as an attempt can end with them. */
+const browserFailed = [
+  new Page.PageCrashed({ url: "https://a.test/" }),
+  notSetUpFrame,
+  new CdpTargetGone({ method: "DOM.getDocument" }),
+  new CdpConnectionClosed({ reason: "The browser closed the connection" })
+]
+
 describe("verdictOf", () => {
   it("is the Verdict of the page an attempt judged, a block's included", () => {
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok", pdf: false })), "ok")
@@ -88,11 +97,10 @@ describe("verdictOf", () => {
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "challenge", pdf: false })), "challenge")
   })
 
-  it("is error for a page that could not be loaded or crashed, and timeout for one that did not answer", () => {
+  it("is error for a page that could not be loaded, and timeout for one that did not answer", () => {
     assert.strictEqual(verdictOf(Exit.fail(failure("net::ERR_CONNECTION_RESET"))), "error")
     assert.strictEqual(verdictOf(Exit.fail(failure("net::ERR_SSL_PROTOCOL_ERROR", true))), "error")
     assert.strictEqual(verdictOf(Exit.fail(new NavigationFailed({ message: "", reason: "ERR_UNSAFE_PORT" }))), "error")
-    assert.strictEqual(verdictOf(Exit.fail(new Page.PageCrashed({ url: "https://a.test/" }))), "error")
     assert.strictEqual(verdictOf(Exit.fail(new NoAnswer({ url: "https://a.test/" }))), "timeout")
   })
 
@@ -110,8 +118,8 @@ describe("verdictOf", () => {
     assert.isUndefined(verdictOf(Exit.fail(download)))
     assert.isUndefined(verdictOf(Exit.fail(failure("net::ERR_TUNNEL_CONNECTION_FAILED"))))
     assert.isUndefined(verdictOf(Exit.fail(new Internal({ message: "The browser did not answer in time" }))))
-    // The browser's failure, not the site's.
-    assert.isUndefined(verdictOf(Exit.fail(notSetUpFrame)))
+    // The browser's failures, not the site's.
+    for (const failed of browserFailed) assert.isUndefined(verdictOf(Exit.fail(failed)), failed._tag)
     assert.isUndefined(verdictOf(Exit.interrupt()))
     // The Fetch's own time running out, or a turn that never came, is no attempt's answer.
     assert.isUndefined(verdictOf(Exit.fail(new Timeout({ message: "", timeoutMs: 1_000 }))))
@@ -147,6 +155,53 @@ describe("retryVerdictOf", () => {
     assert.isUndefined(retryVerdictOf(Exit.fail(new Content.UnreadablePdf({ reason: "needsPassword", detail: "" }))))
     assert.isUndefined(retryVerdictOf(Exit.fail(new Internal({ message: "The browser did not answer in time" }))))
     assert.isUndefined(retryVerdictOf(Exit.interrupt()))
+  })
+
+  it("is none for the browser's failures, which a new Session meets instead, whatever the rules say", () => {
+    for (const failed of browserFailed) assert.isUndefined(retryVerdictOf(Exit.fail(failed)), failed._tag)
+  })
+})
+
+describe("browserFailureOf", () => {
+  it("says how the browser failed an attempt: a crashed renderer, a target not set up or gone, a lost connection", () => {
+    assert.deepStrictEqual(browserFailed.map((failed) => browserFailureOf(Cause.fail(failed))), [
+      "its renderer crashed",
+      "a target of its Session was not set up in time",
+      "its page went away",
+      "the browser's connection closed"
+    ])
+  })
+
+  it("is none for a failure of the site's, of the Engine's own, or of a page that took its time", () => {
+    // The Engine's own, though the browser's connection or a target's set-up is where it showed: a set-up that
+    // failed rather than took too long, and a connection that closed on a defect in reading the browser's messages.
+    const notSetUpFailed = new Targets.TargetNotSetUp({
+      targetId: "F1",
+      targetType: "iframe",
+      pageId: "P1",
+      reason: "failed",
+      message: "Setting up the page's frame failed, so the page is closed rather than run"
+    })
+    const closedOnDefect = new CdpConnectionClosed({
+      reason: "The connection stopped reading the browser's messages",
+      defect: true
+    })
+    for (
+      const failed of [
+        failure("net::ERR_CONNECTION_RESET"),
+        new NoAnswer({ url: "https://a.test/" }),
+        new Blocked({ message: "refused", verdict: "blocked", status: 403, attempts: 1 }),
+        new CdpProtocolError({ method: "DOM.getDocument", code: -32000, message: "No node found" }),
+        new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }),
+        new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
+        new Internal({ message: "The browser did not answer in time" }),
+        notSetUpFailed,
+        closedOnDefect
+      ]
+    ) {
+      assert.isUndefined(browserFailureOf(Cause.fail(failed)), failed._tag)
+    }
+    assert.isUndefined(browserFailureOf(Cause.interrupt()))
   })
 })
 
@@ -312,19 +367,24 @@ describe("autoModesFrom", () => {
 })
 
 describe("diagnosticRetryVerdictOf", () => {
-  it("is the Verdict of a diagnosed page, and error for one that could not be loaded or crashed", () => {
+  it("is the Verdict of a diagnosed page, and error for one that could not be loaded", () => {
     assert.strictEqual(diagnosticRetryVerdictOf(Exit.succeed({ verdict: "blocked" })), "blocked")
     const failed = { type: "NavigationFailed" as const, message: "ERR_CONNECTION_RESET" }
     assert.strictEqual(diagnosticRetryVerdictOf(Exit.succeed({ verdict: "error", error: failed })), "error")
-    const crashed = { type: "NavigationFailed" as const, message: "PAGE_CRASHED" }
-    assert.strictEqual(diagnosticRetryVerdictOf(Exit.succeed({ verdict: "error", error: crashed })), "error")
   })
 
-  it("is none for what ends a diagnosis: a target not set up, a file to download, the Engine's own failure", () => {
+  it("is none for the browser's failure, which a new Session meets instead, whatever the rules say", () => {
+    const error = { type: "NavigationFailed" as const, message: "PAGE_CRASHED" }
+    const exit = Exit.succeed({ verdict: "error" as const, error, browserFailure: "its renderer crashed" })
+    assert.isUndefined(diagnosticRetryVerdictOf(exit))
+  })
+
+  it("is none for what ends a diagnosis: a file to download, the Engine's own failure", () => {
     for (
       const error of [
-        { type: "NavigationFailed" as const, message: notSetUp(notSetUpFrame).reason },
         { type: "InvalidRequest" as const, message: "ERR_ABORTED" },
+        // A target whose set-up failed, rather than took too long, which is not the browser's failure.
+        { type: "NavigationFailed" as const, message: notSetUp(notSetUpFrame).reason },
         { type: "Internal" as const, message: "The browser did not answer in time" }
       ]
     ) {

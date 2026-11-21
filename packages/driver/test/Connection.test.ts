@@ -403,7 +403,7 @@ describe("Connection", () => {
       assert.strictEqual(seen.length, 1_000)
     }))
 
-  it.effect("closes when an observer fails on an event, so that no command waits for an answer it would not read", () =>
+  it.effect("closes when an observer fails on an event, so that no command waits for an answer it would not read, as its own defect", () =>
     Effect.gen(function*() {
       // A handler that reads a field the event lacks, as one reading a malformed event would, and one that throws a
       // value with no text, which the connection must not need in order to close.
@@ -426,8 +426,14 @@ describe("Connection", () => {
         yield* browser.waitFor("Browser.getVersion")
         yield* browser.emit("Page.frameNavigated", {})
         const error = yield* Fiber.join(waiting)
-        assert.strictEqual(error._tag, "CdpConnectionClosed")
+        // The connection's own defect, not the browser's, and so for a command sent after it too.
+        assert.deepStrictEqual([error._tag, error._tag === "CdpConnectionClosed" ? error.defect : undefined], [
+          "CdpConnectionClosed",
+          true
+        ])
         yield* connection.closed
+        const later = yield* Effect.flip(connection.send("Browser.getVersion"))
+        assert.strictEqual(later._tag === "CdpConnectionClosed" ? later.defect : undefined, true)
       }
     }))
 
@@ -526,10 +532,17 @@ describe("Connection", () => {
       yield* browser.nextSent
       yield* browser.close
       const error = yield* Fiber.join(fiber)
-      assert.strictEqual(error._tag, "CdpConnectionClosed")
+      // The browser's doing, not a defect of the connection's.
+      assert.deepStrictEqual([error._tag, error._tag === "CdpConnectionClosed" ? error.defect : true], [
+        "CdpConnectionClosed",
+        undefined
+      ])
       yield* connection.closed
       const later = yield* Effect.flip(connection.send("Browser.getVersion"))
-      assert.strictEqual(later._tag, "CdpConnectionClosed")
+      assert.deepStrictEqual([later._tag, later._tag === "CdpConnectionClosed" ? later.defect : true], [
+        "CdpConnectionClosed",
+        undefined
+      ])
     }))
 
   it.effect("reports why the transport failed", () =>

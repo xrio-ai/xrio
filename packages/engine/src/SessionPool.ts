@@ -860,7 +860,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
               ExitIpUnknown: (error) => Effect.succeed(failed(error.reason, false)),
               // The browser could not load the endpoint at all: the route failed, not the endpoint.
               NavigationError: (error) => Effect.succeed(failed(error.reason, true)),
-              PageCrashed: () => Effect.succeed(failed("the check's page crashed", false))
+              // The browser's failure, not the route's: the Session goes on
+              // without an Exit IP, as without any check that learned none.
+              PageCrashed: () => Effect.succeed(failed("the check's page crashed", false)),
+              CdpTargetGone: () => Effect.succeed(failed("the check's page went away", false))
             })
           )
           : Effect.succeed(failed("no time was left for the check", false))
