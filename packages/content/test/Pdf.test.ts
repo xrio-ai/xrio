@@ -2,7 +2,7 @@
 import { assert, layer } from "@effect/vitest"
 import type { Format } from "@xrio/contract"
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Option, Schedule, Scheduler, Schema, Scope, Tracer } from "effect"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import * as Content from "../src/Content.ts"
 import { UnreadableContent } from "../src/Errors.ts"
@@ -1112,16 +1112,35 @@ layer(Content.layer, { excludeTestServices: true })("Content.readPdf", (it) => {
         // has not yet seen the memory taken; read in this process alone. It
         // fails a page whose content is joined, returns a page whose one
         // stream it was reading without its text, and a PDF whose XMP
-        // metadata it was reading without its metadata.
+        // metadata it was reading without its metadata. Which allocation
+        // meets the limit first is the process's to say: when it is one of
+        // V8's own heap, rather than a buffer pdf.js makes, V8 ends the
+        // process saying it ran out of memory, which the pool reads as too
+        // large too (`Workers`); in `xrio-ci-runner`, 1 run in 10 to 30 of
+        // the joined page, as the heap's last pages happened to come.
         for (const content of ["joined", "one", "metadata"]) {
-          const ended = execFileSync("sh", [
+          const ended = spawnSync("sh", [
             "-c",
             `ulimit -d 2097152 && exec "$0" "$1" 1024 "$2"`,
             process.execPath,
             fileURLToPath(new URL("./PdfUnderLimit.ts", import.meta.url)),
             content
-          ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-          assert.strictEqual(ended, "tooLarge", content)
+          ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 })
+          // Its output read whole, or the end tells nothing.
+          assert.isUndefined(ended.error, content)
+          const read = ended.stdout.trim()
+          // As the pool reads a reader's end (`Workers`): V8's or Node's own
+          // line for memory it could not get, after the read began.
+          const afterReading = ended.stderr.split(/^reading$/m)[1] ?? ""
+          const saidOutOfMemory =
+            /^(FATAL ERROR: .*out of memory|# Fatal process out of memory|terminate called after throwing an instance of 'std::bad_alloc')/m
+              .test(afterReading)
+          assert.isTrue(
+            (ended.status === 0 && read === "tooLarge") || (ended.status !== 0 && read === "" && saidOutOfMemory),
+            `${content}: ${read || `ended ${ended.signal ?? ended.status}`}; its standard error ended: ${
+              ended.stderr.slice(-2000)
+            }`
+          )
         }
       }),
     { timeout: 120_000 }
