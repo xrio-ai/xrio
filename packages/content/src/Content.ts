@@ -183,10 +183,12 @@ export const layer = Layer.effect(Content)(
 // ended, and every Fetch waits while it runs, so the threshold is set by what
 // the costliest page below it takes: a page of nested lists, tables or divs
 // within the depths Content searches costs far more than its size suggests. In
-// the CI runner's image under load, the costliest read under 1,024 characters
-// took 33 ms, against 110 ms under 2,048, 214 ms under 8,192 and 356 ms under
-// 16,384. What the calling thread is kept for, such as the line of text a check
-// of the Exit IP reads, is far under it.
+// the CI runner's image, each page made to cost the most was read five times,
+// each read an inspection and its render, timed by the wall clock. The longest
+// read under 1,024 characters took 55 ms on a quiet host and 93 ms beside 64
+// busy processes, against 219 and 326 ms under 2,048 and 519 and 816 ms under
+// 16,384. What the calling thread is kept for, such as
+// the line of text a check of the Exit IP reads, is far under it.
 const defaultSmallPage = 1024
 
 /**
