@@ -480,6 +480,14 @@ const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
               stderr: "",
               cause: error
             })
+          ),
+        CdpMessageTooLarge: (error) =>
+          Effect.fail(
+            new Browser.BrowserLaunchError({
+              message: `The browser's answer to ${error.method} was too long to read`,
+              stderr: "",
+              cause: error
+            })
           )
       })
     )
@@ -665,15 +673,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const watch = (browser: Running) =>
     Effect.sleep(Duration.millis(limits.checkIntervalMs)).pipe(
       // Its memory only while it takes new Sessions: a retired browser only waits for its open ones.
-      Effect.andThen(Effect.suspend(() => BrowserHealth.check(browser.connection, limits, !browser.retired))),
-      Effect.tap((health) =>
+      // Timed, as the check may ask again past long messages: what it reports is the whole of its wait.
+      Effect.andThen(
+        Effect.suspend(() => BrowserHealth.checkTimed(browser.connection, limits, !browser.retired))
+      ),
+      Effect.tap(({ health, waitedMs }) =>
         health._tag === "Unanswered"
           ? Effect.logWarning("The browser stopped answering; replacing it and discarding its Sessions").pipe(
-            Effect.annotateLogs({ reason: `it did not answer within ${limits.answerTimeoutMs} ms` }),
+            Effect.annotateLogs({ reason: `it ${BrowserHealth.unansweredReason(waitedMs)}` }),
             // So that closing it waits for no answer, its Sessions' included.
-            Effect.andThen(
-              browser.connection.abandon(`The browser did not answer within ${limits.answerTimeoutMs} ms`)
-            ),
+            Effect.andThen(browser.connection.abandon(`The browser ${BrowserHealth.unansweredReason(waitedMs)}`)),
             Effect.andThen(close(browser))
           )
           : health._tag === "Grown"
@@ -685,7 +694,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           )
           : Effect.void
       ),
-      Effect.repeat({ while: (health) => health._tag !== "Unanswered" && health._tag !== "Disconnected" })
+      Effect.repeat({ while: ({ health }) => health._tag !== "Unanswered" && health._tag !== "Disconnected" })
     )
 
   /**

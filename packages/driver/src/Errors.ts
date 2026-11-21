@@ -47,8 +47,21 @@ export class CdpTargetGone extends Schema.TaggedError<CdpTargetGone>()("CdpTarge
   method: Schema.String
 }) {}
 
+/**
+ * The browser's answer to a command was longer than the connection reads of
+ * one message, `maxBytes`: the command's own limit, or the connection's. It
+ * was let go as it came, so nothing of it is kept, and the connection goes
+ * on.
+ */
+export class CdpMessageTooLarge extends Schema.TaggedError<CdpMessageTooLarge>()("CdpMessageTooLarge", {
+  method: Schema.String,
+  /** The answer's length, in bytes. */
+  bytes: Schema.Int,
+  maxBytes: Schema.Int
+}) {}
+
 /** Every way a command can fail. */
-export type CdpError = CdpProtocolError | CdpConnectionClosed | CdpTimeout | CdpTargetGone
+export type CdpError = CdpProtocolError | CdpConnectionClosed | CdpTimeout | CdpTargetGone | CdpMessageTooLarge
 
 /**
  * Every way a command to the browser itself can fail: its channel lasts as

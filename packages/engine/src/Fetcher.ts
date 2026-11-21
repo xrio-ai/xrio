@@ -1619,6 +1619,8 @@ const internalMessage = (error: InternalFailure): string =>
     CdpConnectionClosed: (closed) => `The browser: ${closed.reason}`,
     CdpTimeout: (timeout) => `The browser did not answer ${timeout.method} in time`,
     CdpTargetGone: (gone) => `The browser: the page went away during ${gone.method}`,
+    CdpMessageTooLarge: (tooLarge) =>
+      `The browser's answer to ${tooLarge.method} was ${tooLarge.bytes} bytes, past the ${tooLarge.maxBytes} the Engine reads of one`,
     DocumentKeptChanging: (changing) => changing.message,
     UnreadableEvent: (unreadable) => `The browser sent an event that could not be read: ${unreadable.method}`,
     UnreadableContent: (unreadable) => `The page could not be read: ${unreadable.reason}`
@@ -1655,7 +1657,8 @@ const preparationMessage = (error: PreparationFailure): string =>
     CdpProtocolError: internalMessage,
     CdpConnectionClosed: internalMessage,
     CdpTimeout: internalMessage,
-    CdpTargetGone: internalMessage
+    CdpTargetGone: internalMessage,
+    CdpMessageTooLarge: internalMessage
   })
 
 const failures = () => ({
@@ -1669,6 +1672,7 @@ const failures = () => ({
   CdpConnectionClosed: internal,
   CdpTimeout: internal,
   CdpTargetGone: internal,
+  CdpMessageTooLarge: internal,
   UnreadableEvent: internal,
   TargetNotSetUp: (error: Targets.TargetNotSetUp) => Effect.fail(notSetUp(error))
 })

@@ -65,7 +65,10 @@ describe("pipeMessages", () => {
         }
         assert.deepStrictEqual(concat(messages.map((message) => message.raw)), bytes.slice(0, bytes.lastIndexOf(0) + 1))
         // The texts the relay reads are the driver's messages from the same chunks.
-        const driver = yield* Stream.fromIterable(chunks).pipe(Framing.decodeMessages, Stream.runCollect)
+        const driver = yield* Stream.fromIterable(chunks).pipe(
+          Framing.decodeMessages(() => Number.POSITIVE_INFINITY),
+          Stream.runCollect
+        )
         assert.deepStrictEqual(messages.map((message) => message.text).filter((text) => text !== ""), [...driver])
       })
   )

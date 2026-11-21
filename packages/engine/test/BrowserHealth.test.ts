@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { BrowserMemory } from "@xrio/driver"
-import { Effect } from "effect"
+import { BrowserMemory, Connection, Framing } from "@xrio/driver"
+import { Clock, Deferred, Effect, Exit, Fiber, Queue, Schedule, Schema, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
 import { makeStandIn } from "./StandIn.ts"
 
@@ -15,7 +16,45 @@ const connectionAnswering = (answered: ReadonlyArray<string>) =>
     Effect.map(({ connection }) => connection)
   )
 
+/** A command as the connection sends it. */
+const sentCommand = Schema.fromJsonString(Schema.Struct({ id: Schema.Number, method: Schema.String }))
+
 const quickly = Effect.runSync(BrowserHealth.decodeLimits({ answerTimeoutMs: 50 }))
+
+/**
+ * A connection to a stand-in browser whose pipe the test writes (`write`),
+ * which gives the ids of the commands sent to it, in order (`nextSent`), and
+ * answers one when told (`answer`). With `readPast`, which waits until the
+ * connection has read `bytes` of long messages in all, a test on the test
+ * clock orders a long message's pieces, an ask's timeout and an answer as
+ * it means to.
+ */
+const fed = Effect.gen(function*() {
+  const encoder = new TextEncoder()
+  const messages = yield* Queue.unbounded<Uint8Array>()
+  const sent = yield* Queue.unbounded<number>()
+  const connection = yield* Connection.make({
+    incoming: (limitOf, heard) => Stream.fromQueue(messages).pipe(Framing.decodeMessages(limitOf, heard)),
+    send: (message) =>
+      Schema.decodeUnknownEffect(sentCommand)(message).pipe(
+        Effect.orDie,
+        Effect.flatMap(({ id }) => Queue.offer(sent, id))
+      )
+  })
+  const write = (text: string | Uint8Array) =>
+    Queue.offer(messages, typeof text === "string" ? encoder.encode(text) : text)
+  const readPast = (bytes: number) =>
+    Effect.gen(function*() {
+      while (connection.longBytesReceived() < bytes) yield* Effect.yieldNow
+    })
+  return {
+    connection,
+    write,
+    readPast,
+    nextSent: Queue.take(sent),
+    answer: (id: number) => write(`{"id":${id},"result":{}}\0`)
+  }
+})
 
 describe("decodeLimits", () => {
   it.effect("gives each limit left out its default", () =>
@@ -57,6 +96,276 @@ describe("check", () => {
       const connection = yield* connectionAnswering([])
       assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, true), { _tag: "Unanswered" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives an answer a long message held up as long again once the message has ended", () =>
+    Effect.gen(function*() {
+      const { answer, connection, nextSent, readPast, write } = yield* fed
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      const first = yield* nextSent
+      // A long event of 40 ms, a piece each 5 ms, which ends just before the check's 50 ms.
+      const start = "{\"method\":\"Long.event\",\"params\":{\"a\":\""
+      const piece = "a".repeat(16 * 1024)
+      yield* write(start)
+      for (let tick = 0; tick < 8; tick++) {
+        yield* write(piece)
+        yield* TestClock.adjust("5 millis")
+      }
+      yield* write("\"}}\0")
+      yield* readPast(start.length + 8 * piece.length + 4)
+      // Its first ask times out at 50 ms; its answer then, at 60, no longer counts. Asked again, it answers.
+      yield* TestClock.adjust("10 millis")
+      const second = yield* nextSent
+      yield* TestClock.adjust("10 millis")
+      yield* answer(first)
+      yield* answer(second)
+      assert.deepStrictEqual(yield* Fiber.join(checking), { _tag: "Healthy" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives an answer as long again when a long message begun before the check ends within it", () =>
+    Effect.gen(function*() {
+      const { answer, connection, nextSent, readPast, write } = yield* fed
+      // 96 KiB of a long event before the check, and nothing more of it until its last bytes, with its
+      // terminator, at 40 ms, within the check's 50 ms; the first answer comes after them, at 60 ms, too late.
+      const start = `{"method":"Long.event","params":{"a":"${"a".repeat(96 * 1024)}`
+      yield* write(start)
+      yield* readPast(start.length)
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      const first = yield* nextSent
+      yield* TestClock.adjust("40 millis")
+      yield* write("aaaa\"}}\0")
+      yield* readPast(start.length + 8)
+      yield* TestClock.adjust("10 millis")
+      const second = yield* nextSent
+      yield* TestClock.adjust("10 millis")
+      yield* answer(first)
+      yield* answer(second)
+      assert.deepStrictEqual(yield* Fiber.join(checking), { _tag: "Healthy" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("gives an answer a long message holds up for longer than ten of its checks' times, once the message has ended", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const scope = yield* Effect.scope
+      const messages = yield* Queue.unbounded<Uint8Array>()
+      const piece = encoder.encode("a".repeat(16 * 1024))
+      const longEnded = yield* Deferred.make<void>()
+      // A long event coming steadily for 700 ms, past ten of the check's 50 ms, and the answer after it.
+      yield* Effect.gen(function*() {
+        yield* Queue.offer(messages, encoder.encode("{\"method\":\"Long.event\",\"params\":{\"a\":\""))
+        for (let tick = 0; tick < 70; tick++) {
+          yield* Queue.offer(messages, piece)
+          yield* Effect.sleep("10 millis")
+        }
+        yield* Queue.offer(messages, encoder.encode("\"}}\0"))
+        yield* Deferred.succeed(longEnded, undefined)
+      }).pipe(Effect.forkIn(scope))
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) => Stream.fromQueue(messages).pipe(Framing.decodeMessages(limitOf, heard)),
+        send: (message) =>
+          Effect.gen(function*() {
+            const { id } = yield* Schema.decodeUnknownEffect(sentCommand)(message).pipe(Effect.orDie)
+            const answer = encoder.encode(`{"id":${id},"result":{}}\0`)
+            yield* Effect.andThen(Deferred.await(longEnded), Queue.offer(messages, answer)).pipe(Effect.forkIn(scope))
+          })
+      })
+      yield* Effect.sleep("20 millis")
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Healthy" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("waits out a long message that comes slowly for longer than a minute, and answers after it", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const scope = yield* Effect.scope
+      const messages = yield* Queue.unbounded<Uint8Array>()
+      const longEnded = yield* Deferred.make<void>()
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) => Stream.fromQueue(messages).pipe(Framing.decodeMessages(limitOf, heard)),
+        send: (message) =>
+          Effect.gen(function*() {
+            const { id } = yield* Schema.decodeUnknownEffect(sentCommand)(message).pipe(Effect.orDie)
+            yield* Effect.andThen(
+              Deferred.await(longEnded),
+              Queue.offer(messages, encoder.encode(`{"id":${id},"result":{}}\0`))
+            ).pipe(
+              Effect.forkIn(scope)
+            )
+          })
+      })
+      const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 30_000 })
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, limits, false))
+      // 65 seconds of a long event, a piece each second, as a slow pipe would give it, and then its end.
+      yield* Queue.offer(messages, encoder.encode("{\"method\":\"Long.event\",\"params\":{\"a\":\""))
+      for (let second = 0; second < 65; second++) {
+        yield* Queue.offer(messages, encoder.encode("a".repeat(128 * 1024)))
+        yield* TestClock.adjust("1 second")
+      }
+      yield* Queue.offer(messages, encoder.encode("\"}}\0"))
+      yield* Deferred.succeed(longEnded, undefined)
+      assert.deepStrictEqual(yield* Fiber.join(checking), { _tag: "Healthy" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("takes a browser that drips one message without end to hang within ten minutes, no ask running past them", () =>
+    Effect.gen(function*() {
+      // A wall clock that steps back 90 seconds meanwhile, which the ten minutes do not count.
+      const base = yield* Clock.Clock
+      let offset = 0
+      const wall = () => base.currentTimeMillisUnsafe() + offset
+      const clock: Clock.Clock = {
+        currentTimeMillisUnsafe: wall,
+        currentTimeMillis: Effect.sync(wall),
+        currentTimeNanosUnsafe: () => BigInt(wall()) * 1_000_000n,
+        currentTimeNanos: Effect.sync(() => BigInt(wall()) * 1_000_000n),
+        monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: base.monotonicTimeNanos,
+        sleep: (duration) => base.sleep(duration)
+      }
+      const encoder = new TextEncoder()
+      const messages = yield* Queue.unbounded<Uint8Array>()
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) => Stream.fromQueue(messages).pipe(Framing.decodeMessages(limitOf, heard)),
+        send: () => Effect.void
+      })
+      // 35 seconds an ask, which ten minutes do not divide: the last ask is cut short at them.
+      const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 35_000 })
+      const checking = yield* Effect.forkChild(
+        BrowserHealth.check(connection, limits, false).pipe(Effect.provideService(Clock.Clock, clock))
+      )
+      yield* Queue.offer(messages, encoder.encode(`{"method":"Long.event","params":{"a":"${"a".repeat(128 * 1024)}`))
+      for (let second = 0; second < 600; second++) {
+        yield* Queue.offer(messages, encoder.encode("a"))
+        if (second === 300) offset -= 90_000
+        yield* TestClock.adjust("1 second")
+      }
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(checking.pollUnsafe()?.pipe(Exit.map((health) => health._tag)), Exit.succeed("Unanswered"))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("waits out its whole time for a first answer, though that is longer than the ten minutes it asks again for", () =>
+    Effect.gen(function*() {
+      const messages = yield* Queue.unbounded<Uint8Array>()
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) => Stream.fromQueue(messages).pipe(Framing.decodeMessages(limitOf, heard)),
+        send: () => Effect.void
+      })
+      // Fifteen minutes for an answer, and no message at all meanwhile.
+      const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 15 * 60_000 })
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, limits, false))
+      yield* TestClock.adjust("11 minutes")
+      assert.isUndefined(checking.pollUnsafe())
+      yield* TestClock.adjust("4 minutes")
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(checking.pollUnsafe()?.pipe(Exit.map((health) => health._tag)), Exit.succeed("Unanswered"))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives an answer as long again when a long message's terminator alone comes within the check", () =>
+    Effect.gen(function*() {
+      const { answer, connection, nextSent, readPast, write } = yield* fed
+      // All of a long event but its terminator before the check; the terminator alone at 40 ms; the answer at 60.
+      const event = `{"method":"Long.event","params":{"a":"${"a".repeat(96 * 1024)}"}}`
+      yield* write(event)
+      yield* readPast(event.length)
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      const first = yield* nextSent
+      yield* TestClock.adjust("40 millis")
+      yield* write(new Uint8Array([0]))
+      yield* readPast(event.length + 1)
+      yield* TestClock.adjust("10 millis")
+      const second = yield* nextSent
+      yield* TestClock.adjust("10 millis")
+      yield* answer(first)
+      yield* answer(second)
+      assert.deepStrictEqual(yield* Fiber.join(checking), { _tag: "Healthy" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives as its wait the whole of a check that asked again past a long message, and no answer came", () =>
+    Effect.gen(function*() {
+      const { connection, nextSent, readPast, write } = yield* fed
+      const start = `{"method":"Long.event","params":{"a":"${"a".repeat(96 * 1024)}`
+      yield* write(start)
+      yield* readPast(start.length)
+      const checking = yield* Effect.forkChild(BrowserHealth.checkTimed(connection, quickly, false))
+      yield* nextSent
+      // More of the long event within the first ask's 50 ms, so it is asked again, for 50 ms more.
+      yield* TestClock.adjust("40 millis")
+      yield* write("aaaa")
+      yield* readPast(start.length + 4)
+      yield* TestClock.adjust("10 millis")
+      yield* nextSent
+      yield* TestClock.adjust("50 millis")
+      const { health, waitedMs } = yield* Fiber.join(checking)
+      assert.deepStrictEqual(health, { _tag: "Unanswered" })
+      assert.strictEqual(waitedMs, 2 * quickly.answerTimeoutMs)
+      assert.strictEqual(BrowserHealth.unansweredReason(waitedMs), "did not answer in the 100 ms its check waited")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("takes a browser that answers nothing to hang, though a short event is split across its check", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) =>
+          Stream.make(encoder.encode("{\"method\":\"Short."), encoder.encode("event\",\"params\":{}}\0")).pipe(
+            Stream.schedule(Schedule.spaced("30 millis")),
+            Framing.decodeMessages(limitOf, heard)
+          ),
+        send: () => Effect.void
+      })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Unanswered" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("takes a browser whose long message stops coming to hang, by a deadline", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const connection = yield* Connection.make({
+        // 96 KiB of a long event, and then nothing.
+        incoming: (limitOf, heard) =>
+          Stream.make(
+            encoder.encode("{\"method\":\"Long.event\",\"params\":{\"a\":\""),
+            encoder.encode("a".repeat(96 * 1024))
+          ).pipe(Stream.concat(Stream.never), Framing.decodeMessages(limitOf, heard)),
+        send: () => Effect.void
+      })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Unanswered" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("takes a browser that sends only whole messages, and no answer, to hang", () =>
+    Effect.gen(function*() {
+      // Short events every 10 ms, each whole: they say nothing of an answer that does not come.
+      const event = new TextEncoder().encode("{\"method\":\"Short.event\",\"params\":{}}\0")
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) =>
+          Stream.tick("10 millis").pipe(Stream.map(() => event), Framing.decodeMessages(limitOf, heard)),
+        send: () => Effect.void
+      })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Unanswered" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.skipIf(!BrowserMemory.measurable)(
+    "gives the list of processes a long message held up as long again once the message has ended",
+    () =>
+      Effect.gen(function*() {
+        const { answer, connection, nextSent, readPast, write } = yield* fed
+        const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, true))
+        // Its version, answered at once.
+        yield* answer(yield* nextSent)
+        // Asked for its processes the first time, it sends a long event of 40 ms, a piece each 5 ms, which ends
+        // just before the check's 50 ms.
+        yield* nextSent
+        const start = "{\"method\":\"Long.event\",\"params\":{\"a\":\""
+        const piece = "a".repeat(16 * 1024)
+        yield* write(start)
+        for (let tick = 0; tick < 8; tick++) {
+          yield* write(piece)
+          yield* TestClock.adjust("5 millis")
+        }
+        yield* write("\"}}\0")
+        yield* readPast(start.length + 8 * piece.length + 4)
+        // Its first ask times out at 50 ms; asked again, it answers after that event.
+        yield* TestClock.adjust("10 millis")
+        const second = yield* nextSent
+        yield* write(`{"id":${second},"result":{"processInfo":[]}}\0`)
+        assert.deepStrictEqual(yield* Fiber.join(checking), { _tag: "Healthy" })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.live("asks only whether it answers when its memory is not to be read", () =>
     Effect.gen(function*() {

@@ -4,11 +4,13 @@ import {
   type CdpBrowserError,
   CdpConnectionClosed,
   type CdpError,
+  CdpMessageTooLarge,
   CdpProtocolError,
   CdpTargetGone,
   CdpTimeout
 } from "./Errors.ts"
 import * as Frames from "./Frames.ts"
+import { checkedFrom, last, type LimitOf, type Received, type TooLong } from "./Framing.ts"
 import type { Commands, Events } from "./generated/protocol.ts"
 
 /** The name of a protocol command, such as `"Page.navigate"`. */
@@ -66,7 +68,23 @@ export interface SendOptions {
    * and a deadline that is no number has passed.
    */
   readonly deadline?: number
+  /**
+   * The longest answer to read, in bytes (`MessageBytes`); the connection's
+   * own limit unless given, or when that is lower, and never less than
+   * `Framing.checkedFrom`. A longer answer fails the command with
+   * `CdpMessageTooLarge`, and no more of it is kept than its start and end.
+   */
+  readonly maxBytes?: MessageBytes
 }
+
+/**
+ * A number of bytes that bounds a message: a whole number, at least 1, which
+ * only a decode of this schema makes, or `make` for one known to be such, so
+ * that what takes one need not check it. Any other, `Infinity` among them,
+ * would bound nothing.
+ */
+export const MessageBytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(Schema.brand("MessageBytes"))
+export type MessageBytes = typeof MessageBytes.Type
 
 /**
  * The arguments that follow a command's name. Parameters may be omitted when
@@ -79,10 +97,22 @@ export type CommandArgs<M extends CommandName> = {} extends CommandParams<M>
 /** A message channel to a browser: the pipe of a child process, or a socket. */
 export interface Transport {
   /**
-   * Every message from the browser. Ends when the connection does. Run it
-   * once only: a second run would split the messages between the two.
+   * Every message from the browser, each kept up to the limit `limitOf`
+   * gives it, and `TooLong` past it, with `heard` run as each piece of the
+   * pipe arrives, given how many of its bytes went to long messages, and
+   * `recheckWith` handed a function that asks the limit of the message being
+   * read again at once (`Framing.decodeMessages`), and ending after a
+   * message past a `Last` limit. A message past its limit is taken for a
+   * command's answer only when it starts with its `id`, a JSON number, as
+   * Chrome writes every answer, and for an event otherwise. Ends when the
+   * connection does. Run it once only: a second run would split the
+   * messages between the two.
    */
-  readonly incoming: Stream.Stream<string, CdpConnectionClosed>
+  readonly incoming: (
+    limitOf: LimitOf,
+    heard?: (longBytes: number) => void,
+    recheckWith?: (recheck: () => void) => void
+  ) => Stream.Stream<Received, CdpConnectionClosed>
   /**
    * Sends one message. With `deadline`, in milliseconds since the epoch by
    * the effect's clock, a transport that holds messages before it writes
@@ -159,14 +189,60 @@ export interface Connection extends Channel<CdpBrowserError> {
    * sends as it closes. Closing that scope still stops the browser.
    */
   readonly abandon: (reason: string) => Effect.Effect<void>
+  /**
+   * How many bytes of long messages the browser has sent since the
+   * connection opened, those of a message of at least `Framing.checkedFrom`
+   * so far, its last piece included: a count that only grows, which a caller
+   * reads before and after a wait to learn how much of a long message, which
+   * the browser's answers to other commands come after, came meanwhile.
+   * Short messages, whole or split across reads, tell nothing of an answer
+   * that does not come.
+   */
+  readonly longBytesReceived: () => number
 }
 
 /** How long a command waits for the browser's answer unless it says otherwise. */
 export const defaultTimeout = Duration.seconds(30)
 
+/**
+ * The longest message the connection reads from the browser, unless told a
+ * lower limit, and the most it can be told: 500 MiB, which decodes to fewer
+ * characters than V8's longest string, 2^29 - 24, past which joining the
+ * message would fail. A message counts in bytes of UTF-8, so one whose text
+ * is longer in bytes than in characters, or base64 of a body between 375 and
+ * 384 MiB, is past it though V8 could hold it.
+ */
+export const defaultMaxMessageBytes = 500 * 1024 * 1024
+
+/** How a connection reads the browser's messages. */
+export interface ConnectionOptions {
+  /**
+   * The longest message to read, in bytes (`MessageBytes`):
+   * `defaultMaxMessageBytes` unless given, and never more; taken as
+   * `Framing.checkedFrom`, 64 KiB, when it is less, as a shorter message is
+   * never checked; a `CdpMessageTooLarge` gives the limit applied.
+   */
+  readonly maxMessageBytes?: MessageBytes
+}
+
+// What a reader that cannot ask a message's limit again does instead.
+const nothing = () => {}
+
+// The start of a command's answer, which Chrome writes with its `id` first: the whole of the number, as JSON
+// writes one, so that it is read as the answer's own decoding reads it.
+const answerStart = /^\s*\{\s*"id"\s*:\s*(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*[,}]/
+const answerId = (head: string): number | undefined => {
+  const id = answerStart.exec(head)?.[1]
+  return id === undefined ? undefined : Number(id)
+}
+// The start of an event, which Chrome writes with its `method` first.
+const eventStart = /^\s*\{\s*"method"\s*:\s*"([^"]+)"/
+
 /** A command waiting for its answer. */
 interface Pending {
   readonly method: string
+  /** The longest answer it asked to read, in bytes, as it asked; `limitOf` applies the connection's bounds. */
+  readonly maxBytes: number | undefined
   /** Ends its wait as any channel's command can end. */
   readonly settle: (exit: Exit.Exit<unknown, CdpBrowserError>) => void
   /** The target's channel it was sent on, which can go; absent on the browser's, which cannot. */
@@ -204,8 +280,31 @@ interface Listener {
  * Opens a CDP connection over a transport. The connection lives as long as the
  * scope: closing the scope stops reading, and every command still waiting for
  * an answer fails with `CdpConnectionClosed`.
+ *
+ * No more of a message from the browser is kept than
+ * `connectionOptions.maxMessageBytes`, or the limit its command asks for
+ * (`SendOptions.maxBytes`), or 64 KiB for an answer nothing waits for any
+ * more: past it, all but its start and end is let go as it comes. An answer
+ * too long fails its command with `CdpMessageTooLarge`, and the connection
+ * goes on; once a command stops waiting, as when it times out, what was
+ * kept of its answer is let go at once, past 64 KiB, though no more of it
+ * comes. An event too long ends the connection as soon as it passes the
+ * limit, before the rest of it comes, with a reason that says so: what it
+ * said is lost, and no page or module can go on without it, so every
+ * command waiting fails with `CdpConnectionClosed`, every subscription
+ * ends, `closed` completes, and nothing more is read, rather than the
+ * browser going on as if it had been read. The event is then logged as an
+ * error, after the close, so that no failure of the log changes the close.
  */
-export const make = Effect.fn("Connection.make")(function*(transport: Transport) {
+export const make = Effect.fn("Connection.make")(function*(
+  transport: Transport,
+  connectionOptions: ConnectionOptions = {}
+) {
+  const given = connectionOptions.maxMessageBytes
+  // Never under `checkedFrom`, as a shorter message is never checked, nor over the default.
+  const maxMessageBytes = Math.min(Math.max(given ?? defaultMaxMessageBytes, checkedFrom), defaultMaxMessageBytes)
+  // The bytes of long messages received, as the framing counts them.
+  let longBytes = 0
   const pending = new Map<number, Pending>()
   // Listeners by event name, so that each event is queued only for listeners
   // that asked for it.
@@ -286,7 +385,66 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
     }
   }
 
-  const receive = (message: string): Effect.Effect<void> => {
+  // An event past the connection's limit, once one is: what the log says of it, after the close, its bytes those
+  // read of it up to and with the piece of the pipe that passed the limit, not its whole length.
+  let overflowed: { readonly method: string | undefined; readonly bytesRead: number } | undefined
+
+  // A command's own limit, from the `id` the start of its answer names; the
+  // least for an answer nothing waits for any more, as one whose command
+  // timed out, which is let go however it ends. Anything else is an event,
+  // the last read once it passes the limit: the framing gives it at once,
+  // after the messages before it, and `tooLong` ends the connection.
+  const limitOf: LimitOf = (head) => {
+    const id = answerId(head)
+    if (id === undefined) return last(maxMessageBytes)
+    const request = pending.get(id)
+    if (request === undefined) return checkedFrom
+    const asked = request.maxBytes
+    return asked === undefined ? maxMessageBytes : Math.min(maxMessageBytes, Math.max(asked, checkedFrom))
+  }
+
+  // An answer too long fails its command. An event too long, given as soon
+  // as it passed the limit, before its end, ends the connection.
+  const tooLong = (message: TooLong) =>
+    Effect.sync(() => {
+      const id = answerId(message.head)
+      if (id === undefined) {
+        if (closedBy !== undefined) return
+        const method = eventStart.exec(message.head)?.[1]
+        overflowed = { method, bytesRead: message.bytes }
+        shutDownNow(
+          `The browser sent an event${method === undefined ? "" : ` (${method})`} longer than the ${maxMessageBytes} `
+            + "bytes the connection reads of one, so the connection closed"
+        )
+        return
+      }
+      const request = pending.get(id)
+      // Absent when the command has already timed out.
+      if (request === undefined) return
+      pending.delete(id)
+      answeredAt.set(request, clock.currentTimeMillisUnsafe())
+      request.settle(
+        Exit.fail(new CdpMessageTooLarge({ method: request.method, bytes: message.bytes, maxBytes: message.limit }))
+      )
+    }).pipe(Effect.withSpan("Connection.tooLong"))
+
+  // The event that ended the connection, logged once the connection has closed, a failure of the log ignored.
+  const logOverflow = Effect.suspend(() =>
+    overflowed === undefined
+      ? Effect.void
+      : Effect.logError("Closed the connection for an event from the browser too long to read").pipe(
+        Effect.annotateLogs({
+          bytesRead: overflowed.bytesRead,
+          maxBytes: maxMessageBytes,
+          ...(overflowed.method === undefined ? {} : { method: overflowed.method })
+        }),
+        Effect.catchCause(() => Effect.void)
+      )
+  )
+
+  const receive = (incoming: Received): Effect.Effect<void> => {
+    if (typeof incoming !== "string") return tooLong(incoming)
+    const message = incoming
     const frame = Frames.readFrame(message)
     if (frame === undefined) {
       return Effect.logWarning("Ignored a malformed message from the browser", message.slice(0, 200))
@@ -302,28 +460,44 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   }
 
   // Synchronous, so that no command or listener can register halfway through.
-  const shutDown = (reason: string, defect = false) =>
-    Effect.sync(() => {
-      if (closedBy !== undefined) return
-      const closing = new CdpConnectionClosed(defect ? { reason, defect } : { reason })
-      closedBy = closing
-      for (const request of pending.values()) {
-        request.settle(Exit.fail(closing))
-      }
-      pending.clear()
-      for (const group of listeners.values()) {
-        for (const listener of group) listener.end()
-      }
-      listeners.clear()
-      Deferred.doneUnsafe(closed, Exit.void)
-    })
+  const shutDownNow = (reason: string, defect = false) => {
+    if (closedBy !== undefined) return
+    const closing = new CdpConnectionClosed(defect ? { reason, defect } : { reason })
+    closedBy = closing
+    for (const request of pending.values()) {
+      request.settle(Exit.fail(closing))
+    }
+    pending.clear()
+    for (const group of listeners.values()) {
+      for (const listener of group) listener.end()
+    }
+    listeners.clear()
+    Deferred.doneUnsafe(closed, Exit.void)
+  }
+  const shutDown = (reason: string, defect = false) => Effect.sync(() => shutDownNow(reason, defect))
 
-  yield* transport.incoming.pipe(
+  const heard = (bytes: number) => {
+    longBytes += bytes
+  }
+  // Asks the limit of the message being read again, as when a command stops waiting for it.
+  let recheck: () => void = nothing
+  yield* transport.incoming(limitOf, heard, (apply) => {
+    recheck = apply
+  }).pipe(
     Stream.runForEach(receive),
+    // Nothing more is read once the connection has closed, as for an event too long.
+    Effect.raceFirst(Deferred.await(closed)),
     Effect.matchEffect({
       onFailure: (error) => shutDown(error.reason),
       onSuccess: () => shutDown("The browser closed the connection")
     }),
+    // Logged however the reading ends, interrupted as its scope closes included; and what was being read let go.
+    Effect.ensuring(Effect.andThen(
+      Effect.sync(() => {
+        recheck = nothing
+      }),
+      logOverflow
+    )),
     // A defect ends the reading too, such as an observer's handler that throws on an event it cannot read: the
     // connection closes first, so that no command waits for an answer it would never read, and only then is the
     // defect logged, whatever it is.
@@ -394,14 +568,21 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
               : Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
           })
         )
-      }).pipe(Effect.ensuring(Effect.sync(() => pending.delete(id))))
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          pending.delete(id)
+          // What was kept of its answer, should it be coming, is let go now, past 64 KiB.
+          recheck()
+        }))
+      )
     }).pipe(Effect.withSpan("Connection.send", { attributes: { method } }))
 
   // Registers `listener` for `events` until the calling scope closes.
   const register = (events: ReadonlyArray<string>, listener: Listener) =>
     Effect.acquireRelease(
       Effect.sync(() => {
-        if (closedBy !== undefined) {
+        // One for no events, which none can come to, ends at once, as on a closed connection.
+        if (closedBy !== undefined || events.length === 0) {
           listener.end()
           return
         }
@@ -432,7 +613,12 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
   const browserRequest = (method: string, params: unknown, options: SendOptions | undefined) =>
     request(method, params, options, () => {
       const deferred = Deferred.makeUnsafe<unknown, CdpBrowserError>()
-      const entry: Pending = { method, settle: (exit) => Deferred.doneUnsafe(deferred, exit), target: undefined }
+      const entry: Pending = {
+        method,
+        maxBytes: options?.maxBytes,
+        settle: (exit) => Deferred.doneUnsafe(deferred, exit),
+        target: undefined
+      }
       return { entry, deferred }
     })
 
@@ -442,6 +628,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         const deferred = Deferred.makeUnsafe<unknown, CdpError>()
         const entry: Pending = {
           method,
+          maxBytes: options?.maxBytes,
           settle: (exit) => Deferred.doneUnsafe(deferred, exit),
           target: { cdpSessionId, gone: () => Deferred.doneUnsafe(deferred, Exit.fail(new CdpTargetGone({ method }))) }
         }
@@ -496,7 +683,8 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         Effect.map(Stream.map((received) => received as ChannelEventMessage<E>))
       ),
     closed: Deferred.await(closed),
-    abandon: shutDown
+    abandon: shutDown,
+    longBytesReceived: () => longBytes
   }
   return connection
 })

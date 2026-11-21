@@ -11,7 +11,15 @@ import {
   NavigationFailed,
   Timeout
 } from "@xrio/contract"
-import { CdpConnectionClosed, CdpProtocolError, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
+import {
+  CdpConnectionClosed,
+  CdpMessageTooLarge,
+  CdpProtocolError,
+  CdpTargetGone,
+  CdpTimeout,
+  Page,
+  Targets
+} from "@xrio/driver"
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Logger, Option, References, Result, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import {
@@ -298,6 +306,7 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   CdpConnectionClosed: new CdpConnectionClosed({ reason: "The browser closed the connection" }),
   CdpTimeout: new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }),
   CdpTargetGone: new CdpTargetGone({ method: "DOM.getDocument" }),
+  CdpMessageTooLarge: new CdpMessageTooLarge({ method: "DOM.getOuterHTML", bytes: 600_000_000, maxBytes: 524_288_000 }),
   DocumentKeptChanging: new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
   UnreadableEvent: new Page.UnreadableEvent({ method: "Page.frameNavigated" }),
   PageCrashed: new Page.PageCrashed({ url: "https://a.test/" }),
@@ -322,6 +331,11 @@ describe("diagnosticError", () => {
         CdpConnectionClosed: { type: "Internal", message: "The browser: The browser closed the connection" },
         CdpTimeout: { type: "Internal", message: "The browser did not answer DOM.getDocument in time" },
         CdpTargetGone: { type: "Internal", message: "The browser: the page went away during DOM.getDocument" },
+        CdpMessageTooLarge: {
+          type: "Internal",
+          message:
+            "The browser's answer to DOM.getOuterHTML was 600000000 bytes, past the 524288000 the Engine reads of one"
+        },
         DocumentKeptChanging: { type: "Internal", message: "The document kept changing while it was read" },
         UnreadableEvent: {
           type: "Internal",

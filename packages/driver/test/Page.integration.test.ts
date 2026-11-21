@@ -7,6 +7,8 @@ import { Duration, Effect, Fiber, Option, Schedule, Stream } from "effect"
 import { constants } from "node:buffer"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
+import * as Connection from "../src/Connection.ts"
+import * as Framing from "../src/Framing.ts"
 import * as Page from "../src/Page.ts"
 import * as Png from "../src/Png.ts"
 import { makeTestServer, unusedPort } from "./TestServer.ts"
@@ -241,6 +243,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           assert.strictEqual(Option.getOrUndefined(bodies.tooLarge())?._tag, "BodyTooLarge", kind)
           assert.include(yield* Page.content(page), "<p id=\"marker\">Home</p>", kind)
         }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "fails a command whose answer is past its own limit, and the page goes on",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        yield* Page.navigate(page, `${server.origin}/sized/${256 * 1024}`, { maxWait })
+        const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+        const error = yield* Effect.flip(
+          page.send("DOM.getOuterHTML", { nodeId: root.nodeId }, {
+            maxBytes: Connection.MessageBytes.make(2 * Framing.checkedFrom)
+          })
+        )
+        assert.deepInclude(error, {
+          _tag: "CdpMessageTooLarge",
+          method: "DOM.getOuterHTML",
+          maxBytes: Connection.MessageBytes.make(2 * Framing.checkedFrom)
+        })
+        // The same command within its limit, and the page, go on.
+        const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId })
+        assert.isAbove(outerHTML.length, 4 * Framing.checkedFrom)
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        assert.include(yield* Page.content(page), "<p id=\"marker\">Home</p>")
       })
   )
 

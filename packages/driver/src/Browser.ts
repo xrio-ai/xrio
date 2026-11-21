@@ -63,6 +63,13 @@ export interface LaunchOptions {
    * it.
    */
   readonly stderrFile?: string
+  /**
+   * The longest message its connection reads from the browser
+   * (`Connection.ConnectionOptions`): `Connection.defaultMaxMessageBytes`
+   * unless given. An answer longer fails its command, and an event longer
+   * ends the connection.
+   */
+  readonly maxMessageBytes?: Connection.MessageBytes
 }
 
 /** A running browser and the connection that controls it. */
@@ -873,9 +880,13 @@ const checkNetworkServiceSandbox = Effect.fn("Browser.checkNetworkServiceSandbox
 /** Connects over the browser's pipes and waits for it to answer. */
 const connect = Effect.fn("Browser.connect")(function*(
   handle: ChildProcessSpawner.ChildProcessHandle,
-  startTimeout: Duration.Input
+  startTimeout: Duration.Input,
+  maxMessageBytes: Connection.MessageBytes | undefined
 ) {
-  const connection = yield* Connection.make(yield* PipeTransport.make(handle))
+  const connection = yield* Connection.make(
+    yield* PipeTransport.make(handle),
+    maxMessageBytes === undefined ? {} : { maxMessageBytes }
+  )
   const version = yield* connection.send("Browser.getVersion", {}, { timeout: startTimeout })
   return { connection, version }
 })
@@ -936,7 +947,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
     : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
   const startTimeout = options.startTimeout ?? "30 seconds"
-  const connected = yield* connect(handle, startTimeout).pipe(
+  const connected = yield* connect(handle, startTimeout, options.maxMessageBytes).pipe(
     Effect.catch((cause) =>
       Effect.flatMap(
         lastWords,

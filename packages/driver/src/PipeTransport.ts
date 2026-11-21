@@ -46,9 +46,10 @@ export const make = Effect.fn("PipeTransport.make")(function*(handle: ChildProce
   yield* Effect.addFinalizer(() => Queue.shutdown(outgoing))
 
   const transport: Transport = {
-    incoming: decodeMessages(handle.getOutputFd(eventFd)).pipe(
-      Stream.mapError((error) => new CdpConnectionClosed({ reason: `The browser pipe failed: ${error.message}` }))
-    ),
+    incoming: (limitOf, heard, recheckWith) =>
+      decodeMessages(limitOf, heard, recheckWith)(handle.getOutputFd(eventFd)).pipe(
+        Stream.mapError((error) => new CdpConnectionClosed({ reason: `The browser pipe failed: ${error.message}` }))
+      ),
     send: (message, deadline) =>
       Queue.offer(outgoing, { message, deadline }).pipe(
         Effect.flatMap((accepted) =>

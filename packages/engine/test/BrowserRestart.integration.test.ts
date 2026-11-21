@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { FetchRequest } from "@xrio/contract"
-import { Browser, BrowserMemory, type Connection, Page } from "@xrio/driver"
+import { Browser, BrowserMemory, Connection, Page } from "@xrio/driver"
 import { Clock, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
 import * as Engine from "../src/Engine.ts"
@@ -44,6 +44,7 @@ const berlin = {
 
 const replacing = "Replacing the browser for new Sessions; it closes once its open ones end"
 const stoppedAnswering = "The browser stopped answering; replacing it and discarding its Sessions"
+const connectionClosed = "The browser connection closed; discarding its Sessions"
 
 /**
  * Runs a test with a logger that keeps the messages logged, each with when it
@@ -66,14 +67,19 @@ const withLog = <A, E, R>(
  * opens loopback, where the local site stands in for the echo endpoint and
  * for sites.
  */
-const makePool = (browserLimits: BrowserLimitsSettings, browserPath = executablePath ?? "") =>
+const makePool = (
+  browserLimits: BrowserLimitsSettings,
+  browserPath = executablePath ?? "",
+  maxMessageBytes?: Connection.MessageBytes
+) =>
   Effect.gen(function*() {
     const { origin } = yield* site
     const pool = yield* SessionPool.make({
       browser: {
         executablePath: browserPath,
         screen: { width: 1920, height: 1080 },
-        environment: Browser.environmentFrom(process.env)
+        environment: Browser.environmentFrom(process.env),
+        ...(maxMessageBytes === undefined ? {} : { maxMessageBytes })
       },
       echoEndpoint: `${origin}/trace`,
       browserLimits
@@ -170,7 +176,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
           // One interval until the check that cannot be answered, and its time,
           // with a second's leeway for a loaded machine.
           assert.isBelow((found?.at ?? Infinity) - stoppedAt, checkIntervalMs + answerTimeoutMs + 1_000)
-          assert.strictEqual((yield* Effect.flip(stopped.openPage))._tag, "CdpConnectionClosed")
+          const closed = yield* Effect.flip(stopped.openPage)
+          assert.strictEqual(closed._tag, "CdpConnectionClosed")
+          // It says how long the check waited, its whole wait, not one ask's time.
+          const waited = /did not answer in the (\d+) ms its check waited/.exec(
+            closed._tag === "CdpConnectionClosed" ? closed.reason : ""
+          )
+          assert.isAtLeast(Number(waited?.[1] ?? 0), answerTimeoutMs)
+          const next = yield* pool.fresh({ os: machine })
+          assert.notStrictEqual(next.browserContext.connection, connection)
+          assert.isTrue(yield* loads(next, origin))
+        })
+      )
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "closes a browser that sends an event too long to read, failing its Sessions with why, and serves the next Sessions",
+    () =>
+      withLog((logged) =>
+        Effect.gen(function*() {
+          const limit = 256 * 1024
+          const { pool, origin } = yield* makePool({}, executablePath, Connection.MessageBytes.make(limit))
+          const lost = yield* pool.fresh({ os: machine })
+          const { connection } = lost.browserContext
+          const directory = yield* browserDirectory(connection)
+          const opened = yield* lost.openPage
+          // Its URL, and so the events that report it, longer than the limit, within Chrome's longest URL.
+          const error = yield* Effect.flip(
+            Page.navigate(opened, `${origin}/article#${"a".repeat(2 * limit)}`, { maxWait })
+          )
+          assert.strictEqual(error._tag, "CdpConnectionClosed")
+          assert.match(
+            error._tag === "CdpConnectionClosed" ? error.reason : "",
+            new RegExp(
+              `^The browser sent an event \\(.+\\) longer than the ${limit} bytes the connection reads of one`
+            )
+          )
+          // Its connection closed at once, and the pool closed it.
+          yield* connection.closed.pipe(Effect.timeout("1 second"))
+          yield* removed(directory)
+          assert.isTrue(logged.some((entry) => entry.message === connectionClosed))
+          assert.strictEqual((yield* Effect.flip(lost.openPage))._tag, "CdpConnectionClosed")
           const next = yield* pool.fresh({ os: machine })
           assert.notStrictEqual(next.browserContext.connection, connection)
           assert.isTrue(yield* loads(next, origin))

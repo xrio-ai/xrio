@@ -1,9 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Duration, Effect, Exit, Fiber, Logger, Scope, Stream } from "effect"
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Logger,
+  Queue,
+  References,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
 import { TestClock } from "effect/testing"
+import { constants } from "node:buffer"
 import * as Connection from "../src/Connection.ts"
 import { CdpConnectionClosed, CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
+import * as Frames from "../src/Frames.ts"
+import { checkedFrom, decodeMessages, type LimitOf } from "../src/Framing.ts"
 import { attach, makeFakeBrowser, targetInfo } from "./FakeBrowser.ts"
 import { steppableWallClock } from "./SteppableClock.ts"
 
@@ -16,6 +32,9 @@ const timeoutOf = (failure: { readonly _tag: string }) =>
   failure instanceof CdpTimeout
     ? { _tag: failure._tag, method: failure.method, timeoutMs: failure.timeoutMs, sent: failure.sent }
     : { _tag: failure._tag }
+
+/** An answer to `DOM.getOuterHTML` of `length` characters. */
+const outerHTML = (length: number) => ({ outerHTML: "a".repeat(length) })
 
 describe("Connection", () => {
   it.effect("sends a command and returns its result", () =>
@@ -592,5 +611,360 @@ describe("Connection", () => {
       yield* connection.closed
       const events = yield* connection.listen("Page.loadEventFired")
       assert.deepStrictEqual(yield* Stream.runCollect(events), [])
+    }))
+
+  it.effect("fails a command whose answer is past its own limit or the connection's, and goes on", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport, {
+        maxMessageBytes: Connection.MessageBytes.make(4 * checkedFrom)
+      })
+      const page = connection.attached("s1")
+      // Its own, and the connection's, each passed by a byte or more.
+      const own = yield* Effect.forkChild(
+        page.send("DOM.getOuterHTML", {}, { maxBytes: Connection.MessageBytes.make(2 * checkedFrom) })
+      )
+      const sentOwn = yield* browser.nextSent
+      yield* browser.reply({ id: sentOwn.id, result: outerHTML(2 * checkedFrom), sessionId: "s1" })
+      const connections = yield* Effect.forkChild(page.send("DOM.getOuterHTML", {}))
+      const sentConnections = yield* browser.nextSent
+      yield* browser.reply({ id: sentConnections.id, result: outerHTML(4 * checkedFrom), sessionId: "s1" })
+      for (const [fiber, maxBytes] of [[own, 2 * checkedFrom], [connections, 4 * checkedFrom]] as const) {
+        const error = yield* Effect.flip(Fiber.join(fiber))
+        assert.deepInclude(error, { _tag: "CdpMessageTooLarge", method: "DOM.getOuterHTML", maxBytes })
+        assert.isAbove(error._tag === "CdpMessageTooLarge" ? error.bytes : 0, maxBytes)
+      }
+      // The same channel, and the connection, go on.
+      const next = yield* Effect.forkChild(
+        page.send("DOM.getOuterHTML", {}, { maxBytes: Connection.MessageBytes.make(2 * checkedFrom) })
+      )
+      const sentNext = yield* browser.nextSent
+      yield* browser.reply({ id: sentNext.id, result: outerHTML(10), sessionId: "s1" })
+      assert.strictEqual((yield* Fiber.join(next)).outerHTML, "a".repeat(10))
+    }))
+
+  it.effect("reads no more than 64 KiB of an answer whose command has stopped waiting", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      let limitOf: LimitOf | undefined
+      const connection = yield* Connection.make({
+        ...browser.transport,
+        incoming: (given, heard) => {
+          limitOf = given
+          return browser.transport.incoming(given, heard)
+        }
+      })
+      const waiting = yield* Effect.forkChild(connection.send("Browser.getVersion", {}, { timeout: "1 second" }))
+      const sent = yield* browser.nextSent
+      const head = `{"id":${sent.id},"result":{"product":"`
+      assert.strictEqual(limitOf?.(head, checkedFrom), Connection.defaultMaxMessageBytes)
+      yield* TestClock.adjust("1 second")
+      yield* Effect.flip(Fiber.join(waiting))
+      assert.strictEqual(limitOf?.(head, checkedFrom), checkedFrom)
+    }))
+
+  it.effect(
+    "fails a command whose answer is past V8's longest string by default, and answers the next",
+    () =>
+      Effect.gen(function*() {
+        assert.isBelow(Connection.defaultMaxMessageBytes, constants.MAX_STRING_LENGTH)
+        // An answer of 520 MiB, longer than V8's longest string, each piece a view of the same mebibyte.
+        const encoder = new TextEncoder()
+        const mebibyte = encoder.encode("a".repeat(1024 * 1024))
+        const go = yield* Deferred.make<void>()
+        const pieces = [
+          encoder.encode(`{"id":1,"result":{"data":"`),
+          ...Array.from({ length: 520 }, () => mebibyte),
+          encoder.encode(`"}}\0{"id":2,"result":{}}\0`)
+        ]
+        const connection = yield* Connection.make({
+          incoming: (limitOf, heard) =>
+            Stream.unwrap(Effect.as(Deferred.await(go), Stream.fromIterable(pieces))).pipe(
+              decodeMessages(limitOf, heard)
+            ),
+          send: () => Effect.void
+        })
+        const first = yield* Effect.forkChild(connection.send("Browser.getVersion", {}))
+        const second = yield* Effect.forkChild(connection.send("Browser.getVersion", {}))
+        yield* Effect.yieldNow
+        yield* Deferred.succeed(go, undefined)
+        const error = yield* Effect.flip(Fiber.join(first))
+        assert.deepInclude(error, { _tag: "CdpMessageTooLarge", maxBytes: Connection.defaultMaxMessageBytes })
+        assert.isDefined(yield* Fiber.join(second))
+      }),
+    { timeout: 60_000 }
+  )
+
+  it.effect("decodes a limit of a whole number of bytes from 1, and refuses any other, as Infinity is", () =>
+    Effect.gen(function*() {
+      for (const bytes of [1, checkedFrom, Number.MAX_SAFE_INTEGER]) {
+        assert.strictEqual(yield* Schema.decodeUnknownEffect(Connection.MessageBytes)(bytes), bytes)
+      }
+      for (const bytes of [Number.POSITIVE_INFINITY, Number.NaN, 0, -1, 1.5]) {
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(Connection.MessageBytes)(bytes))),
+          String(bytes)
+        )
+      }
+    }))
+
+  it.effect("takes a limit under 64 KiB as 64 KiB, and reports the limit applied", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport, { maxMessageBytes: Connection.MessageBytes.make(1) })
+      const page = connection.attached("s1")
+      // Within 64 KiB, read; past it, too large, at the 64 KiB applied.
+      const short = yield* Effect.forkChild(
+        page.send("DOM.getOuterHTML", {}, { maxBytes: Connection.MessageBytes.make(1) })
+      )
+      yield* browser.reply({ id: (yield* browser.nextSent).id, result: outerHTML(2048), sessionId: "s1" })
+      assert.strictEqual((yield* Fiber.join(short)).outerHTML, "a".repeat(2048))
+      const long = yield* Effect.forkChild(
+        page.send("DOM.getOuterHTML", {}, { maxBytes: Connection.MessageBytes.make(1) })
+      )
+      yield* browser.reply({ id: (yield* browser.nextSent).id, result: outerHTML(2 * checkedFrom), sessionId: "s1" })
+      assert.deepInclude(yield* Effect.flip(Fiber.join(long)), { _tag: "CdpMessageTooLarge", maxBytes: checkedFrom })
+    }))
+
+  it.effect("ends the connection at once, with a reason that says so, for an event too long to read", () =>
+    Effect.gen(function*() {
+      const logged: Array<string> = []
+      const annotated: Array<Record<string, unknown>> = []
+      const logger = Logger.make((options) => {
+        const message = Array.isArray(options.message) ? options.message[0] : options.message
+        logged.push(`${options.logLevel}: ${String(message)}`)
+        if (String(message).includes("too long")) annotated.push(options.fiber.getRef(References.CurrentLogAnnotations))
+      })
+      yield* Effect.gen(function*() {
+        for (const channel of ["s1", undefined]) {
+          const browser = yield* makeFakeBrowser()
+          const connection = yield* Connection.make(browser.transport, {
+            maxMessageBytes: Connection.MessageBytes.make(checkedFrom)
+          })
+          const page = connection.attached("s1")
+          const events = yield* page.listen("Page.frameNavigated")
+          const waiting = yield* Effect.forkChild(Effect.flip(page.send("Page.getFrameTree")))
+          const browsers = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+          yield* browser.nextSent
+          yield* browser.nextSent
+          const long = { frame: { id: "F", loaderId: "L", url: `https://a.test/#${"a".repeat(checkedFrom)}` } }
+          yield* browser.emit("Page.frameNavigated", long, channel)
+          // Every command waiting fails for it, at once, and says why; so does the next, and the events end.
+          for (const error of [yield* Fiber.join(waiting), yield* Fiber.join(browsers)]) {
+            assert.strictEqual(error._tag, "CdpConnectionClosed")
+            assert.match(
+              error._tag === "CdpConnectionClosed" ? error.reason : "",
+              /event \(Page\.frameNavigated\) longer than the 65536 bytes the connection reads of one/
+            )
+          }
+          yield* connection.closed
+          assert.strictEqual((yield* Effect.flip(connection.send("Browser.getVersion")))._tag, "CdpConnectionClosed")
+          assert.deepStrictEqual([...(yield* Stream.runCollect(events))], [])
+        }
+      }).pipe(Effect.provide(Logger.layer([logger])), Effect.scoped)
+      assert.deepStrictEqual(
+        logged.filter((line) => line.includes("too long")),
+        [0, 1].map(() => "Error: Closed the connection for an event from the browser too long to read")
+      )
+      // With the event's method, the limit, and the bytes read of it: the whole event here, read in one piece.
+      const long = { frame: { id: "F", loaderId: "L", url: `https://a.test/#${"a".repeat(checkedFrom)}` } }
+      const lengths = [{ sessionId: "s1" }, {}].map((channel) =>
+        new TextEncoder().encode(JSON.stringify({ method: "Page.frameNavigated", params: long, ...channel })).length
+      )
+      assert.deepStrictEqual(
+        annotated,
+        lengths.map((bytesRead) => ({ bytesRead, maxBytes: checkedFrom, method: "Page.frameNavigated" }))
+      )
+    }))
+  it.effect("ends the connection as soon as an event passes its limit, before its end comes, and reads nothing after", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const pieces = yield* Queue.unbounded<Uint8Array>()
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) => Stream.fromQueue(pieces).pipe(decodeMessages(limitOf, heard)),
+        send: () => Effect.void
+      }, { maxMessageBytes: Connection.MessageBytes.make(checkedFrom) })
+      const waiting = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+      // An event past the limit, whose end has not come.
+      yield* Queue.offer(
+        pieces,
+        encoder.encode(`{"method":"Page.frameNavigated","params":{"a":"${"a".repeat(checkedFrom)}`)
+      )
+      yield* connection.closed
+      const error = yield* Fiber.join(waiting)
+      assert.match(
+        error._tag === "CdpConnectionClosed" ? error.reason : "",
+        /^The browser sent an event \(Page\.frameNavigated\) longer than the 65536 bytes the connection reads of one/
+      )
+      // Nothing more is read: neither the rest of it nor another long message counts.
+      const read = connection.longBytesReceived()
+      yield* Queue.offer(
+        pieces,
+        encoder.encode(`${"a".repeat(checkedFrom)}"}}\0{"method":"Long","params":{"a":"${"b".repeat(checkedFrom)}"}}\0`)
+      )
+      for (let turn = 0; turn < 100; turn++) yield* Effect.yieldNow
+      assert.strictEqual(connection.longBytesReceived(), read)
+    }))
+
+  it.effect("closes for an event too long with its reason though the log of it fails", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const logger = Logger.make(() => {
+        // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- a logger that fails
+        throw Object.create(null)
+      })
+      const reason = yield* Effect.gen(function*() {
+        const connection = yield* Connection.make(browser.transport, {
+          maxMessageBytes: Connection.MessageBytes.make(checkedFrom)
+        })
+        const waiting = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+        yield* browser.nextSent
+        const long = { frame: { id: "F", loaderId: "L", url: `https://a.test/#${"a".repeat(checkedFrom)}` } }
+        yield* browser.emit("Page.frameNavigated", long)
+        const error = yield* Fiber.join(waiting)
+        return error._tag === "CdpConnectionClosed" ? error.reason : ""
+      }).pipe(Effect.provide(Logger.layer([logger])), Effect.scoped)
+      assert.match(reason, /^The browser sent an event \(Page\.frameNavigated\) longer than the 65536 bytes/)
+    }))
+
+  it.effect("ends at once a subscription to no events", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      assert.deepStrictEqual([...(yield* Stream.runCollect(yield* connection.listenEverywhere([])))], [])
+    }).pipe(Effect.scoped))
+
+  it.effect("fails only the command whose answer is too long, and answers another target's channel", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport, {
+        maxMessageBytes: Connection.MessageBytes.make(4 * checkedFrom)
+      })
+      const first = yield* Effect.forkChild(Effect.flip(connection.attached("s1").send("DOM.getOuterHTML", {})))
+      const sentFirst = yield* browser.nextSent
+      const second = yield* Effect.forkChild(connection.attached("s2").send("DOM.getOuterHTML", {}))
+      const sentSecond = yield* browser.nextSent
+      yield* browser.reply({ id: sentFirst.id, result: outerHTML(4 * checkedFrom), sessionId: "s1" })
+      assert.strictEqual((yield* Fiber.join(first))._tag, "CdpMessageTooLarge")
+      // The other target's command, sent before, is answered as it comes.
+      yield* browser.reply({ id: sentSecond.id, result: outerHTML(10), sessionId: "s2" })
+      assert.strictEqual((yield* Fiber.join(second)).outerHTML, "a".repeat(10))
+    }))
+
+  it.effect("lets go of a reply past 64 KiB as its command stops waiting, though no more of it comes", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const pieces = yield* Queue.unbounded<Uint8Array>()
+      // Each limit the framing asked, with the length it asked it for.
+      const asked: Array<readonly [number, ReturnType<LimitOf>]> = []
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard, recheckWith) =>
+          Stream.fromQueue(pieces).pipe(decodeMessages(
+            (head, length) => {
+              const limit = limitOf(head, length)
+              asked.push([length, limit])
+              return limit
+            },
+            heard,
+            recheckWith
+          )),
+        send: () => Effect.void
+      })
+      const waiting = yield* Effect.forkChild(connection.send("Browser.getVersion", {}, { timeout: "1 second" }))
+      yield* Effect.yieldNow
+      // 128 KiB of its answer, the first command's, and no more.
+      const partial = encoder.encode(`{"id":1,"result":{"product":"${"a".repeat(2 * checkedFrom)}`)
+      yield* Queue.offer(pieces, partial)
+      for (let turn = 0; turn < 100 && asked.length === 0; turn++) yield* Effect.yieldNow
+      assert.deepStrictEqual(asked, [[partial.length, Connection.defaultMaxMessageBytes]])
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual((yield* Effect.flip(Fiber.join(waiting)))._tag, "CdpTimeout")
+      // Asked again as the command stopped waiting, with no more bytes come: 64 KiB, which 128 KiB is past.
+      assert.deepStrictEqual(asked.slice(1), [[partial.length, checkedFrom]])
+    }))
+
+  it.effect("reads the messages before an event too long in the same read, in order, and none after it", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const pieces = yield* Queue.unbounded<Uint8Array>()
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) => Stream.fromQueue(pieces).pipe(decodeMessages(limitOf, heard)),
+        send: () => Effect.void
+      }, { maxMessageBytes: Connection.MessageBytes.make(checkedFrom) })
+      const answered = yield* Effect.forkChild(connection.send("Browser.getVersion"))
+      const tooLong = yield* Effect.forkChild(Effect.flip(connection.send("DOM.getOuterHTML")))
+      const unanswered = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+      yield* Effect.yieldNow
+      // One read: the first command's answer, the second's too long, an event too long, and the third's answer.
+      yield* Queue.offer(
+        pieces,
+        encoder.encode(
+          `{"id":1,"result":{"product":"P"}}\0{"id":2,"result":{"outerHTML":"${"a".repeat(checkedFrom)}"}}\0`
+            + `{"method":"Page.frameNavigated","params":{"a":"${"a".repeat(checkedFrom)}"}}\0`
+            + `{"id":3,"result":{"product":"P"}}\0{"method":"Long","params":{"a":"${"b".repeat(checkedFrom)}"}}\0`
+        )
+      )
+      assert.deepInclude(yield* Fiber.join(answered), { product: "P" })
+      assert.strictEqual((yield* Fiber.join(tooLong))._tag, "CdpMessageTooLarge")
+      const error = yield* Fiber.join(unanswered)
+      assert.match(
+        error._tag === "CdpConnectionClosed" ? error.reason : "",
+        /^The browser sent an event \(Page\.frameNavigated\) longer than/
+      )
+      yield* connection.closed
+      // Counted up to where the event passed its limit, and nothing of what came after it.
+      assert.isBelow(connection.longBytesReceived(), 2 * checkedFrom + 2 * 1024)
+    }))
+
+  it.effect.prop(
+    "fails the command a reply too long names, however JSON writes its id, as a reply within its limit reads it",
+    [Schema.Int, Schema.Int, Schema.Boolean],
+    ([which, form, spaced]) =>
+      Effect.gen(function*() {
+        const id = Math.abs(which % 5) + 1
+        // The same whole number, as JSON can write it.
+        const forms = [`${id}`, `${id}.0`, `${id}e0`, `${id}0e-1`, `${id}E+0`, `${id * 100}e-2`, `0.${id}e1`]
+        const written = forms[Math.abs(form % forms.length)]!
+        const start = spaced ? `{ "id" : ${written} ,` : `{"id":${written},`
+        // As a reply within its limit is read.
+        assert.deepInclude(Frames.readFrame(`${start}"result":{}}`), { response: { id, result: {} } })
+        const encoder = new TextEncoder()
+        const pieces = yield* Queue.unbounded<Uint8Array>()
+        const connection = yield* Connection.make({
+          incoming: (limitOf, heard) => Stream.fromQueue(pieces).pipe(decodeMessages(limitOf, heard)),
+          send: () => Effect.void
+        }, { maxMessageBytes: Connection.MessageBytes.make(checkedFrom) })
+        const commands = yield* Effect.forEach(
+          Array.from({ length: 5 }),
+          () => Effect.forkChild(Effect.flip(connection.send("DOM.getOuterHTML", {}, { timeout: "1 second" })))
+        )
+        yield* Effect.yieldNow
+        yield* Queue.offer(pieces, encoder.encode(`${start}"result":{"outerHTML":"${"a".repeat(checkedFrom)}"}}\0`))
+        assert.strictEqual((yield* Fiber.join(commands[id - 1]!))._tag, "CdpMessageTooLarge")
+        yield* TestClock.adjust("1 second")
+        for (const [index, command] of commands.entries()) {
+          if (index !== id - 1) assert.strictEqual((yield* Fiber.join(command))._tag, "CdpTimeout")
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect("fails the command a reply too long names, its id read whole as JSON reads it", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const pieces = yield* Queue.unbounded<Uint8Array>()
+      const connection = yield* Connection.make({
+        incoming: (limitOf, heard) => Stream.fromQueue(pieces).pipe(decodeMessages(limitOf, heard)),
+        send: () => Effect.void
+      }, { maxMessageBytes: Connection.MessageBytes.make(checkedFrom) })
+      const commands = yield* Effect.forEach(
+        Array.from({ length: 10 }),
+        () => Effect.forkChild(Effect.flip(connection.send("DOM.getOuterHTML", {}, { timeout: "1 second" })))
+      )
+      yield* Effect.yieldNow
+      // The tenth command's answer, its id written `1e1`.
+      yield* Queue.offer(pieces, encoder.encode(`{"id":1e1,"result":{"outerHTML":"${"a".repeat(checkedFrom)}"}}\0`))
+      assert.strictEqual((yield* Fiber.join(commands[9]!))._tag, "CdpMessageTooLarge")
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual((yield* Fiber.join(commands[0]!))._tag, "CdpTimeout")
     }))
 })

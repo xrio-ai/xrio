@@ -28,7 +28,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
       const transport = yield* PipeTransport.make(handle)
       yield* transport.send("{\"id\":1}")
       yield* transport.send("{\"id\":2}")
-      const received = yield* transport.incoming.pipe(Stream.take(2), Stream.runCollect)
+      const received = yield* transport.incoming(() => Number.POSITIVE_INFINITY).pipe(Stream.take(2), Stream.runCollect)
       assert.deepStrictEqual(received, ["{\"id\":1}", "{\"id\":2}"])
     }))
 
@@ -45,11 +45,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
       const now = yield* Clock.currentTimeMillis
       yield* transport.send("{\"id\":2}", now + 50)
       yield* transport.send("{\"id\":3}")
-      const received = yield* transport.incoming.pipe(Stream.take(2), Stream.runCollect)
-      assert.deepStrictEqual(received.map((message) => message.length < 100 ? message : "large"), [
-        "large",
-        "{\"id\":3}"
-      ])
+      const received = yield* transport.incoming(() => Number.POSITIVE_INFINITY).pipe(Stream.take(2), Stream.runCollect)
+      assert.deepStrictEqual(
+        received.map((message) => typeof message === "string" && message.length < 100 ? message : "large"),
+        [
+          "large",
+          "{\"id\":3}"
+        ]
+      )
     }))
 
   it.effect("drops a message whose deadline passes while it is encoded", () =>
@@ -68,7 +71,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
       yield* Effect.addFinalizer(() => Effect.sync(() => slow.mockRestore()))
       yield* transport.send("{\"id\":2}", clock.currentTimeMillisUnsafe() + 30_000)
       yield* transport.send("{\"id\":3}")
-      const received = yield* transport.incoming.pipe(Stream.take(1), Stream.runCollect)
+      const received = yield* transport.incoming(() => Number.POSITIVE_INFINITY).pipe(Stream.take(1), Stream.runCollect)
       assert.deepStrictEqual(received, ["{\"id\":3}"])
     }))
 
@@ -90,7 +93,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("PipeTransport", (it) =
       )
       const transport = yield* PipeTransport.make(handle)
       // Sends only once the browser has closed its end.
-      yield* transport.incoming.pipe(Stream.take(1), Stream.runDrain)
+      yield* transport.incoming(() => Number.POSITIVE_INFINITY).pipe(Stream.take(1), Stream.runDrain)
       const error = yield* transport.send("{}").pipe(
         Effect.repeat(Schedule.spaced("10 millis")),
         Effect.flip,

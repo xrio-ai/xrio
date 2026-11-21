@@ -2,6 +2,7 @@
 import { type Cause, Effect, Option, Queue, Schema, Stream } from "effect"
 import type * as Connection from "../src/Connection.ts"
 import { CdpConnectionClosed } from "../src/Errors.ts"
+import { decodeMessages, encodeMessage } from "../src/Framing.ts"
 
 const SentCommand = Schema.Struct({
   id: Schema.Int,
@@ -45,7 +46,9 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
     // The session of each page reported attached at the browser's level, by its target's id.
     const pageSessions = new Map<string, string>()
     const transport: Connection.Transport = {
-      incoming: Stream.fromQueue(toClient),
+      // Through the pipe's own framing, so that its limits hold here too.
+      incoming: (limitOf, heard, recheckWith) =>
+        Stream.fromQueue(toClient).pipe(Stream.map(encodeMessage), decodeMessages(limitOf, heard, recheckWith)),
       send: (message, deadline) =>
         Effect.gen(function*() {
           const command = { ...decodeSent(message), ...(deadline === undefined ? {} : { deadline }) }

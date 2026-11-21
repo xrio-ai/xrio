@@ -44,7 +44,8 @@ export const makeStandIn = (answer: (command: Received, emit: Emit) => Effect.Ef
     const emit: Emit = (method, params) =>
       Effect.asVoid(Queue.offer(incoming, JSON.stringify({ method, params, sessionId: pageChannel })))
     const transport: Connection.Transport = {
-      incoming: Stream.fromQueue(incoming),
+      // Whole messages, each short, so no limit applies.
+      incoming: () => Stream.fromQueue(incoming),
       send: (message, deadline) =>
         Effect.gen(function*() {
           const { id, method, params, sessionId } = decodeCommand(message)
