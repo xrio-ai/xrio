@@ -80,35 +80,63 @@ export const ScreenshotRequest = Schema.Struct({
    * is drawn as it was laid out.
    *
    * Drawing the whole page fires events at it that its scripts can observe,
-   * after the page is read. To draw it, the browser sets the page's viewport
-   * to one pixel by one and back, so each draw fires at the page a `resize`
-   * event at its window and one at its `visualViewport`, in which `innerWidth`,
-   * `innerHeight` and `devicePixelRatio` read as before, and a `change` event
-   * on each media query the page listens to whose result differs at one
-   * pixel by one, such as `(max-width: 10px)` or `(orientation: portrait)`,
-   * its `matches` as before. Where scroll bars take room, the page reads,
-   * from then until it next lays itself out, the viewport's whole width, and
-   * where the page also scrolls sideways its whole height, in
-   * `visualViewport` and in `document.documentElement.clientWidth` and
-   * `clientHeight`, and `ResizeObserver` reports each element whose size
-   * follows the viewport's at that size. Now and then a page that runs no
-   * frame loop is laid out one pixel wide for a frame, which its
-   * `ResizeObserver` and a second `resize` event report: 3 of 260 such pages
-   * headless on macOS, and none of 180 with a window on macOS or of 560 on
-   * Linux. One of the three had its image checked, and each band of the page
-   * was in place in it; whether such a page's image can come out wrong was
-   * not otherwise measured. With windows, the page sometimes also gets
-   * `mouseover` and `mousemove` events where the pointer rests, in up to 3 of
-   * 20 pages a run, and in none without a capture. The `resize` events and
-   * the media query changes come headless and with windows alike, in Xrio
-   * Browser as in Chrome, whose way of drawing a whole page it is.
+   * after the page is read. To draw it, the browser sets the page's viewport to
+   * one pixel by one and back, so each draw fires at the page, apart from the
+   * cases below, a `resize` event at its window and one at its
+   * `visualViewport`, in which `innerWidth`, `innerHeight` and
+   * `devicePixelRatio` read as before, and a `change` event on each media query
+   * the page listens to whose result differs at one pixel by one, such as
+   * `(max-width: 10px)` or `(orientation: portrait)`, its `matches` as before.
+   * Where scroll bars take room, the page reads, from then until it next lays
+   * itself out, the viewport's whole width, and where the page also scrolls
+   * sideways its whole height, in `visualViewport` and in
+   * `document.documentElement.clientWidth` and `clientHeight`, and
+   * `ResizeObserver` reports each element whose size follows the viewport's at
+   * that size. The `resize` events and the media query changes come headless
+   * and with windows alike, in Xrio Browser as in Chrome, whose way of drawing
+   * a whole page it is.
+   *
+   * Now and then a page that runs no frame loop is laid out at one pixel by one
+   * for a frame, and then its events can read a size other than the one before.
+   * As Xrio takes a whole page, in one run of 20 such pages headless on macOS,
+   * in Chrome for Testing 156, each of these came on 2 pages, counted each by
+   * itself: a `resize` and a `visualViewport` resize that read some size
+   * changed, a `change` whose `matches` changed, on `(max-width: 10px)` among
+   * other queries, a `ResizeObserver` entry for an element 1 pixel wide, and a
+   * second `resize` at the window. Counted by a `resize` that read `innerWidth`
+   * and `innerHeight` of 1, as Xrio takes a whole page, in Chrome for Testing
+   * 156 and Xrio Browser on Chromium 156, the layout came in 6 of 600 captures
+   * headless and 1 of 100 with a window on macOS, in Chrome; and on Linux, in
+   * Xrio Browser none of 200 headless and 1 of 200 with windows, and in Chrome
+   * 1 of 200 headless and none of 200 with windows. The image still showed the
+   * page at its own size. Of 2,600 whole-page captures of a still page of four
+   * colored bands, in those browsers and Modes, 451 laid the page out at one
+   * pixel by one, and each image had the same size, and the same red, green and
+   * blue at every pixel, as the same page's image from a capture that showed no
+   * sign of that layout. Nine of the 451 were among the 1,500 captures as Xrio
+   * takes them. The rest came from 1,100 captures that each took the whole page
+   * in one DevTools call, without the viewport image Xrio takes first, a way
+   * that lays such a page out at that size far more often. A page that changes
+   * what it shows when it reads that size was not tried. Separately, in Chrome
+   * for Testing 156 on Linux, one still page of 20 in each Mode got two
+   * `visualViewport` resizes from one draw, one of them reading every size as
+   * before. And in one run with a window on macOS, in Chrome for Testing 156, 2
+   * of 20 still pages saw a `resize` that read some size changed, not 1 by 1,
+   * and 2 of 20 a `change` on `(min-width: 1906px)`, which the 1,512-pixel
+   * window matched neither before nor at 1 by 1. Two more runs of 20, one of
+   * them in a window 1,920 pixels wide, saw no such `resize`, and no `change`
+   * on a query the window matched neither before nor at 1 by 1; the cause was
+   * not found. With windows, the page sometimes also gets `mouseover` and
+   * `mousemove` events where the pointer rests, in up to 3 of 20 pages a run,
+   * and in none without a capture.
    *
    * These events are a signal a site can read, and note the Session and its
-   * exit for later. A window a person resizes can give a `resize` with those
-   * sizes as before, at a fractional device pixel ratio, but it fires
-   * `change` only on a query whose result its new size changed, unless the
-   * window crosses the query's threshold and back within one frame. A
-   * viewport Screenshot fires none of them.
+   * exit for later. A window a person resizes can give a `resize` with
+   * `innerWidth`, `innerHeight` and `devicePixelRatio` as before, at a
+   * fractional device pixel ratio, but it fires `change` only on a query whose
+   * result its new size changed, unless the window crosses the query's
+   * threshold and back within one frame. A viewport Screenshot fires none of
+   * them.
    */
   area: ScreenshotArea.pipe(Schema.withDecodingDefault(defaultArea), Schema.withConstructorDefault(defaultArea)),
   /**
