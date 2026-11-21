@@ -1029,6 +1029,10 @@ const makeActingSite = Effect.gen(function*() {
 <iframe id="frame" src="/acting-frame"></iframe><iframe id="outer" src="/acting-outer"></iframe><div style="height: 5000px"></div>${logInput}<script>
 // The same page, at the address of the other site: localhost and 127.0.0.1 are two sites.
 document.getElementById("other-site").href = location.origin.replace("127.0.0.1", "localhost") + "/acting?case=moved"
+// Each turn of the wheel held for the time ?wheelbusy= gives, by a handler that may cancel the scroll, so that its
+// command is answered only once the handler has run.
+const wheelBusy = Number(new URLSearchParams(location.search).get("wheelbusy"))
+if (wheelBusy > 0) addEventListener("wheel", () => { const end = Date.now() + wheelBusy; while (Date.now() < end) {} }, { passive: false })
 // A long task, of the length ?longtask= gives, well after the page's default wait.
 const longTask = Number(new URLSearchParams(location.search).get("longtask"))
 // Two seconds after it ends, an element the page did not have.
@@ -3055,17 +3059,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
           const { origin, received } = yield* makeActingSite
-          const timeoutMs = 5_000 * timeScale
           const cases = [
             [
               "/acting?case=wait",
               { type: "wait", for: { type: "selector", selector: "#never" } },
-              "the wait for the element #never"
+              "the wait for the element #never",
+              5_000 * timeScale
             ],
-            // Two thousand pixels a second, so the page's time runs out long before.
-            ["/acting?case=scroll", { type: "scroll", y: 100_000 }, "a scroll"]
+            // Each notch held a second by the page's own handler, so the page's time runs out long before its last.
+            // Ten seconds, so that the tenth kept after the actions outlasts the half second the browser waits on a
+            // busy page as it closes it.
+            ["/acting?case=scroll&wheelbusy=1000", { type: "scroll", y: 5_000 }, "a scroll", 10_000 * timeScale]
           ] as const
-          yield* Effect.forEach(cases, ([path, action, description]) =>
+          yield* Effect.forEach(cases, ([path, action, description, timeoutMs]) =>
             Effect.gen(function*() {
               const startedAt = yield* Clock.currentTimeMillis
               const error = yield* Effect.flip(

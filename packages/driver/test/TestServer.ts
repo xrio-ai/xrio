@@ -251,6 +251,8 @@ const stores = `<script>
 interface Records {
   readonly proxied: Array<string>
   readonly received: Array<string>
+  /** Whether the page the leaving frame goes to has loaded, and the requests waiting for it to. */
+  readonly leaving: { landed: boolean; readonly waiting: Array<() => void> }
 }
 
 /**
@@ -295,11 +297,17 @@ const drawn = `<style>body { margin: 0; height: 5000px } .mark { position: absol
  * button that navigate. It logs each input event it sees, with its target,
  * whether it is trusted and its key, to a box laid over the page's right
  * edge, which takes no room from the rest; its frame of the same site logs
- * there too.
+ * there too. A second log, which the page does not show, notes what a page
+ * reads of the pointer: each press's pressure, and for each move and each
+ * turn of the wheel, its place in the viewport and how far the screen's
+ * origin is from the viewport's, and a wheel's distances.
  */
 const input =
   `<style>body { margin: 0 } button, input, a { display: block; margin: 4px } iframe { height: 60px }</style>
 <pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; height: 300px; overflow: hidden; margin: 0"></pre>
+<pre id="pointer" style="display: none"></pre>
+<div id="thin" style="position: absolute; left: 600px; top: 10px; width: 1px; height: 40px"></div>
+<div id="thin-mirrored" style="position: absolute; left: 620px; top: 10px; width: 1px; height: 40px; transform: scaleX(-1)"></div>
 <div id="box" style="width: 200px; height: 100px; overflow: auto"><div style="height: 2000px">Box</div></div>
 <div id="wide" style="width: 200px; height: 50px; overflow: auto"><div style="width: 3000px; height: 10px"></div></div>
 <button id="button">Button</button>
@@ -321,6 +329,11 @@ window.logInput = (line) => { document.getElementById("log").textContent += line
 for (const type of ["mousedown", "mouseup", "click", "keydown", "keypress", "input", "keyup", "wheel"]) {
   addEventListener(type, (event) => logInput([type, event.target.id, event.isTrusted, event.key, event.code, event.keyCode, event.target.value].join(" ")), true)
 }
+window.logPointer = (line) => { document.getElementById("pointer").textContent += line + "\\n" }
+const place = (event) => [event.clientX, event.clientY, event.screenX - event.clientX, event.screenY - event.clientY]
+addEventListener("pointerdown", (event) => logPointer(["pointerdown", event.pressure].join(" ")), true)
+addEventListener("pointermove", (event) => logPointer(["pointermove", ...place(event)].join(" ")), true)
+addEventListener("wheel", (event) => logPointer(["wheel", ...place(event), event.deltaX, event.deltaY, event.wheelDeltaX, event.wheelDeltaY].join(" ")), true)
 const box = document.getElementById("box")
 box.addEventListener("scroll", () => logInput("scrolled box " + box.scrollTop))
 const wide = document.getElementById("wide")
@@ -329,6 +342,304 @@ const other = document.createElement("iframe")
 other.id = "other"
 other.src = otherSite + "/input-frame"
 document.body.append(other)
+</script>`
+
+/**
+ * A page of boxes to scroll: a box in a box, each with 200 pixels to scroll;
+ * a box with 50 whose scroll goes no further at its end
+ * (`overscroll-behavior: contain`); a frame of the page's own site and one
+ * of the other site, each with 200 pixels to scroll; a box laid out from its
+ * bottom (`column-reverse`), with 300 pixels to scroll up; and a box that
+ * scrolls sideways, whose second half is a box that scrolls 100 pixels down.
+ * The page itself scrolls below them all. It logs where each box, its own
+ * frame and the page have scrolled to.
+ */
+const inputScrolling = `<style>body { margin: 0 } div { overflow: auto }</style>
+<pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; height: 300px; overflow: hidden; margin: 0"></pre>
+<div id="outer" style="width: 300px; height: 200px"><div style="height: 400px; overflow: visible">
+<div id="inner" style="width: 200px; height: 100px"><div style="height: 300px; overflow: visible">Inner</div></div>
+</div></div>
+<div id="contained" style="width: 300px; height: 100px; overscroll-behavior: contain"><div style="height: 150px; overflow: visible"></div></div>
+<iframe id="own-frame" src="/input-scroll-frame" style="display: block; width: 300px; height: 100px; border: 0"></iframe>
+<iframe id="other-frame" style="display: block; width: 300px; height: 100px; border: 0"></iframe>
+<div id="reversed" style="width: 300px; height: 100px; display: flex; flex-direction: column-reverse"><div style="height: 400px; flex: none; overflow: visible"></div></div>
+<div id="sideways" style="width: 300px; height: 100px; overflow-y: hidden; display: flex"><div style="width: 300px; flex: none; overflow: visible"></div>
+<div id="upright" style="width: 300px; height: 100px; flex: none"><div style="height: 200px; overflow: visible"></div></div></div>
+<div style="height: 3000px; overflow: visible"></div>
+<script>${otherSite}
+document.getElementById("other-frame").src = otherSite + "/input-scroll-frame"
+// The frame of the other site cannot reach the log, so it tells where it has scrolled to in a message.
+addEventListener("message", (event) => { if (typeof event.data === "string") log(event.data) })
+window.log = (line) => { document.getElementById("log").textContent += line + "\\n" }
+for (const id of ["outer", "inner", "contained", "reversed", "sideways", "upright"]) {
+  const box = document.getElementById(id)
+  box.addEventListener("scroll", () => log("scrolled " + id + " " + box.scrollTop + " " + box.scrollLeft))
+}
+addEventListener("scroll", () => log("scrolled page " + scrollY))
+</script>`
+
+/**
+ * A second page of boxes to scroll, beside one another so that each is in
+ * view: a box with 600 pixels to scroll whose content shrinks to 120 at its
+ * first turn of the wheel; a box with a box in it, 100 pixels down, that
+ * comes under the pointer once the first has scrolled 120; a box laid out
+ * from the right (`vertical-rl` and `rtl`), with 500 pixels to scroll left;
+ * a box whose flow runs up (`vertical-lr` and `row-reverse`), with 300
+ * pixels to scroll up; a transformed box with 40 pixels to scroll and a
+ * fixed element in it, which it holds; a box drawn only when on screen
+ * (`content-visibility: auto`) with 40 pixels to scroll and a fixed
+ * element in it, which it holds too; an element whose closed shadow root
+ * holds a box with 120 pixels to scroll; a frame of the page's own site
+ * drawn at half its size, whose document is a box with 120 pixels to scroll
+ * in a page with 200; a frame holding a box with 600 pixels to scroll
+ * beside one that scrolls itself down all the while; a frame that scrolls
+ * itself down all the while; a box with nothing to scroll that, at its
+ * first turn of the wheel, puts one with 600 pixels to scroll under the
+ * pointer; a box with 400 pixels to scroll beside one that scrolls itself
+ * sideways all the while, as a carousel does; a form with 120 pixels to
+ * scroll and fields named for a box's properties, which it names as its
+ * own; two boxes, one over the other, each with 120 pixels to scroll, that
+ * put themselves back at 0 once they scroll, the first then going behind
+ * the second; two more, that the page's own listener on the window, before
+ * any other, puts back, moves a pixel sideways and keeps the event of; an
+ * object element holding the frame's document with a box of 120 pixels to
+ * scroll; a frame of the page's own site holding a pair like the second;
+ * a box with 1,200 pixels to scroll, whose first turn of the wheel sends a
+ * frame of the page's own site beside it to the other site, and whose second
+ * waits until that site's page has loaded, telling the wait's status; a
+ * frame whose document goes to another at the first turn of the wheel; a
+ * frame whose document, in quirks mode, has no scrolling element; one whose
+ * root is zoomed to half; and an element of SVG's namespace named `iframe`. The page itself
+ * scrolls below them. It logs where each box, the frames and the page have
+ * scrolled to, and each turn of the wheel on the pairs, with the box it came
+ * to.
+ */
+const inputScrollingMore = `<style>body { margin: 0; display: flex; flex-wrap: wrap } body > * { margin: 4px }
+.box { width: 300px; height: 100px; overflow: auto }</style>
+<pre id="log" style="position: fixed; bottom: 0; right: 0; width: 400px; height: 200px; overflow: hidden; margin: 0"></pre>
+<div class="box" id="shrinking"><div id="shrinking-content" style="height: 700px"></div></div>
+<div class="box" id="nest-outer"><div style="height: 100px"></div>
+<div class="box" id="nest-inner"><div style="height: 300px"></div></div><div style="height: 300px"></div></div>
+<div class="box" id="vrl" style="writing-mode: vertical-rl; direction: rtl"><div style="width: 800px; height: 10px"></div></div>
+<div class="box" id="vlr" style="writing-mode: vertical-lr; display: flex; flex-direction: row-reverse">
+<div style="height: 400px; width: 10px; flex: none"></div></div>
+<div class="box" id="transformed" style="transform: translateZ(0)"><div style="height: 140px"></div>
+<div id="pinned" style="position: fixed; top: 0; left: 0; width: 200px; height: 50px"></div></div>
+<div class="box" id="skipped" style="content-visibility: auto"><div style="height: 140px"></div>
+<div id="pinned-skipped" style="position: fixed; top: 0; left: 0; width: 200px; height: 50px"></div></div>
+<div id="closed-host" style="display: block; width: 300px; height: 100px"></div>
+<div id="swapping" style="width: 300px; height: 100px; position: relative"></div>
+<div class="box" id="long"><div style="height: 500px"></div></div>
+<form class="box" id="named"><input type="hidden" name="scrollHeight"><input type="hidden" name="scrollTop">
+<input type="hidden" name="clientHeight"><input type="hidden" name="ownerDocument"><input type="hidden" name="parentNode">
+<input type="hidden" name="nodeType"><input type="hidden" name="localName"><div style="height: 220px"></div></form>
+<div id="reset-pair" style="width: 300px; height: 100px; position: relative">
+<div class="box" id="reset-a" style="position: absolute; inset: 0; z-index: 2"><div style="height: 220px"></div></div>
+<div class="box" id="reset-b" style="position: absolute; inset: 0; z-index: 1"><div style="height: 220px"></div></div></div>
+<div id="hiding-pair" style="width: 300px; height: 100px; position: relative">
+<div class="box" id="hiding-a" style="position: absolute; inset: 0; z-index: 2"><div style="height: 220px; width: 400px"></div></div>
+<div class="box" id="hiding-b" style="position: absolute; inset: 0; z-index: 1"><div style="height: 220px; width: 400px"></div></div></div>
+<object id="object-frame" data="/input-boxed-object" type="text/html" style="width: 300px; height: 100px"></object>
+<iframe id="hiding-frame" src="/input-hiding-frame" style="width: 300px; height: 100px; border: 0"></iframe>
+<div class="box" id="leaving"><div style="height: 1300px"></div></div>
+<iframe id="leaving-frame" src="/input-next" style="width: 300px; height: 100px; border: 0"></iframe>
+<iframe id="refreshing-frame" src="/input-refreshing" style="width: 300px; height: 100px; border: 0"></iframe>
+<iframe id="zoomed-frame" src="/input-quirks-zoomed" style="width: 300px; height: 100px; border: 0"></iframe>
+<iframe id="zoomed-standard-frame" src="/input-zoomed-standard" style="width: 300px; height: 100px; border: 0"></iframe>
+<div class="box" id="ticker"><div style="width: 100000px; height: 10px"></div></div>
+<iframe id="paired-frame" src="/input-paired-frame" style="width: 300px; height: 100px; border: 0"></iframe>
+<iframe id="ticker-frame" src="/input-ticking-frame" style="width: 300px; height: 100px; border: 0"></iframe>
+<iframe id="scaled-frame" src="/input-boxed-frame" style="width: 300px; height: 100px; border: 0; transform: scale(0.5); transform-origin: 0 0"></iframe>
+<div style="width: 100%; height: 3000px"></div>
+<script>
+window.log = (line) => { document.getElementById("log").textContent += line + "\\n" }
+const closed = document.getElementById("closed-host").attachShadow({ mode: "closed" })
+closed.innerHTML = '<div id="hidden-box" style="width: 300px; height: 100px; overflow: auto"><div style="height: 220px"></div></div>'
+const hidden = closed.getElementById("hidden-box")
+hidden.addEventListener("scroll", () => log("scrolled hidden " + hidden.scrollTop + " " + hidden.scrollLeft))
+const swapping = document.getElementById("swapping")
+swapping.addEventListener("wheel", () => {
+  swapping.innerHTML = '<div id="swapped" class="box" style="position: absolute; inset: 0"><div style="height: 700px"></div></div>'
+  const swapped = document.getElementById("swapped")
+  swapped.addEventListener("scroll", () => log("scrolled swapped " + swapped.scrollTop + " " + swapped.scrollLeft))
+}, { once: true })
+const ticker = document.getElementById("ticker")
+setInterval(() => { ticker.scrollLeft += 1 }, 5)
+for (const id of ["shrinking", "nest-outer", "nest-inner", "vrl", "vlr", "transformed", "skipped", "long", "leaving"]) {
+  const box = document.getElementById(id)
+  box.addEventListener("scroll", () => log("scrolled " + id + " " + box.scrollTop + " " + box.scrollLeft))
+}
+document.getElementById("shrinking").addEventListener("wheel", () => {
+  document.getElementById("shrinking-content").style.height = "220px"
+}, { once: true })
+// A form names its fields as its own properties, so its own offsets are read through Element's getters.
+const named = document.getElementById("named")
+const offset = (name) => Object.getOwnPropertyDescriptor(Element.prototype, name).get.call(named)
+named.addEventListener("scroll", () => log("scrolled named " + offset("scrollTop") + " " + offset("scrollLeft")))
+// Each box of the pair puts itself back at 0 once it scrolls; the first then goes behind the second.
+const resetA = document.getElementById("reset-a")
+const resetB = document.getElementById("reset-b")
+resetA.addEventListener("scroll", () => {
+  if (resetA.scrollTop === 0) return
+  resetA.scrollTop = 0
+  resetA.style.zIndex = "0"
+})
+resetB.addEventListener("scroll", () => {
+  if (resetB.scrollTop !== 0) resetB.scrollTop = 0
+})
+document.getElementById("reset-pair").addEventListener("wheel", (event) => log("wheel " + event.target.closest(".box").id))
+// The page's own listener, before any other, puts each box of the second pair back at the top once it scrolls,
+// moves it a pixel sideways, and keeps the event from every other listener; the first then goes behind.
+addEventListener("scroll", (event) => {
+  const box = event.target
+  if (box.id !== "hiding-a" && box.id !== "hiding-b") return
+  event.stopImmediatePropagation()
+  if (box.scrollTop === 0) return
+  box.scrollTop = 0
+  box.scrollLeft += 1
+  if (box.id === "hiding-a") box.style.zIndex = "0"
+}, { capture: true })
+document.getElementById("hiding-pair").addEventListener("wheel", (event) => log("wheel " + event.target.closest(".box").id))
+// The box's first turn of the wheel sends the frame beside it to the other site, telling once it has come. The
+// second waits, in a request the server answers once that site's page has loaded, so that the frame has gone
+// before the scroll's other notches.
+${otherSite}
+const leavingFrame = document.getElementById("leaving-frame")
+let leaving = "here"
+document.getElementById("leaving").addEventListener("wheel", () => {
+  if (leaving === "here") {
+    leaving = "going"
+    leavingFrame.addEventListener("load", () => log("left"), { once: true })
+    leavingFrame.src = otherSite + "/input-left"
+  } else if (leaving === "going") {
+    leaving = "gone"
+    const waiting = new XMLHttpRequest()
+    waiting.open("GET", "/input-left-wait", false)
+    waiting.send()
+    log("waited " + waiting.status)
+  }
+}, { passive: false })
+// An element of SVG's namespace named as a frame is, which is no frame.
+document.body.append(document.createElementNS("http://www.w3.org/2000/svg", "iframe"))
+addEventListener("scroll", () => log("scrolled page " + scrollY))
+</script>`
+
+/**
+ * A frame holding, side by side, a box with 600 pixels to scroll, under its
+ * middle, and a box that scrolls itself down a pixel every 5 milliseconds,
+ * telling its parent where the first has scrolled to.
+ */
+const inputPairedFrame = `<style>body { margin: 0; display: flex } div { height: 100px; overflow: auto }</style>
+<div id="paired" style="width: 200px"><div style="height: 700px"></div></div>
+<div id="paired-ticker" style="width: 100px"><div style="height: 100000px"></div></div>
+<script>
+const paired = document.getElementById("paired")
+paired.addEventListener("scroll", () => parent.log("scrolled paired " + paired.scrollTop))
+const ticker = document.getElementById("paired-ticker")
+setInterval(() => { ticker.scrollTop += 1 }, 5)
+</script>`
+
+/** A frame whose document scrolls itself down a pixel every 5 milliseconds, all the while. */
+const inputTickingFrame = `<style>body { margin: 0 }</style><div style="height: 100000px"></div>
+<script>setInterval(() => scrollBy(0, 1), 5)</script>`
+
+/**
+ * A frame whose document is a box with 120 pixels to scroll, filling its
+ * viewport, in a page with 200 more, telling its parent where the box has
+ * scrolled to.
+ */
+const inputBoxedFrame = `<style>body { margin: 0 }</style>
+<div id="framed" style="height: 100px; overflow: auto"><div style="height: 220px"></div></div><div style="height: 200px"></div>
+<script>
+const framed = document.getElementById("framed")
+framed.addEventListener("scroll", () => parent.log("scrolled framed " + framed.scrollTop))
+addEventListener("scroll", () => parent.log("scrolled frame " + scrollY))
+</script>`
+
+/**
+ * A frame holding two boxes, one over the other, each with 120 pixels to
+ * scroll, that its own listener on its window, before any other, puts back
+ * at the top, moves a pixel sideways and keeps the event of, the first then
+ * going behind the second; telling its parent of each turn of the wheel,
+ * with the box it came to.
+ */
+const inputHidingFrame = `<style>body { margin: 0 } div { position: absolute; inset: 0; overflow: auto }</style>
+<div id="a" style="z-index: 2"><p style="height: 220px; width: 400px; margin: 0"></p></div>
+<div id="b" style="z-index: 1"><p style="height: 220px; width: 400px; margin: 0"></p></div>
+<script>
+addEventListener("scroll", (event) => {
+  const box = event.target
+  if (box.id !== "a" && box.id !== "b") return
+  event.stopImmediatePropagation()
+  if (box.scrollTop === 0) return
+  box.scrollTop = 0
+  box.scrollLeft += 1
+  if (box.id === "a") box.style.zIndex = "0"
+}, { capture: true })
+addEventListener("wheel", (event) => parent.log("wheel framed-" + event.target.closest("div").id))
+</script>`
+
+/**
+ * A frame's document with 2,900 pixels to scroll, whose first turn of the
+ * wheel sends it to `inputRefreshed`, as a refresh does; until that comes,
+ * each later turn holds the page a second, so that it comes between two of
+ * the scroll's notches. It tells its parent of each turn of the wheel.
+ */
+const inputRefreshing = `<style>body { margin: 0 }</style><div style="height: 3000px"></div><script>
+let going = false
+addEventListener("wheel", () => {
+  parent.log("wheel refreshing")
+  if (!going) {
+    going = true
+    location.replace("/input-refreshed")
+    return
+  }
+  const until = performance.now() + 1000
+  while (performance.now() < until) {}
+}, { passive: false })
+</script>`
+
+/** The document `inputRefreshing` goes to, as tall, telling its parent it has come and of each turn of the wheel. */
+const inputRefreshed = `<style>body { margin: 0 }</style><div style="height: 3000px"></div><script>
+parent.log("refreshed")
+addEventListener("wheel", () => parent.log("wheel refreshed"))
+</script>`
+
+/**
+ * A frame's document in quirks mode whose root and body both scroll, so
+ * that it has no scrolling element, and whose root, zoomed ten times, holds
+ * content past it: its viewport has 262 pixels to scroll, three notches,
+ * though no range of it can be read. It tells its parent its scrolling
+ * element and mode, and where it has scrolled to.
+ */
+const inputQuirksZoomed = `<html style="overflow: auto; height: 10px; zoom: 10; border-top: 0.6px solid transparent">
+<body style="overflow: auto; margin: 0"><div style="height: 35.6px"></div>
+<script>
+// Told at the first scroll, once the parent can be told.
+addEventListener("scroll", () => {
+  parent.log("zoomed scrolling element " + (document.scrollingElement?.localName ?? "none") + " " + document.compatMode)
+}, { once: true })
+addEventListener("scroll", () => parent.log("scrolled zoomed " + scrollY))
+</script></body></html>`
+
+/**
+ * A frame's document in standards mode whose root is zoomed to half, with
+ * 440 pixels of its own content, 220 in the page: its viewport has 120 to
+ * scroll. It tells its parent where it has scrolled to, as its window reads
+ * it and as its root does.
+ */
+const inputZoomedStandard = `<html style="zoom: 0.5"><body style="margin: 0"><div style="height: 440px"></div>
+<script>
+addEventListener("scroll", () => {
+  parent.log("scrolled zoomed-standard " + scrollY + " " + document.documentElement.scrollTop)
+})
+</script></body></html>`
+
+/** The frames of `inputScrolling`: 200 pixels to scroll, each telling its parent, when it can reach it. */
+const inputScrollFrame = `<style>body { margin: 0 }</style><div style="height: 300px"></div><script>
+addEventListener("scroll", () => {
+  try { parent.log("scrolled frame " + scrollY) } catch { parent.postMessage("scrolled other-frame " + scrollY, "*") }
+})
 </script>`
 
 /** The frame of `input`, which logs to its parent when it can reach it. */
@@ -424,6 +735,60 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, input)
     case "/input-frame":
       return send(response, 200, inputFrame)
+    case "/input-scrolling":
+      return send(response, 200, inputScrolling)
+    case "/input-scrolling-more":
+      return send(response, 200, inputScrollingMore)
+    case "/input-paired-frame":
+      return send(response, 200, inputPairedFrame)
+    case "/input-ticking-frame":
+      return send(response, 200, inputTickingFrame)
+    case "/input-boxed-frame":
+      return send(response, 200, inputBoxedFrame)
+    case "/input-left":
+      // The other site's page the leaving frame goes to, which tells the server once it has loaded.
+      return send(response, 200, `<p>Left</p><script>onload = () => fetch("/input-left-landed")</script>`)
+    case "/input-left-landed":
+      records.leaving.landed = true
+      for (const resume of records.leaving.waiting.splice(0)) resume()
+      response.writeHead(204)
+      return response.end()
+    case "/input-left-wait": {
+      // Answered once the leaving frame's page has loaded, or after 10 seconds.
+      const answer = () => {
+        if (response.writableEnded) return
+        response.writeHead(records.leaving.landed ? 204 : 504)
+        response.end()
+      }
+      if (records.leaving.landed) return answer()
+      records.leaving.waiting.push(answer)
+      setTimeout(answer, 10_000).unref()
+      return
+    }
+    case "/input-zoomed-standard":
+      return send(response, 200, inputZoomedStandard)
+    case "/input-quirks-zoomed":
+      // As it is, with no doctype, so that it is in quirks mode.
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      return response.end(inputQuirksZoomed)
+    case "/input-refreshing":
+      return send(response, 200, inputRefreshing)
+    case "/input-refreshed":
+      return send(response, 200, inputRefreshed)
+    case "/input-hiding-frame":
+      return send(response, 200, inputHidingFrame)
+    case "/input-boxed-object":
+      // The same, in an object element, telling its parent under other names.
+      return send(
+        response,
+        200,
+        inputBoxedFrame.replaceAll("scrolled framed ", "scrolled objected ").replaceAll(
+          "scrolled frame ",
+          "scrolled object "
+        )
+      )
+    case "/input-scroll-frame":
+      return send(response, 200, inputScrollFrame)
     case "/input-frames":
       return send(response, 200, inputFrames)
     case "/input-tall":
@@ -696,7 +1061,7 @@ export const makeTestServer = Effect.gen(function*() {
   const received: Array<string> = []
   const server = yield* Effect.acquireRelease(
     Effect.callback<ReturnType<typeof createServer>>((resume) => {
-      const created = createServer(route({ proxied, received }))
+      const created = createServer(route({ proxied, received, leaving: { landed: false, waiting: [] } }))
       created.listen(0, "127.0.0.1", () => resume(Effect.succeed(created)))
     }),
     (running) =>

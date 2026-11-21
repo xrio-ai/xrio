@@ -5,6 +5,7 @@ import { Effect } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Input from "../src/Input.ts"
+import * as IsolatedWorld from "../src/IsolatedWorld.ts"
 import * as Page from "../src/Page.ts"
 import { makeTestServer } from "./TestServer.ts"
 
@@ -48,6 +49,19 @@ const logged = (page: Page.Page) =>
         (line) => line !== ""
       )
     })
+  )
+
+/**
+ * What the input page has noted of the pointer, one line per event: a
+ * press's pressure, and a move's or a wheel's distance from the viewport's
+ * origin to the screen's, with a wheel's distances, its own and its legacy
+ * `wheelDelta` ones.
+ */
+const pointerLogged = (page: Page.Page) =>
+  Page.content(page).pipe(
+    Effect.map((html) =>
+      (/<pre id="pointer"[^>]*>([^<]*)<\/pre>/.exec(html)?.[1] ?? "").split("\n").filter((line) => line !== "")
+    )
   )
 
 /** The page's scroll position, as the browser has laid it out. */
@@ -95,6 +109,81 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* Input.click(page, { selector: "#far" })
         assert.include(yield* logged(page), "click far true    ")
         assert.isAbove((yield* scrolledTo(page)).y, 2_000)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "presses with a mouse's pressure, which a page reads as 0.5 while the button is held",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* inputPage
+        yield* Input.click(page, { selector: "#button" })
+        assert.deepStrictEqual((yield* pointerLogged(page)).filter((line) => line.startsWith("pointerdown")), [
+          "pointerdown 0.5"
+        ])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "turns the wheel in notches at the pointer's place, each a notch to the page, the last cut short to the distance",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* inputPage
+        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(300),
+          notch: Input.WheelNotch.make(120)
+        })
+        assert.strictEqual((yield* scrolledTo(page)).y, 300)
+        const lines = yield* pointerLogged(page)
+        // The pointer's place, and where the screen's origin is from the viewport's, as its move there gives them.
+        const firstWheel = lines.findIndex((line) => line.startsWith("wheel"))
+        const [, ...moved] = lines.slice(0, firstWheel).findLast((line) =>
+          line.startsWith("pointermove")
+        )?.split(" ") ??
+          []
+        assert.lengthOf(moved, 4)
+        // Each wheel event at that place, one notch, 120, in its legacy distance.
+        assert.deepStrictEqual(lines.filter((line) => line.startsWith("wheel")), [
+          `wheel ${moved.join(" ")} 0 120 0 -120`,
+          `wheel ${moved.join(" ")} 0 120 0 -120`,
+          `wheel ${moved.join(" ")} 0 60 0 -120`
+        ])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "clicks a box a pixel wide, mirrored or not, on its own leading edge, which it takes as its own",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* inputPage
+        yield* Input.click(page, { selector: "#thin" })
+        yield* Input.click(page, { selector: "#thin-mirrored" })
+        const clicks = (yield* logged(page)).filter((line) => line.startsWith("click ")).map((line) =>
+          line.split(" ").slice(0, 2).join(" ")
+        )
+        assert.deepStrictEqual(clicks, ["click thin", "click thin-mirrored"])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "turns the wheel over a box a pixel wide at the same place in the page as the pointer's move there",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* inputPage
+        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(120),
+          notch: Input.WheelNotch.make(120),
+          over: { selector: "#thin" }
+        })
+        const lines = yield* pointerLogged(page)
+        const wheel = lines.find((line) => line.startsWith("wheel"))?.split(" ").slice(1, 5).join(" ")
+        const moved = lines.slice(0, lines.findIndex((line) => line.startsWith("wheel"))).findLast((line) =>
+          line.startsWith("pointermove")
+        )?.split(" ").slice(1).join(" ")
+        assert.isDefined(wheel)
+        assert.strictEqual(wheel, moved)
       })
   )
 
@@ -355,15 +444,28 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.scroll(page, { x: 0, y: 300, over: { selector: "#box" } })
+        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(300),
+          notch: Input.WheelNotch.make(100),
+          over: { selector: "#box" }
+        })
         assert.strictEqual(
           (yield* logged(page)).findLast((line) => line.startsWith("scrolled box")),
           "scrolled box 300"
         )
         assert.strictEqual((yield* scrolledTo(page)).y, 0)
-        yield* Input.scroll(page, { x: 0, y: 600 })
+        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(600),
+          notch: Input.WheelNotch.make(100)
+        })
         assert.strictEqual((yield* scrolledTo(page)).y, 600)
-        yield* Input.scroll(page, { x: 0, y: -200 })
+        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(-200),
+          notch: Input.WheelNotch.make(100)
+        })
         assert.strictEqual((yield* scrolledTo(page)).y, 400)
         // The wheel events of all three scrolls.
         const wheels = (yield* logged(page)).filter((line) => line.startsWith("wheel "))
@@ -373,17 +475,228 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "turns only the notches the box under the pointer has room for, as a device's wheel keeps to that box",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-scrolling`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        const scroll = (over: string | undefined, x: number, y: number) =>
+          Input.scroll(page, world, {
+            x: Input.ScrollDistance.make(x),
+            y: Input.ScrollDistance.make(y),
+            notch: Input.WheelNotch.make(120),
+            ...(over === undefined ? {} : { over: { selector: over } })
+          })
+        const last = (box: string) =>
+          logged(page).pipe(Effect.map((lines) => lines.findLast((line) => line.startsWith(`scrolled ${box} `))))
+        // The inner box has 200 pixels to go, so the scroll stops at its end, and neither box around it moves.
+        yield* scroll("#inner", 0, 500)
+        assert.strictEqual(yield* last("inner"), "scrolled inner 200 0")
+        assert.isUndefined(yield* last("outer"))
+        // With the inner box at its end, the first box under the pointer that can still scroll is the outer one.
+        yield* scroll("#inner", 0, 500)
+        assert.strictEqual(yield* last("outer"), "scrolled outer 200 0")
+        // A box whose scroll goes no further stops at its end too, and once there, moves nothing more.
+        yield* scroll("#contained", 0, 500)
+        assert.strictEqual(yield* last("contained"), "scrolled contained 50 0")
+        yield* scroll("#contained", 0, 500)
+        // The page's own frame: the read goes into its document, which stops at its end.
+        yield* scroll("#own-frame", 0, 500)
+        assert.strictEqual(yield* last("frame"), "scrolled frame 200")
+        // A box laid out from its bottom scrolls up from 0 into negative offsets, all 300 of them.
+        yield* scroll("#reversed", 0, -500)
+        assert.strictEqual(yield* last("reversed"), "scrolled reversed -300 0")
+        // Sideways first, which brings the upright box under the pointer, whose 100 pixels the scroll down then takes.
+        yield* scroll("#sideways", 300, 500)
+        assert.strictEqual(yield* last("sideways"), "scrolled sideways 0 300")
+        assert.strictEqual(yield* last("upright"), "scrolled upright 100 0")
+        assert.isUndefined(yield* last("page"))
+        assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
+        // A frame of the other site, whose document the world cannot read: it scrolls to its end, and then at most
+        // one notch reaches the page.
+        yield* scroll("#other-frame", 0, 1_200)
+        assert.strictEqual(yield* last("other-frame"), "scrolled other-frame 200")
+        assert.isAtMost((yield* scrolledTo(page)).y, 120)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "stops the wheel once its box stops: shrunk, put behind another, reversed in a vertical flow, holding a fixed element",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-scrolling-more`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        const scroll = (over: string, x: number, y: number) =>
+          Input.scroll(page, world, {
+            x: Input.ScrollDistance.make(x),
+            y: Input.ScrollDistance.make(y),
+            notch: Input.WheelNotch.make(120),
+            over: { selector: over }
+          })
+        const last = (box: string) =>
+          logged(page).pipe(Effect.map((lines) => lines.findLast((line) => line.startsWith(`scrolled ${box} `))))
+        // Its content shrinks to 120 pixels of room at the first notch, so the second finds it at its end.
+        yield* scroll("#shrinking", 0, 480)
+        assert.strictEqual(yield* last("shrinking"), "scrolled shrinking 120 0")
+        // After the first notch, the inner box is under the pointer, which the next notch scrolls instead, and the
+        // wheel stops: one notch, at most, reaches another box.
+        yield* scroll("#nest-outer", 0, 480)
+        assert.strictEqual(yield* last("nest-outer"), "scrolled nest-outer 120 0")
+        assert.include([undefined, "scrolled nest-inner 120 0"], yield* last("nest-inner"))
+        // Laid out from the right: all 500 pixels to the left, into negative offsets.
+        yield* scroll("#vrl", -600, 0)
+        assert.strictEqual(yield* last("vrl"), "scrolled vrl 0 -500")
+        // A flow that runs up: all 300 pixels up, into negative offsets.
+        yield* scroll("#vlr", 0, -400)
+        assert.strictEqual(yield* last("vlr"), "scrolled vlr -300 0")
+        // A fixed element in a transformed box is laid out in it, so the box takes the scroll, and stops at its end.
+        yield* scroll("#pinned", 0, 480)
+        assert.strictEqual(yield* last("transformed"), "scrolled transformed 40 0")
+        // So does a box drawn only when on screen, which takes layout containment.
+        yield* scroll("#pinned-skipped", 0, 480)
+        assert.strictEqual(yield* last("skipped"), "scrolled skipped 40 0")
+        assert.isUndefined(yield* last("page"))
+        assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
+        // A frame drawn at half its size: the box under the pointer in it scrolls to its end, and neither the
+        // frame's page nor the page around it moves.
+        yield* scroll("#scaled-frame", 0, 1_200)
+        assert.strictEqual(yield* last("framed"), "scrolled framed 120")
+        assert.isUndefined(yield* last("frame"))
+        assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
+        // A box the page puts under the pointer at the first notch, which moved nothing: at most one notch reaches it.
+        yield* scroll("#swapping", 0, 600)
+        assert.include([undefined, "scrolled swapped 120 0"], yield* last("swapped"))
+        // A box beside it that scrolls itself sideways, and a frame beside it that scrolls itself down, all the while,
+        // do not stop the wheel.
+        yield* scroll("#long", 0, 360)
+        assert.strictEqual(yield* last("long"), "scrolled long 360 0")
+        // In a frame, a box beside the one under the pointer that scrolls itself all the while can stop the wheel
+        // early, since every box of the frame counts; the box under the pointer takes a notch at least.
+        yield* scroll("#paired-frame", 0, 480)
+        assert.include(
+          ["scrolled paired 120", "scrolled paired 240", "scrolled paired 360", "scrolled paired 480"],
+          yield* last("paired")
+        )
+        // A box in a closed shadow root, which the world cannot see, scrolls to its end; then at most one notch
+        // reaches the page, past where a scroll of nothing first brought it into view.
+        yield* scroll("#closed-host", 0, 0)
+        const hostInView = yield* scrolledTo(page)
+        yield* scroll("#closed-host", 0, 1_200)
+        assert.strictEqual(yield* last("hidden"), "scrolled hidden 120 0")
+        assert.isAtMost((yield* scrolledTo(page)).y, hostInView.y + 120)
+        // A form with fields named for what the watch reads, which it reads through its own getters: the form
+        // scrolls to its end, and no notch reaches the page, which a scroll of nothing first brought it into view in.
+        yield* scroll("#named", 0, 0)
+        const inView = yield* scrolledTo(page)
+        yield* scroll("#named", 0, 480)
+        assert.strictEqual(yield* last("named"), "scrolled named 120 0")
+        assert.deepStrictEqual(yield* scrolledTo(page), inView)
+        // Two boxes that put themselves back at 0, the first going behind the second: the world hears them scroll,
+        // and one notch, at most, reaches the second.
+        yield* scroll("#reset-pair", 0, 0)
+        const pairInView = yield* scrolledTo(page)
+        yield* scroll("#reset-pair", 0, 600)
+        assert.deepStrictEqual(
+          (yield* logged(page)).filter((line) => line.startsWith("wheel reset-")),
+          ["wheel reset-a", "wheel reset-b"]
+        )
+        assert.deepStrictEqual(yield* scrolledTo(page), pairInView)
+        // Two more, whose events the page keeps from the world, moving each a pixel sideways as it puts it back:
+        // once the first is behind, other boxes hold the element at the pointer, and the wheel stops, one notch at
+        // most reaching the second.
+        yield* scroll("#hiding-pair", 0, 0)
+        const hidingInView = yield* scrolledTo(page)
+        yield* scroll("#hiding-pair", 0, 600)
+        assert.include(
+          ["wheel hiding-a", "wheel hiding-a,wheel hiding-b"],
+          (yield* logged(page)).filter((line) => line.startsWith("wheel hiding-")).join(",")
+        )
+        assert.deepStrictEqual(yield* scrolledTo(page), hidingInView)
+        // An object element holding a document of the page's own site, as a frame: the box under the pointer in it
+        // scrolls to its end, and neither the object's page nor the page around it moves.
+        yield* scroll("#object-frame", 0, 0)
+        const objectInView = yield* scrolledTo(page)
+        yield* scroll("#object-frame", 0, 1_200)
+        assert.strictEqual(yield* last("objected"), "scrolled objected 120")
+        assert.isUndefined(yield* last("object"))
+        assert.deepStrictEqual(yield* scrolledTo(page), objectInView)
+        // The second pair again, in a frame of the page's own site, all of whose boxes count: the first notch,
+        // which moves nothing the world hears, ends the scroll, one notch at most reaching the second box.
+        yield* scroll("#hiding-frame", 0, 0)
+        const hidingFrameInView = yield* scrolledTo(page)
+        yield* scroll("#hiding-frame", 0, 600)
+        assert.include(
+          ["wheel framed-a", "wheel framed-a,wheel framed-b"],
+          (yield* logged(page)).filter((line) => line.startsWith("wheel framed-")).join(",")
+        )
+        assert.deepStrictEqual(yield* scrolledTo(page), hidingFrameInView)
+        // A frame beside the box goes to another site at the first notch: the scroll goes on to the box's end all
+        // the same, as the world ends its listener on the document it listened on.
+        yield* scroll("#leaving", 0, 1_200)
+        const leaving = yield* logged(page)
+        assert.strictEqual(yield* last("leaving"), "scrolled leaving 1200 0")
+        // The second notch waited until the other site's page had loaded, as its 204 says, so the frame had gone
+        // before the scroll's third notch and its last.
+        assert.isAbove(leaving.indexOf("waited 204"), -1)
+        assert.isBelow(leaving.indexOf("waited 204"), leaving.lastIndexOf("scrolled leaving 1200 0"))
+        // A frame at the pointer whose document goes to another at the first notch, which keeps its window: at most
+        // one notch reaches the new document, whose offsets are not the old one's.
+        yield* scroll("#refreshing-frame", 0, 0)
+        const refreshingInView = yield* scrolledTo(page)
+        yield* scroll("#refreshing-frame", 0, 1_200)
+        const refreshed = yield* logged(page)
+        // It came during the scroll, which it ended short of the ten notches asked.
+        assert.include(refreshed, "refreshed")
+        assert.isBelow(refreshed.filter((line) => line === "wheel refreshing").length, 10)
+        assert.isAtMost(refreshed.filter((line) => line === "wheel refreshed").length, 1)
+        assert.deepStrictEqual(yield* scrolledTo(page), refreshingInView)
+        // A quirks-mode frame with no scrolling element, whose viewport's range cannot be read: the notch that
+        // moved it is its last, though it has 262 pixels to scroll, and no notch reaches the page.
+        yield* scroll("#zoomed-frame", 0, 0)
+        const zoomedInView = yield* scrolledTo(page)
+        yield* scroll("#zoomed-frame", 0, 600)
+        assert.strictEqual(
+          (yield* logged(page)).find((line) => line.startsWith("zoomed scrolling element ")),
+          "zoomed scrolling element none BackCompat"
+        )
+        assert.strictEqual(yield* last("zoomed"), "scrolled zoomed 120")
+        assert.deepStrictEqual(yield* scrolledTo(page), zoomedInView)
+        // A standards-mode frame whose root is zoomed to half, which its window and its root read alike: the
+        // viewport scrolls to its 120 pixels' end, and no notch reaches the page.
+        yield* scroll("#zoomed-standard-frame", 0, 0)
+        const zoomedStandardInView = yield* scrolledTo(page)
+        yield* scroll("#zoomed-standard-frame", 0, 600)
+        assert.strictEqual(yield* last("zoomed-standard"), "scrolled zoomed-standard 120 120")
+        assert.deepStrictEqual(yield* scrolledTo(page), zoomedStandardInView)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "scrolls sideways, and stops a box at its end",
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.scroll(page, { x: 500, y: 0, over: { selector: "#wide" } })
+        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(500),
+          y: Input.ScrollDistance.make(0),
+          notch: Input.WheelNotch.make(100),
+          over: { selector: "#wide" }
+        })
         assert.strictEqual(
           (yield* logged(page)).findLast((line) => line.startsWith("scrolled wide")),
           "scrolled wide 500"
         )
         // The box's 2,000 pixels less its own 100.
-        yield* Input.scroll(page, { x: 0, y: 5_000, over: { selector: "#box" } })
+        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(5_000),
+          notch: Input.WheelNotch.make(100),
+          over: { selector: "#box" }
+        })
         assert.strictEqual(
           (yield* logged(page)).findLast((line) => line.startsWith("scrolled box")),
           "scrolled box 1900"

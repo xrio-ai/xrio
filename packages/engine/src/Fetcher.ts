@@ -2148,6 +2148,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           page,
           snapshot,
           request.actions,
+          session.os,
           request.url,
           content,
           fetchEndOf(request, deadline)

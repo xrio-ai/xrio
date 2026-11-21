@@ -127,27 +127,63 @@ const defaultDistance = Effect.succeed(0)
 
 /**
  * One step on the page: input, sent as a person's input, which the page reads
- * as trusted events, with no script in the page for it; a wait, which sends
- * nothing; or a script of the caller's, run apart from the page's own
- * scripts, whose own events, as an `element.click()` dispatches, the page
- * reads as untrusted:
+ * as trusted events, with no script in the page's own world for it, though a
+ * scroll reads where the page's boxes have scrolled to in a world of the
+ * Session's own beside the page's, which the page's script cannot reach,
+ * made with the one exception `script` names below; a wait, which sends
+ * nothing; or a script of the caller's, run apart from the
+ * page's own scripts, whose own events, as an `element.click()` dispatches,
+ * the page reads as untrusted:
  *
  * - `click`: a click with the left mouse button on the element, scrolled into
  *   view first if it is not: at its center when its whole box is on screen,
  *   and otherwise inside the part that is, of the first of its boxes with one,
- *   as for a link that wraps across lines. It lands on whatever the page shows
- *   at that point, as a person's does, an element laid over it included.
+ *   as for a link that wraps across lines; each to the nearest pixel of the
+ *   screen inside the box, as a mouse reports its place, within 64 of it; on
+ *   a box with none inside it, as one a pixel wide, the nearest on its left or
+ *   top edge, which the box takes as its own, when it is drawn upright; and on
+ *   a box with neither, as one less than a pixel wide or one drawn turned or
+ *   mirrored, the point as it is, between pixels. It lands on whatever
+ *   the page shows at that point, as a person's does, an element laid over it
+ *   included.
  * - `type`: a click on the element as `click` makes, then `text`, a key on the
  *   US keyboard layout, which every Session presents, for each character it
  *   has one for, Shift included; a line break presses Enter, which can submit
  *   the form a field is in, and a tab presses Tab. A run of characters with no
  *   key on that layout, such as `é`, is committed whole, as an input method
  *   commits text, with no key's events.
- * - `scroll`: the mouse wheel, turned in steps, 2,000 pixels a second, `y`
- *   pixels down and `x` right, negative for up and left, with the pointer over
- *   the element `selector` names, or over the viewport's center without one.
- *   It scrolls the first box under the pointer that can scroll, the page's
- *   included; a box at its end stops there.
+ * - `scroll`: the mouse wheel, turned `x` pixels right and then `y` down,
+ *   negative for left and up, with the pointer over the element `selector`
+ *   names, or over the viewport's center without one. It turns in notches,
+ *   each of what a wheel's notch scrolls on the operating system the Session
+ *   presents: 100 pixels on Windows, 120 on Linux and 40 on macOS, the last
+ *   cut short, so that the page scrolls the distance asked. As a device's
+ *   wheel does, it keeps to the box its first notch scrolls, the first under
+ *   the pointer that can scroll that way, the page's included, and stops at
+ *   that box's end. A page in quirks mode whose root and body both scroll,
+ *   whose viewport's end the browser does not give, takes one notch that
+ *   way. One notch can reach another box before it stops: one the
+ *   page puts under the pointer, or the box around one whose end cannot be
+ *   seen. Frames here are `iframe`, `frame` and `object` elements holding a
+ *   document. A box in a frame whose document the page cannot read, as one
+ *   of another origin or one sandboxed without `allow-same-origin`, in an
+ *   `embed`'s document, or in a closed shadow root, cannot be seen at all,
+ *   so there the wheel turns as asked until a box around it moves. Inside a
+ *   frame the page can read, every box of the frame counts, so a box there
+ *   that scrolls itself as the wheel turns, beside the one under the
+ *   pointer, can stop it early, and a first notch there that moves no box
+ *   ends the turns that way, before the other axis's. Elsewhere, where no
+ *   box moves, the wheel turns all the same, for a page that scrolls on it
+ *   itself, while the boxes under the pointer stay the same. A page that
+ *   draws no frame within half a second of a notch, as a hidden one, ends
+ *   the scroll there, both ways, since where it went cannot be seen, and so
+ *   do 30 seconds between two of the wheel's reads of the page, as after a
+ *   notch the page takes that long to answer. Where
+ *   the wheel cannot tell where a notch went, it stops rather than turn on,
+ *   so a scroll can end short of the distance asked. A page whose own script
+ *   puts a box back, keeps its `scroll` events from other listeners, or
+ *   scrolls or restyles a box as a notch comes can steer the wheel, and then
+ *   more than one notch can reach another box.
  * - `wait`: until `for` holds, a `WaitCondition` as the request's `waitFor`
  *   takes, checked from the action on; a quiet network counts the page's
  *   requests from before it was asked for.

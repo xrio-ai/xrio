@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Content } from "@xrio/content"
-import { type Action, ActionFailed, cutScriptError, maxScriptBytes, type ScriptResult } from "@xrio/contract"
+import { Content } from "@xrio/content"
+import {
+  type Action,
+  ActionFailed,
+  cutScriptError,
+  maxScriptBytes,
+  type PersonaOs,
+  type ScriptResult
+} from "@xrio/contract"
 import { Input, IsolatedWorld, Page } from "@xrio/driver"
 import { Clock, Duration, Effect, Option, Schema, type Scope } from "effect"
 import { Buffer } from "node:buffer"
@@ -16,6 +23,19 @@ class ActionOutOfTime extends Schema.TaggedError<ActionOutOfTime>()("ActionOutOf
   /** The action, as a message names it, such as `actions[1], a click on #buy`. */
   action: Schema.String
 }) {}
+
+/**
+ * How far one notch of a mouse wheel scrolls, in CSS pixels, on each
+ * operating system a Session presents, as Chrome scrolls it there at the
+ * system's own settings: on Windows, three lines of a third of 100 pixels;
+ * on Linux, 120; on macOS, 40, a notch turned slowly, before the system
+ * speeds the wheel up.
+ */
+const wheelNotch: { readonly [Os in PersonaOs]: Input.WheelNotch } = {
+  windows: Input.WheelNotch.make(100),
+  linux: Input.WheelNotch.make(120),
+  macos: Input.WheelNotch.make(40)
+}
 
 /**
  * A script's code is no function body, as one with a syntax error: the
@@ -176,7 +196,8 @@ const scriptFailed = (
 
 /**
  * Prepares `actions` on `page` before it is navigated, reading its document
- * through `snapshot`: each selector is read against the page's blank
+ * through `snapshot`, for a Session that presents `os`, whose wheel's notch
+ * a scroll turns in: each selector is read against the page's blank
  * document, so that one the browser cannot read fails at once, with
  * `InvalidSelector`, before the page is asked for; and each `wait` starts
  * watching its condition, so that a quiet network counts the page's requests
@@ -186,7 +207,12 @@ const scriptFailed = (
  * cannot read fails at once, with `InvalidScript`. It watches for the
  * renderer's crash from then on. No script of the Engine's runs in the page's
  * own world: input goes through the Input domain, the page is read through
- * the DOM domain, and scripts run only in their isolated world. Once a script
+ * the DOM domain, scripts run only in their isolated world, and a scroll
+ * reads where the box it scrolls has gone in the driver's own world, apart
+ * from the scripts'. The one exception is each world's making, whose check
+ * reads a single global of a random name, changing nothing, and can land in
+ * the page's own world only if the page goes to another site at that
+ * moment. Once a script
  * has begun, whatever runs in the renderer is stopped, once, as the scope
  * closes, which closes the page, the close waiting for its commands' answers
  * only until `closeBy`, when the Fetch ends, read once their sends have
@@ -201,6 +227,7 @@ export const prepare: (
   page: Page.Page,
   snapshot: Page.CurrentDocument,
   actions: ReadonlyArray<Action>,
+  os: PersonaOs,
   url: string,
   content: Content.Content["Service"],
   closeBy: number
@@ -210,6 +237,7 @@ export const prepare: (
   page: Page.Page,
   snapshot: Page.CurrentDocument,
   actions: ReadonlyArray<Action>,
+  os: PersonaOs,
   url: string,
   content: Content.Content["Service"],
   closeBy: number
@@ -218,6 +246,10 @@ export const prepare: (
   // for one, an input's or a read's, ends with the crash rather than at the
   // deadline.
   const crash = yield* Page.watchCrash(page, url)
+  // The driver's world in the page's main frame, where a scroll reads the room of the box it scrolls, apart from
+  // the world the page's scripts share, which their code could reach. Made in the page's scope, so that it closes
+  // with the page, not within an action's time, and sends nothing as it does.
+  const scrollWorld = yield* IsolatedWorld.make(page, { closesWithPage: true })
   const steps: Array<Step> = []
   // The world the page's scripts share, made with the first, and what they return.
   let world: IsolatedWorld.IsolatedWorld | undefined
@@ -273,7 +305,27 @@ export const prepare: (
         if (over !== undefined) yield* Input.checkSelectors(page, over)
         steps.push(inputStep(
           `${name}, a scroll${over === undefined ? "" : ` over ${Input.describe(over)}`}`,
-          Input.scroll(page, { x, y, ...(over === undefined ? {} : { over }) })
+          Input.scroll(page, scrollWorld, {
+            x: Input.ScrollDistance.make(x),
+            y: Input.ScrollDistance.make(y),
+            notch: wheelNotch[os],
+            ...(over === undefined ? {} : { over })
+          }).pipe(
+            // The driver's own code failing in its world, or its answer too large to take, a fault of the driver's:
+            // the page could not be read.
+            Effect.catchTags({
+              EvaluationError: (error) =>
+                Effect.fail(
+                  new Content.UnreadableContent({ reason: `the scroll's watch of the page: ${error.message}` })
+                ),
+              ValueTooLarge: (error) =>
+                Effect.fail(
+                  new Content.UnreadableContent({
+                    reason: `the scroll's watch of the page answered more than ${error.maxBytes} bytes`
+                  })
+                )
+            })
+          )
         ))
         break
       }

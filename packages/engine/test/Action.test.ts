@@ -20,7 +20,12 @@ const elementAnswers: Readonly<Record<string, object>> = {
   "DOM.getDocument": { root: { nodeId: 1 } },
   "DOM.querySelector": { nodeId: 2 },
   "DOM.getContentQuads": { quads: [[10, 10, 50, 10, 50, 30, 10, 30]] },
-  "Page.getLayoutMetrics": { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } }
+  "Page.getLayoutMetrics": {
+    cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 },
+    layoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 },
+    contentSize: { x: 0, y: 0, width: 800, height: 600 },
+    cssContentSize: { x: 0, y: 0, width: 800, height: 600 }
+  }
 }
 
 /** The browser's reports of a document of the page that has loaded and gone quiet. */
@@ -146,7 +151,7 @@ const crashingPage = (at: CrashAt) =>
 const prepared = (page: Page.Page, actions: ReadonlyArray<ActionRequest>, closeBy = Number.MAX_SAFE_INTEGER) =>
   Effect.gen(function*() {
     const snapshot = yield* Page.observeDocument(page)
-    return yield* Action.prepare(page, snapshot, actions, first.url, yield* Content.Content, closeBy)
+    return yield* Action.prepare(page, snapshot, actions, "windows", first.url, yield* Content.Content, closeBy)
   })
 
 const click: ActionRequest = { type: "click", selector: "a" }
