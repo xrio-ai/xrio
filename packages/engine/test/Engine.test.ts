@@ -132,6 +132,75 @@ describe("Engine.layer", () => {
     }))
 })
 
+const gibibytes = (count: number) => count * 2 ** 30
+
+describe("defaultContentWorkers", () => {
+  it("starts no more workers than fit in half the memory the Engine may use, each counted at its most", () => {
+    // 8 and 16 GiB get one and two, and 32 and 125 GiB the cap of four.
+    assert.deepStrictEqual(
+      [8, 16, 32, 125].map((size) => Engine.defaultContentWorkers(gibibytes(size), 96)),
+      [1, 2, 4, 4]
+    )
+    for (const memory of [gibibytes(8), gibibytes(16), gibibytes(32), gibibytes(125)]) {
+      const workers = Engine.defaultContentWorkers(memory, 96)
+      assert.isAtMost(workers * Engine.contentWorkerMemory, memory / 2, String(memory))
+      // Below the cap of four, one more would not fit.
+      if (workers < 4) assert.isAbove((workers + 1) * Engine.contentWorkerMemory, memory / 2, String(memory))
+    }
+  })
+
+  it("starts one for each processor but one, at most four, where the memory allows more", () => {
+    assert.deepStrictEqual(
+      [2, 3, 5, 96].map((processors) => Engine.defaultContentWorkers(gibibytes(125), processors)),
+      [1, 2, 4, 4]
+    )
+  })
+
+  it("starts one at least, however little memory there is", () => {
+    assert.strictEqual(Engine.defaultContentWorkers(gibibytes(1), 96), 1)
+    assert.strictEqual(Engine.defaultContentWorkers(gibibytes(125), 1), 1)
+  })
+})
+
+/** A machine of `memory` bytes and 96 processors, its process limited to `constrained`, or 0 for none. */
+const machine = (memory: number, constrained = 0) => ({ memory, constrained, processors: 96 })
+
+describe("contentWorkersFor", () => {
+  it("counts the memory the Engine may use as its container's limit, below the machine's, or else the machine's", () => {
+    // No limit, a limit above the machine's memory, as some control groups
+    // report, and one below it.
+    assert.deepStrictEqual(
+      [machine(gibibytes(32)), machine(gibibytes(32), gibibytes(64)), machine(gibibytes(32), gibibytes(8))]
+        .map((on) => Engine.contentWorkersFor(undefined, on).memory),
+      [gibibytes(32), gibibytes(32), gibibytes(8)]
+    )
+    // A container of 8 GiB on a machine of 32 gets the one worker 8 GiB does.
+    assert.strictEqual(Engine.contentWorkersFor(undefined, machine(gibibytes(32), gibibytes(8))).size, 1)
+  })
+
+  it("gives each worker a heap of 2 GiB, whatever the machine", () => {
+    for (const on of [machine(gibibytes(8)), machine(gibibytes(125))]) {
+      assert.strictEqual(Engine.contentWorkersFor(undefined, on).heapMb, 2048)
+    }
+  })
+
+  it("keeps a number given and warns when those workers could take more than half the memory", () => {
+    assert.deepStrictEqual(Engine.contentWorkersFor(4, machine(gibibytes(16))), {
+      size: 4,
+      heapMb: 2048,
+      memory: gibibytes(16),
+      warn: true
+    })
+    assert.isFalse(Engine.contentWorkersFor(2, machine(gibibytes(16))).warn)
+    // The default never warns where it fits, and warns for the one worker
+    // a machine of less than 8 GiB still gets.
+    assert.isFalse(Engine.contentWorkersFor(undefined, machine(gibibytes(16))).warn)
+    assert.isTrue(Engine.contentWorkersFor(undefined, machine(gibibytes(4))).warn)
+    // With none, there is nothing to warn of.
+    assert.isFalse(Engine.contentWorkersFor(0, machine(gibibytes(1))).warn)
+  })
+})
+
 describe("ContentWorkers", () => {
   it("takes a whole number of workers from 0 to 64, and nothing else", () => {
     for (const workers of [0, 1, 64]) {

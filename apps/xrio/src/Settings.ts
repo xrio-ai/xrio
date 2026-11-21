@@ -95,10 +95,13 @@ export const settingsFlags = {
     Flag.withFallbackConfig(Config.schema(Engine.ContentWorkers, "XRIO_CONTENT_WORKERS")),
     Flag.optional,
     Flag.withDescription(
-      "How many worker processes turn pages into Formats, from 0 to 64; by default one for each processor but one, "
-        + "at most 4. With 0, pages are read on the Engine's own thread, where nothing ends a page's reading once it "
-        + "has started, even past its Fetch's time; a small page is read there too when its worker is busy or starting, "
-        + "but for the render of a page a worker inspected "
+      "How many worker processes turn pages into Formats, from 0 to 64, each with a heap of 2 GiB; by default one "
+        + "for each processor but one, at most 4, and no more than fit in half the memory the process may use, its "
+        + "container's limit when it has one, each counted at 4 GiB, one at least. A number given is kept, with a "
+        + "warning when those workers could take more than half that memory. With 0, pages are read on the Engine's "
+        + "own thread, where nothing bounds what reading a page takes but the Engine's own memory, and nothing ends a "
+        + "page's reading once it has started, even past its Fetch's time; a small page is read there too when its "
+        + "worker is busy or starting, but for the render of a page a worker inspected "
         + "(or XRIO_CONTENT_WORKERS)"
     )
   ),

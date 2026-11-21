@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Schema } from "effect"
+import { jsonLength } from "../src/JsonLength.ts"
 import { childrenOf, isComment, isElement, isText } from "../src/Parsing.ts"
-import { serialize } from "../src/Serializing.ts"
+import { serialize, serializeWithin } from "../src/Serializing.ts"
 import { parsed } from "./Parsed.ts"
 
 /** A node and all under it: each element's namespace, name and attributes, and each text and comment as it is. */
@@ -177,5 +178,149 @@ describe("serialize", () => {
       `<a xlink:href="#u"/></svg><math><mi>x</mi></math><template><td>Cell</td></template>`
     const document = parsed(html, { scripting: true })
     assert.deepStrictEqual(reparsed(document, true), treeOf(document))
+  })
+})
+
+describe("serializeWithin", () => {
+  const options = { scripting: false }
+
+  // Each case's last part is the one counted, so that nothing written after
+  // it covers a count that runs long: a text holding every escape text has,
+  // and the characters JSON escapes; and a void element whose attributes
+  // hold every escape an attribute has, and those characters too.
+  const lastText = () =>
+    parsed(`<!doctype html><body><p>a &amp; b &lt; c &gt; d \u00a0 &#13; "e" \\ \u0001 \ud83d\ude00`, options)
+      .querySelector("p")
+  const lastAttributes = () =>
+    parsed(
+      `<!doctype html><body><div><img title='a"b&amp;c\u00a0<>&#13;' alt="\\ \u0001 \ud83d\ude00"></div>`,
+      options
+    ).querySelector("div")
+
+  it("writes a part counted last at exactly its length as the bound, in characters, and not one character shorter", () => {
+    for (const element of [lastText(), lastAttributes()]) {
+      assert.isTrue(element !== null)
+      if (element === null) continue
+      const whole = serialize(element, options)
+      assert.strictEqual(serializeWithin(element, options, whole.length), whole)
+      assert.isUndefined(serializeWithin(element, options, whole.length - 1))
+    }
+  })
+
+  it("writes a part counted last at exactly its length as JSON writes it, and not one character shorter", () => {
+    for (const element of [lastText(), lastAttributes()]) {
+      assert.isTrue(element !== null)
+      if (element === null) continue
+      const whole = serialize(element, options)
+      const asJson = jsonLength(whole) - 2
+      assert.isAbove(asJson, whole.length)
+      assert.strictEqual(serializeWithin(element, options, asJson, "json"), whole)
+      assert.isUndefined(serializeWithin(element, options, asJson - 1, "json"))
+    }
+  })
+
+  it("counts as JSON when asked: 100 control characters fit 300 in characters and not as JSON", () => {
+    const document = parsed(`<!doctype html><body><p>${"\u0001".repeat(100)}`, options)
+    assert.isDefined(serializeWithin(document, options, 300))
+    assert.isUndefined(serializeWithin(document, options, 300, "json"))
+  })
+
+  // Any UTF-16 code units, lone surrogates, control characters and every
+  // escaped character included, as `jsonLength`'s own property takes.
+  const CodeUnits = Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff })))
+
+  it.prop(
+    "counts any text and any attribute as JSON writes them, exactly: at its length it is written, and one short not",
+    [CodeUnits, CodeUnits],
+    ([textUnits, valueUnits]) => {
+      const [text, value] = [String.fromCharCode(...textUnits), String.fromCharCode(...valueUnits)]
+      const document = parsed("<!doctype html><body><p>a</p><div></div>", options)
+      const paragraph = document.querySelector("p")
+      const division = document.querySelector("div")
+      paragraph?.replaceChildren(document.createTextNode(text))
+      division?.setAttribute("title", value)
+      for (const element of [paragraph, document.body]) {
+        if (element === null) continue
+        const whole = serialize(element, options)
+        const asJson = jsonLength(whole) - 2
+        assert.strictEqual(serializeWithin(element, options, asJson, "json"), whole)
+        assert.isUndefined(serializeWithin(element, options, asJson - 1, "json"))
+      }
+    }
+  )
+
+  it("writes an end tag counted last at exactly its length as the bound, and never builds one that would pass", () => {
+    const name = "custom-element-name"
+    const document = parsed(`<!doctype html><body><div><${name}>a</${name}></div>`, options)
+    const division = document.querySelector("div")
+    const element = division?.firstElementChild
+    assert.isTrue(division !== null && division !== undefined && element !== null && element !== undefined)
+    if (division === null || division === undefined || element === null || element === undefined) return
+    const whole = serialize(division, options)
+    assert.isTrue(whole.endsWith(`</${name}>`))
+    for (const measure of ["characters", "json"] as const) {
+      const length = measure === "json" ? jsonLength(whole) - 2 : whole.length
+      assert.strictEqual(serializeWithin(division, options, length, measure), whole)
+      assert.isUndefined(serializeWithin(division, options, length - 1, measure))
+    }
+    // The element's name, as a `String` object that counts each time a tag
+    // is made of it: the count reads only its length and its code units.
+    let made = 0
+    const watched = Object.assign(new String(name), {
+      toString: () => {
+        made++
+        return name
+      }
+    })
+    Object.defineProperty(element, "localName", { get: () => watched })
+    // One character short, its start tag and text fit, and its end tag does
+    // not, so only the start tag is made.
+    assert.isUndefined(serializeWithin(division, options, whole.length - 1))
+    assert.strictEqual(made, 1)
+  })
+
+  it("never escapes a text that would pass the bound, and reads an attribute's value only to count it", () => {
+    // Within 300 in characters, past it as JSON.
+    const value = "\u0001".repeat(100)
+    // A text whose escape is seen: `escapeText` calls its `replace`, and
+    // the count reads only its length and its code units.
+    let escapes = 0
+    const watched = Object.assign(new String(value), {
+      replace: (...input: Parameters<string["replace"]>) => {
+        escapes++
+        return value.replace(...input)
+      }
+    })
+    const withText = parsed(`<!doctype html><body><p>y</p>`, options)
+    const text = withText.querySelector("p")?.firstChild
+    // An attribute whose reads are counted: `startTagOf` reads its value to write it.
+    let reads = 0
+    const withAttribute = parsed(`<!doctype html><body><p title=x>y</p>`, options)
+    const attribute = withAttribute.querySelector("p")?.getAttributeNode("title")
+    assert.isTrue(text !== null && text !== undefined && attribute !== null && attribute !== undefined)
+    if (text === null || text === undefined || attribute === null || attribute === undefined) return
+    Object.defineProperty(text, "data", { get: () => watched })
+    Object.defineProperty(attribute, "value", {
+      get: () => {
+        reads++
+        return value
+      }
+    })
+    assert.isUndefined(serializeWithin(withText, options, 300, "json"))
+    assert.isUndefined(serializeWithin(withAttribute, options, 300, "json"))
+    assert.deepStrictEqual([escapes, reads], [0, 1])
+    // Within the bound, the same text is escaped, so the probe sees it.
+    assert.isDefined(serializeWithin(withText, options, 1_000, "json"))
+    assert.strictEqual(escapes, 1)
+  })
+
+  it("never writes a text or an attribute whose escapes would pass the bound, however long they would make it", () => {
+    // Escaped, each would be longer than JavaScript holds: 110 Mi characters
+    // of `&`, five each, and 90 Mi of `"` in an attribute, six each.
+    const withText = parsed("<!doctype html><body><p>a", options)
+    withText.querySelector("p")?.append(withText.createTextNode("&".repeat(110 * 1024 * 1024)))
+    const withAttribute = parsed("<!doctype html><body><p>a", options)
+    withAttribute.querySelector("p")?.setAttribute("title", "\"".repeat(90 * 1024 * 1024))
+    for (const document of [withText, withAttribute]) assert.isUndefined(serializeWithin(document, options, 1_000))
   })
 })

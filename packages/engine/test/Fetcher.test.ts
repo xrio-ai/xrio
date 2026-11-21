@@ -313,6 +313,8 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" }),
   PageTooDeep: new Content.PageTooDeep({ maxDepth: 4096 }),
   PageTooManyElements: new Content.PageTooManyElements({ characters: 1022, maxElements: 517 }),
+  FormatsTooLong: new Content.FormatsTooLong({ passed: "html", maxLength: 33_554_432 }),
+  PageTooLarge: new Content.PageTooLarge(),
   InvalidSelector: new Page.InvalidSelector({ selector: "p[[" })
 }
 
@@ -355,6 +357,15 @@ describe("diagnosticError", () => {
           type: "InvalidRequest",
           message:
             "The page makes more than 517 elements from its 1,022 characters, one for each two characters and 6, more than Xrio parses, so no Format of it can be made"
+        },
+        FormatsTooLong: {
+          type: "InvalidRequest",
+          message:
+            "The page's Formats are longer than one result holds (33,554,432 characters of JSON): html passed it; ask for fewer Formats"
+        },
+        PageTooLarge: {
+          type: "InvalidRequest",
+          message: "The page takes more memory to read than a Content worker has, so no Format of it can be made"
         },
         InvalidSelector: { type: "InvalidRequest", message: "The browser cannot read the selector p[[" }
       }

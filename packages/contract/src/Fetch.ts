@@ -439,8 +439,11 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * A browser Mode reads some responses as `http` Mode reads one, in place of
    * giving them to the browser (see `Meta.mode`): one within the bound of
    * over 72 MiB, and, as the request's own page, one the browser refused to
-   * take back as its first navigation failed. Such a page is judged as any
-   * page is, so a page the site refused is `Blocked`. Otherwise it ends the
+   * take back as its first navigation failed. Such a page is still held to
+   * the bound on the HTML Content parses (`maxFormatsLength`), so this path
+   * serves a PDF, or HTML of at most 33,554,432 characters; one longer fails
+   * with `InvalidRequest` before its Verdict. One within it is judged as
+   * any page is, so a page the site refused is `Blocked`. Otherwise it ends the
    * actions, and one fails with `ActionFailed`: the one after the action in
    * progress once that action has sent its input, as a click its press; the
    * action in progress, as a `wait`, before then; or, for the request's own
@@ -550,6 +553,57 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
  * not cached.
  */
 export const maxPageDepth = 4096
+
+/**
+ * The most characters one page's Formats may take in a result: 33,554,432,
+ * 32 Mi, of the values of its Formats each written as JSON, together, the
+ * names and the punctuation of the object that holds them not counted. A
+ * page whose Formats would be longer fails with `InvalidRequest`, which
+ * names the Format that passed it; asking for fewer Formats may then fit. A
+ * page's Formats are not a multiple of its body: a page that names a long
+ * base URL once, and many short links or images, has every one of them
+ * written in full in `html`, `markdown` and `links`, and a character JSON
+ * escapes, such as a control character, takes up to six. The bound is set so
+ * that the ten pages of a `FetchUrlsRequest` at the bound, with their `meta`,
+ * are still one JavaScript string. A page's Screenshot is not counted.
+ *
+ * `markdown` is made from the page's main content, or the whole page,
+ * written as HTML, which is held to the bound too: a page whose content,
+ * written so, is longer fails naming `markdown`, however short its Markdown
+ * would be. The page's URLs made absolute are held to it the same
+ * way, for every Format but `rawHtml`.
+ *
+ * It is also the longest HTML page Xrio parses: no Format of an HTML page
+ * longer than 33,554,432 characters can be had, whichever are asked for, and
+ * such a page fails with `InvalidRequest` before it is parsed; so does a page
+ * whose shadow roots, put where a browser shows them and written out, are
+ * longer. A page the server sends as text, such as `text/plain` or JSON, is
+ * held to it as the document a browser shows it in, in which `&` takes five
+ * characters and `<` and `>` four: text of 7,000,000 `&`s is refused, though
+ * in `http` Mode its `rawHtml` would take a fifth of the bound. A page whose
+ * shown text, which its Verdict is read from as one string normalized as
+ * Unicode's NFKC, would be longer than JavaScript holds fails the same way,
+ * before its Verdict, and so does a page within the bound that takes more
+ * memory to read than Xrio gives a page's reader, as long as the Engine
+ * reads pages in its Content workers, as it does by default
+ * (`contentWorkers`). None of these failures is tried again by the Retry
+ * Rules, since another attempt reads the same page, and none is cached. A
+ * page whose Verdict was a refusal ends `Blocked` all the same, not
+ * `InvalidRequest`: its Formats are made only with `blockedPage`, and when
+ * they pass the bound, `Blocked` carries no `page` (see `Blocked.page`).
+ *
+ * Which bound a caller meets first: a body the Engine reads whole, as every
+ * page in `http` Mode, is first held to the body's bound (`maxBodyMiB`, 100
+ * MiB by default), counted in bytes, and a page past it is refused before
+ * Content is given it, as `InvalidRequest` says, with nothing of it parsed.
+ * An HTML page within that bound and longer than 33,554,432 characters is
+ * then refused by this one, before it is parsed. So
+ * an HTML page longer than 33,554,432 characters meets this bound when its
+ * body is within the body's bound, and the body's bound when it is not. In a
+ * browser Mode, the document the browser built is held to this bound before
+ * it is parsed.
+ */
+export const maxFormatsLength = 33_554_432
 
 /**
  * The most elements Xrio's parse of a page of `characters` characters makes

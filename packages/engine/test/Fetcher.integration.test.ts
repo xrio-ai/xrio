@@ -10,6 +10,7 @@ import {
   FetchRequest,
   type FetchResponse,
   FetchUrlsRequest,
+  maxFormatsLength,
   maxScreenshotSize,
   maxScriptErrorLength,
   Screenshot,
@@ -160,12 +161,21 @@ const padded = (pdf: Uint8Array, bytes: number) => {
 const untypedOf = (mebibytes: number, title: string) =>
   Buffer.concat([
     Buffer.from(
-      `<!doctype html><title>${title}</title><p id="long">A long page</p><p id=s></p>` +
+      `<!doctype html><meta charset=utf-8><title>${title}</title><p id="long">A long page</p><p id=s></p>` +
         "<script>s.textContent = 'Written by its script'</script><!--"
     ),
-    Buffer.alloc(Fetcher.mebibyte * mebibytes, " "),
+    longComment(Fetcher.mebibyte * mebibytes),
     Buffer.from("-->")
   ])
+
+/**
+ * About `bytes` bytes of a comment's text, each character `€`, three bytes
+ * in UTF-8 and one character read: a page past what a browser Mode hands
+ * the browser, counted in bytes, whose HTML is still within what Content
+ * parses, counted in characters (`maxFormatsLength`), as a page of spaces
+ * as long would not be.
+ */
+const longComment = (bytes: number) => Buffer.alloc(Math.floor(bytes / 3) * 3, "\u20ac")
 
 // A PDF with no text, as a scan is.
 const scannedPdf = {
@@ -265,6 +275,11 @@ const site = makeTextSite({
   // `<html>` and `<body>` beneath them. Chrome places elements past 512
   // levels beside their parent, so the page it shows nests no deeper.
   "/deep": html(200, page(`${"<div>".repeat(4096)}Bottom`)),
+  // A page longer than the HTML Content parses, the Formats' bound.
+  "/long": html(200, page("a".repeat(maxFormatsLength))),
+  // Text whose document, as a browser shows it, passes that bound, though
+  // the text is a fifth of it: `&` takes five characters there.
+  "/long-text": { status: 200, type: "text/plain", body: "&".repeat(7_000_000) },
   // 38 distinct `<b>`s left open in a closed `<p>`, then 200 blocks, inside
   // each of which the parser opens all of them again: far more elements than
   // the page's 1,300 or so characters, which a browser writes out as it built
@@ -5654,6 +5669,53 @@ return { title: document.title, heading: document.querySelector("h1").textConten
     )
   })
 
+  layer(NodeServices.layer, { excludeTestServices: true })("and a page longer than one result holds", (it) => {
+    it.effect("fails it in auto on a Site that starts in http, with no other attempt, and caches nothing of it", () =>
+      Effect.gen(function*() {
+        const { origin, received } = yield* site
+        const fetcher = Context.get(
+          yield* Layer.build(
+            engineLayer({ echoEndpoint: `${origin}/trace`, playbooks: { pinnedModes: { "127.0.0.1": "http" } } })
+          ),
+          Fetcher.Fetcher
+        )
+        const loads = () => received.filter(({ line }) => line.startsWith("GET /long ")).length
+        for (const fetched of [1, 2]) {
+          // Rules that escalate whatever the attempt's Verdict, so that one
+          // the failure had would show as a second load.
+          const long = yield* request({
+            url: `${origin}/long`,
+            mode: "auto",
+            formats: ["text"],
+            maxAgeMs: 60_000,
+            retryRules: { error: ["escalate"], timeout: ["escalate"], empty: ["escalate"] }
+          })
+          const error = yield* Effect.flip(fetcher.fetch(long))
+          assert.strictEqual(error._tag, "InvalidRequest")
+          assert.include(error.message, "The page's HTML is longer than one result holds (33,554,432 characters)")
+          // One attempt for each Fetch: the Retry Rules try no other Mode
+          // after it, and the second Fetch finds nothing of the first cached.
+          assert.strictEqual(loads(), fetched)
+        }
+      }))
+
+    it.effect("fails text whose document a browser shows it in passes the bound, saying so", () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const fetcher = Context.get(
+          yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` })),
+          Fetcher.Fetcher
+        )
+        const text = yield* request({ url: `${origin}/long-text`, mode: "http", formats: ["rawHtml"] })
+        const error = yield* Effect.flip(fetcher.fetch(text))
+        assert.strictEqual(error._tag, "InvalidRequest")
+        assert.include(
+          error.message,
+          "/long-text is text whose document, as a browser shows it, is longer than the HTML Xrio parses"
+        )
+      }))
+  })
+
   layer(NodeServices.layer, { excludeTestServices: true })("and a page nested deeper than Xrio parses", (it) => {
     // What a Fetch of /deep says of it.
     const tooDeep = "/deep holds more than 4,096 elements open inside one another, more than Xrio parses"
@@ -6552,8 +6614,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
       const nearPage = untypedOf(71, "Near")
       // A refusal as long, as a site that refuses with a page of its own may send one.
       const refusal = Buffer.concat([
-        Buffer.from("<!doctype html><title>Too many requests</title><p>Too many requests</p><!--"),
-        Buffer.alloc(Fetcher.mebibyte * 73, " "),
+        Buffer.from("<!doctype html><meta charset=utf-8><title>Too many requests</title><p>Too many requests</p><!--"),
+        longComment(Fetcher.mebibyte * 73),
         Buffer.from("-->")
       ])
       const links = Buffer.from(page("<h1>Reports</h1><a id=\"long\" href=\"/long.pdf\">The long report</a>"))

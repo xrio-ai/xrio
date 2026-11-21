@@ -14,10 +14,10 @@ import {
   Scope,
   Semaphore
 } from "effect"
-import { RpcClient, type RpcClientError } from "effect/rpc"
+import { RpcClient, RpcClientError } from "effect/rpc"
 import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
+import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
 import type { FormatOptions, RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { ContentRpcs } from "./Rpcs.ts"
@@ -265,6 +265,9 @@ const startWorker = Effect.fnUntraced(function*(
   // and the pool's close do, each marked before it is killed.
   let child: ChildProcess | undefined
   let ended: Ended | undefined
+  // The pages whose parses the process now running holds, by their numbers,
+  // which go with it when it ends.
+  const holding = new Set<number>()
   const endedByThePool = new WeakSet<ChildProcess>()
   // Open while the worker runs, closed until it first answers and again from
   // when it ends until the next process answers, so that no read is sent to a
@@ -301,6 +304,7 @@ const startWorker = Effect.fnUntraced(function*(
     errorsDone = new Promise((resolve) => started.once("close", () => resolve()))
     started.once("exit", (code, signal) => {
       ended = { code, signal, outOfMemory }
+      holding.clear()
       if (!endedByThePool.has(started)) exitedOnItsOwn(ended)
     })
     started.once("close", (code, signal) => {
@@ -352,6 +356,7 @@ const startWorker = Effect.fnUntraced(function*(
   yield* answered
   return {
     client,
+    holding,
     /**
      * How the worker's last process ended, if one has, once all it wrote on
      * its standard error has come, or `errorWait` has passed.
@@ -550,32 +555,110 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
     })
 
   /**
+   * Whether `error` is `worker`'s ending under the call because it ran out
+   * of memory, as it said on its standard error as it ended (`ranOutOfMemory`).
+   */
+  const ranOutOfHeap = (worker: Started, error: unknown): Effect.Effect<boolean> =>
+    error instanceof RpcClientError.RpcClientError ? Effect.map(worker.ended, ranOutOfMemory) : Effect.succeed(false)
+
+  /**
+   * Runs `call` on `worker` once it answers, waiting for that as long as a
+   * worker is given to start, or until the pool closes, which fails the call
+   * with `UnreadableContent`; `starting` runs as the call starts. A call cut
+   * short ends the worker with it. It takes no turn of its own: the caller
+   * holds the worker's permit around it (`worker.reading`).
+   */
+  const whenAnswering = <A, E, R>(
+    worker: Started,
+    call: Effect.Effect<A, E, R>,
+    starting: () => void = () => {}
+  ): Effect.Effect<A, E | UnreadableContent, R> =>
+    Effect.andThen(
+      worker.running.await.pipe(
+        unlessClosed,
+        Effect.timeoutOrElse({
+          duration: startTimeout,
+          orElse: () => {
+            const last = worker.endedNow()
+            const lastEnded = last === undefined ? "" : `; it last ended ${endedWith(last)}`
+            return Effect.fail(
+              new UnreadableContent({ reason: `the worker to read the page did not start in time${lastEnded}` })
+            )
+          }
+        })
+      ),
+      Effect.suspend(() => {
+        starting()
+        return call.pipe(Effect.onInterrupt(() => worker.end))
+      })
+    )
+
+  /** Runs `call` on `worker` as `whenAnswering` does, one call at a time. */
+  const callWhenAnswering = <A, E, R>(worker: Started, call: Effect.Effect<A, E, R>) =>
+    worker.reading.withPermit(whenAnswering(worker, call))
+
+  /**
    * Reads a page on `worker`, one at a time, once it answers, waiting for
    * that as long as a worker is given to start, or until the pool closes,
    * which fails the read with `UnreadableContent`. A read cut short, as by its
    * Fetch running out of time, ends the worker with it: the work cannot be
    * stopped otherwise, and would keep the worker from the pages after it.
    * The worker starts again a second later, without the parses it held.
+   *
+   * A read that runs the worker out of memory fails with `PageTooLarge` when
+   * the worker held no parse but the page's own, `own`: the page alone took
+   * more than a worker has. When it held another page's, that may have taken
+   * the memory, so the page is read once more, in the worker started again,
+   * and is `PageTooLarge` only if that runs it out too. The read keeps the
+   * worker's turn from its start to its end, the second read and the wait to
+   * learn how the first ended included, so that no other read can leave a
+   * parse in the worker started again before the second read runs there.
+   * A read that can leave its page's parse in the worker, as an inspection
+   * does, gives `holds`, which names that page from the worker's answer when
+   * the worker says it kept the parse: it is recorded as held within the same
+   * turn, before another read can start. A render of a page
+   * the worker holds names it as `own`: the parse is no longer held once the
+   * render starts in the worker, which takes it whatever the render ends
+   * with, and is still held when the render is cut short before it starts.
    */
-  const read = <A, E, R>(worker: Started, call: Effect.Effect<A, E | UnreadableContent, R>) =>
-    worker.reading.withPermit(
-      Effect.andThen(
-        worker.running.await.pipe(
-          unlessClosed,
-          Effect.timeoutOrElse({
-            duration: startTimeout,
-            orElse: () => {
-              const last = worker.endedNow()
-              const lastEnded = last === undefined ? "" : `; it last ended ${endedWith(last)}`
-              return Effect.fail(
-                new UnreadableContent({ reason: `the worker to read the page did not start in time${lastEnded}` })
-              )
-            }
-          })
-        ),
-        call.pipe(Effect.onInterrupt(() => worker.end))
+  const read = <A, E, R>(
+    worker: Started,
+    call: Effect.Effect<A, E, R>,
+    parses: { readonly own?: number; readonly holds?: (answer: A) => number | undefined } = {}
+  ): Effect.Effect<A, E | UnreadableContent | PageTooLarge, R> => {
+    // Whether the worker held another page's parse as this attempt began:
+    // none can be added while it runs, since the read keeps the worker's turn.
+    let othersHeld = false
+    const attempt = whenAnswering(worker, call, () => {
+      othersHeld = [...worker.holding].some((page) => page !== parses.own)
+      if (parses.own !== undefined) worker.holding.delete(parses.own)
+    })
+    const alone = (error: E | UnreadableContent): Effect.Effect<never, E | UnreadableContent | PageTooLarge> =>
+      Effect.flatMap(
+        ranOutOfHeap(worker, error),
+        (outOfMemory): Effect.Effect<never, E | UnreadableContent | PageTooLarge> =>
+          outOfMemory && !othersHeld ? Effect.fail(new PageTooLarge()) : Effect.fail(error)
       )
-    )
+    return worker.reading.withPermit(attempt.pipe(
+      Effect.catch((error): Effect.Effect<A, E | UnreadableContent | PageTooLarge, R> =>
+        Effect.flatMap(
+          ranOutOfHeap(worker, error),
+          (outOfMemory): Effect.Effect<A, E | UnreadableContent | PageTooLarge, R> =>
+            !outOfMemory
+              ? Effect.fail(error)
+              : othersHeld
+              ? attempt.pipe(Effect.catch(alone))
+              : Effect.fail(new PageTooLarge())
+        )
+      ),
+      Effect.tap((answer) =>
+        Effect.sync(() => {
+          const page = parses.holds?.(answer)
+          if (page !== undefined) worker.holding.add(page)
+        })
+      )
+    ))
+  }
 
   const render = (source: Source, renderOptions: RenderOptions) =>
     callOn(leastBusy, (worker) => read(worker, worker.client.Render({ source, options: renderOptions })))
@@ -593,14 +676,21 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
         yield* Effect.addFinalizer(() =>
           rendered
             ? Effect.void
-            : worker.client.Release({ page }).pipe(Effect.ignore, Effect.forkIn(scope), Effect.asVoid)
+            : worker.client.Release({ page }).pipe(
+              Effect.ensuring(Effect.sync(() => void worker.holding.delete(page))),
+              Effect.ignore,
+              Effect.forkIn(scope),
+              Effect.asVoid
+            )
         )
-        const signals = yield* read(worker, worker.client.Inspect({ page, source, mode }))
+        // An inspection reads no `rawHtml`, which only a render counts.
+        const inspection = worker.client.Inspect({ page, source: { html: source.html, url: source.url }, mode })
+        const { signals } = yield* read(worker, inspection, { holds: (answer) => answer.held ? page : undefined })
         const inspected: WorkerInspected = {
           signals,
           render: (formats) =>
             callOn(() => slot, (owner) =>
-              read(owner, owner.client.Render({ page, source, options: { ...formats, mode } })).pipe(
+              read(owner, owner.client.Render({ page, source, options: { ...formats, mode } }), { own: page }).pipe(
                 Effect.tap(() => Effect.sync(() => void (rendered = true)))
               ))
         }
@@ -629,7 +719,7 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
     return yield* Effect.scoped(Effect.andThen(
       unlessClosed(pdfTurns.takeScoped(1)),
       onFree((worker) =>
-        read(worker, worker.client.ReadPdf({ body: bytes })).pipe(
+        callWhenAnswering(worker, worker.client.ReadPdf({ body: bytes })).pipe(
           Effect.catchTag("RpcClientError", (error) =>
             Effect.flatMap(worker.ended, (ended) =>
               Effect.fail(

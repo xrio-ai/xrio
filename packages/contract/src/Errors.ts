@@ -46,8 +46,10 @@ const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
  * download, a PDF it cannot read (one that needs a password, is too damaged,
  * or takes more memory to read than its reader has), a page whose elements
  * nest deeper than Xrio reads (`maxPageDepth`) or that makes more elements
- * than Xrio reads for its length (`maxPageElements`), or one that does not
- * stay on one document while its Screenshot is taken, or a response whose
+ * than Xrio reads for its length (`maxPageElements`), a page whose Formats
+ * would be longer than one result holds, or an HTML page too long or too
+ * large to read (`maxFormatsLength`), or one that does not stay on one
+ * document while its Screenshot is taken, or a response whose
  * `Content-Length` is longer than the Engine reads of one response (100 MiB
  * unless its settings say otherwise), or whose body is once its content
  * encoding is undone, which is failed without being kept. The bound is on a
@@ -124,7 +126,7 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
    * its three captures (see `FetchRequest.screenshot`), which the Engine logs. It is left out when the response, in
    * `http` Mode, was no page, such as an image, and when the page could not be
    * read into its Formats in the time the request keeps for that, or at all,
-   * as one whose Formats nest past `maxPageDepth`, which the Engine logs: the error then still gives the page's status and Verdict.
+   * as one whose Formats nest past `maxPageDepth` or pass `maxFormatsLength`, which the Engine logs: the error then still gives the page's status and Verdict.
    */
   page: Schema.optionalKey(FetchData),
   ...afterAttempts

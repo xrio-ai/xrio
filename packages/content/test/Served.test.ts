@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { maxFormatsLength } from "@xrio/contract"
 import { Schema } from "effect"
 import { isPdf, mayBePdf, readServed, type ServedResponse } from "../src/Served.ts"
 
@@ -46,11 +47,11 @@ const shownAsText = (text: string) =>
     return !(code <= 0x08 || code === 0x0b || (code >= 0x0e && code <= 0x1a) || (code >= 0x1c && code <= 0x1f))
   }).join("")
 
-/** The page `readServed` makes of a response, failing the test for anything else. */
+/** The page `readServed` makes of a response, with its HTML, failing the test for anything else. */
 const pageOf = (response: ServedResponse) => {
   const read = readServed(response)
-  assert.strictEqual(read._tag, "Page")
-  return read._tag === "Page" ? { text: read.text, html: read.html } : { text: "", html: "" }
+  assert.isTrue(read._tag === "Page" && read.html !== undefined, read._tag)
+  return read._tag === "Page" ? { text: read.text, html: read.html ?? "" } : { text: "", html: "" }
 }
 
 describe("readServed", () => {
@@ -58,6 +59,29 @@ describe("readServed", () => {
     const html = "<!doctype html><title>Rivers</title><p>The river runs</p>"
     for (const type of ["text/html", "TEXT/HTML; charset=utf-8", "application/xhtml+xml"]) {
       assert.deepStrictEqual(pageOf(served(html, type)), { text: html, html })
+    }
+  })
+
+  it("makes no document of text whose document would be longer than the HTML Content parses, counted unmade", () => {
+    // `&` is five characters in the document: 6,710,876 of them, its tags
+    // and two letters come to the bound exactly, and a third letter passes it.
+    for (const [letters, made] of [["aa", true], ["aaa", false]] as const) {
+      const text = "&".repeat(6_710_876) + letters
+      const read = readServed(served(text, "text/plain"))
+      assert.isTrue(read._tag === "Page" && read.text === text)
+      const html = read._tag === "Page" ? read.html : undefined
+      assert.strictEqual(html === undefined, !made, letters)
+      if (html !== undefined) assert.strictEqual(html.length, maxFormatsLength)
+    }
+    // `<` and `>` are four characters each there: 8,388,595 of them and two
+    // letters come to the bound, and a third letter passes it.
+    for (const escaped of ["<", ">"]) {
+      for (const [letters, made] of [["aa", true], ["aaa", false]] as const) {
+        const read = readServed(served(escaped.repeat(8_388_595) + letters, "text/plain"))
+        const html = read._tag === "Page" ? read.html : undefined
+        assert.strictEqual(html === undefined, !made, `${escaped} ${letters}`)
+        if (html !== undefined) assert.strictEqual(html.length, maxFormatsLength)
+      }
     }
   })
 

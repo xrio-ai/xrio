@@ -22,7 +22,9 @@ const HeldPage = Schema.Int
 export class ContentRpcs extends RpcGroup.make(
   Rpc.make("Inspect", {
     payload: { page: HeldPage, source: Source, mode: ResolvedMode },
-    success: PageSignals,
+    // Whether the worker kept the page's parse for its render: it keeps none
+    // for a page whose Formats' parse passed the depth's bound.
+    success: Schema.Struct({ signals: PageSignals, held: Schema.Boolean }),
     error: ReadFailure
   }),
   Rpc.make("Render", {

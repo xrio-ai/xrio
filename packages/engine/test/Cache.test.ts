@@ -1031,6 +1031,43 @@ describe("Cache", () => {
       assert.strictEqual(yield* loads, 1)
     })))
 
+  it.effect("leaves a result kept before a page's Formats were bounded unread, and loads live without a warning", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      // The key the earlier format gave the request: its fields under the number 5.
+      const fetched = request()
+      const earlierKey = createHash("sha256").update(JSON.stringify([
+        5,
+        "",
+        new URL(fetched.url).href,
+        fetched.formats.toSorted(),
+        fetched.fullPage,
+        fetched.mode,
+        null,
+        null,
+        null,
+        null,
+        { default: true },
+        null
+      ])).digest("hex")
+      // A result in that format, which may hold Formats past the bound, kept in its row and its file.
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${earlierKey}, 0, ${hour})`
+      }))
+      yield* fileSystem.makeDirectory(`${directory}/cache`)
+      yield* fileSystem.writeFileString(
+        `${directory}/cache/${earlierKey}.json`,
+        JSON.stringify({ storedAt: 0, response: loaded("ok", "request-earlier") })
+      )
+      const { fetch, loads } = yield* fetchingThrough(yield* open(directory))
+      const live = yield* logging(fetch({ maxAgeMs: minute }))
+      assert.isFalse(live.value.meta.cached)
+      assert.deepStrictEqual(live.messages, [])
+      assert.strictEqual(yield* loads, 1)
+    })))
+
   it.effect("starts with a cache it cannot use, loads live, and says so only when a request allows a maximum age", () =>
     run(Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

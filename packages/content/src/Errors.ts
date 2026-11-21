@@ -1,9 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Format } from "@xrio/contract"
 import { Schema } from "effect"
 
 /** A page could not be read at all, or its URL is not an absolute http or https URL. */
 export class UnreadableContent extends Schema.TaggedError<UnreadableContent>()("UnreadableContent", {
   reason: Schema.String
+}) {}
+
+/**
+ * A page took more memory to read than a Content worker has: its worker ran
+ * out of heap reading it while holding no other page's parse, and so on the
+ * page alone.
+ */
+export class PageTooLarge extends Schema.TaggedError<PageTooLarge>()("PageTooLarge", {}) {}
+
+/**
+ * A page's Formats would be longer than one result holds, `maxFormatsLength`
+ * characters of JSON, or its text cannot be read for its Verdict, so none
+ * of them is returned. What `passed` its bound:
+ * a Format, as it was made; the page's HTML, which is not parsed when it is
+ * longer than the bound (`page`); the page's URLs, once made absolute,
+ * which every Format but `rawHtml` is made from (`absoluteUrls`); or the
+ * text its Verdict is read from, which the signals normalize as one string,
+ * past not the Formats' bound but the longest string JavaScript holds
+ * (`verdictText`), so that the page cannot be judged at all.
+ */
+export class FormatsTooLong extends Schema.TaggedError<FormatsTooLong>()("FormatsTooLong", {
+  passed: Schema.Union([Format, Schema.Literals(["page", "absoluteUrls", "verdictText"])]),
+  maxLength: Schema.Number
 }) {}
 
 /**
@@ -52,10 +76,18 @@ export const refusalMessage = (page: string, error: PageRefused): string =>
   `${page} ${refusalOf(error)}, more than Xrio parses`
 
 /**
- * Why Content could not read a page: it could not be read at all, or it
- * nests deeper, or makes more elements, than Content parses.
+ * Why Content could not read a page: it could not be read at all, it nests
+ * deeper, or makes more elements, than Content parses, its Formats or its
+ * HTML are longer than one result holds, or it takes more memory to read
+ * than a Content worker has.
  */
-export const ReadFailure = Schema.Union([UnreadableContent, PageTooDeep, PageTooManyElements])
+export const ReadFailure = Schema.Union([
+  UnreadableContent,
+  PageTooDeep,
+  PageTooManyElements,
+  FormatsTooLong,
+  PageTooLarge
+])
 export type ReadFailure = typeof ReadFailure.Type
 
 /**

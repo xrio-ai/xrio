@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ResolvedMode } from "@xrio/contract"
+import { maxFormatsLength, type ResolvedMode } from "@xrio/contract"
 import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
-import type { ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
+import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
   inspectPage,
@@ -16,8 +16,10 @@ import type { PageSignals } from "./Signals.ts"
 import * as Workers from "./Workers.ts"
 
 export {
+  FormatsTooLong,
   type PageRefused,
   PageTooDeep,
+  PageTooLarge,
   PageTooManyElements,
   ReadFailure,
   refusalMessage,
@@ -61,13 +63,19 @@ export class Content extends Context.Service<Content, {
    * `PageTooDeep` for a page that holds more elements open inside one another
    * than `maxPageDepth`, and with `PageTooManyElements` for one whose parse
    * makes more than `maxPageElements` gives for its length, as an
-   * inspection, which always parses, does.
+   * inspection, which always parses, does. It fails with `FormatsTooLong`
+   * when they would be longer than one result holds (`maxFormatsLength`),
+   * and, read in a worker, with `PageTooLarge` when the page alone takes more
+   * memory than a worker has.
    */
   readonly render: (source: Source, options: RenderOptions) => Effect.Effect<Rendered, ReadFailure>
   /**
    * Measures what the whole page shows, for judging its Verdict, as read in
    * `mode`, and keeps the page's parse for its render, where the render can
-   * use it (see `Inspected`), until the scope closes.
+   * use it (see `Inspected`), until the scope closes. It fails with
+   * `FormatsTooLong` for a page whose HTML is longer than Content parses
+   * (`page`), or whose shown text, normalized for its Verdict as one string,
+   * is longer than JavaScript holds (`verdictText`).
    */
   readonly inspect: (
     source: Source,
@@ -135,6 +143,17 @@ const renderedBy = <E>(render: Effect.Effect<RenderedPage, E>) =>
   render.pipe(Effect.flatMap(recorded), Effect.withSpan("Content.render"))
 
 /**
+ * Fails a page whose HTML is longer than `maxFormatsLength` characters, before
+ * it is parsed or handed to a worker: no result can hold its Formats but by
+ * leaving most of it out, and its parse alone can take more memory than a
+ * worker has, as a page of 100 MiB does.
+ */
+const refuseUnparsable = (source: Source): Effect.Effect<void, FormatsTooLong> =>
+  source.html.length > maxFormatsLength
+    ? Effect.fail(new FormatsTooLong({ passed: "page", maxLength: maxFormatsLength }))
+    : Effect.void
+
+/**
  * An inspected page as the calling process holds it: its signals, and the
  * render of the parse its inspection kept, each run inside `around`; the
  * first render takes the parse.
@@ -159,9 +178,10 @@ const heldInThisProcess = (
 
 /** Reads pages in the calling process, as `layer` does. */
 const inTheCallingProcess = {
-  render: (source: Source, options: RenderOptions) => renderedBy(renderPage(source, options)),
+  render: (source: Source, options: RenderOptions) =>
+    Effect.andThen(refuseUnparsable(source), renderedBy(renderPage(source, options))),
   inspect: (source: Source, { mode }: { readonly mode: ResolvedMode }) =>
-    inspectPage(source, mode).pipe(
+    Effect.andThen(refuseUnparsable(source), inspectPage(source, mode)).pipe(
       Effect.map((inspected): Inspected => {
         const held = heldInThisProcess(source, mode, inspected)
         return { signals: held.signals, render: (formats) => renderedBy(held.render(formats)) }
@@ -274,12 +294,18 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
     return Content.of({
       readPdf: pdfs.readPdf,
       render: (source, renderOptions) =>
-        renderedBy(hereOrInAWorker(source, renderPage(source, renderOptions), workers.render(source, renderOptions))),
+        renderedBy(Effect.andThen(
+          refuseUnparsable(source),
+          hereOrInAWorker(source, renderPage(source, renderOptions), workers.render(source, renderOptions))
+        )),
       inspect: (source, { mode }) =>
-        hereOrInAWorker(
-          source,
-          Effect.map(inspectPage(source, mode), (inspected) => heldInThisProcess(source, mode, inspected, inTurns)),
-          workers.inspect(source, mode)
+        Effect.andThen(
+          refuseUnparsable(source),
+          hereOrInAWorker(
+            source,
+            Effect.map(inspectPage(source, mode), (inspected) => heldInThisProcess(source, mode, inspected, inTurns)),
+            workers.inspect(source, mode)
+          )
         ).pipe(
           Effect.map(({ signals, render }): Inspected => ({
             signals,

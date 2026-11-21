@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
-import { FetchData, Format, ResolvedMode } from "@xrio/contract"
+import { FetchData, Format, maxFormatsLength, ResolvedMode } from "@xrio/contract"
 import { Effect, Result, Schema, Struct } from "effect"
 import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.ts"
-import { type PageRefused, UnreadableContent } from "./Errors.ts"
+import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
+import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
 import { type MainContent, mainContentOf, removedHeadingOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
@@ -18,7 +19,7 @@ import {
   madeNoscript,
   parseDocument
 } from "./Parsing.ts"
-import { serialize } from "./Serializing.ts"
+import { serializeWithin } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
 import { type PageSignals, signalsOf } from "./Signals.ts"
 import { textOf } from "./Text.ts"
@@ -29,7 +30,16 @@ import { textOf } from "./Text.ts"
  * browser built it, shadow roots included; read without one, it is what the
  * server sent, or for text such as JSON, the document a browser shows it in.
  */
-export const Source = Schema.Struct({ html: Schema.String, url: Schema.String })
+export const Source = Schema.Struct({
+  html: Schema.String,
+  url: Schema.String,
+  /**
+   * What a result's `rawHtml` holds of the page, when it is not `html`: the
+   * text the server sent, for a page a browser shows in a `<pre>`. It is
+   * what the bound counts for `rawHtml`, and what `rawHtml` is.
+   */
+  rawHtml: Schema.optionalKey(Schema.String)
+})
 export type Source = typeof Source.Type
 
 /** Which Formats to make of a page, and of how much of it. */
@@ -172,9 +182,14 @@ const mayParseOtherwise = (document: Document): boolean => madeNoscript(document
  * Parses a page as a browser running scripts or not, as `scripting` says,
  * with its shadow roots put where a browser shows them, or fails with
  * `PageTooDeep` or `PageTooManyElements` for a page that nests deeper, or
- * makes more elements, than `parseDocument` parses.
+ * makes more elements, than `parseDocument` parses, and with
+ * `FormatsTooLong` for one whose shadow roots, put in place and written
+ * out, are longer than the HTML Content parses (`maxFormatsLength`).
  */
-const parsePage = (html: string, options: { readonly scripting: boolean }): Result.Result<ParsedPage, PageRefused> =>
+const parsePage = (
+  html: string,
+  options: { readonly scripting: boolean }
+): Result.Result<ParsedPage, PageRefused | FormatsTooLong> =>
   Result.flatMap(parseDocument(html, options), (parsed) => {
     const otherwise = mayParseOtherwise(parsed)
     // Shadow content moved into its host can form what no parser builds,
@@ -182,9 +197,16 @@ const parsePage = (html: string, options: { readonly scripting: boolean }): Resu
     // fails on; parsed again, in the mode it was first read in, the page is
     // one a browser could have parsed. It is held to the bounds too, as the
     // page's first parse is: formatting a shadow root wraps around a slot is
-    // opened again there in each block slotted into it.
-    const document = flattenShadowRoots(parsed)
-      ? parseDocument(serialize(parsed, { ...options, keepQuirksMode: true }), options)
+    // opened again there in each block slotted into it, and to the length
+    // Content parses, since writing it out can make it longer than it was.
+    const document: Result.Result<Document, PageRefused | FormatsTooLong> = flattenShadowRoots(parsed)
+      ? Result.flatMap(
+        Result.fromNullishOr(
+          serializeWithin(parsed, { ...options, keepQuirksMode: true }, maxFormatsLength),
+          () => tooLong("page")
+        ),
+        (flattened) => parseDocument(flattened, options)
+      )
       : Result.succeed(parsed)
     return Result.map(document, (flattened) => ({ document: flattened, mayParseOtherwise: otherwise }))
   })
@@ -235,10 +257,44 @@ const pageUrlOf = (source: Source): Effect.Effect<URL, UnreadableContent> => {
 /** The page's `<body>`. Not `document.body`: in linkedom it adds a `<body>` to a page of frames. */
 const bodyOf = (document: Document): Element => document.querySelector("body") ?? document.documentElement
 
+/** The page's Formats are longer than one result holds, as what `passed` the bound says. */
+const tooLong = (passed: FormatsTooLong["passed"]) => new FormatsTooLong({ passed, maxLength: maxFormatsLength })
+
+/**
+ * What a call that makes what `passed` names failed with: a string longer
+ * than JavaScript holds, which a library that writes a Format whole meets
+ * before any count of ours can, means it passed the bound too.
+ */
+const madeTooLong = (passed: FormatsTooLong["passed"]) => (error: unknown) =>
+  error instanceof RangeError && error.message === "Invalid string length" ? tooLong(passed) : unreadable(error)
+
+/**
+ * What is left of `maxFormatsLength` as a page's Formats are made, each
+ * counted as JSON: `take` fails once a Format would pass it.
+ */
+const allowance = () => {
+  let left = maxFormatsLength
+  return {
+    left: () => left,
+    take: (format: Format, length: number): Effect.Effect<void, FormatsTooLong> => {
+      if (length > left) return Effect.fail(tooLong(format))
+      left -= length
+      return Effect.void
+    }
+  }
+}
+
 /**
  * Turns a page into the requested Formats. `parsed`, when given, is the page
  * already parsed as `options.mode` reads it, left as parsing built it, and
  * is cleaned in place; without it, the page is parsed here.
+ *
+ * The Formats, written as JSON, take at most `maxFormatsLength` characters
+ * together. Each is counted as it is made, in the order below, and the one
+ * that would pass the bound fails the render with `FormatsTooLong`, before
+ * the rest are made. The HTML that Markdown is made from, and the URLs the
+ * page has made absolute, are bounded at `maxFormatsLength` themselves, so
+ * that no step holds a page grown far past it.
  */
 export const renderPage = Effect.fn("Content.renderPage")(function*(
   source: Source,
@@ -249,7 +305,12 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] } = {}
   const page = (parsedHere: boolean, mainContent?: MainContentOutcome): RenderedPage =>
     mainContent === undefined ? { rendered, parsed: parsedHere } : { rendered, parsed: parsedHere, mainContent }
-  if (wanted.has("rawHtml")) rendered.rawHtml = source.html
+  const budget = allowance()
+  if (wanted.has("rawHtml")) {
+    const raw = source.rawHtml ?? source.html
+    yield* budget.take("rawHtml", jsonLength(raw))
+    rendered.rawHtml = raw
+  }
   if (![...wanted].some((format) => format !== "rawHtml")) return page(false)
 
   const pageUrl = yield* pageUrlOf(source)
@@ -260,7 +321,11 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const document = parsed ?? (yield* parse(source.html, { scripting: scriptsRan })).document
   const baseElement = baseOf(document, { scripting: scriptsRan })
   const base = baseUrlOf(baseElement, pageUrl)
-  yield* Effect.try({ try: () => clean(document, base, baseElement), catch: unreadable })
+  const cleanedWithin = yield* Effect.try({
+    try: () => clean(document, base, baseElement, maxFormatsLength),
+    catch: unreadable
+  })
+  if (!cleanedWithin) return yield* tooLong("absoluteUrls")
   const wantsMarkdown = wanted.has("markdown")
   const wantsText = wanted.has("text")
   // Readability reads a copy taken while `<noscript>` is still there, so that
@@ -281,18 +346,42 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     try: () => scriptsRan ? removeNoscript(document) : unwrapNoscript(document),
     catch: unreadable
   })
-  const cleaned = serialize(document, { scripting: scriptsRan })
-  if (wanted.has("html")) rendered.html = cleaned
-  if (wanted.has("links")) rendered.links = yield* Effect.try({ try: () => linksOf(document, base), catch: unreadable })
+  // Written whole only for `html`; otherwise only its length is needed, and
+  // a page longer than the bound is too long to search for main content.
+  // For `html`, each part is counted as JSON writes it, without the quotes,
+  // before it is written, so that the HTML stops at what is left of the
+  // bound as JSON.
+  const cleaned = yield* Effect.try({
+    try: () =>
+      wanted.has("html")
+        ? serializeWithin(document, { scripting: scriptsRan }, budget.left() - 2, "json")
+        : serializeWithin(document, { scripting: scriptsRan }, maxFormatsLength),
+    catch: madeTooLong("html")
+  })
+  if (wanted.has("html")) {
+    if (cleaned === undefined) return yield* tooLong("html")
+    yield* budget.take("html", jsonLength(cleaned))
+    rendered.html = cleaned
+  }
+  if (wanted.has("links")) {
+    const links = yield* Effect.try({ try: () => linksOf(document, base, budget.left()), catch: unreadable })
+    if (links === undefined) return yield* tooLong("links")
+    yield* budget.take("links", jsonArrayLength(links))
+    rendered.links = links
+  }
   if (wanted.has("metadata")) {
-    rendered.metadata = yield* Effect.try({ try: () => metadataOf(document, base), catch: unreadable })
+    const metadata = yield* Effect.try({ try: () => metadataOf(document, base), catch: unreadable })
+    // Counted without writing it, since its values can be written longer
+    // than JavaScript holds, as three that repeat one long `<meta>` can.
+    yield* budget.take("metadata", jsonObjectLength(metadata))
+    rendered.metadata = metadata
   }
   if (!wantsMarkdown && !wantsText) return page(parsedHere)
   yield* Effect.try({ try: () => removeTitles(document), catch: unreadable })
 
   const found = !wantsMainContent
     ? wholePage("fullPage")
-    : cleaned.length > largestPageForMainContent
+    : cleaned === undefined || cleaned.length > largestPageForMainContent
     ? wholePage("tooLarge")
     : copy === undefined
     ? wholePage("tooDeep")
@@ -301,14 +390,23 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const element = main?.element ?? bodyOf(document)
   const heading = main === undefined ? undefined : headingFor(document, main)
   if (wantsMarkdown) {
-    const markdown = yield* Effect.try({
-      try: () => htmlToMarkdown(serialize(element, { scripting: scriptsRan })).trim(),
-      catch: unreadable
+    const html = yield* Effect.try({
+      try: () => serializeWithin(element, { scripting: scriptsRan }, maxFormatsLength),
+      catch: madeTooLong("markdown")
     })
-    rendered.markdown = withHeading(markdown, heading === undefined ? undefined : `# ${escapeMarkdown(heading)}`)
+    if (html === undefined) return yield* tooLong("markdown")
+    const markdown = yield* Effect.try({ try: () => htmlToMarkdown(html).trim(), catch: madeTooLong("markdown") })
+    const withTitle = yield* Effect.try({
+      try: () => withHeading(markdown, heading === undefined ? undefined : `# ${escapeMarkdown(heading)}`),
+      catch: madeTooLong("markdown")
+    })
+    yield* budget.take("markdown", jsonLength(withTitle))
+    rendered.markdown = withTitle
   }
   if (wantsText) {
-    rendered.text = withHeading(yield* Effect.try({ try: () => textOf(element), catch: unreadable }), heading)
+    const text = yield* Effect.try({ try: () => withHeading(textOf(element), heading), catch: madeTooLong("text") })
+    yield* budget.take("text", jsonLength(text))
+    rendered.text = text
   }
   return page(parsedHere, found.outcome)
 })
@@ -353,7 +451,10 @@ export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: So
       Effect.catchTag("PageTooDeep", () => Effect.succeed(undefined))
     )
     : document
-  const signals = yield* Effect.try({ try: () => signalsOf(document), catch: unreadable })
+  // The signals read the page's shown text as one string, normalized, which
+  // a page within the bound can make longer than JavaScript holds: a single
+  // character can normalize to 18.
+  const signals = yield* Effect.try({ try: () => signalsOf(document), catch: madeTooLong("verdictText") })
   const inspected: InspectedPage = { signals, parsed: formatsParse }
   return inspected
 })

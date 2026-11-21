@@ -448,8 +448,8 @@ describe("Content.layerWorkers", () => {
         const [large, small] = yield* Effect.all([render(largeArticle(4)).pipe(Effect.flip), render(Pages.article)], {
           concurrency: "unbounded"
         })
-        assert(large._tag === "UnreadableContent")
-        assert.strictEqual(large.reason, "reading the page took more memory than its worker has")
+        // Its worker held no other page's parse, so the page alone took it.
+        assert.deepStrictEqual(large, new Content.PageTooLarge())
         assert.include(small.markdown ?? "", "How tides work")
         // Both workers read pages again, the one that started again included.
         const after = yield* Effect.all([render(Pages.article), render(Pages.article)], { concurrency: "unbounded" })
@@ -503,6 +503,176 @@ describe("Content.layerWorkers", () => {
         assert.strictEqual(small.markdown, "Hello world.")
         assert.strictEqual(spans.filter((span) => span.name === "Content.endWorker").length, 1)
       }).pipe(Effect.provide(Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }))),
+    60_000
+  )
+
+  it.live(
+    "reads a page once more when its worker ran out of memory holding another page's parse, which it reads again",
+    () =>
+      Effect.gen(function*() {
+        const warnings: Array<string> = []
+        const collected = Logger.make((entry) => {
+          if (entry.logLevel === "Warn") warnings.push(String(entry.message))
+        })
+        yield* Effect.scoped(Effect.gen(function*() {
+          const content = yield* Content.Content
+          // The worker holds this page's parse for its render.
+          const held = yield* content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" })
+          const large = yield* content.render({ html: largeArticle(4), url: pageUrl }, {
+            formats: ["markdown"],
+            fullPage: false,
+            mode: "headless"
+          }).pipe(Effect.flip)
+          // Read once more, alone in the worker started again, which runs out too.
+          assert.deepStrictEqual(large, new Content.PageTooLarge())
+          const after = Date.now() + 5_000
+          while (warnings.length < 2 && Date.now() < after) yield* Effect.sleep(Duration.millis(50))
+          assert.strictEqual(warnings.length, 2)
+          // The page whose parse went with the worker is parsed again for its render.
+          const rendered = yield* held.render({ formats: ["markdown"], fullPage: false })
+          assert.include(rendered.markdown ?? "", "How tides work")
+        })).pipe(
+          Effect.provide(
+            Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }).pipe(Layer.provide(Logger.layer([collected])))
+          )
+        )
+      }),
+    60_000
+  )
+
+  it.live(
+    "reads a page that ran its worker out of memory beside another page's parse, and fits alone, on its second read",
+    () =>
+      Effect.gen(function*() {
+        const ends: Array<string> = []
+        const counted = Logger.make((entry) => {
+          if (entry.logLevel === "Warn") ends.push(String(entry.message))
+        })
+        yield* Effect.scoped(Effect.gen(function*() {
+          const content = yield* Content.Content
+          // 64 MB of heap holds the parse of this page, and reads either
+          // page alone, but not the second beside the first's parse.
+          yield* content.inspect({ html: largeArticle(0.6), url: pageUrl }, { mode: "headless" })
+          const rendered = yield* content.render({ html: largeArticle(0.5), url: pageUrl }, {
+            formats: ["markdown"],
+            fullPage: false,
+            mode: "headless"
+          })
+          assert.include(rendered.markdown ?? "", "Section 1")
+          // Its first read ended the worker, and the second, alone, read it.
+          const after = Date.now() + 5_000
+          while (ends.length < 1 && Date.now() < after) yield* Effect.sleep(Duration.millis(50))
+          assert.strictEqual(ends.length, 1)
+        })).pipe(
+          Effect.provide(
+            Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }).pipe(Layer.provide(Logger.layer([counted])))
+          )
+        )
+      }),
+    60_000
+  )
+
+  it.live(
+    "keeps a parse held when its render is cut short before the worker takes it, so a page that then runs out is read again",
+    () =>
+      Effect.gen(function*() {
+        const ends: Array<string> = []
+        const counted = Logger.make((entry) => {
+          if (entry.logLevel === "Warn") ends.push(String(entry.message))
+        })
+        yield* Effect.scoped(Effect.gen(function*() {
+          const content = yield* Content.Content
+          const markdown = { formats: ["markdown"], fullPage: false, mode: "headless" } as const
+          const held = yield* content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" })
+          // A page that keeps the worker busy, and the held page's render
+          // waiting behind it, cut short before the worker takes the parse.
+          const busy = yield* Effect.forkChild(content.render({ html: largeArticle(0.5), url: pageUrl }, markdown))
+          yield* Effect.sleep(Duration.millis(20))
+          const waiting = yield* Effect.forkChild(held.render({ formats: ["markdown"], fullPage: false }))
+          yield* Effect.sleep(Duration.millis(20))
+          yield* Fiber.interrupt(waiting)
+          yield* Fiber.join(busy)
+          // The worker still holds that parse, so a page that runs it out of
+          // memory may not have done so alone: it is read once more, and
+          // runs out again, two ends.
+          const large = yield* content.render({ html: largeArticle(4), url: pageUrl }, markdown).pipe(Effect.flip)
+          assert.deepStrictEqual(large, new Content.PageTooLarge())
+          const after = Date.now() + 5_000
+          while (ends.length < 2 && Date.now() < after) yield* Effect.sleep(Duration.millis(50))
+          assert.strictEqual(ends.length, 2)
+        })).pipe(
+          Effect.provide(
+            Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }).pipe(Layer.provide(Logger.layer([counted])))
+          )
+        )
+      }),
+    60_000
+  )
+
+  it.live(
+    "counts no parse held for an inspection whose page the worker kept none of, so a page that then runs out is read once",
+    () =>
+      Effect.gen(function*() {
+        const ends: Array<string> = []
+        const counted = Logger.make((entry) => {
+          if (entry.logLevel === "Warn") ends.push(String(entry.message))
+        })
+        yield* Effect.scoped(Effect.gen(function*() {
+          const content = yield* Content.Content
+          // 100 distinct `<b>`s left open in a `<noscript>`, then 4,000 divs:
+          // within the depth's bound with scripting on, where the `<noscript>`
+          // holds them as text, and past it with scripting off, as its Formats
+          // parse it, where the parser opens them again under the divs. The
+          // worker keeps no parse of it.
+          const page = `<!doctype html><body><noscript>${
+            Array.from({ length: 100 }, (_, n) => `<b class=${n}>`).join("")
+          }</noscript>${"<div>".repeat(maxPageDepth - 96)}x`
+          yield* content.inspect({ html: page, url: pageUrl }, { mode: "http" })
+          const large = yield* content.render({ html: largeArticle(4), url: pageUrl }, {
+            formats: ["markdown"],
+            fullPage: false,
+            mode: "headless"
+          }).pipe(Effect.flip)
+          // The worker held nothing else, so the page ran it out alone: one end.
+          assert.deepStrictEqual(large, new Content.PageTooLarge())
+          const after = Date.now() + 3_000
+          while (Date.now() < after) yield* Effect.sleep(Duration.millis(100))
+          assert.strictEqual(ends.length, 1)
+        })).pipe(
+          Effect.provide(
+            Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }).pipe(Layer.provide(Logger.layer([counted])))
+          )
+        )
+      }),
+    60_000
+  )
+
+  it.live(
+    "reads a page that ran its worker out of memory once more before an inspection waiting for that worker",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        // The worker holds this page's parse, so the large page's first read
+        // ran out beside another page's, and it is read once more.
+        yield* content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" })
+        // An inspection waits for the worker meanwhile. Were it to run before
+        // that second read, the worker started again would hold its parse,
+        // and the large page's end could not be put down to the page alone.
+        const [large, waiting] = yield* Effect.all([
+          content.render({ html: largeArticle(4), url: pageUrl }, {
+            formats: ["markdown"],
+            fullPage: false,
+            mode: "headless"
+          }).pipe(Effect.flip),
+          Effect.andThen(
+            Effect.sleep(Duration.millis(50)),
+            content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" })
+          )
+        ], { concurrency: "unbounded" })
+        assert.deepStrictEqual(large, new Content.PageTooLarge())
+        const rendered = yield* waiting.render({ formats: ["markdown"], fullPage: false })
+        assert.include(rendered.markdown ?? "", "How tides work")
+      }).pipe(Effect.scoped, Effect.provide(Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }))),
     60_000
   )
 

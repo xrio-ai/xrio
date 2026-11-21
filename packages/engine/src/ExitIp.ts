@@ -99,6 +99,14 @@ export const check = Effect.fn("ExitIp.check")(
     effect.pipe(
       Effect.catchTag("UnreadableContent", (error) => Effect.fail(unknown(error.reason))),
       Effect.catchTag(
+        "FormatsTooLong",
+        () => Effect.fail(unknown("the endpoint's page is longer than one result holds"))
+      ),
+      Effect.catchTag(
+        "PageTooLarge",
+        () => Effect.fail(unknown("the endpoint's page takes more memory to read than a worker has"))
+      ),
+      Effect.catchTag(
         ["PageTooDeep", "PageTooManyElements"],
         (error) => Effect.fail(unknown(Content.refusalMessage("the endpoint's answer", error)))
       ),

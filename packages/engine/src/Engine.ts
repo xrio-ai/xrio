@@ -4,7 +4,7 @@ import { defaultJobMaxStoredBytes, defaultJobRetentionMs } from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
 import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
-import { availableParallelism } from "node:os"
+import { availableParallelism, totalmem } from "node:os"
 import * as Batcher from "./Batcher.ts"
 import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
@@ -101,13 +101,46 @@ export const JobSettings = Schema.Struct({
 /** The job settings as settings give them, each one left out taking its default. */
 export type JobSettingsInput = typeof JobSettings.Encoded
 
-// How many worker processes turn pages into Formats when the settings name no
-// number: one for each processor but the one the Engine's own thread keeps,
-// and no more than the pages the job queue fetches at once by default, since
-// each worker is a process of its own, which takes about 115 MB once it has
-// read a page. The first starts with the Engine, and each other one when
-// pages need it.
-const defaultContentWorkers = () => Math.min(defaultJobPagesAtOnce, Math.max(1, availableParallelism() - 1))
+/**
+ * The JavaScript heap of each Content worker, in megabytes: 2 GiB on every
+ * machine, rather than the one Node gives a process, which it sets from the
+ * machine's memory (4 GiB on a machine of 16 GiB or more). So the pages a
+ * worker cannot read for their size are the same everywhere, and, measured,
+ * every page a heap of 4 GiB read, one of 2 GiB read too.
+ */
+export const contentWorkerHeapMb = 2048
+
+/**
+ * The most memory one Content worker holds at its heap's limit, with room
+ * above the most measured: what each worker is counted to take when the
+ * Engine sets how many there are. 4 GiB: with a heap of 2 GiB, the most a
+ * worker was measured to hold, reading ten pages of 4 MiB of short elements
+ * among the Engine's workers, was 3,221 MiB resident: more than its heap,
+ * for what it holds outside it.
+ */
+export const contentWorkerMemory = 4 * 2 ** 30
+
+/**
+ * The memory the Engine's process may use, of a machine of `machine` bytes
+ * whose container or control group limits the process to `constrained`, as
+ * `process.constrainedMemory()` gives it: that limit when there is one below
+ * the machine's, and otherwise the machine's memory. A process with no limit
+ * reads 0, and one whose limit is above the machine's memory reads that.
+ */
+export const usableMemory = (machine: number, constrained: number): number =>
+  constrained > 0 && constrained < machine ? constrained : machine
+
+/**
+ * How many worker processes turn pages into Formats when the settings name
+ * no number: one for each processor but the one the Engine's own thread
+ * keeps, no more than the pages the job queue fetches at once by default,
+ * and no more than fit in half of `memory`, each counted at
+ * `contentWorkerMemory`, so that pages made to take a worker's whole heap
+ * cannot take more than half of what the Engine may use; and one at least.
+ * The first starts with the Engine, and each other one when pages need it.
+ */
+export const defaultContentWorkers = (memory: number, processors: number): number =>
+  Math.max(1, Math.min(defaultJobPagesAtOnce, processors - 1, Math.floor(memory / 2 / contentWorkerMemory)))
 
 /**
  * How many worker processes turn pages into Formats: a whole number from 0 to
@@ -120,17 +153,61 @@ export class InvalidContentWorkers extends Schema.TaggedError<InvalidContentWork
   reason: Schema.String
 }) {}
 
+/** The machine the Engine runs on, as `contentWorkersFor` reads it. */
+export interface ContentMachine {
+  /** The machine's memory, in bytes (`os.totalmem()`). */
+  readonly memory: number
+  /** The limit on the process's memory, in bytes, or 0 for none (`process.constrainedMemory()`). */
+  readonly constrained: number
+  /** Its processors (`os.availableParallelism()`). */
+  readonly processors: number
+}
+
 /**
- * The Content service, reading pages in `workers` worker processes, or with
- * none, on the Engine's own thread.
+ * How the Engine runs its Content workers for the setting `workers` on
+ * `machine`: how many, the number given or else `defaultContentWorkers` of
+ * the memory the Engine may use (`usableMemory`); each one's heap in
+ * megabytes, `contentWorkerHeapMb`; and whether to warn that those workers at
+ * their limit could take more than half that memory, as a number given may,
+ * and as the one worker a machine of less than 8 GiB still gets does. With 0
+ * workers there is no heap to give and nothing to warn of, though nothing
+ * bounds what a page takes then but the Engine's own heap.
+ */
+export const contentWorkersFor = (workers: number | undefined, machine: ContentMachine) => {
+  const memory = usableMemory(machine.memory, machine.constrained)
+  const size = workers ?? defaultContentWorkers(memory, machine.processors)
+  return { size, heapMb: contentWorkerHeapMb, memory, warn: size > 0 && size * contentWorkerMemory > memory / 2 }
+}
+
+/**
+ * The Content service, reading pages in worker processes, or with none, on
+ * the Engine's own thread, as `contentWorkersFor` sets them for this
+ * machine, warning once as it starts when it says to.
  */
 const contentLayer = (workers: number | undefined) =>
-  Layer.unwrap(
-    Schema.decodeEffect(ContentWorkers)(workers ?? defaultContentWorkers()).pipe(
-      Effect.mapError((error) => new InvalidContentWorkers({ reason: error.message })),
-      Effect.map((size) => size === 0 ? Content.layer : Content.layerWorkers({ size }))
+  Layer.unwrap(Effect.gen(function*() {
+    const plan = contentWorkersFor(workers, {
+      memory: totalmem(),
+      constrained: process.constrainedMemory(),
+      processors: availableParallelism()
+    })
+    const size = yield* Schema.decodeEffect(ContentWorkers)(plan.size).pipe(
+      Effect.mapError((error) => new InvalidContentWorkers({ reason: error.message }))
     )
-  )
+    if (size === 0) return Content.layer
+    if (plan.warn) {
+      yield* Effect.logWarning(
+        "The Content workers, at their limit, could take more than half the memory the Engine may use"
+      ).pipe(
+        Effect.annotateLogs({
+          workers: size,
+          workerMemoryMiB: Math.round(contentWorkerMemory / 2 ** 20),
+          usableMemoryMiB: Math.round(plan.memory / 2 ** 20)
+        })
+      )
+    }
+    return Content.layerWorkers({ size, heapMb: plan.heapMb })
+  }))
 
 /**
  * The longest body, in MiB, a Fetch reads of one response, once the browser
@@ -216,7 +293,7 @@ export interface EngineOptions {
    * their Verdicts, so that reading a large page, which can take seconds,
    * does not hold the Engine's own thread, and the pages of Fetches that end
    * together are read side by side: from 0 to 64, where 0 reads every page on
-   * the Engine's thread, and by default one for each processor but one, at
+   * the Engine's thread, and by default as many as the paragraph below gives, at
    * most 4. Each worker is a process of its own, given an empty environment
    * and only the pages it reads. A page of fewer than 1,024 characters is
    * read on the Engine's thread when the worker it would go to is not
@@ -245,12 +322,21 @@ export interface EngineOptions {
    * text shows or the page's time runs out. So two attempts waiting for text
    * can ask for about twenty such reads a second. Each such check renders the
    * whole page's text and searches for no main content, so it takes less than
-   * a whole read. A page that runs its worker out of memory fails its Fetch
-   * with `Internal`, and a page whose Fetch runs out of time while it is read
-   * ends its worker, the Fetch ending at its time with `Timeout`; either way
-   * the worker starts again for the pages that follow. With 0, nothing ends a
-   * page's reading: it holds the Engine's thread until it is done, however
-   * long that takes, and every other Fetch waits meanwhile.
+   * a whole read.
+   *
+   * Each worker has a heap of 2 GiB (`contentWorkerHeapMb`). By default, one
+   * for each processor but one, at most 4, and no more than fit in half the
+   * memory the Engine's process may use, its container's limit when it has
+   * one, each counted at `contentWorkerMemory`; one at least. A number given
+   * is kept, and the Engine warns as it starts when those workers at their
+   * limit could take more than half that memory. A page that alone runs its
+   * worker out of memory fails its Fetch with `InvalidRequest`, and a page
+   * whose Fetch runs out of time while it is read ends its worker, the Fetch
+   * ending at its time with `Timeout`; either way the worker starts again for
+   * the pages that follow. With 0, nothing bounds what reading a page takes
+   * but the Engine's own heap, and nothing ends a page's reading: it holds
+   * the Engine's thread until it is done, however long that takes, and every
+   * other Fetch waits meanwhile.
    */
   readonly contentWorkers?: number
   /**

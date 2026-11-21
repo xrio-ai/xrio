@@ -50,7 +50,7 @@ const handlers = ContentRpcs.toLayer({
     inspectPage(source, mode).pipe(
       Effect.map(({ signals, parsed }) => {
         if (parsed !== undefined) held.set(page, parsed)
-        return signals
+        return { signals, held: parsed !== undefined }
       })
     ),
   Render: ({ page, source, options }) => Effect.suspend(() => renderPage(source, options, take(page))),

@@ -32,8 +32,18 @@ const absoluteUrl = (value: string, base: URL): string | undefined => {
  * nothing and goes. An image left without a source takes the one a script
  * would have loaded, or else becomes its alternative text, as a browser
  * shows an image it cannot load.
+ *
+ * Gives false, and stops partway, once the URLs it has written are longer,
+ * together, than those they replaced by more than `maxGrowth` characters: a
+ * page that names a long base once can have each of many short URLs written
+ * at that length, and so grow far past its own length.
  */
-export const absolutizeUrls = (root: Document | Element, base: URL): void => {
+export const absolutizeUrls = (
+  root: Document | Element,
+  base: URL,
+  maxGrowth: number = Number.POSITIVE_INFINITY
+): boolean => {
+  let growth = 0
   for (const element of root.querySelectorAll(urlAttributes.map((name) => `[${name}]`).join(", "))) {
     // The base itself was resolved against the page's URL, not against itself.
     if (element.localName === "base") continue
@@ -41,17 +51,28 @@ export const absolutizeUrls = (root: Document | Element, base: URL): void => {
       const value = element.getAttribute(name)
       if (value === null) continue
       const url = name === "href" && value.trim() === "" ? base.href : absoluteUrl(value, base)
-      if (url === undefined) element.removeAttribute(name)
-      else element.setAttribute(name, url)
+      if (url === undefined) {
+        element.removeAttribute(name)
+        continue
+      }
+      element.setAttribute(name, url)
+      growth += Math.max(0, url.length - value.length)
+      if (growth > maxGrowth) return false
     }
   }
   for (const image of root.querySelectorAll("img:not([src])")) {
     const lazy = lazySources
       .map((name) => absoluteUrl(image.getAttribute(name) ?? "", base))
       .find((url) => url !== undefined)
-    if (lazy !== undefined) image.setAttribute("src", lazy)
-    else image.replaceWith(image.ownerDocument.createTextNode(image.getAttribute("alt") ?? ""))
+    if (lazy === undefined) {
+      image.replaceWith(image.ownerDocument.createTextNode(image.getAttribute("alt") ?? ""))
+      continue
+    }
+    image.setAttribute("src", lazy)
+    growth += lazy.length
+    if (growth > maxGrowth) return false
   }
+  return true
 }
 
 /** Removes the elements whose content a page never shows: scripts, styles and templates. */
@@ -68,19 +89,35 @@ const removeUnshown = (document: Document): void => {
  * `unwrapNoscript` takes it out afterwards. Hidden elements stay: in the
  * whole page, what a page hides can be content a reader opens, such as a
  * collapsed answer, while the main content follows Readability, which leaves
- * hidden elements out.
+ * hidden elements out. Gives false, and stops partway, once its URLs made
+ * absolute have lengthened the page by more than `maxGrowth` characters, as
+ * `absolutizeUrls` says, the base's own `href`, written as `base`, counted
+ * first.
  */
-export const clean = (document: Document, base: URL, baseElement: Element | undefined): void => {
+export const clean = (
+  document: Document,
+  base: URL,
+  baseElement: Element | undefined,
+  maxGrowth: number = Number.POSITIVE_INFINITY
+): boolean => {
   removeUnshown(document)
   for (const node of descendantsOf(document)) {
     if (isComment(node)) node.remove()
   }
-  // The base that counts is written as the absolute URL it means.
-  for (const element of document.querySelectorAll("base[href]")) {
+  // The base that counts is written as the absolute URL it means, which can
+  // be several times as long, as a URL percent-encodes what it holds: its
+  // growth counts when it is written, and not for a base the cleaning above
+  // removed with what held it, such as a `<style>`.
+  const bases = [...document.querySelectorAll("base[href]")]
+  const baseGrowth = baseElement !== undefined && bases.includes(baseElement)
+    ? Math.max(0, base.href.length - (baseElement.getAttribute("href") ?? "").length)
+    : 0
+  if (baseGrowth > maxGrowth) return false
+  for (const element of bases) {
     if (element === baseElement) element.setAttribute("href", base.href)
     else element.removeAttribute("href")
   }
-  absolutizeUrls(document, base)
+  return absolutizeUrls(document, base, maxGrowth - baseGrowth)
 }
 
 /**

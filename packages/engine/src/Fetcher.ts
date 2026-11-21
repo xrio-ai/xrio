@@ -15,6 +15,7 @@ import {
   ForbiddenTarget,
   Internal,
   InvalidRequest,
+  maxFormatsLength,
   type Meta,
   NavigationFailed,
   type ResolvedMode,
@@ -463,6 +464,44 @@ export const headedRefused = (error: HeadedUnavailable) =>
 /** The error for a Session that cannot present the operating system asked for. */
 export const osRefused = (error: OsUnavailable) =>
   new InvalidRequest({ message: `Cannot present ${error.os}: ${error.reason}` })
+
+/**
+ * What a page whose Formats would be longer than one result holds reports:
+ * the bound, the Format that passed it, and that fewer may fit; or, for a
+ * page whose text cannot be read for its Verdict (`verdictText`), that it
+ * cannot be judged.
+ */
+const formatsRefusedMessage = (error: Content.FormatsTooLong): string => {
+  const most = error.maxLength.toLocaleString("en-US")
+  switch (error.passed) {
+    case "page":
+      return `The page's HTML is longer than one result holds (${most} characters), so no Format of it can be made`
+    case "absoluteUrls":
+      return `The page is longer than one result holds (${most} characters of JSON) once its URLs are made absolute, so no Format but rawHtml can be made of it`
+    case "verdictText":
+      return "The page's text, as its Verdict reads it, is longer than one string holds once normalized, so the page cannot be judged and no Format of it can be made"
+    default:
+      return `The page's Formats are longer than one result holds (${most} characters of JSON): ${error.passed} passed it; ask for fewer Formats`
+  }
+}
+
+/** What a page that alone takes more memory to read than a Content worker has reports. */
+const pageTooLargeMessage =
+  "The page takes more memory to read than a Content worker has, so no Format of it can be made"
+
+/**
+ * What a text response, such as `text/plain` or JSON, reports when the
+ * document a browser shows it in is longer than the HTML Content parses: in
+ * it `&` takes five characters, and `<` and `>` four.
+ */
+const textTooLongMessage = (page: string) =>
+  `${page} is text whose document, as a browser shows it, is longer than the HTML Xrio parses (${
+    maxFormatsLength.toLocaleString("en-US")
+  } characters, in which & takes five and < and > four), so no Format of it can be made`
+
+/** The error for a page refused with `FormatsTooLong`, as `formatsRefusedMessage` says it. */
+export const formatsRefused = (error: Content.FormatsTooLong) =>
+  new InvalidRequest({ message: formatsRefusedMessage(error) })
 
 /** The error for a PDF whose text cannot be read, which says why. */
 export const pdfRefused = (url: string, error: Content.UnreadablePdf) => {
@@ -1208,11 +1247,6 @@ interface Fetched {
   readonly verdict: VerdictName
   /** The page as inspected for its Verdict, which renders from the same parse. */
   readonly inspected: Content.Inspected
-  /**
-   * The HTML before cleaning: the document as the browser built it, or in
-   * `http` Mode what the server sent; for a PDF, the HTML made of its text.
-   */
-  readonly rawHtml: string
   /** The page as rendered, when the request asked for it. */
   readonly screenshot?: ScreenshotData | undefined
   /** What the request's scripts returned, in the order they ran, when it has any. */
@@ -1240,12 +1274,11 @@ interface Fetched {
 const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page: Fetched) {
   // A PDF has no menus or other parts around its content to leave out.
   const rendered = yield* page.inspected.render({ formats: request.formats, fullPage: request.fullPage || page.pdf })
-  // In `http` Mode, the HTML before cleaning is what the server sent, even
-  // text the page shows in a `<pre>`; for a PDF, the HTML made of its text.
+  // `rawHtml` is Content's: in `http` Mode what the server sent, even text
+  // the page shows in a `<pre>`; for a PDF, the HTML made of its text.
   const data: FetchData = {
     url: page.url,
     ...rendered,
-    ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }),
     ...(page.screenshot === undefined ? {} : { screenshot: page.screenshot }),
     ...(page.scripts !== undefined && Arr.isReadonlyArrayNonEmpty(page.scripts) ? { scripts: page.scripts } : {})
   }
@@ -1317,7 +1350,13 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
       Effect.catch((error) =>
         leftOut(
           `it could not be read into its Formats: ${
-            error._tag === "UnreadableContent" ? error.reason : `it ${Content.refusalOf(error)}`
+            error._tag === "UnreadableContent"
+              ? error.reason
+              : error._tag === "FormatsTooLong"
+              ? `its Formats are longer than one result holds (${error.passed} passed the bound)`
+              : error._tag === "PageTooLarge"
+              ? "it takes more memory to read than a Content worker has"
+              : `it ${Content.refusalOf(error)}`
           }`
         )
       ),
@@ -1595,6 +1634,8 @@ export type DiagnosisFailure =
   | Page.UnreadableEvent
   | Page.PageCrashed
   | Content.UnreadableContent
+  | Content.FormatsTooLong
+  | Content.PageTooLarge
   | Content.PageTooDeep
   | Content.PageTooManyElements
   | Page.InvalidSelector
@@ -1602,10 +1643,15 @@ export type DiagnosisFailure =
 /**
  * The errors of a diagnosis that it, and a Fetch, report as `Internal`: all
  * but a crashed renderer, which is `NavigationFailed`, and a selector the
- * browser cannot read, the caller's mistake, and a page that nests deeper,
- * or makes more elements, than Xrio parses, each `InvalidRequest`.
+ * browser cannot read, the caller's mistake, a page that nests deeper, or
+ * makes more elements, than Xrio parses, and a page whose Formats are longer
+ * than one result holds, whose text cannot be read for its Verdict, or that
+ * takes more memory to read than a Content worker has, each `InvalidRequest`.
  */
-type InternalFailure = Exclude<DiagnosisFailure, Page.PageCrashed | Page.InvalidSelector | Content.PageRefused>
+type InternalFailure = Exclude<
+  DiagnosisFailure,
+  Page.PageCrashed | Page.InvalidSelector | Content.PageRefused | Content.FormatsTooLong | Content.PageTooLarge
+>
 
 /**
  * The message of the `Internal` error a Fetch reports for each of these
@@ -1720,9 +1766,11 @@ const parseRefusal = (page: string, error: Content.PageRefused) =>
 /**
  * A typed operation failure, without browser protocol payloads: a crashed
  * renderer is `NavigationFailed` with `PAGE_CRASHED`, a selector the browser
- * cannot read and a page that nests deeper, or makes more elements, than
- * Xrio parses are `InvalidRequest`, as in a Fetch, and every other error is `Internal`, with
- * the message a Fetch's `Internal` gives it.
+ * cannot read, a page that nests deeper, or makes more elements, than Xrio
+ * parses, and a page whose Formats are longer than one result holds, whose
+ * text cannot be read for its Verdict, or that takes more memory to read
+ * than a Content worker has are `InvalidRequest`, as in a Fetch, and every
+ * other error is `Internal`, with the message a Fetch's `Internal` gives it.
  */
 export const diagnosticError = (error: DiagnosisFailure): NonNullable<DiagnosticResult["error"]> =>
   error._tag === "PageCrashed"
@@ -1731,6 +1779,10 @@ export const diagnosticError = (error: DiagnosisFailure): NonNullable<Diagnostic
     ? { type: "InvalidRequest", message: selectorRefused(error) }
     : error._tag === "PageTooDeep" || error._tag === "PageTooManyElements"
     ? { type: "InvalidRequest", message: parseRefusal("The page", error) }
+    : error._tag === "FormatsTooLong"
+    ? { type: "InvalidRequest", message: formatsRefusedMessage(error) }
+    : error._tag === "PageTooLarge"
+    ? { type: "InvalidRequest", message: pageTooLargeMessage }
     : { type: "Internal", message: internalMessage(error) }
 
 /**
@@ -2035,7 +2087,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
       return {
         navigation,
         response,
-        source,
         pdf,
         drawnSizes,
         ...yield* keep(inspect(source, response, "headless", drawnSizes))
@@ -3234,7 +3285,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * longer than the Fetcher reads with `BodyTooLarge`, a response that is no
    * page `NotAPage` unless it is a refusal, judged as a page that shows
    * nothing and returned as one, as any block is, and a file to download
-   * `InvalidRequest`. A refusal settles the Fetch through
+   * `InvalidRequest`, as is text whose `<pre>` document, as a browser shows
+   * it, would be longer than the HTML Content parses, before its Verdict is
+   * read. A refusal settles the Fetch through
    * `refused` as soon as it is judged, so that a time limit reached as the
    * Playbook learns of it, or as its Session closes, still says what the
    * site did.
@@ -3264,19 +3317,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
         : served._tag === "NotAPage"
         ? ""
         : served.html
-      const source = { html, url }
+      if (html === undefined) return yield* new InvalidRequest({ message: textTooLongMessage(withoutQuery(url)) })
+      // A page shown in a `<pre>` is counted for `rawHtml` as the text the
+      // result holds, not as the document made of it.
+      const source = served._tag === "Page" && served.text !== html
+        ? { html, url, rawHtml: served.text }
+        : { html, url }
       // `http` Mode lays nothing out, so nothing is drawn.
       const { verdict, inspected } = yield* keep(inspect(source, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) yield* refused({ url, status, verdict })
       if (served._tag === "NotAPage") {
         if (!isBlock(verdict)) return yield* new NotAPage({ url, mediaType: served.mediaType })
-        const refusal: Fetched = { url, status, verdict, inspected, rawHtml: "", pdf: false, noPage: true }
+        const refusal: Fetched = { url, status, verdict, inspected, pdf: false, noPage: true }
         return refusal
       }
-      const fetched: Fetched = served._tag === "Pdf"
-        ? { url, status, verdict, inspected, rawHtml: html, pdf: true }
-        : { url, status, verdict, inspected, rawHtml: served.text, pdf: false }
+      const fetched: Fetched = { url, status, verdict, inspected, pdf: served._tag === "Pdf" }
       return fetched
     }
   )
@@ -3423,13 +3479,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
         notGot
       )
       if (ended._tag === "NotGot") return ended.value
-      const { navigation, pdf, response, source, verdict, inspected, screenshot, scripts } = ended.value
+      const { navigation, pdf, response, verdict, inspected, screenshot, scripts } = ended.value
       const fetched: Fetched = {
         url: navigation.url,
         status: response.status,
         verdict,
         inspected,
-        rawHtml: source.html,
         pdf,
         screenshot,
         scripts
@@ -3706,6 +3761,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ["PageTooDeep", "PageTooManyElements"],
         (error) => Effect.fail(new InvalidRequest({ message: parseRefusal(withoutQuery(url), error) }))
       ),
+      Effect.catchTag("FormatsTooLong", (error) => Effect.fail(formatsRefused(error))),
+      Effect.catchTag("PageTooLarge", () => Effect.fail(new InvalidRequest({ message: pageTooLargeMessage }))),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTag("BodyTooLarge", (error) => Effect.fail(bodyRefused(error))),
       Effect.catchTags(failures()),

@@ -78,14 +78,16 @@ export class Cache extends Context.Service<Cache, {
  * changes what a Fetch returns, and of the Engine's own such settings,
  * `partition`. The first element numbers this choice and the format of the
  * result kept under it, so that changing either later leaves the entries of
- * the old one unread rather than misread: 5 since a result may carry a
- * Screenshot, which a request's key names, and 4 before since a request's
- * actions count. Whether a block carries its page (`blockedPage`) does not
+ * the old one unread rather than misread: 6 since a page's Formats are
+ * bounded (`maxFormatsLength`), so that a result kept before, which may pass
+ * the bound, is never served; 5 before since a result may carry a
+ * Screenshot, which a request's key names, and 4 before that since a
+ * request's actions count. Whether a block carries its page (`blockedPage`) does not
  * count, since a block is never kept.
  */
 export const keyOf = (request: FetchRequest, partition = ""): string =>
   createHash("sha256").update(JSON.stringify([
-    5,
+    6,
     partition,
     new URL(request.url).href,
     request.formats.toSorted(),
