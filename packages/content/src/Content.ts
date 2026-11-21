@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ResolvedMode } from "@xrio/contract"
-import { Context, Effect, Layer, type Scope } from "effect"
+import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
 import type { ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
@@ -121,22 +121,37 @@ const recorded = Effect.fnUntraced(function*(page: RenderedPage) {
 const renderedBy = <E>(render: Effect.Effect<RenderedPage, E>) =>
   render.pipe(Effect.flatMap(recorded), Effect.withSpan("Content.render"))
 
+/**
+ * An inspected page as the calling process holds it: its signals, and the
+ * render of the parse its inspection kept, each run inside `around`; the
+ * first render takes the parse.
+ */
+const heldInThisProcess = (
+  source: Source,
+  mode: ResolvedMode,
+  { signals, parsed }: { readonly signals: PageSignals; readonly parsed: Document | undefined },
+  around: <A, E, R>(render: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> = (render) => render
+) => {
+  let held = parsed
+  return {
+    signals,
+    render: (formats: FormatOptions) =>
+      around(Effect.suspend(() => {
+        const document = held
+        held = undefined
+        return renderPage(source, { ...formats, mode }, document)
+      }))
+  }
+}
+
 /** Reads pages in the calling process, as `layer` does. */
 const inTheCallingProcess = {
   render: (source: Source, options: RenderOptions) => renderedBy(renderPage(source, options)),
   inspect: (source: Source, { mode }: { readonly mode: ResolvedMode }) =>
     inspectPage(source, mode).pipe(
-      Effect.map(({ signals, parsed }): Inspected => {
-        let held = parsed
-        return {
-          signals,
-          render: (formats) =>
-            Effect.suspend(() => {
-              const document = held
-              held = undefined
-              return renderedBy(renderPage(source, { ...formats, mode }, document))
-            })
-        }
+      Effect.map((inspected): Inspected => {
+        const held = heldInThisProcess(source, mode, inspected)
+        return { signals: held.signals, render: (formats) => renderedBy(held.render(formats)) }
       }),
       Effect.withSpan("Content.inspect")
     )
@@ -152,25 +167,48 @@ export const layer = Layer.effect(Content)(
   Effect.map(pdfReaders, (pdfs) => Content.of({ readPdf: pdfs.readPdf, ...inTheCallingProcess }))
 )
 
-// The default threshold below which a page is read on the calling thread
-// when the worker it would go to is not answering or has a call in hand. A
-// worker is not answering while it starts, which takes a fraction of a second
-// on an idle machine and seconds on a loaded one, and while it starts again.
-// So a small page's inspection, and a render with no inspection before it,
-// such as a Session's check of its Exit IP, which reads a line of text, wait
-// neither for a worker to start nor behind another page, except in the rare
-// race `wouldWait` names. A page a worker inspected is rendered there, from
-// the parse that worker holds, and waits for it if it is busy or starting
-// again. Otherwise small pages go to the workers: handing a page to a running
-// worker holds the calling thread less than reading it there.
-const defaultSmallPage = 16 * 1024
+// The default threshold below which a page is read on the calling thread when
+// the worker it would go to is not answering or has a call in hand. A worker is
+// not answering while it starts, which takes a fraction of a second on an idle
+// machine and seconds on a loaded one, and while it starts again. So a small
+// page's inspection, and a render with no inspection before it, such as a
+// Session's check of its Exit IP, which reads a line of text, wait neither for
+// a worker to start nor behind a worker's page, except in the rare race
+// `wouldWait` names; they wait only for the reads already taking their turns on
+// the calling thread, each of which is a small page's. A page a worker
+// inspected is rendered there, from the parse that worker holds, and waits for
+// it if it is busy or starting again. Otherwise small pages go to the workers:
+// handing a page to a running worker holds the calling thread less than reading
+// it there. Nothing can stop a read on the calling thread, as a worker can be
+// ended, and every Fetch waits while it runs, so the threshold is set by what
+// the costliest page below it takes: a page of nested lists, tables or divs
+// within the depths Content searches costs far more than its size suggests. In
+// the CI runner's image under load, the costliest read under 1,024 characters
+// took 33 ms, against 110 ms under 2,048, 214 ms under 8,192 and 356 ms under
+// 16,384. What the calling thread is kept for, such as the line of text a check
+// of the Exit IP reads, is far under it.
+const defaultSmallPage = 1024
+
+/**
+ * Waits for a `setImmediate`, which runs its callback in the event loop's
+ * check phase, after the loop has polled for input, and, set from one of its
+ * own callbacks, in the turn after. So reads that each wait for one, one at a
+ * time, run in turns of their own, and timers and input have a chance to run
+ * between them; a timer already due when the wait is set from an input
+ * callback can still run after it. Effect's own `yieldNow` may run the fiber
+ * again in the turn it is in.
+ */
+const nextTurn = Effect.callback<void>((resume) => {
+  const handle = setImmediate(() => resume(Effect.void))
+  return Effect.sync(() => clearImmediate(handle))
+})
 
 /** How the Content service reads pages in workers. */
 export interface WorkersLayerOptions extends Workers.WorkersOptions {
   /**
    * Pages of fewer characters than this are read on the calling thread when
    * the worker they would go to is not answering or has a call in hand: by
-   * default 16,384; 0 sends every page to a worker. A page inspected in a
+   * default 1,024; 0 sends every page to a worker. A page inspected in a
    * worker is rendered there, from the parse that worker holds.
    */
   readonly smallPage?: number | undefined
@@ -178,42 +216,55 @@ export interface WorkersLayerOptions extends Workers.WorkersOptions {
 
 /**
  * The Content service, reading pages in worker processes (see `Workers.make`),
- * so that a large page does not hold the calling thread: each worker holds
- * its own pages' parses until their scopes close. A page of fewer characters
- * than `options.smallPage`, by default 16,384, is read on the calling thread,
- * as `layer` reads it, when the worker it would go to is not answering or
- * has a call in hand; a page inspected in a worker is rendered there, from
- * the parse that worker holds. The first worker starts with the Layer, which
- * does not wait for it, and each other one when a page first needs it; all
- * stop with the Layer. PDFs are read as `layer` reads them, in worker
- * processes of their own (`pdfReaders`).
+ * so that a large page does not hold the calling thread: each worker holds its
+ * own pages' parses until their scopes close. A page of fewer characters than
+ * `options.smallPage`, by default 1,024, is read on the calling thread, as
+ * `layer` reads it, when the worker it would go to is not answering or has a
+ * call in hand: one read at a time, each in a turn of the event loop of its
+ * own, since nothing can stop a read there. A page inspected in a worker is
+ * rendered there, from the parse that worker holds. The first worker starts
+ * with the Layer, which does not wait for it, and each other one when a page
+ * first needs it; all stop with the Layer. PDFs are read as `layer` reads
+ * them, in worker processes of their own (`pdfReaders`).
  */
 export const layerWorkers = (options: WorkersLayerOptions) =>
   Layer.effect(Content)(Effect.gen(function*() {
     const workers = yield* Workers.make(options)
     const pdfs = yield* pdfReaders
-    const onThisThread = (source: Source) =>
-      source.html.length < (options.smallPage ?? defaultSmallPage) && workers.wouldWait()
+    const small = (source: Source) => source.html.length < (options.smallPage ?? defaultSmallPage)
+    // One read on the calling thread at a time, each in a turn of the event
+    // loop of its own. Fibers ready together run in one turn, so reads of
+    // pages that arrive together would otherwise run back to back and hold
+    // the thread for all of them: at the earlier threshold of 8,192
+    // characters, ten pages of nested div chains held it for 708 ms where
+    // one read of such a page took at most 174. A read takes the permit, then
+    // waits for a `setImmediate`, as `nextTurn` says, so that consecutive
+    // reads start in turns of their own and timers and input have a chance to
+    // run between them: the permit alone hands the next read the thread in
+    // the same turn.
+    const callingThread = yield* Semaphore.make(1)
+    const inTurns = <A, E, R>(read: Effect.Effect<A, E, R>) => callingThread.withPermit(Effect.andThen(nextTurn, read))
+    // Reads a small page on the calling thread, with `here`, taking its turn
+    // there, when its worker would make it wait, and otherwise in a worker,
+    // with `there`. Where a page goes is decided as its read runs, not as it
+    // is built.
+    const hereOrInAWorker = <A, E, R>(source: Source, here: Effect.Effect<A, E, R>, there: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => small(source) && workers.wouldWait() ? inTurns(here) : there)
     return Content.of({
       readPdf: pdfs.readPdf,
-      // Where a page goes is decided as its read runs, not as it is built.
       render: (source, renderOptions) =>
-        Effect.suspend(() =>
-          onThisThread(source)
-            ? inTheCallingProcess.render(source, renderOptions)
-            : renderedBy(workers.render(source, renderOptions))
-        ),
-      inspect: (source, inspectOptions) =>
-        Effect.suspend(() =>
-          onThisThread(source)
-            ? inTheCallingProcess.inspect(source, inspectOptions)
-            : workers.inspect(source, inspectOptions.mode).pipe(
-              Effect.map(({ signals, render }): Inspected => ({
-                signals,
-                render: (formats) => renderedBy(render(formats))
-              })),
-              Effect.withSpan("Content.inspect")
-            )
+        renderedBy(hereOrInAWorker(source, renderPage(source, renderOptions), workers.render(source, renderOptions))),
+      inspect: (source, { mode }) =>
+        hereOrInAWorker(
+          source,
+          Effect.map(inspectPage(source, mode), (inspected) => heldInThisProcess(source, mode, inspected, inTurns)),
+          workers.inspect(source, mode)
+        ).pipe(
+          Effect.map(({ signals, render }): Inspected => ({
+            signals,
+            render: (formats) => renderedBy(render(formats))
+          })),
+          Effect.withSpan("Content.inspect")
         )
     })
   }))

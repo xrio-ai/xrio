@@ -180,20 +180,34 @@ export interface EngineOptions {
    * How many worker processes turn pages into Formats and measure them for
    * their Verdicts, so that reading a large page, which can take seconds,
    * does not hold the Engine's own thread, and the pages of Fetches that end
-   * together are read side by side: from 0 to 64, where 0 reads every page
-   * on the Engine's thread. Each worker is a process of its own, given an
-   * empty environment and only the pages it reads. A page of fewer than
-   * 16,384 characters is read on the Engine's thread when the worker it
-   * would go to is not answering, as while it starts, or has a call in
-   * hand, rather than waiting for it; a page inspected in a worker is
-   * rendered there, from the parse that worker holds. By default, one for
-   * each processor but one, at most 4. A page that runs its worker out of
-   * memory fails its Fetch with `Internal`, and a page whose Fetch runs out
-   * of time while it is read ends its worker, the Fetch ending at its time
-   * with `Timeout`; either way the worker starts again for the pages that
-   * follow. With 0, nothing ends a page's reading: it holds the Engine's
-   * thread until it is done, however long that takes, and every other Fetch
-   * waits meanwhile.
+   * together are read side by side: from 0 to 64, where 0 reads every page on
+   * the Engine's thread, and by default one for each processor but one, at
+   * most 4. Each worker is a process of its own, given an empty environment
+   * and only the pages it reads. A page of fewer than 1,024 characters is
+   * read on the Engine's thread when the worker it would go to is not
+   * answering, as while it starts, or has a call in hand, rather than waiting
+   * for it, one such read at a time, each in a turn of the event loop of its
+   * own; a page inspected in a worker is rendered there, from the parse that
+   * worker holds. Nothing can stop a read on the Engine's thread once it
+   * runs, and every Fetch waits while it does: under 1,024 characters, a page
+   * made to cost the most read in at most 33 ms in the CI runner's image
+   * under load. The default politeness limits pace the starts of the attempts
+   * of a Fetch's Site, the Site of the URL it asks for: at most one a second,
+   * with at most two in flight. Each attempt can read its page more than
+   * once, whatever Site the page it reaches is on, after a redirect or a
+   * later navigation: an inspection and a render, and in a browser Mode
+   * another inspection when its wait condition holds, after its actions, and
+   * for each document the page goes on to; and while it waits for text, a
+   * read of the page's text at each check, at least 100 ms apart, until the
+   * text shows or the page's time runs out. So two attempts waiting for text
+   * can ask for about twenty such reads a second. Each such check renders the
+   * whole page's text and searches for no main content, so it takes less than
+   * a whole read. A page that runs its worker out of memory fails its Fetch
+   * with `Internal`, and a page whose Fetch runs out of time while it is read
+   * ends its worker, the Fetch ending at its time with `Timeout`; either way
+   * the worker starts again for the pages that follow. With 0, nothing ends a
+   * page's reading: it holds the Engine's thread until it is done, however
+   * long that takes, and every other Fetch waits meanwhile.
    */
   readonly contentWorkers?: number
   /**

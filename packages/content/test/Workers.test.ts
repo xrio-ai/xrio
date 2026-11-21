@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { type Format, maxPageDepth, type ResolvedMode } from "@xrio/contract"
-import { Duration, Effect, Fiber, Layer, Logger, Option, Tracer } from "effect"
+import { Duration, Effect, Fiber, Layer, Logger, Option, Scheduler, Tracer } from "effect"
 import { execFileSync, spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import * as Content from "../src/Content.ts"
@@ -35,6 +35,10 @@ const readBothWays = (html: string, mode: ResolvedMode) =>
     const rendered = yield* content.render(source, { formats: allFormats, fullPage: false, mode })
     return { ...inspected, renderedAlone: rendered }
   })
+
+/** A short article made exactly `length` characters long, with spaces before its end. */
+const padded = (length: number) =>
+  Pages.headlineUnlikeTitle.replace("</body>", `${" ".repeat(length - Pages.headlineUnlikeTitle.length)}</body>`)
 
 /** How many times the page was parsed, by the spans of its parses: the calling thread's alone. */
 const parses = (spans: ReadonlyArray<Tracer.Span>) => spans.filter((span) => span.name === "Content.parse").length
@@ -233,28 +237,28 @@ describe("Content.layerWorkers", () => {
   )
 
   it.live(
-    "reads a page of fewer than 16,384 characters on the calling thread until a worker answers, and in it after",
+    "reads a page of fewer than 1,024 characters on the calling thread until a worker answers, and one of 1,024 in it",
     () =>
       Effect.gen(function*() {
         const content = yield* Content.Content
         const read = (html: string) =>
           content.render({ html, url: pageUrl }, { formats: allFormats, fullPage: false, mode: "headless" })
-        const larger = largeArticle(0.05)
-        assert.isBelow(Pages.article.length, 16_384)
-        assert.isAbove(larger.length, 16_384)
-        // Only the calling thread's parses reach this tracer. The first worker
-        // is still starting, and a small page does not wait for it.
-        const first = yield* spansOf(read(Pages.article))
+        const larger = padded(1024)
+        assert.strictEqual(padded(1023).length, 1023)
+        assert.strictEqual(larger.length, 1024)
+        // Only the calling thread's parses reach this tracer. The worker is not
+        // started until a page needs it, and a small page does not wait for it.
+        const first = yield* spansOf(read(padded(1023)))
         assert.strictEqual(parses(first.spans), 1)
-        // A larger page waits for it, and is read in it.
+        // A page of the threshold's length starts it, waits for it, and is read in it.
         const large = yield* spansOf(read(larger))
         assert.strictEqual(parses(large.spans), 0)
         assert.deepStrictEqual(large.value, yield* read(larger).pipe(Effect.provide(inProcess)))
         // Once it has answered, small pages go to it too, with the same Formats.
-        const after = yield* spansOf(read(Pages.article))
+        const after = yield* spansOf(read(padded(1023)))
         assert.strictEqual(parses(after.spans), 0)
         assert.deepStrictEqual(after.value, first.value)
-      }).pipe(Effect.provide(Content.layerWorkers({ size: 1 }))),
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1, startFirst: false }))),
     60_000
   )
 
@@ -272,11 +276,80 @@ describe("Content.layerWorkers", () => {
         // the small page waits for neither.
         // Started at once, so that its call is counted before the small page is read.
         const busy = yield* Effect.forkChild(read(larger), { startImmediately: true })
-        const { spans, value: small } = yield* spansOf(read(Pages.article))
+        const { spans, value: small } = yield* spansOf(read(Pages.headlineUnlikeTitle))
         assert.strictEqual(parses(spans), 1)
-        assert.deepStrictEqual(small, yield* read(Pages.article).pipe(Effect.provide(inProcess)))
+        assert.deepStrictEqual(small, yield* read(Pages.headlineUnlikeTitle).pipe(Effect.provide(inProcess)))
         yield* Fiber.join(busy)
       }).pipe(Effect.provide(Content.layerWorkers({ size: 2 }))),
+    60_000
+  )
+
+  it.live(
+    "inspects and renders small pages on the calling thread, and renders them alone, one at a time, each in a turn of the event loop of its own",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        // Each turn of the event loop, numbered by a check that runs once in
+        // each, from `setImmediate`, until the test ends however it ends.
+        let turn = 0
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const state = { stopped: false }
+            const count = () => {
+              turn++
+              if (!state.stopped) setImmediate(count)
+            }
+            setImmediate(count)
+            return state
+          }),
+          (state) => Effect.sync(() => void (state.stopped = true))
+        )
+        // The turn each read on the calling thread starts in, by the spans
+        // of its own inspection and render, which only it records here.
+        const turns: Array<number> = []
+        const tracer = Tracer.make({
+          span(options) {
+            if (options.name === "Content.inspectPage" || options.name === "Content.renderPage") turns.push(turn)
+            return Tracer.nativeTracer.span(options)
+          }
+        })
+        // The one worker is not started until a page needs it, and no small
+        // page does while its worker is not answering, so every read stays
+        // on the calling thread.
+        // As a Fetch reads its page: an inspection, then the render of its
+        // parse; and beside them, renders with no inspection before them, as a
+        // wait for text and a Session's check of its Exit IP make.
+        const alone = Effect.forEach(
+          Array.from({ length: 10 }),
+          () =>
+            content.render({ html: Pages.headlineUnlikeTitle, url: pageUrl }, {
+              formats: ["text"],
+              fullPage: true,
+              mode: "headless"
+            }),
+          { concurrency: "unbounded" }
+        )
+        const inspectedThenRendered = Effect.forEach(
+          Array.from({ length: 10 }),
+          () =>
+            Effect.scoped(Effect.gen(function*() {
+              const inspected = yield* content.inspect({ html: Pages.headlineUnlikeTitle, url: pageUrl }, {
+                mode: "headless"
+              })
+              return yield* inspected.render({ formats: allFormats, fullPage: false })
+            })),
+          { concurrency: "unbounded" }
+        )
+        // Under Effect's scheduler that runs its fibers as microtasks, which
+        // no turn of the event loop separates, so that only the reads' own wait
+        // for the loop's next turn can put them in turns of their own.
+        yield* Effect.all([inspectedThenRendered, alone], { concurrency: "unbounded" }).pipe(
+          Effect.provideService(Tracer.Tracer, tracer),
+          Effect.provideService(Scheduler.Scheduler, new Scheduler.MixedScheduler("sync"))
+        )
+        assert.strictEqual(turns.length, 30)
+        assert.strictEqual(new Set(turns).size, turns.length, `turns ${turns.join(", ")}`)
+      }).pipe(Effect.scoped, Effect.provide(Content.layerWorkers({ size: 1, startFirst: false }))),
     60_000
   )
 
@@ -292,11 +365,11 @@ describe("Content.layerWorkers", () => {
         // The one worker runs and answers, but has a page in hand: the small
         // page does not queue behind it.
         const busy = yield* Effect.forkChild(read(larger), { startImmediately: true })
-        const { spans } = yield* spansOf(read(Pages.article))
+        const { spans } = yield* spansOf(read(Pages.headlineUnlikeTitle))
         assert.strictEqual(parses(spans), 1)
         yield* Fiber.join(busy)
         // Idle again, it takes the small page.
-        const after = yield* spansOf(read(Pages.article))
+        const after = yield* spansOf(read(Pages.headlineUnlikeTitle))
         assert.strictEqual(parses(after.spans), 0)
       }).pipe(Effect.provide(Content.layerWorkers({ size: 1 }))),
     60_000
