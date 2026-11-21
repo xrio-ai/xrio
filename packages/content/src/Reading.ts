@@ -107,17 +107,19 @@ const deepestPageForMainContent = 128
 const wholePage = (outcome: "fullPage" | "tooLarge" | "tooDeep") =>
   ({ main: undefined, outcome: { _tag: "Outcome", outcome } as const }) as const
 
-/** How deep the deepest element under `root` is, its children being 1 deep, walked without recursion. */
-const depthOf = (root: Node): number => {
-  let deepest = 0
+/**
+ * Whether any element under `root` is deeper than `depth`, its children being
+ * 1 deep, walked without recursion and ended at the first such element.
+ */
+const deeperThan = (root: Node, depth: number): boolean => {
   const pending: Array<{ readonly node: Node; readonly depth: number }> = [{ node: root, depth: 0 }]
   for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
-    deepest = Math.max(deepest, entry.depth)
+    if (entry.depth > depth) return true
     for (const child of childrenOf(entry.node)) {
       if (isElement(child)) pending.push({ node: child, depth: entry.depth + 1 })
     }
   }
-  return deepest
+  return false
 }
 
 const unreadable = (error: unknown) =>
@@ -199,18 +201,15 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
 
 /**
  * The main content of a cleaned page, found in `copy`, or undefined when there
- * is none to look for or none found, with how it went. A page larger than
+ * is none found, with how it went. `renderPage` searches no page larger than
  * `largestPageForMainContent` characters, or with an element deeper than
- * `deepestPageForMainContent`, is not searched.
+ * `deepestPageForMainContent`.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   copy: Document,
-  size: number,
   base: URL,
   scriptsRan: boolean
 ) {
-  if (size > largestPageForMainContent) return wholePage("tooLarge")
-  if (depthOf(copy) > deepestPageForMainContent) return wholePage("tooDeep")
   return yield* Effect.try({ try: () => mainContentOf(copy, base, { scriptsRan }), catch: unreadable }).pipe(
     Effect.map((main) => ({
       main,
@@ -262,8 +261,15 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const wantsMarkdown = wanted.has("markdown")
   const wantsText = wanted.has("text")
   // Readability reads a copy taken while `<noscript>` is still there, so that
-  // it can recover lazily loaded images from it.
-  const copy = (wantsMarkdown || wantsText) && !options.fullPage
+  // it can recover lazily loaded images from it. The depth that keeps a page
+  // from being searched is the copy's, so it is read from the page before the
+  // copy is taken, and a page too deep to search is not copied: the copy took
+  // about a quarter of such a page's render, and as much memory as its parse.
+  // A page too large to search but within the depth is still walked whole and
+  // copied: its size is that of the HTML written after the copy, below.
+  const wantsMainContent = (wantsMarkdown || wantsText) && !options.fullPage
+  const tooDeep = wantsMainContent && deeperThan(document, deepestPageForMainContent)
+  const copy = wantsMainContent && !tooDeep
     ? yield* Effect.try({ try: () => document.cloneNode(true), catch: unreadable }).pipe(
       Effect.filterOrFail(isDocument, () => new UnreadableContent({ reason: "the page could not be copied" }))
     )
@@ -281,9 +287,13 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   if (!wantsMarkdown && !wantsText) return page(parsedHere)
   yield* Effect.try({ try: () => removeTitles(document), catch: unreadable })
 
-  const found = copy === undefined
+  const found = !wantsMainContent
     ? wholePage("fullPage")
-    : yield* findMainContent(copy, cleaned.length, base, scriptsRan)
+    : cleaned.length > largestPageForMainContent
+    ? wholePage("tooLarge")
+    : copy === undefined
+    ? wholePage("tooDeep")
+    : yield* findMainContent(copy, base, scriptsRan)
   const { main } = found
   const element = main?.element ?? bodyOf(document)
   const heading = main === undefined ? undefined : headingFor(document, main)

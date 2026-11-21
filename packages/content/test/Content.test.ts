@@ -2,6 +2,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { type Format, maxPageDepth, type ResolvedMode } from "@xrio/contract"
 import { Effect } from "effect"
+import { parseHTML } from "linkedom"
+import { vi } from "vitest"
 import * as Content from "../src/Content.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
@@ -763,6 +765,26 @@ describe("Content.render, how deep a page is searched for its main content", () 
           assert.include(deeper.value[format], "How tides work", `${mode} ${format}`)
           assert.include(deeper.value[format], "Copyright", `${mode} ${format}`)
         }
+      }
+    }))
+})
+
+// How many times `effect` copies a whole document, through linkedom's
+// `Document.prototype.cloneNode`, which a document's copy for the search for
+// its main content calls.
+const documentCopies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => vi.spyOn(parseHTML("<html></html>").Document.prototype, "cloneNode")),
+    (spy) => Effect.map(effect, () => spy.mock.calls.length),
+    (spy) => Effect.sync(() => spy.mockRestore())
+  )
+
+describe("Content.render, the copy for the search for the main content", () => {
+  it.effect("copies a page it searches, and not one too deep to search", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        assert.strictEqual(yield* documentCopies(render(articleInside(124), ["markdown", "text"], { mode })), 1, mode)
+        assert.strictEqual(yield* documentCopies(render(articleInside(125), ["markdown", "text"], { mode })), 0, mode)
       }
     }))
 })
