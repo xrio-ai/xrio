@@ -52,6 +52,9 @@ catalog:
   # The MIME Sniffing Standard: its parsing of a media type, which the Fetch
   # standard extracts a response's from, and its sniffing of a response's type.
   whatwg-mimetype: 5.0.0
+  # A YAML parser, for the CI runner's test of the workflow's job limits
+  # (infra/ci-runner/job-limits.mjs).
+  yaml: 2.9.1
 
 catalogMode: strict
 

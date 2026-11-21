@@ -10,9 +10,12 @@
 # access to the repository. A runner is registered only when no registration
 # is saved for it yet, or when --register asks for fresh ones (for example
 # after a runner was removed on GitHub). The runners restart one at a time,
-# each once it has finished its current job, so the others keep taking jobs.
+# each once it has finished its current job, or once the deploy has waited
+# for it as long as the longest job may run (`await_idle`), so the others
+# keep taking jobs. A runner whose state GitHub's API does not give is taken
+# as idle.
 # The single runner of earlier deployments, unnumbered and named after the
-# host, is then retired once it is idle, so that no job runs on an image this
+# host, is then retired the same way, so that no job runs on an image this
 # deployment did not update.
 set -euo pipefail
 
@@ -36,10 +39,15 @@ runner_busy() {
   gh api "repos/$repo/actions/runners" --jq ".runners[] | select(.name == \"$1\") | .busy" 2>/dev/null
 }
 
-# Waits until the runner named $1 has finished its current job, for up to
-# thirty minutes.
+# The longest a runner's job may run, in minutes: the longest timeout-minutes
+# in .github/workflows/ci.yml, which test-deploy.sh checks this covers.
+readonly longest_job_minutes=45
+
+# Waits until the runner named $1 has finished the job it is running, asking
+# every 30 seconds, for up to `longest_job_minutes`. A runner still busy then,
+# as one that took another job between two asks, is replaced all the same.
 await_idle() {
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 $((longest_job_minutes * 2))); do
     [[ "$(runner_busy "$1")" == "true" ]] || return 0
     echo "Waiting for $1 to finish its current job..."
     sleep 30

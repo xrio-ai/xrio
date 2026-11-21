@@ -31,13 +31,21 @@
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "catalog:"
   },
   "packageManager": "pnpm@11.22.0",
   "engines": {
     "node": ">=24.15"
   },
   "knip": {
+    "workspaces": {
+      ".": {
+        "entry": [
+          "infra/ci-runner/job-limits.mjs"
+        ]
+      }
+    },
     "ignore": [
       "tests/reference/detectors/**"
     ]

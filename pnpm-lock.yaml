@@ -87,6 +87,9 @@ catalogs:
     whatwg-mimetype:
       specifier: 5.0.0
       version: 5.0.0
+    yaml:
+      specifier: 2.9.1
+      version: 2.9.1
 
 packageExtensionsChecksum: sha256-szM874KBbSxTYSFw7iIzEUKof84HNiD4esRjMM2jF0w=
 
@@ -127,6 +130,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1))
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
 
   apps/xrio:
     dependencies:

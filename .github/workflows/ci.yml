@@ -34,7 +34,10 @@ jobs:
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 30
+    # Main's own runs took 29:11 and 29:15 of the 30 minutes they had in
+    # November 2026, so a change that adds browser tests ran out of time with
+    # nothing failed: 45 leaves room for the ones the next changes add.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

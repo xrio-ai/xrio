@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Runs deploy.sh against stand-ins for ssh, rsync, gh and docker, which record
 # what they are asked to do and keep the server's state in files. This tests
-# the deployment's steps and names, not Docker or GitHub themselves.
+# the deployment's steps and names, not Docker or GitHub themselves. It runs
+# after `pnpm install`, as check runs it: job-limits.mjs needs Node and the
+# workspace's yaml.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -31,14 +33,18 @@ SH
 cat >"$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 echo "gh $*" >>"$XRIO_FIXTURE_LOG"
+# The runner a query names, if it names one.
+name=$(sed -nE 's/.*\.name == "([^"]+)".*/\1/p' <<<"$*")
 case "$*" in
   *registration-token*) echo fixture-token ;;
   "api --method DELETE repos/xrio-dev/xrio/actions/runners/"*)
     path=${!#}
     grep -l -x "${path##*/}" "$XRIO_FIXTURE_STATE"/github-* | xargs rm -f ;;
-  *'.busy'*) echo false ;;
+  *'.busy'*)
+    # A runner busy for as many more asks as its file holds, and then idle.
+    left=$(cat "$XRIO_FIXTURE_STATE/busy-$name" 2>/dev/null || echo 0)
+    if (( left > 0 )); then echo $((left - 1)) >"$XRIO_FIXTURE_STATE/busy-$name"; echo true; else echo false; fi ;;
   *'.id'*)
-    name=$(sed -E 's/.*\.name == "([^"]+)".*/\1/' <<<"$*")
     [[ ! -f $XRIO_FIXTURE_STATE/github-$name ]] || cat "$XRIO_FIXTURE_STATE/github-$name" ;;
 esac
 SH
@@ -63,7 +69,10 @@ case "$1 $2" in
     name=$(sed -E 's/.*name=\^([^$]+)\$.*/\1/' <<<"$*")
     [[ ! -f $state/volume-$name ]] || echo "$name" ;;
   "volume rm") [[ ! -f $state/fail-removal ]] && rm "$state/volume-$3" ;;
-  "rm --force") [[ ! -f $state/fail-removal ]] && rm -f "$state/container-$3" ;;
+  "rm --force")
+    # How many more asks the container's runner was to be busy for as it went.
+    echo "removed $3 with $(cat "$state/busy-fixture-host-${3#xrio-ci-runner-}" 2>/dev/null || echo 0) busy asks left" >>"$XRIO_FIXTURE_LOG"
+    [[ ! -f $state/fail-removal ]] && rm -f "$state/container-$3" ;;
   "run --rm")
     volume=$(volume_of "$*")
     if [[ $* == *"--entrypoint test"* ]]; then
@@ -80,6 +89,11 @@ case "$1 $2" in
     [[ -f $state/volume-$volume ]] || : >"$state/volume-$volume" ;;
   *) echo "unexpected docker $*" >&2; exit 1 ;;
 esac
+SH
+# sleep: no time passes, so that a wait of many asks runs at once.
+cat >"$work/bin/sleep" <<'SH'
+#!/usr/bin/env bash
+echo "sleep $*" >>"$XRIO_FIXTURE_LOG"
 SH
 chmod +x "$work/bin/"*
 deploy() { (cd "$repo" && PATH="$work/bin:$PATH" bash infra/ci-runner/deploy.sh fixture-host >"$work/deploy.log" 2>&1); }
@@ -118,6 +132,7 @@ grep -qF "gh api --method DELETE repos/xrio-dev/xrio/actions/runners/7" "$log" |
 : >"$log"
 deploy || fail "The second deployment failed"
 ! grep -q "registration-token" "$log" || fail "A saved registration was replaced"
+
 # Each of its runners starts with the limits of limits.sh, a memory limit
 # and no CPU limit, and with its /tmp.
 # shellcheck source=limits.sh
@@ -133,4 +148,43 @@ starts=$(grep -c . <<<"$runs" || true)
 (( $(grep -c -F -- "${runner_limits[*]} ${runner_tmp[*]}" <<<"$runs" || true) == starts )) ||
   fail "A runner was started without the limits and /tmp of limits.sh"
 ! grep -q -F -- "--cpus" <<<"$runs" || fail "A runner was started with a CPU limit"
-echo "Deployment checks passed: six runners with their own names, containers, volumes, limits and /tmp; the old runner retired, and kept until it could be"
+
+# The deploy's wait for a busy runner covers the longest job ci.yml allows:
+# every job sets its timeout-minutes as a positive whole number, since one
+# without would have GitHub's 360. job-limits.mjs reads them with a YAML
+# parser, so that no layout of the file, its quoting or its shell text
+# changes a job's limit.
+workflow=$repo/.github/workflows/ci.yml
+job_limits=$(node "$here/job-limits.mjs" "$workflow") || fail "Could not read the jobs of ci.yml"
+[[ -n $job_limits ]] || fail "Could not read the jobs of ci.yml"
+while read -r job minutes; do
+  [[ $minutes != none ]] || fail "The job $job of ci.yml sets no timeout-minutes, so it may run for GitHub's 360"
+  [[ $minutes != unreadable ]] || fail "The job $job of ci.yml sets a timeout-minutes that is not a positive whole number"
+done <<<"$job_limits"
+longest_minutes=$(awk '{ print $2 }' <<<"$job_limits" | sort -n | tail -n 1)
+wait_minutes=$(sed -nE 's/^readonly longest_job_minutes=([0-9]+)$/\1/p' "$repo/infra/ci-runner/deploy.sh")
+[[ -n $wait_minutes ]] || fail "Could not read the deploy's wait"
+(( wait_minutes >= longest_minutes )) ||
+  fail "The deploy waits $wait_minutes minutes for a busy runner, less than a job's $longest_minutes"
+# A runner busy with a job of 40 minutes, 80 asks, is waited for until it is
+# idle, and only then replaced.
+echo 80 >"$work/state/busy-fixture-host-1"
+: >"$log"
+deploy || fail "The deployment with a busy runner failed"
+grep -qF "removed xrio-ci-runner-1 with 0 busy asks left" "$log" ||
+  fail "The busy runner was replaced before it was idle: $(grep -F "removed xrio-ci-runner-1" "$log" || true)"
+(( $(grep -c -x -F "sleep 30" "$log" || true) == 80 )) || fail "The deploy did not wait 80 asks for the busy runner"
+(( $(grep -c -E "^sleep( |$)" "$log" || true) == 80 )) || fail "The deploy slept for something other than its 80 asks of 30 seconds"
+# One busy past the deploy's whole wait is waited for that whole time, an ask
+# every 30 seconds, and then replaced all the same.
+echo 1000 >"$work/state/busy-fixture-host-1"
+: >"$log"
+deploy || fail "The deployment with a runner busy past the deploy's wait failed"
+asks=$(grep -c -x -F "sleep 30" "$log" || true)
+(( $(grep -c -E "^sleep( |$)" "$log" || true) == asks )) || fail "The deploy slept for something other than its asks of 30 seconds"
+(( asks == wait_minutes * 2 )) ||
+  fail "The deploy waited $asks asks for a runner busy past its wait, not the $((wait_minutes * 2)) of its $wait_minutes minutes"
+grep -qF "removed xrio-ci-runner-1 with $((1000 - wait_minutes * 2)) busy asks left" "$log" ||
+  fail "The runner busy past the deploy's wait was not replaced after it: $(grep -F "removed xrio-ci-runner-1" "$log" || true)"
+rm "$work/state/busy-fixture-host-1"
+echo "Deployment checks passed: six runners with their own names, containers, volumes, limits and /tmp; the old runner retired, and kept until it could be; a busy runner waited for until it is idle, or for as long as the longest job ci.yml allows"
