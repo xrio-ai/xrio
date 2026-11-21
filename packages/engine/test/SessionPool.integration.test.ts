@@ -11,6 +11,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Layer,
   Logger,
@@ -29,7 +30,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
-import { eventually, makeFakeProxy, makeHttpSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
+import { eventually, makeFakeProxy, makeHttpSite, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -473,6 +474,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.deepStrictEqual(session.location, { country: germany, city: "Berlin", timezone: "Europe/Berlin" })
         assert.strictEqual(yield* timezoneShown(session, origin), "Europe/Berlin -60")
         assert.isAbove(yield* session.transferred, 0)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives what a Session uses as it begins preparing, so that one stopped while preparing is counted",
+    () =>
+      Effect.gen(function*() {
+        // An echo endpoint that never answers holds the Session in its Exit IP's check.
+        const stalled = yield* makeStalledSite("x")
+        const pool = yield* makePool({ echoEndpoint: stalled.origin })
+        const given: Array<SessionPool.SessionUsage> = []
+        const preparing = yield* Effect.forkChild(Effect.scoped(pool.fresh({
+          checkMaxWait: Duration.minutes(1),
+          countUsage: (usage) => Effect.sync(() => given.push(usage))
+        })))
+        yield* eventually(() => stalled.requests() === 1)
+        yield* Fiber.interrupt(preparing)
+        const [usage, ...others] = given
+        assert.strictEqual(others.length, 0)
+        // The check's request went through its route, and its time counts until the Session closed.
+        assert.isAbove(usage === undefined ? 0 : yield* usage.transferred, 0)
+        const closedAfter = usage === undefined ? 0 : yield* usage.browserMs
+        assert.isAbove(closedAfter, 0)
+        yield* Effect.sleep("50 millis")
+        assert.strictEqual(usage === undefined ? -1 : yield* usage.browserMs, closedAfter)
       })
   )
 

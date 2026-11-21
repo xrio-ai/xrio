@@ -110,16 +110,20 @@ const plainHttpRefusal = "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nCont
  * has received and sent on each connection, closed ones included, or on
  * those of the exit with these credentials alone; `exchanged` adds them up.
  * `tunnelPorts` gives the local port of each connection it opened to a
- * tunnel's target, so that a site can tell what came through it. Its sockets
- * send without Nagle's algorithm, as a proxy's would, so that what a test
- * times of a tunnel is the Relay's.
+ * tunnel's target, so that a site can tell what came through it. `heldMs`
+ * gives how long the exit with these credentials had a connection open, from
+ * its first connection's start to its last one's end, once all have closed,
+ * on the monotonic clock. Its sockets send without Nagle's algorithm, as a
+ * proxy's would, so that what a test times of a tunnel is the Relay's.
  */
 export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
   Effect.gen(function*() {
     const received: Array<Received> = []
     const connections = new Set<Socket>()
-    // Each connection, with the exit it asked for once its head is read.
-    const sockets: Array<{ readonly socket: Socket; exit: string | undefined }> = []
+    // Each connection, with the exit it asked for once its head is read, and when it opened and closed.
+    const sockets: Array<
+      { readonly socket: Socket; exit: string | undefined; readonly openedAt: number; closedAt: number | undefined }
+    > = []
     const exits: Array<string> = []
     // The target each exit first tunneled to, by its credentials.
     const firstTargets = new Map<string, string>()
@@ -127,7 +131,15 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
     let accepted = 0
     const server = createServer({ noDelay: true }, (socket) => {
       accepted += 1
-      const connection: { readonly socket: Socket; exit: string | undefined } = { socket, exit: undefined }
+      const connection: (typeof sockets)[number] = {
+        socket,
+        exit: undefined,
+        openedAt: performance.now(),
+        closedAt: undefined
+      }
+      socket.on("close", () => {
+        connection.closedAt = performance.now()
+      })
       sockets.push(connection)
       let buffered = Buffer.alloc(0)
       const onData = (chunk: Buffer) => {
@@ -203,7 +215,12 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
       tunnelPorts: () => [...tunnelPorts],
       carried,
       exchanged: (exit?: string) =>
-        carried(exit).reduce((total, connection) => total + connection.received + connection.sent, 0)
+        carried(exit).reduce((total, connection) => total + connection.received + connection.sent, 0),
+      heldMs: (exit: string) => {
+        const its = sockets.filter((connection) => connection.exit === exit)
+        const closes = its.map((connection) => connection.closedAt ?? Number.NaN)
+        return Math.max(...closes) - Math.min(...its.map((connection) => connection.openedAt))
+      }
     }
   })
 

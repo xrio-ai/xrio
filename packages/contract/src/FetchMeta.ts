@@ -96,7 +96,11 @@ export type Meta = typeof Meta.Type
  * nor the cache's fields, since an error is never cached; and the request's
  * id is the error's own (`ErrorReport.requestId`). A request refused before
  * any attempt began, as a malformed one, a target the Engine refuses or one
- * whose page had no turn among its Site's requests in time, has none.
+ * whose page had no turn among its Site's requests in time, has none. So a
+ * Fetch that ends before any attempt began, refused or not, reports no cost,
+ * though a Session prepared for it may have used some: its Exit IP's check
+ * through its route, and its browser time, which for a page that had no turn
+ * in time lasts until that wait ended.
  */
 export const FailureMeta = Schema.Struct({
   /** The Mode of the last attempt that began. */

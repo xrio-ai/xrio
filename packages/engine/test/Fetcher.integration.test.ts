@@ -12,7 +12,8 @@ import {
   FetchUrlsRequest,
   maxScreenshotSize,
   maxScriptErrorLength,
-  Screenshot
+  Screenshot,
+  toErrorBody
 } from "@xrio/contract"
 import { Browser, BrowserContext, Page, Png } from "@xrio/driver"
 import {
@@ -615,6 +616,7 @@ const throughProxy = (
     const httpsSite = yield* makeTlsTextSite({
       "/article": html(200, page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)),
       "/blank": html(200, page("")),
+      "/refused": html(403, page("<h1>Request refused</h1>")),
       // A page that shows no words, long enough to be read in a worker.
       "/blank-long": html(200, page(`<!-- ${"filler ".repeat(4_000)} -->`)),
       "/away": { status: 302, body: "", headers: { location: nowhere } },
@@ -2125,11 +2127,13 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const refusedPage = Option.getOrUndefined(Schema.decodeUnknownOption(FetchData)(details?.["page"]))
           assert.include(refusedPage?.markdown ?? "", "Request refused")
           assert.strictEqual(refusedPage?.screenshot?.mediaType, "image/png")
-          // In http Mode each page fails as the request does, before anything is requested.
+          // How the refused page's Fetch ran, beside its error.
+          assert.strictEqual(refused?.status === "failed" ? refused.meta?.attempts : undefined, 1)
+          // In http Mode each page fails as the request does, before anything is requested, so with no meta.
           const held = (yield* fetcher.fetchUrls(yield* asked({ mode: "http" }))).pages
           assert.deepStrictEqual(
-            held.map((each) => each.status === "failed" ? each.error.type : each.status),
-            ["invalid_request", "invalid_request"]
+            held.map((each) => each.status === "failed" ? [each.error.type, each.meta] : [each.status]),
+            [["invalid_request", undefined], ["invalid_request", undefined]]
           )
         }))
 
@@ -3535,8 +3539,15 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           const fetcher = yield* Fetcher.Fetcher
           // Chrome shows nothing of a plain-text answer this short that never ends.
           const stalled = yield* makeStalledSite("x")
+          const startedAt = yield* Clock.currentTimeMillis
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 })))
           assert.deepStrictEqual([error._tag, error._tag === "Timeout" ? error.timeoutMs : 0], ["Timeout", 3_000])
+          // The attempts the time stopped still say what they used, each Session until it closed.
+          const meta = error._tag === "Timeout" ? error.meta : undefined
+          assert.isAtLeast(meta?.attempts ?? 0, 1)
+          assert.isAbove(meta?.cost.browserMs ?? 0, 0)
+          assert.isAtMost(meta?.cost.browserMs ?? 0, meta?.timingsMs.total ?? 0)
+          assert.isAtMost(meta?.timingsMs.total ?? 0, (yield* Clock.currentTimeMillis) - startedAt)
         }))
 
       it.effect("fetches the page a site refused the first Session in a new one, through the Retry Rules", () =>
@@ -5205,6 +5216,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs })))
           assert.deepStrictEqual([error._tag, error._tag === "Timeout" ? error.timeoutMs : 0], ["Timeout", timeoutMs])
           assert.include(error.message, "had no turn among 127.0.0.1's requests in time")
+          // No attempt began, so the error says nothing of how the Fetch ran.
+          assert.isUndefined(error._tag === "Timeout" ? error.meta : "not a Timeout")
           // A Fetch stopped while it waits for its turn, before its page: its attempt is logged as not begun.
           const waiting = yield* request({ url: `${origin}/article`, timeoutMs: 30_000 * timeScale })
           const stopped = yield* waitsOf(() =>
@@ -5981,6 +5994,65 @@ return { title: document.title, heading: document.querySelector("h1").textConten
     )
 
     it.effect.skipIf(process.platform === "win32")(
+      "reports what every attempt of a Fetch that ends blocked used, beside its error, priced",
+      () =>
+        Effect.gen(function*() {
+          const rates = { perGigabyte: 8, perBrowserHour: 0.09 }
+          const { fetcher, httpsSite, proxy } = yield* throughProxy([], undefined, rates)
+          // Each refusal takes a new exit, up to the four attempts the rules allow by default.
+          const error = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${httpsSite.origin}/refused`,
+              mode: "headless",
+              retryRules: { blocked: ["new-exit"] }
+            })
+          ))
+          const blocked = error._tag === "Blocked" ? error : undefined
+          const meta = blocked?.meta
+          const exits = proxy.exits()
+          assert.deepStrictEqual(
+            [error._tag, blocked?.attempts, meta?.attempts, meta?.mode, exits.length],
+            ["Blocked", 4, 4, "headless", 4]
+          )
+          // The last attempt's Session, on the last exit.
+          assert.strictEqual(credentials(`user-session-${meta?.session?.id ?? ""}`), exits.at(-1))
+          // Once every connection has closed, what each exit carried is known: the
+          // cost holds more than any three exits carried, so some of each of the four,
+          // and no more than all four did.
+          yield* eventually(() => proxy.open() === 0)
+          const bytes = meta?.cost.bytes ?? 0
+          assert.isAbove(bytes, proxy.exchanged() - Math.min(...exits.map((exit) => proxy.exchanged(exit))))
+          assert.isAtMost(bytes, proxy.exchanged())
+          // Four Sessions' browser time, each until it closed, within the Fetch's. Each Session
+          // holds the browser for at least as long as its exit had a connection open, as the
+          // proxy timed it, so the four together hold it for at least those four spans: a
+          // Session left out would take its whole span, hundreds of milliseconds, with it.
+          // 25 ms for each Session covers rounding down to whole milliseconds and its
+          // connections' ends reaching the proxy after the Session has closed.
+          const browserMs = meta?.cost.browserMs ?? 0
+          const total = meta?.timingsMs.total ?? 0
+          const spans = exits.map((exit) => proxy.heldMs(exit))
+          const held = spans.reduce((sum, span) => sum + span, 0)
+          const perSession = 25 * timeScale
+          const slack = exits.length * perSession
+          assert.isAtLeast(browserMs, held - slack)
+          assert.isAtMost(browserMs, total)
+          // And the bound would catch any one Session left out. The Sessions run one after
+          // another, each closed before the next is prepared, within the Fetch's total, so
+          // three of them hold at most the total less the fourth's own time, which is at least
+          // its span less its 25 ms. That is below the bound when the time no exit had a
+          // connection open is shorter than the shortest span, less the slack and 25 ms more.
+          assert.isBelow(total - held, Math.min(...spans) - slack - perSession)
+          const { price, ...counts } = meta?.cost ?? { bytes: 0, browserMs: 0, llmTokens: 0 }
+          assert.strictEqual(price, Cost.priced(counts, rates, { direct: false }).price)
+          // The error's body gives it beside the error, not in its details.
+          const body = toErrorBody(error, "r1")
+          assert.deepStrictEqual(body.meta, meta)
+          assert.notProperty(body.error.details ?? {}, "meta")
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
       "counts the bytes of a Session prepared for an attempt that got no turn",
       () =>
         Effect.gen(function*() {
@@ -6062,6 +6134,16 @@ return { title: document.title, heading: document.querySelector("h1").textConten
             [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
             ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 4]
           )
+          // Each attempt began, so the error says how many there were and what the four Sessions used.
+          const meta = error._tag === "NavigationFailed" ? error.meta : undefined
+          const last = proxy.exits().at(-1)
+          assert.deepStrictEqual(
+            [meta?.attempts, last],
+            [4, meta === undefined ? "no meta" : credentials(`user-session-${meta.session?.id ?? ""}`)]
+          )
+          yield* eventually(() => proxy.open() === 0)
+          assert.isAbove(meta?.cost.bytes ?? 0, proxy.exchanged(last))
+          assert.isAtMost(meta?.cost.bytes ?? 0, proxy.exchanged())
           const once = yield* Effect.flip(
             fetcher.fetch(yield* request({ url: nowhere, retryRules: { maxAttempts: 2 } }))
           )

@@ -12,6 +12,7 @@ import {
   type JobId,
   maxFetchUrls,
   NotFound,
+  toErrorBody,
   toErrorReport,
   XrioError
 } from "@xrio/contract"
@@ -116,7 +117,7 @@ const endedPage = (url: HttpUrl, outcome: PageOutcome): EndedPage => {
     return { url, status: "succeeded", data: outcome.result.data, meta: outcome.result.meta }
   }
   if (outcome._tag === "Failed") {
-    return { url, status: "failed", error: toErrorReport(outcome.error.error, outcome.error.requestId) }
+    return { url, status: "failed", ...toErrorBody(outcome.error.error, outcome.error.requestId) }
   }
   return {
     url,

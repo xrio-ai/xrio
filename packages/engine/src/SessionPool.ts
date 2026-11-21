@@ -21,7 +21,7 @@ import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import { choose, type Host, memoryBucket, type PersonaUnavailable } from "./PersonaSelection.ts"
-import { checkRoute, InvalidProxySource, Relay, type RelayUnavailable, type Route } from "./Relay.ts"
+import { checkRoute, InvalidProxySource, Relay, type RelayPort, type RelayUnavailable, type Route } from "./Relay.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
@@ -88,24 +88,17 @@ export interface FreshOptions {
    * on the user's screen.
    */
   readonly headed?: boolean
+  /**
+   * Given what the Session uses as soon as it begins preparing, before its
+   * first route opens, so that the caller counts it even when preparing it
+   * fails or is stopped, as after its route has carried the check of its
+   * Exit IP.
+   */
+  readonly countUsage?: (usage: SessionUsage) => Effect.Effect<void>
 }
 
-/** A Session, ready for its pages. */
-export interface Session {
-  /** The Session's own name, which is also the `-session-` value in its proxy's user name. */
-  readonly id: string
-  /** The operating system it presents: its Persona's, or the machine's own when it presents the machine. */
-  readonly os: PersonaOs
-  /** The library ID of the device its Persona was drawn from; undefined when it presents the machine. */
-  readonly personaId: PersonaId | undefined
-  /** Where the Session's pages live. */
-  readonly browserContext: BrowserContext.BrowserContext
-  /** The Exit IP, unless the check could not learn it. */
-  readonly exitIp: ExitIp.ExitIp | undefined
-  /** Where the Exit IP is, as far as the location database knows. */
-  readonly location: Location
-  /** The Exit IP's country: the location database's, or else the echo endpoint's. */
-  readonly exitCountry: CountryCode | undefined
+/** What a Session has used so far, which a Fetch's cost counts. */
+export interface SessionUsage {
   /**
    * The bytes sent and received through the Session's route so far, the check
    * of its Exit IP included, and through the routes it closed while it chose
@@ -121,6 +114,24 @@ export interface Session {
    * to the system's clock leaves it as it was.
    */
   readonly browserMs: Effect.Effect<number>
+}
+
+/** A Session, ready for its pages, with what it has used. */
+export interface Session extends SessionUsage {
+  /** The Session's own name, which is also the `-session-` value in its proxy's user name. */
+  readonly id: string
+  /** The operating system it presents: its Persona's, or the machine's own when it presents the machine. */
+  readonly os: PersonaOs
+  /** The library ID of the device its Persona was drawn from; undefined when it presents the machine. */
+  readonly personaId: PersonaId | undefined
+  /** Where the Session's pages live. */
+  readonly browserContext: BrowserContext.BrowserContext
+  /** The Exit IP, unless the check could not learn it. */
+  readonly exitIp: ExitIp.ExitIp | undefined
+  /** Where the Exit IP is, as far as the location database knows. */
+  readonly location: Location
+  /** The Exit IP's country: the location database's, or else the echo endpoint's. */
+  readonly exitCountry: CountryCode | undefined
   /**
    * The Session's targets now: its pages, pop-ups included, their frames in
    * processes apart from their parents', as frames from other sites are,
@@ -800,6 +811,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           closedAfterMs = elapsed
         })
       )
+      // Every route the Session opens, those it closes while it chooses its exit included.
+      const routes: Array<RelayPort> = []
+      const usage: SessionUsage = {
+        // Summed as it is read: `Effect.reduce` takes its elements when it is made, before any route has opened.
+        transferred: Effect.suspend(() =>
+          Effect.reduce(routes, () => 0, (bytes, route) => Effect.map(route.transferred, (more) => bytes + more))
+        ),
+        browserMs: Effect.suspend(() => closedAfterMs === undefined ? opened : Effect.succeed(closedAfterMs))
+      }
+      if (freshOptions.countUsage !== undefined) yield* freshOptions.countUsage(usage)
 
       // A route on a new exit, in a scope of its own so that it can be closed
       // for the next, and the check of its Exit IP in a BrowserContext of its
@@ -812,6 +833,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         const relayPort = yield* Effect.flatMap(routeFor(proxySource, id, freshOptions.country), relay.open).pipe(
           Scope.provide(scope)
         )
+        routes.push(relayPort)
         const left = deadline - (yield* Clock.currentTimeMillis)
         const maxWait = Duration.millis(Math.max(0, left))
         const endpoint = options.echoEndpoint ?? ExitIp.defaultEndpoint
@@ -889,12 +911,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // Another exit only through a Proxy Source: a Direct Session has the
       // machine's alone, and can ask for no country. An exit the Session does
       // not keep is closed before its pages can use it, and what it carried
-      // still counts.
+      // still counts, in `usage`.
       const exitsToTry = direct ? 1 : exitsPerSession
       let route = yield* checkedRoute()
-      let carriedByClosed = 0
       const discard = Effect.fn("SessionPool.discard")(function*(unused: typeof route) {
-        carriedByClosed += yield* unused.relayPort.transferred
         yield* Scope.close(unused.scope, Exit.void)
       })
       for (let tried = 1; tried < exitsToTry; tried += 1) {
@@ -992,8 +1012,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         exitIp,
         location,
         exitCountry,
-        transferred: Effect.map(relayPort.transferred, (bytes) => bytes + carriedByClosed),
-        browserMs: Effect.suspend(() => closedAfterMs === undefined ? opened : Effect.succeed(closedAfterMs)),
+        ...usage,
         targets: followed.targets,
         failed: followed.failed,
         openPage

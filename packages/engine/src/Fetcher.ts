@@ -6,6 +6,7 @@ import {
   BlockVerdict,
   cutScriptError,
   type EndedPage,
+  type FailureMeta,
   type FetchData,
   FetchRequest,
   type FetchResponse,
@@ -22,7 +23,7 @@ import {
   type ScreenshotArea,
   type ScriptResult,
   Timeout,
-  toErrorReport,
+  toErrorBody,
   type Verdict as VerdictName
 } from "@xrio/contract"
 import { BrowserContext, type CdpError, Page, type Protocol, type Targets } from "@xrio/driver"
@@ -61,7 +62,8 @@ import {
   type HeadedUnavailable,
   type OsUnavailable,
   type Session,
-  SessionPool
+  SessionPool,
+  type SessionUsage
 } from "./SessionPool.ts"
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
@@ -70,15 +72,15 @@ import * as TimeLimit from "./TimeLimit.ts"
 import * as Verdict from "./Verdict.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
-/** The errors a Fetch can end with. */
-export type FetchError =
-  | InvalidRequest
-  | ForbiddenTarget
-  | Blocked
-  | NavigationFailed
-  | Timeout
-  | ActionFailed
-  | Internal
+/** The errors a Fetch can end with after one of its attempts began, which then carry the `meta` of how it ran. */
+const ErrorAfterAttempts = Schema.Union([InvalidRequest, Blocked, NavigationFailed, Timeout, ActionFailed, Internal])
+type ErrorAfterAttempts = typeof ErrorAfterAttempts.Type
+
+/**
+ * The errors a Fetch can end with: `ForbiddenTarget` only before any attempt
+ * began, and the others before or after one, with `meta` only after.
+ */
+export type FetchError = ErrorAfterAttempts | ForbiddenTarget
 
 /** How to run a Fetch. */
 export interface FetchOptions {
@@ -241,6 +243,23 @@ export class Fetcher extends Context.Service<Fetcher, {
    * {@link verdictOf}), or, once the request's input has begun, how it had
    * ended before that input, and the Engine's metrics count it and time the
    * Fetch (`Telemetry`).
+   *
+   * An error the Fetch ends with once one of its attempts began carries the
+   * `meta` of how it ran (`FailureMeta`): the Mode and Session of its last
+   * attempt that began, that attempt's number, every attempt before it
+   * counted, as `Blocked.attempts` counts them, and its time and cost until
+   * it ended, every Session it prepared counted until it closed, one whose
+   * preparing failed or that a time limit stopped included. An attempt
+   * begins as its page is asked for, once its turn among its Site's requests
+   * has started, as the Engine's log records it ("The request's attempt
+   * began"). One whose page was never asked for has not begun, as an `http`
+   * attempt whose first answer was due before the browser could hold it,
+   * though the Retry Rules may go on from its Verdict and the attempts after
+   * it count it. An error of a later attempt whose page could not be set up
+   * thus gives the last attempt before it that began in `meta`, with the
+   * later one's Session in the cost. One the Fetch ends with before any
+   * attempt began, as when its only attempt's page could not be set up or
+   * had no turn, carries none, though its Session used some.
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
   /**
@@ -957,12 +976,67 @@ interface Usage {
 
 const noUsage: Usage = { bytes: 0, browserMs: 0 }
 
-/** What `session` has used so far, added to `before`. */
-const usedBy = (session: Session, before: Usage): Effect.Effect<Usage> =>
+/** What a Session has used so far, added to `before`. */
+const usedBy = (usage: SessionUsage, before: Usage): Effect.Effect<Usage> =>
   Effect.map(
-    Effect.all([session.transferred, session.browserMs]),
+    Effect.all([usage.transferred, usage.browserMs]),
     ([bytes, browserMs]) => ({ bytes: before.bytes + bytes, browserMs: before.browserMs + browserMs })
   )
+
+/**
+ * What a Fetch's attempts have reached so far, kept as they go rather than
+ * returned once they end, so that the Fetch can say what they cost whatever
+ * it ends with, the end of its time included, which stops them where they are.
+ */
+interface Progress {
+  /**
+   * What every Session prepared for an attempt uses, from when it began
+   * preparing: one whose attempt did not begin, or whose preparing failed or
+   * was stopped, included.
+   */
+  readonly used: Set<SessionUsage>
+  /**
+   * The last attempt that began, with its number, Session and Mode: one began
+   * as its page was asked for (`AttemptPlan.pageAskedFor`), once its turn
+   * among its Site's requests had started, as the Engine's log records it.
+   * An attempt whose page could not be set up before then, or that got no
+   * turn or no time, has not begun; its number is still counted by the
+   * attempts after it, as `Blocked.attempts` counts it.
+   */
+  began: { readonly attempt: number; readonly session: Session; readonly mode: ResolvedMode } | undefined
+}
+
+const noProgress = (): Progress => ({ used: new Set(), began: undefined })
+
+/** A Session as `meta` names it. */
+const metaSessionOf = (session: Session) => ({
+  id: session.id,
+  os: session.os,
+  ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
+})
+
+const encodeErrorAfterAttempts = Schema.encodeEffect(ErrorAfterAttempts)
+const decodeErrorAfterAttempts = Schema.decodeEffect(ErrorAfterAttempts)
+
+/**
+ * `error` with `meta`, made again from its encoding, which holds exactly its
+ * declared fields: an error itself is iterable and has a message of its own
+ * that is not enumerable, so spreading it would not copy them.
+ */
+const withMeta = (error: ErrorAfterAttempts, meta: FailureMeta): Effect.Effect<ErrorAfterAttempts> =>
+  encodeErrorAfterAttempts(error).pipe(
+    Effect.flatMap((fields) => decodeErrorAfterAttempts({ ...fields, meta })),
+    // Neither step can fail: the error and its meta are each a value of their schemas.
+    Effect.orDie
+  )
+
+/**
+ * What every Session of `progress` has used, each up to now: all it used,
+ * once it has closed. A Session an escalation kept for the next attempt is
+ * counted once.
+ */
+const usedIn = (progress: Progress): Effect.Effect<Usage> =>
+  Effect.reduce(progress.used, () => noUsage, (used, usage) => usedBy(usage, used))
 
 /** How a Fetch's attempts ended: the last one's outcome, Session and Mode, and how many were made. */
 interface Ended<A, E> {
@@ -970,8 +1044,6 @@ interface Ended<A, E> {
   readonly session: Session
   readonly mode: ResolvedMode
   readonly attempts: number
-  /** What every Session the attempts used has used, one prepared for an attempt that did not begin included. */
-  readonly usage: Effect.Effect<Usage>
   /**
    * The attempts the rules acted on, in order: those before the last, and
    * the last too when the attempt its action began did not begin.
@@ -1690,8 +1762,10 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * `inputBegins`) is the last, whatever it ends with. `plan` tells `load` how the rules shape the attempt: when its
    * `wait` ends, and how long its page may take to answer. Each Fresh
    * Session's Exit IP check gets at most `checkShare` of the request's time
-   * left, and `usage` counts every Session's, the closed ones' and that of an
-   * attempt that did not begin included.
+   * left. `progress` holds what each Session uses from when it begins
+   * preparing, and each attempt as it begins, so that the Fetch's cost and
+   * the `meta` of an error it ends with can be read whatever it ends with,
+   * the end of its time included.
    *
    * Each attempt's page lives in a scope of its own inside its Session's,
    * forked once the Session is ready, and its turn in a scope beside them.
@@ -1709,7 +1783,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         mode: ResolvedMode
       ) => (session: Session, turn: Turn, plan: AttemptPlan) => Effect.Effect<A, E, Scope.Scope>,
       retryVerdict: (exit: Exit.Exit<A, NoInfer<E>>) => VerdictName | undefined,
-      limit: TimeLimit.TimeLimit
+      limit: TimeLimit.TimeLimit,
+      progress: Progress
     ) {
       const scope = yield* Scope.Scope
       const rules = request.retryRules
@@ -1775,14 +1850,12 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             pending = undefined
           })
         )
-      // What the Sessions closed so far used.
-      let carried = noUsage
       let rung = 0
       // The actions that began the attempts so far in the current Mode.
       const takenInMode = new Set<RetryAction>()
       // The Session an escalation keeps for the next attempt.
       let kept: KeptSession | undefined
-      let before: Omit<Ended<A, E>, "usage" | "retried"> | undefined
+      let before: Omit<Ended<A, E>, "retried"> | undefined
       for (let attempts = 1;; attempts++) {
         const mode = modes[rung]!
         const attemptTook = yield* Stopwatch.start
@@ -1790,6 +1863,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         // end, not to when its page's and Session's teardown after it was done.
         const attemptStartedAfterMs = yield* limit.since
         pending = { attempt: attempts, mode }
+        // The attempt's Session once it is ready, for `progress` as its page is asked for.
+        let attemptSession: Session | undefined
         const taken = new Set<RetryAction>()
         let inputBegun = false
         const situation = (pageCanWait: boolean): NextAction.Situation => ({
@@ -1833,6 +1908,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
               }),
               Effect.sync(() => {
                 live = { attempt: attempts, mode, took: attemptTook, ended: false }
+                if (attemptSession !== undefined) progress.began = { attempt: attempts, session: attemptSession, mode }
               })
             )),
           attempt: attempts,
@@ -1843,26 +1919,29 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         const turns = kept?.turns ?? (yield* Scope.fork(scope))
         const sessionScope = kept?.scope ?? (yield* Scope.fork(scope))
         const turnScope = yield* Scope.fork(turns)
-        // The attempt's Session as soon as it is ready, so that what it uses
-        // counts even when its page then gets no turn; and its page's scope,
-        // forked once the Session is, so that the page closes first.
-        let prepared: Session | undefined = kept?.session
+        // The attempt's Session, whose use counts from when it begins
+        // preparing, even when its page then gets no turn; and its page's
+        // scope, forked once the Session is ready, so that the page closes first.
         let attemptScope: Scope.Closeable | undefined
         const prepare = kept === undefined
           ? Effect.gen(function*() {
-            prepared = yield* pool.fresh({
+            return yield* pool.fresh({
               ...(request.country === undefined ? {} : { country: request.country }),
               ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
               checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
-              headed: mode === "headed"
+              headed: mode === "headed",
+              countUsage: (usage) =>
+                Effect.sync(() => {
+                  progress.used.add(usage)
+                })
             }).pipe(Scope.provide(sessionScope))
-            return prepared
           })
           : Effect.succeed(kept.session)
         const begun = yield* Effect.exit(
           Effect.gen(function*() {
             const { prepared: session, turn } = yield* turnAfter(politeness, Site.of(request.url), deadline, prepare)
               .pipe(Scope.provide(turnScope))
+            attemptSession = session
             const pageScope = yield* Scope.fork(sessionScope)
             attemptScope = pageScope
             const outcome = yield* Effect.exit(
@@ -1901,19 +1980,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           ? Option.getOrUndefined(Exit.findErrorOption(begun.value.outcome))
           : Option.getOrUndefined(Exit.findErrorOption(begun))
         if (notBegun(failure) && before !== undefined) {
-          const preparedSession: Session | undefined = prepared
-          // A Session kept for this attempt is the one before's, open until
-          // the request's scope closes; one prepared for it is read once it
-          // has closed, so that its browser time covers its closing. Logged first, so that no closing can
-          // keep the record from being made.
+          // A Session kept for this attempt is the one before's, open until the request's scope closes. Logged
+          // first, so that no closing can keep the record from being made.
           yield* logNotBegun({ attempt: attempts, mode, reason: failure._tag })
           yield* close(kept !== undefined)
-          const usage = kept !== undefined
-            ? usedBy(kept.session, carried)
-            : Effect.succeed(preparedSession === undefined ? carried : yield* usedBy(preparedSession, carried))
           const last = retried.at(-1)
           if (last !== undefined) retried[retried.length - 1] = { ...last, begun: false }
-          const ended: Ended<A, E> = { ...before, usage, retried }
+          const ended: Ended<A, E> = { ...before, retried }
           return ended
         }
         if (Exit.isFailure(begun)) {
@@ -1965,7 +2038,6 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             session,
             mode,
             attempts,
-            usage: usedBy(session, carried),
             retried
           }
           return ended
@@ -2000,8 +2072,6 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         retried.push({ verdict, action: retryAction, tookMs: yield* attemptTook, begun: true })
         const keepsSession = escalatesInSession && cleared
         yield* close(keepsSession)
-        // A closed Session is read once it has closed, so that its browser time covers its closing.
-        if (!keepsSession) carried = yield* usedBy(session, carried)
         kept = keepsSession ? { session, scope: sessionScope, turns } : undefined
         if (retryAction === "escalate") {
           rung++
@@ -2537,6 +2607,29 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     return autoModesFrom(start, pool.headedOutOfSight)
   })
 
+  /**
+   * Fails with `error`, which ends a Fetch whose attempts reached `progress`,
+   * and, once one of them began, with the `meta` that says how the Fetch ran:
+   * what every Session it prepared has used, read once the live load has
+   * ended and so once each has closed, and its time until then.
+   */
+  const failedAfter = Effect.fn("Fetcher.failedAfter")(
+    function*(error: ErrorAfterAttempts, progress: Progress, elapsed: Effect.Effect<number>) {
+      const began = progress.began
+      if (began === undefined) return yield* Effect.fail(error)
+      // Read before the total, as a result's are.
+      const used = yield* usedIn(progress)
+      const meta: FailureMeta = {
+        mode: began.mode,
+        session: metaSessionOf(began.session),
+        attempts: began.attempt,
+        timingsMs: { total: yield* elapsed },
+        cost: Cost.priced({ ...used, llmTokens: 0 }, rates, { direct: pool.direct })
+      }
+      return yield* Effect.fail(yield* withMeta(error, meta))
+    }
+  )
+
   // The Fetch, whose first attempt's lack of a turn in time fails as
   // `whenNoTurn` says: `fetch` and `fetchUnlessHeld` each give their own error.
   const run = Effect.fn("Fetcher.fetch")(function*<E>(
@@ -2557,6 +2650,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       || (request.mode === "auto" && playbooks.pinnedMode(Site.of(url)) === "headed")
     yield* pool.refuseHeaded(headed).pipe(Effect.mapError(headedRefused))
 
+    // Kept outside the live load, which its time limit can stop anywhere, for the `meta` of an error it ends with.
+    const progress = noProgress()
     const fetched = (settle: (blocked: Blocked | undefined) => Effect.Effect<void>, limit: TimeLimit.TimeLimit) =>
       Effect.scoped(Effect.gen(function*() {
         // The page's time counts from the live load's start, after any look
@@ -2596,13 +2691,14 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           const started: Turn = { ...turn, start: Effect.andThen(turn.start, settle(undefined)) }
           return each(session, started, { ...plan, refused })
         }
-        const { outcome, session, mode, attempts, usage } = yield* underRetryRules(
+        const { outcome, session, mode, attempts } = yield* underRetryRules(
           request,
           loadStartedAt,
           yield* modesOf(request),
           load,
           retryVerdictOf,
-          limit
+          limit,
+          progress
         )
         const page = yield* outcome
         const { verdict } = page
@@ -2628,17 +2724,13 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         }
         const data = yield* dataOf(request, page)
         // Read before the total, so that Sessions one after another never count more time than the Fetch took.
-        const used = yield* usage
+        const used = yield* usedIn(progress)
         const meta: Meta = {
           requestId,
           status: page.status,
           verdict,
           mode,
-          session: {
-            id: session.id,
-            os: session.os,
-            ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
-          },
+          session: metaSessionOf(session),
           cached: false,
           attempts,
           timingsMs: { total: yield* elapsed },
@@ -2720,6 +2812,10 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       ),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTags(failures()),
+      // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
+      Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime> =>
+        error._tag === "NoTurnInTime" ? Effect.fail(error) : failedAfter(error, progress, elapsed)
+      ),
       Effect.catchTag("NoTurnInTime", whenNoTurn)
     )
   })
@@ -2752,7 +2848,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       return fetch(new FetchRequest({ ...options, url }), { requestId }).pipe(
         Effect.match({
           onSuccess: ({ data, meta }): EndedPage => ({ url, status: "succeeded", data, meta }),
-          onFailure: (error): EndedPage => ({ url, status: "failed", error: toErrorReport(error, requestId) })
+          onFailure: (error): EndedPage => ({ url, status: "failed", ...toErrorBody(error, requestId) })
         })
       )
     }, { concurrency: "unbounded" })
@@ -3027,7 +3123,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
             ["headless"],
             () => diagnoseIn,
             diagnosticRetryVerdictOf,
-            limit
+            limit,
+            noProgress()
           )
           const { pageStartedAfterMs, capturedAfterMs, notes, ...attempted } = yield* outcome
           const result: DiagnosticResult = {

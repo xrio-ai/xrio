@@ -133,6 +133,10 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
           // Read back from the Batch's store, the page decodes as a result's content.
           const refusedPage = yield* Schema.decodeUnknownEffect(FetchData)(error?.details?.["page"])
           assert.include(refusedPage.markdown ?? "", "Too many requests")
+          // And how its Fetch ran beside the error, kept with it.
+          const meta = refused?.status === "failed" ? refused.meta : undefined
+          assert.strictEqual(meta?.attempts, 1)
+          assert.isAbove(meta?.cost.browserMs ?? 0, 0)
           const ended = events.find((event) => event.type === "pageEnded")
           assert.deepStrictEqual(ended?.type === "pageEnded" ? ended.page : undefined, refused)
         }))

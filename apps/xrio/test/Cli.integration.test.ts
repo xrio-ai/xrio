@@ -245,6 +245,10 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
       const details = body.error.details ?? {}
       assert.strictEqual(details["status"], 403)
+      // How the Fetch ran and what it cost, beside the error.
+      assert.isAtLeast(body.meta?.attempts ?? 0, 1)
+      assert.isAbove(body.meta?.cost.browserMs ?? 0, 0)
+      assert.notProperty(details, "meta")
       const refusedPage = yield* Schema.decodeUnknownEffect(FetchData)(details["page"])
       assert.match(refusedPage.markdown ?? "", /^# Access denied/)
       assert.strictEqual(refusedPage.screenshot?.mediaType, "image/png")
@@ -457,6 +461,10 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.include(article?.status === "succeeded" ? article.data.markdown : "", "Rivers of Europe")
       assert.strictEqual(unreachable?.status === "failed" ? unreachable.error.type : "", "navigation_failed")
       assert.strictEqual(never?.status === "failed" ? never.error.type : "", "timeout")
+      // Each failed page's attempts began, so each gives how its Fetch ran beside its error.
+      for (const failed of [unreachable, never]) {
+        assert.isAtLeast(failed?.status === "failed" ? failed.meta?.attempts ?? 0 : 0, 1)
+      }
     }))
 
   it.effect("exits 0 when every page of several URLs was fetched", () =>
