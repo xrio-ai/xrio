@@ -6,7 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { FetchRequest } from "@xrio/contract"
 import { Browser, BrowserMemory, type Connection, Page } from "@xrio/driver"
-import { Clock, Effect, Exit, FileSystem, Layer, Logger, Option, Path, Schedule, Schema, Scope } from "effect"
+import { Clock, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -109,6 +109,16 @@ const browserProcess = (connection: Connection.Connection) =>
     assert.isDefined(browser)
     return browser?.id ?? 0
   })
+
+/**
+ * Whether the process `processId` still exists. One this process started is
+ * gone once it has ended, since Node reaps it.
+ */
+const running = (processId: number) =>
+  Effect.try({ try: () => process.kill(processId, 0), catch: () => "gone" }).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false)
+  )
 
 /** Waits until `directory` is gone, as a closed browser's user data directory goes. */
 const removed = (directory: string) =>
@@ -228,7 +238,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
   )
 
   it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
-    "lets a Session that waits for a replacement's launch give up when its time runs out",
+    "lets a Session that waits for a replacement's launch give up without waiting for the launch to stop",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -236,21 +246,50 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
         const directory = yield* fileSystem.makeTempDirectoryScoped()
         const wrapper = path.join(directory, "browser")
         const slow = path.join(directory, "slow")
-        // Five seconds slow to start while `slow` exists, as a replacement
-        // can be on a loaded machine.
+        const launched = path.join(directory, "launched")
+        // Without `slow`, the wrapper is the browser. While `slow` exists, it
+        // is a launch that never starts the browser: it writes its process id
+        // to `launched` and sleeps, ignoring the signal to stop, so that
+        // within the test only the pool's SIGKILL ends it. A launch's process
+        // that outlives that signal does the same, such as a browser slow to
+        // shut down, or a process left a zombie under a PID 1 that reaps no
+        // orphans. It starts no other process, and however the test ends, the
+        // wrapper is gone within a minute, as when a cancelled run stops the
+        // tests before the pool could kill it.
         yield* fileSystem.writeFileString(
           wrapper,
-          `#!/bin/sh\nif [ -e ${quote(slow)} ]; then sleep 5; fi\nexec ${quote(executablePath ?? "")} "$@"\n`
+          [
+            "#!/bin/sh",
+            `if [ -e ${quote(slow)} ]; then`,
+            "  trap '' TERM",
+            `  echo $$ > ${quote(launched)}`,
+            "  exec sleep 60",
+            "fi",
+            `exec ${quote(executablePath ?? "")} "$@"`,
+            ""
+          ].join("\n")
         )
         yield* fileSystem.chmod(wrapper, 0o755)
         const { pool, origin } = yield* makePool({ sessionsPerBrowser: 1 }, wrapper)
         // It retires its browser, which closes as it ends.
         yield* Effect.scoped(pool.fresh({ os: machine }))
         yield* fileSystem.writeFileString(slow, "")
-        const started = yield* Clock.currentTimeMillis
-        const waited = yield* Effect.scoped(pool.fresh({ os: machine })).pipe(Effect.timeoutOption("500 millis"))
-        assert.isTrue(Option.isNone(waited))
-        assert.isBelow((yield* Clock.currentTimeMillis) - started, 3_000)
+        const waiting = yield* Effect.scoped(pool.fresh({ os: machine })).pipe(Effect.forkChild)
+        const wrapperProcessId = yield* fileSystem.readFileString(launched).pipe(
+          Effect.map((written) => Number(written.trim())),
+          Effect.filterOrFail((processId) => processId > 0, () => "not launched yet"),
+          Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 })
+        )
+        // The Session gives up, as when its Fetch runs out of time.
+        yield* Fiber.interrupt(waiting)
+        assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(waiting)))
+        // While the launch it gave up on still runs, which it did not wait for.
+        assert.isTrue(yield* running(wrapperProcessId))
+        // The pool still stops it.
+        yield* running(wrapperProcessId).pipe(
+          Effect.filterOrFail((alive) => !alive, () => "the launch still runs"),
+          Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 150 })
+        )
         yield* fileSystem.remove(slow)
         assert.isTrue(yield* loads(yield* pool.fresh({ os: machine }), origin))
       })

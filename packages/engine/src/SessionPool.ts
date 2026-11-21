@@ -12,7 +12,7 @@ import {
   Targets,
   Timezones
 } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Exit, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -240,9 +240,12 @@ export class SessionPool extends Context.Service<SessionPool, {
    * browser that has started its number of Sessions, or grown past its
    * memory limit, takes no new Sessions, and is released once its open ones
    * end (`BrowserHealth.BrowserLimits`). Either way, the next Fresh Session
-   * of its kind starts a replacement browser; concurrent requests share that
-   * launch. A failed replacement reports a connection error and the next
-   * request may try again. Releasing a browser removes its user data
+   * of its kind starts a replacement browser, and concurrent requests wait
+   * for that launch. The launch belongs to the first of them: should that
+   * Session give up, as when its Fetch runs out of time, the launch is
+   * stopped, and the next request waiting starts another. A failed
+   * replacement reports a connection error and the next request may try
+   * again. Releasing a browser removes its user data
    * directory, with whatever its Sessions left there. A headed Session on
    * Linux without Xvfb fails with `HeadedUnavailable` before any browser
    * starts for it.
@@ -623,7 +626,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
    * Where new Sessions of one kind, headless or headed, go: the browser of
    * that kind that takes them, until it is retired or closed, when the next
    * such Session launches another, and the lock under which concurrent
-   * Sessions share that launch.
+   * Sessions wait for that launch.
    */
   interface BrowserSlot {
     readonly headed: boolean
@@ -690,7 +693,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
    * none, with a Session counted on it if `opensSession`: in the same step
    * that finds it, so that no check can retire and close it, with no Session
    * counted, in between. Run under the slot's `launching`, so that
-   * concurrent Sessions share one launch.
+   * concurrent Sessions wait for the launch of the first of them, rather
+   * than each launching a browser. The launch is that Session's: should it
+   * give up, the launch is stopped, and the next starts another.
    */
   const running = (
     slot: BrowserSlot,
@@ -708,9 +713,27 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       if (owner.state._tag === "Closed") return yield* Effect.interrupt
       if (slot.current !== undefined) return counted(slot.current)
       const scope = yield* Scope.fork(owner)
-      const started = yield* restore(startBrowser(slot.headed).pipe(Effect.provide(launchServices))).pipe(
+      // In a fiber of the pool's, so that a Session that gives up waiting, as
+      // when its Fetch runs out of time, does not also wait for the launch to
+      // stop, which can take seconds. A browser that had answered is first
+      // asked to close, for up to five seconds, and with a stderr file up to
+      // thirty more for its last lines. Then its process group is sent the
+      // signal to stop, and every member must go: one that outlives that
+      // signal holds the stop five seconds before it is killed, and up to one
+      // more after. A browser slow to shut down does, and so does a process
+      // left a zombie under a PID 1 that reaps no orphans, such as Node in a
+      // container.
+      const launch = yield* startBrowser(slot.headed).pipe(
+        Effect.provide(launchServices),
         Scope.provide(scope),
-        Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
+        Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void),
+        Effect.forkIn(owner)
+      )
+      const started = yield* restore(Fiber.join(launch)).pipe(
+        // The scope too, for a launch that ended with a browser as the Session gave up.
+        Effect.onInterrupt(() =>
+          Effect.forkIn(Effect.andThen(Fiber.interrupt(launch), Scope.close(scope, Exit.void)), owner)
+        )
       )
       if (scope.state._tag === "Closed") return yield* Effect.interrupt
       yield* Telemetry.countBrowsers(1)
@@ -739,8 +762,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
    * A Session's place on the browser of `slot` that takes new Sessions,
    * which keeps it open until the scope closes. The browser is retired once
    * it has started `sessionsPerBrowser`. Waiting for a launch, and the
-   * launch, can be interrupted, as when a Fetch runs out of time; the place,
-   * once taken, is released with the scope.
+   * launch, can be interrupted, as when a Fetch runs out of time, without
+   * waiting for the launch to stop; the place, once taken, is released with
+   * the scope.
    */
   const enter = (slot: BrowserSlot) =>
     slot.launching.withPermits(1)(Effect.uninterruptibleMask((restore) =>
