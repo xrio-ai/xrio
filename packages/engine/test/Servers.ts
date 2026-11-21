@@ -6,6 +6,7 @@ import { createHash, createPublicKey } from "node:crypto"
 import { createSocket as createUdpSocket } from "node:dgram"
 import {
   Agent,
+  type ClientRequest,
   createServer as createHttpServer,
   type IncomingMessage,
   request,
@@ -109,7 +110,9 @@ const plainHttpRefusal = "HTTP/1.1 400 Bad Request\r\nServer: cloudflare\r\nCont
  * has received and sent on each connection, closed ones included, or on
  * those of the exit with these credentials alone; `exchanged` adds them up.
  * `tunnelPorts` gives the local port of each connection it opened to a
- * tunnel's target, so that a site can tell what came through it.
+ * tunnel's target, so that a site can tell what came through it. Its sockets
+ * send without Nagle's algorithm, as a proxy's would, so that what a test
+ * times of a tunnel is the Relay's.
  */
 export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
   Effect.gen(function*() {
@@ -122,7 +125,7 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
     const firstTargets = new Map<string, string>()
     const tunnelPorts: Array<number> = []
     let accepted = 0
-    const server = createServer((socket) => {
+    const server = createServer({ noDelay: true }, (socket) => {
       accepted += 1
       const connection: { readonly socket: Socket; exit: string | undefined } = { socket, exit: undefined }
       sockets.push(connection)
@@ -164,7 +167,7 @@ export const makeFakeProxy = (answer: ProxyAnswer = "tunnel") =>
             socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
             return
           }
-          const target = connect(port, "127.0.0.1", () => {
+          const target = connect({ port, host: "127.0.0.1", noDelay: true }, () => {
             if (target.localPort !== undefined) tunnelPorts.push(target.localPort)
             socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
             target.write(rest)
@@ -385,6 +388,8 @@ export interface Socks5Setup {
  * A stand-in for a SOCKS5 proxy (RFC 1928, with RFC 1929's credentials): it
  * takes a user name and password when offered them, takes any, records each
  * request, and answers as `answer` says.
+ * Its sockets send without Nagle's algorithm, as a proxy's would, so that
+ * what a test times of a tunnel is the Relay's.
  */
 export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel", setup: Socks5Setup = {}) =>
   Effect.gen(function*() {
@@ -436,7 +441,7 @@ export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel", setup: Sock
       })
       control.on("close", () => relay.close())
     }
-    const server = createServer((socket) => {
+    const server = createServer({ noDelay: true }, (socket) => {
       accepted += 1
       let buffered = Buffer.alloc(0)
       let methods: ReadonlyArray<number> | undefined
@@ -497,7 +502,7 @@ export const makeFakeSocks5Proxy = (answer: Socks5Answer = "tunnel", setup: Sock
             socket.end(replyWith(4))
             return
           }
-          const target = connect(port, "127.0.0.1", () => {
+          const target = connect({ port, host: "127.0.0.1", noDelay: true }, () => {
             socket.write(replyWith(0))
             target.write(rest)
             socket.pipe(target).pipe(socket)
@@ -1200,6 +1205,195 @@ export const bodyTimesThrough = (port: number, url: string, headers: Readonly<Re
     }
     return times
   })
+
+/** A fixture of the tunnel tests could not carry on, as when its connection closed before what it waited for. */
+export class TunnelFixtureError extends Schema.TaggedError<TunnelFixtureError>()("TunnelFixtureError", {
+  reason: Schema.String
+}) {}
+
+/**
+ * A count of what has arrived on a connection, with a wait for it to reach a
+ * value, which fails once the connection has closed short of it, and a wait
+ * that fails when the connection closes.
+ */
+const makeProgress = (what: string) => {
+  let count = 0
+  let closed = false
+  const waiting = new Set<() => void>()
+  const changed = () => {
+    for (const check of waiting) check()
+  }
+  return {
+    add: (more: number) => {
+      count += more
+      changed()
+    },
+    close: () => {
+      closed = true
+      changed()
+    },
+    reached: Effect.fn("Servers.progressReached")(function*(wanted: number) {
+      return yield* Effect.callback<void, TunnelFixtureError>((resume) => {
+        const check = () => {
+          if (count >= wanted) resume(Effect.void)
+          else if (closed) {
+            resume(Effect.fail(new TunnelFixtureError({ reason: `${what} closed at ${count} of ${wanted}` })))
+          } else return
+          waiting.delete(check)
+        }
+        waiting.add(check)
+        check()
+        return Effect.sync(() => waiting.delete(check))
+      })
+    }),
+    closed: Effect.fn("Servers.progressClosed")(function*() {
+      return yield* Effect.callback<never, TunnelFixtureError>((resume) => {
+        const check = () => {
+          if (!closed) return
+          waiting.delete(check)
+          resume(Effect.fail(new TunnelFixtureError({ reason: `${what} closed` })))
+        }
+        waiting.add(check)
+        check()
+        return Effect.sync(() => waiting.delete(check))
+      })
+    })
+  }
+}
+
+/**
+ * A site behind a tunnel that answers `ok` to every `pair` bytes it reads,
+ * as a site answers each request, with a wait until it has read some number
+ * of bytes in all, which fails if its connection closes first. On Linux, a
+ * receiver that only receives was seen acknowledging each segment at once,
+ * and one that answers delaying its acknowledgements to send them with its
+ * answers, so a site that answers is what a test of a delayed
+ * acknowledgement needs.
+ */
+export const makeAnsweringSite = Effect.fn("Servers.makeAnsweringSite")(function*(pair: number) {
+  const progress = makeProgress("the site's connection")
+  let read = 0
+  const server = createServer({ noDelay: true }, (socket) => {
+    socket.on("data", (chunk: Buffer) => {
+      const before = Math.floor(read / pair)
+      read += chunk.length
+      for (let answered = before; answered < Math.floor(read / pair); answered++) socket.write("ok")
+      progress.add(chunk.length)
+    })
+    socket.on("close", progress.close)
+    socket.on("error", () => socket.destroy())
+  })
+  const port = yield* listen(server, new Set())
+  return { port, reached: progress.reached }
+})
+
+/** The chunk `secondWriteTimes` writes, twice for each answer. */
+export const smallWrite = "x".repeat(100)
+
+/**
+ * On `socket`, `count` times: writes `smallWrite`, waits until `site` has
+ * read it, writes it again and times how long `site` takes to read that one,
+ * in milliseconds, then reads the site's answer, as an exchange of requests
+ * and answers does. Fails if either end closes first. The socket should send
+ * without Nagle's algorithm, as Chrome's do, so that only what lies between
+ * it and the site can hold a write back.
+ */
+export const secondWriteTimes = Effect.fn("Servers.secondWriteTimes")(function*(
+  socket: Socket,
+  site: { readonly reached: (bytes: number) => Effect.Effect<void, TunnelFixtureError> },
+  count: number
+) {
+  const answers = makeProgress("the tunnel")
+  socket.on("data", (chunk: Buffer) => answers.add(chunk.length))
+  socket.on("close", answers.close)
+  // A tunnel already closed emits no more `close`.
+  if (socket.destroyed) answers.close()
+  // A wait for the site fails as soon as the tunnel closes, too.
+  const siteReached = (bytes: number) => Effect.raceFirst(site.reached(bytes), answers.closed())
+  const times: Array<number> = []
+  let sent = 0
+  for (let index = 0; index < count; index++) {
+    socket.write(smallWrite)
+    sent += smallWrite.length
+    yield* siteReached(sent)
+    const at = performance.now()
+    socket.write(smallWrite)
+    sent += smallWrite.length
+    yield* siteReached(sent)
+    times.push(performance.now() - at)
+    // Each answer is `ok`, two bytes.
+    yield* answers.reached(2 * (index + 1))
+  }
+  return times
+})
+
+/**
+ * Opens a tunnel to `authority` through the proxy at `port`, sending without
+ * Nagle's algorithm, as Chrome does, until the scope closes.
+ */
+export const tunnelThrough = Effect.fn("Servers.tunnelThrough")(function*(port: number, authority: string) {
+  // The request, with what has come of it so far. Its listeners are attached
+  // as it is made, so that no failure of its connection goes unheard, and one
+  // finalizer closes the request and whatever socket it handed over, so that
+  // no answer can arrive between two of them.
+  const made = yield* Effect.acquireRelease(
+    Effect.try({
+      // Node throws at once for a request it cannot make, such as one whose
+      // authority holds a line break.
+      catch: (error) => new TunnelFixtureError({ reason: error instanceof Error ? error.message : String(error) }),
+      try: () => {
+        const state: {
+          readonly outbound: ClientRequest
+          tunnel?: Socket
+          status?: number | undefined
+          failure?: Error
+          released: boolean
+          settle: () => void
+        } = {
+          outbound: request({ host: "127.0.0.1", port, method: "CONNECT", path: authority, agent: false }),
+          released: false,
+          settle: () => {}
+        }
+        state.outbound.on("error", (error) => {
+          state.failure = error
+          state.settle()
+        })
+        state.outbound.once("connect", (response, opened) => {
+          // Node stops listening for the socket's errors once it hands it over.
+          opened.on("error", () => opened.destroy())
+          state.status = response.statusCode
+          // A tunnel the scope no longer wants, or the proxy refused, is
+          // closed as Node hands it over.
+          if (state.released || response.statusCode !== 200) opened.destroy()
+          if (state.released) return
+          state.tunnel = opened
+          state.settle()
+        })
+        state.outbound.end()
+        return state
+      }
+    }),
+    (state) =>
+      Effect.sync(() => {
+        state.released = true
+        state.tunnel?.destroy()
+        state.outbound.destroy()
+      })
+  )
+  return yield* Effect.callback<Socket, TunnelFixtureError>((resume) => {
+    made.settle = () => {
+      if (made.failure !== undefined) {
+        resume(Effect.fail(new TunnelFixtureError({ reason: made.failure.message })))
+      } else if (made.tunnel !== undefined && made.status !== 200) {
+        resume(Effect.fail(new TunnelFixtureError({ reason: `the proxy answered ${made.status}` })))
+      } else if (made.tunnel !== undefined) {
+        made.tunnel.setNoDelay(true)
+        resume(Effect.succeed(made.tunnel))
+      }
+    }
+    made.settle()
+  })
+})
 
 /**
  * Sends a GET like `getThrough` and closes the connection as soon as the

@@ -30,6 +30,7 @@ import {
   getThrough,
   isListening,
   leaveMidAnswer,
+  makeAnsweringSite,
   makeEchoServer,
   makeFakeConnectUdpProxy,
   makeFakeProxy,
@@ -42,7 +43,10 @@ import {
   makeUdpEcho,
   openAssociation,
   openTunnel,
-  type Socks5Answer
+  secondWriteTimes,
+  smallWrite,
+  type Socks5Answer,
+  tunnelThrough
 } from "./Servers.ts"
 import { tableOf } from "./SocketTables.ts"
 
@@ -579,6 +583,71 @@ describe("Relay on a Direct route", () => {
         line: "GET /page?x=1 HTTP/1.1",
         headers: [`Host: ${host}`, "Connection: keep-alive", "User-Agent: Test", "Accept: */*"]
       })
+    }))
+})
+
+/** A site that answers each pair of the tunnel test's writes. */
+const answeringSite = makeAnsweringSite(2 * smallWrite.length)
+
+describe("Relay's tunnels", () => {
+  it.live("pass a second small write on within 20 ms at the median, on every Route, though the far end answers", () =>
+    Effect.gen(function*() {
+      const answers = 21
+      const routes = [
+        Effect.gen(function*() {
+          const answering = yield* answeringSite
+          const relay = yield* makeRelay(["127.0.0.1"])
+          return {
+            name: "Direct",
+            site: answering,
+            relay: yield* relay.open(direct),
+            authority: `127.0.0.1:${answering.port}`
+          }
+        }),
+        Effect.gen(function*() {
+          const answering = yield* answeringSite
+          const authority = `xrio.test:${answering.port}`
+          const proxy = yield* makeFakeProxy({ tunnels: { [authority]: answering.port } })
+          const relay = yield* makeRelay()
+          return {
+            name: "an HTTP source",
+            site: answering,
+            relay: yield* relay.open(proxySource(proxy.port)),
+            authority
+          }
+        }),
+        Effect.gen(function*() {
+          const answering = yield* answeringSite
+          const authority = `xrio.test:${answering.port}`
+          const proxy = yield* makeFakeSocks5Proxy({ tunnels: { [authority]: answering.port } })
+          const relay = yield* makeRelay()
+          return {
+            name: "a SOCKS5 source",
+            site: answering,
+            relay: yield* relay.open(socks5Source(proxy.port)),
+            authority
+          }
+        })
+      ]
+      // Each Route is measured before any is checked, so that one Route's
+      // failure does not hide another's.
+      const failures: Array<string> = []
+      for (const made of routes) {
+        const { name, site: answering, relay, authority } = yield* made
+        const times = yield* secondWriteTimes(yield* tunnelThrough(relay.port, authority), answering, answers)
+        const middle = times.toSorted((a, b) => a - b)[Math.floor(answers / 2)] ?? Infinity
+        if (middle >= 20) failures.push(`${name}: ${times.map((time) => time.toFixed(1)).join(", ")}`)
+      }
+      // What is timed is the second write's arrival at the site. The site
+      // answers each pair, and on Linux an end that answers delays its
+      // acknowledgement of the first write, by 40 ms or more, to send it
+      // with its answer; the next hop's end does the same, the site's own or
+      // a source's. With Nagle's algorithm on the Relay's way out, the second
+      // write would wait for that acknowledgement; without it, it followed
+      // within a millisecond on loopback. The middle time is held to 20 ms:
+      // scheduling pauses would fail it too if they held at least 11 of the
+      // 21 writes for 20 ms or more.
+      assert.isEmpty(failures, failures.join("\n"))
     }))
 })
 

@@ -715,6 +715,12 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
           host: unbracket(target.host),
           port: target.port,
           autoSelectFamily: true,
+          // Without Nagle's algorithm, as Chrome's own connections to a site
+          // are and as Node's HTTP client makes its own: with it, a small
+          // write the browser sends while an earlier one is still
+          // unacknowledged can be held until that acknowledgement, which the
+          // far end may delay by 40 ms or more, as Linux does.
+          noDelay: true,
           lookup: target.addresses === undefined ? undefined : checkedLookup(target.addresses)
         }))
         opened.add(socket)
