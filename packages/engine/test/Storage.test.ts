@@ -3,11 +3,12 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Context, Effect, FileSystem, Layer, Logger, Path, Schema } from "effect"
+import { Context, Effect, Exit, FileSystem, Layer, Logger, Path, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
 import { DatabaseSync } from "node:sqlite"
+import { kind } from "../src/Batcher.ts"
 import * as Storage from "../src/Storage.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
@@ -234,6 +235,67 @@ const warningsOf = (message: string) => {
   })
   return { logger, count: Effect.sync(() => count) }
 }
+
+const OutcomeRows = Schema.Array(Schema.Struct({ outcome: Schema.String }))
+
+// As an Engine before the step stored a Batch page's error: the status only in its message.
+const blockedBefore = (url: string, status: number) =>
+  JSON.stringify({
+    _tag: "Failed",
+    error: {
+      requestId: `r-${status}`,
+      error: { _tag: "Blocked", message: `The site refused ${url} (HTTP ${status})`, verdict: "captcha", attempts: 4 }
+    }
+  })
+const failedOtherwise = JSON.stringify({
+  _tag: "Failed",
+  error: {
+    requestId: "r-nav",
+    error: {
+      _tag: "NavigationFailed",
+      message: "http://a.test/ could not be loaded",
+      reason: "ERR_NAME_NOT_RESOLVED"
+    }
+  }
+})
+
+describe("Storage, the step that gives a stored Blocked its status", () => {
+  it.effect("reads each one's status from its message, once, so that every page of the Batch decodes", () =>
+    Effect.gen(function*() {
+      const stepsBefore = Storage.migrations.slice(0, 7)
+      const storage = yield* Storage.connectMemory(stepsBefore)
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('b1', 'batch', 'running', 0)`
+      // A URL whose own text holds a status, which the step must not take for the page's.
+      const outcomes = [
+        blockedBefore("https://a.test/(HTTP 500)/listings", 403),
+        blockedBefore("https://b.test/", 429),
+        failedOtherwise
+      ]
+      for (const [position, outcome] of outcomes.entries()) {
+        yield* sql`INSERT INTO job_items (job_id, position, input, status, outcome)
+          VALUES ('b1', ${position}, '{}', 'failed', ${outcome})`
+      }
+      const decode = Schema.decodeUnknownEffect(kind.outcomeJson)
+      const read = sql`SELECT outcome FROM job_items ORDER BY position`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(OutcomeRows)),
+        Effect.map((rows) => rows.map((row) => row.outcome))
+      )
+      // Before the step, a stored Blocked does not decode, and with it the Batch's pages.
+      const [unread] = yield* read
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(decode(unread))))
+
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 7)
+      const pages = yield* Effect.forEach(yield* read, (outcome) => decode(outcome))
+      const errors = pages.map((page) => page._tag === "Failed" ? page.error.error : undefined)
+      assert.deepStrictEqual(
+        errors.map((error) => error?._tag === "Blocked" ? [error.status, error.verdict, error.attempts] : error?._tag),
+        [[403, "captcha", 4], [429, "captcha", 4], "NavigationFailed"]
+      )
+      // Once only: a database at the last version runs no step again.
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), 0)
+    }).pipe(Effect.scoped))
+})
 
 const DataVersionRows = Schema.Tuple([Schema.Struct({ data_version: Schema.Int })])
 

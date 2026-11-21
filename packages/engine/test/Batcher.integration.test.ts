@@ -3,7 +3,15 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { type BatchEvent, BatchRequest, decodeBatchRequest, FetchRequest, HttpUrl, JobId } from "@xrio/contract"
+import {
+  type BatchEvent,
+  BatchRequest,
+  decodeBatchRequest,
+  FetchData,
+  FetchRequest,
+  HttpUrl,
+  JobId
+} from "@xrio/contract"
 import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
 import { Batcher } from "../src/Batcher.ts"
 import { Fetcher } from "../src/Fetcher.ts"
@@ -102,6 +110,31 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
 
           // A follower can go on after the last event it saw.
           assert.deepStrictEqual(yield* eventsOf(batch, 4), events.slice(4))
+        }))
+
+      it.effect("keeps a refused page with its error, when the request asks for it", () =>
+        Effect.gen(function*() {
+          const batcher = yield* Batcher
+          const site = yield* ArticleSite
+          // One attempt, which the Retry Rules do not act on, and a Retry-After of 0 that holds the Site for none.
+          const batch = yield* batcher.submit(
+            yield* decodeBatchRequest({
+              urls: [site.url("127.0.0.1", "/limited?s=0")],
+              blockedPage: true,
+              retryRules: { blocked: [] },
+              timeoutMs: 30_000 * timeScale
+            })
+          )
+          const events = yield* eventsOf(batch)
+          const [refused] = (yield* batcher.pages(batch)).pages
+          const error = refused?.status === "failed" ? refused.error : undefined
+          assert.strictEqual(error?.type, "blocked")
+          assert.strictEqual(error?.details?.["status"], 429)
+          // Read back from the Batch's store, the page decodes as a result's content.
+          const refusedPage = yield* Schema.decodeUnknownEffect(FetchData)(error?.details?.["page"])
+          assert.include(refusedPage.markdown ?? "", "Too many requests")
+          const ended = events.find((event) => event.type === "pageEnded")
+          assert.deepStrictEqual(ended?.type === "pageEnded" ? ended.page : undefined, refused)
         }))
 
       it.effect("runs each page's script, and keeps its value in the page's stored outcome", () =>

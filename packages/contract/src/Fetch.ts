@@ -2,8 +2,9 @@
 import { Effect, Schema } from "effect"
 import { CountryCode, Format, HttpUrl, Mode, PersonaOs, ResolvedMode, Verdict } from "./Common.ts"
 import { ErrorReport } from "./Errors.ts"
+import { FetchData } from "./FetchData.ts"
 import { RetryRules } from "./RetryRules.ts"
-import { Screenshot, ScreenshotRequest } from "./Screenshot.ts"
+import { ScreenshotRequest } from "./Screenshot.ts"
 
 // Each default applies when a request is decoded from its wire form, where
 // the field may be left out, and when one is constructed in code.
@@ -14,6 +15,7 @@ const defaultTimeoutMs = Effect.succeed(60_000)
 // The Retry Rules' defaults, as a request leaves them out and as code makes them.
 const defaultRetryRulesEncoded = Effect.succeed({})
 const defaultRetryRules = Effect.sync(() => new RetryRules({}))
+const defaultBlockedPage = Effect.succeed(false)
 
 /**
  * How old, in milliseconds, a cached result may be for a request to take it
@@ -297,15 +299,17 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * with `area: "page"` (see `ScreenshotRequest`). It is taken once the page
    * is read, of the same document as the Formats, in time the request keeps
    * for it (`screenshotTimeMs`), and is asked for apart from them because it
-   * costs more to make. A page the site refused has one only when the
-   * request asks for it `whenBlocked`. In `http` Mode, where nothing
+   * costs more to make. A page the site refused has one only with
+   * `blockedPage`, in the error's `page`. In `http` Mode, where nothing
    * renders, a Screenshot fails the request with `InvalidRequest`, and
    * `auto` loads a page asked for one in a browser.
    *
    * A page that goes on to another document while its Screenshot is drawn
    * is waited for, read again and drawn again, in three captures at most.
    * One that goes on during all three fails the request with
-   * `InvalidRequest`, which Xrio does not try again: the page did it. A page
+   * `InvalidRequest`, which Xrio does not try again: the page did it; a
+   * refused page asked for with `blockedPage` ends `Blocked` instead, its
+   * page without the image (see `Blocked.page`). A page
    * that loads another document at the `resize` event each draw of a whole
    * page fires at it (see `ScreenshotRequest.area`) commonly does so, and
    * the error's message then says why; a viewport Screenshot fires no such
@@ -406,12 +410,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * `persona` and `referer`, where leaving `referer` out, which arrives from
    * the default page, and `null`, which arrives from none, differ, and a
    * named one counts as the URL Standard parses it; and the same Screenshot
-   * `area`, or no Screenshot, whatever its `whenBlocked`. `timeoutMs`,
-   * `maxAgeMs` and `retryRules` do not count. Results are also kept apart by
-   * the Engine's own settings that change them: its browser and screen,
-   * where Sessions learn their location, how they leave, and the private
-   * destinations it lets through, so that a page it no longer lets through
-   * is never returned.
+   * `area`, or no Screenshot. `timeoutMs`, `maxAgeMs`, `retryRules` and
+   * `blockedPage` do not count. Results are also kept apart by the Engine's
+   * own settings that change them: its browser and screen, where Sessions
+   * learn their location, how they leave, and the private destinations it
+   * lets through, so that a page it no longer lets through is never
+   * returned.
    *
    * The Engine keeps a cached result for a time of its own, 7 days unless
    * its settings say otherwise (`defaultCacheRetentionMs`), and returns it
@@ -426,20 +430,21 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   retryRules: RetryRules.pipe(
     Schema.withDecodingDefault(defaultRetryRulesEncoded),
     Schema.withConstructorDefault(defaultRetryRules)
+  ),
+  /**
+   * Also the page the site refused, which is never a result: a Fetch that
+   * ends with `Blocked` then carries its last attempt's page in the error's
+   * `page`, as a result's `data` would hold it, in the request's Formats,
+   * with `fullPage` as asked, and with its Screenshot when the request asks
+   * for one and one was drawn (see `Blocked.page`). Without it, `Blocked` carries
+   * none, and no Screenshot of the block is drawn. The pages of earlier
+   * attempts are not kept, and nothing of a refused page is cached.
+   */
+  blockedPage: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(defaultBlockedPage),
+    Schema.withConstructorDefault(defaultBlockedPage)
   )
 }) {}
-
-/**
- * Facts about a page taken from its markup, or for a PDF, from what the PDF
- * says of itself.
- */
-export const PageMetadata = Schema.Struct({
-  title: Schema.optionalKey(Schema.String),
-  description: Schema.optionalKey(Schema.String),
-  language: Schema.optionalKey(Schema.String),
-  canonicalUrl: Schema.optionalKey(Schema.String)
-})
-export type PageMetadata = typeof PageMetadata.Type
 
 /**
  * The most elements a page may hold open inside one another as Xrio parses
@@ -461,7 +466,10 @@ export type PageMetadata = typeof PageMetadata.Type
  *
  * Formats other than `rawHtml` are made from a parse too: in `http` Mode, a
  * page whose `<noscript>` reads otherwise with scripting off is parsed again
- * for them, which can pass the bound after its Verdict was read.
+ * for them, which can pass the bound after its Verdict was read. A page
+ * whose Verdict was a refusal ends `Blocked` all the same: its Formats are
+ * made only with `blockedPage`, and when they pass the bound, `Blocked`
+ * carries no `page` (see `Blocked.page`).
  *
  * So a page of markup nested past the bound fails in `http` Mode and can be
  * read in a browser Mode. A request in `auto` that reads it in `http` Mode,
@@ -470,68 +478,6 @@ export type PageMetadata = typeof PageMetadata.Type
  * not cached.
  */
 export const maxPageDepth = 4096
-
-/** What one `script` action returned. */
-export const ScriptResult = Schema.Struct({
-  /** The action's place in the request's `actions`, from 0, as `ActionFailed`'s `index` counts it. */
-  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  /**
-   * Its value, as `JSON.stringify` writes it: `toJSON` is called, a `Date`
-   * becomes its text, a `Map` or a `Set` an empty object, `NaN` and the
-   * infinities `null`, and `undefined`, a symbol or a function without
-   * `toJSON` in an object is left out. None when `JSON.stringify` writes
-   * nothing for the script's value, as for none, `undefined`, a symbol, or a
-   * function without `toJSON`, and when its document went before its promise
-   * settled. Numbers are read as JavaScript's: one the script writes with
-   * `JSON.rawJSON` past their precision, such as an integer above 2^53, comes
-   * back rounded, and one past their range, such as `1e400`, fails as JSON
-   * cannot hold.
-   */
-  value: Schema.optionalKey(Schema.Json)
-})
-export type ScriptResult = typeof ScriptResult.Type
-
-/** The content of a fetched page, one field per requested Format. */
-export const FetchData = Schema.Struct({
-  /** The URL of the page that was finally loaded, after redirects. */
-  url: Schema.String,
-  /** The page's main content as Markdown, or the whole page, as `fullPage` says. */
-  markdown: Schema.optionalKey(Schema.String),
-  /**
-   * The whole page, without what it never shows (scripts, styles, comments),
-   * its URLs absolute. In `http` Mode, where no script runs, it keeps what
-   * `<noscript>` holds, as a browser with scripting off shows it, and so do
-   * `markdown`, `text` and `links`; in a browser Mode, none of them does.
-   */
-  html: Schema.optionalKey(Schema.String),
-  /**
-   * The page's HTML before any cleaning: in a browser Mode, the document as
-   * the browser built it, the content of shadow roots included; in `http`
-   * Mode, what the server sent. For a PDF, in every Mode, the HTML document
-   * Xrio makes of its text, which the other Formats come from.
-   */
-  rawHtml: Schema.optionalKey(Schema.String),
-  /** The same content as `markdown`, as plain text. */
-  text: Schema.optionalKey(Schema.String),
-  /**
-   * The pages the page links to: absolute http and https URLs, without
-   * fragments, each once. A PDF's links are not read, so it has none.
-   */
-  links: Schema.optionalKey(Schema.Array(Schema.String)),
-  metadata: Schema.optionalKey(PageMetadata),
-  /**
-   * What the request's scripts returned (see `Action`), one entry for each
-   * `script` action, in the order they ran, when it has any. A result from
-   * the cache has those of the load it came from.
-   */
-  scripts: Schema.optionalKey(Schema.NonEmptyArray(ScriptResult)),
-  /**
-   * The page's Screenshot, when the request asked for one and the response
-   * showed a page; no Format (see `FetchRequest.screenshot`).
-   */
-  screenshot: Schema.optionalKey(Screenshot)
-})
-export type FetchData = typeof FetchData.Type
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 

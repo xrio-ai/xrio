@@ -20,6 +20,7 @@ describe("decodeBatchRequest", () => {
       const { screenshot: _refused, ...taken } = BatchRequest.fields
       assert.deepStrictEqual(Object.keys(taken).toSorted(), [
         "actions",
+        "blockedPage",
         "country",
         "formats",
         "fullPage",
@@ -54,8 +55,10 @@ describe("decodeBatchRequest", () => {
         waitFor: { type: "selector", selector: "main", visible: true },
         actions: [{ type: "click", selector: "#more" }, { type: "wait", for: { type: "networkQuiet" } }],
         maxAgeMs: 0,
-        retryRules: {}
+        retryRules: {},
+        blockedPage: true
       })
+      assert.strictEqual(batch.blockedPage, true)
       assert.deepStrictEqual(batch.waitFor, { type: "selector", selector: "main", visible: true })
       assert.strictEqual(batch.actions?.length, 2)
     }))

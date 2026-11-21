@@ -15,14 +15,17 @@ import {
 
 describe("toErrorBody", () => {
   it("moves extra fields into details", () => {
-    const body = toErrorBody(new Blocked({ message: "Blocked by the site", verdict: "challenge", attempts: 4 }), "r1")
+    const body = toErrorBody(
+      new Blocked({ message: "Blocked by the site", verdict: "challenge", status: 403, attempts: 4 }),
+      "r1"
+    )
     assert.deepStrictEqual(body, {
       error: {
         type: "blocked",
         message: "Blocked by the site",
         retryable: true,
         requestId: "r1",
-        details: { verdict: "challenge", attempts: 4 }
+        details: { verdict: "challenge", status: 403, attempts: 4 }
       }
     })
   })
@@ -71,15 +74,24 @@ describe("toErrorBody", () => {
 describe("Blocked", () => {
   it("only carries the Verdicts that mean the site refused the page", () => {
     const decode = Schema.decodeUnknownExit(Blocked)
-    const blocked = { _tag: "Blocked", message: "m", attempts: 1 }
+    const blocked = { _tag: "Blocked", message: "m", status: 200, attempts: 1 }
     assert.isTrue(Exit.isSuccess(decode({ ...blocked, verdict: "captcha" })))
     assert.isTrue(Exit.isFailure(decode({ ...blocked, verdict: "ok" })))
   })
 
-  it("carries the refused page's Screenshot when there is one, among its details", () => {
+  it("carries the refused page, in a result's schema, among its details when there is one", () => {
     const screenshot = { mediaType: "image/png" as const, data: "iVBORw0KGgo=", width: 800, height: 600 }
-    const body = toErrorBody(new Blocked({ message: "m", verdict: "blocked", attempts: 2, screenshot }))
-    assert.deepStrictEqual(body.error.details, { verdict: "blocked", attempts: 2, screenshot })
+    const page = { url: "https://example.com/", markdown: "# Listings", metadata: { title: "Listings" }, screenshot }
+    const body = toErrorBody(new Blocked({ message: "m", verdict: "captcha", status: 200, attempts: 2, page }))
+    assert.deepStrictEqual(body.error.details, { verdict: "captcha", status: 200, attempts: 2, page })
+  })
+
+  it("refuses a page that is not a result's content", () => {
+    const decode = Schema.decodeUnknownExit(Blocked)
+    const blocked = { _tag: "Blocked", message: "m", verdict: "captcha", status: 200, attempts: 1 }
+    assert.isTrue(Exit.isSuccess(decode({ ...blocked, page: { url: "https://example.com/", text: "Listings" } })))
+    assert.isTrue(Exit.isFailure(decode({ ...blocked, page: { text: "Listings" } })))
+    assert.isTrue(Exit.isFailure(decode({ ...blocked, page: { url: "https://example.com/", links: "/a" } })))
   })
 
   it("never names who made the block page", () => {
@@ -87,10 +99,11 @@ describe("Blocked", () => {
       _tag: "Blocked",
       message: "m",
       verdict: "challenge",
+      status: 403,
       attempts: 1,
       vendor: "Example Shield"
     })
-    assert.deepStrictEqual(toErrorBody(blocked).error.details, { verdict: "challenge", attempts: 1 })
+    assert.deepStrictEqual(toErrorBody(blocked).error.details, { verdict: "challenge", status: 403, attempts: 1 })
   })
 })
 

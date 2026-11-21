@@ -5,6 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio/content/test/Pdfs"
 import {
+  Blocked,
+  FetchData,
   FetchRequest,
   type FetchResponse,
   FetchUrlsRequest,
@@ -24,6 +26,7 @@ import {
   Layer,
   Logger,
   Option,
+  References,
   Result,
   Schema,
   Scope
@@ -48,6 +51,8 @@ import {
   headedOutOfSight,
   holdingWholePageCaptures,
   isXrioBrowserAt,
+  keepingCaptures,
+  type KeptCaptures,
   recordingLaunches
 } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
@@ -292,6 +297,15 @@ const site = makeTextSite({
     )
   ),
   "/screenshot-refusal": html(403, page("<h1>Request refused</h1>")),
+  // An ordinary page that goes on to a refusal at the `resize` event a
+  // whole-page capture fires, so during its capture.
+  "/screenshot-goes-to-refusal": html(
+    200,
+    tallPage(3_000).replace(
+      "<title>Tall</title>",
+      "<title>Goes</title><script>addEventListener('resize', () => location.replace('/screenshot-refusal'))</script>"
+    )
+  ),
   // A thin refusal that goes on to `/screenshot-acts` at the `resize` event a
   // whole-page capture fires, so during a capture of the block.
   "/screenshot-refusal-acts": html(
@@ -689,6 +703,49 @@ const firstHold = (url: string) =>
   })
 
 /** Fetches a path of the local site. */
+/** A refused page asked for with its Screenshot, of a browser that fails or never answers each capture. */
+/**
+ * An Engine on a browser that keeps its Screenshots as `keeps` says
+ * (`keepingCaptures`), and a Fetch through it of a page of the local site,
+ * in Markdown, with its Screenshot, in one attempt.
+ */
+const keptCaptures = (keeps: KeptCaptures) =>
+  Effect.gen(function*() {
+    const { origin, received } = yield* site
+    const browser = yield* keepingCaptures(executablePath ?? "", keeps)
+    const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, browser }))
+    const fetcher = Context.get(engine, Fetcher.Fetcher)
+    // A path of the local site, or a URL of another.
+    const fetchOf = (path: string, fields: Readonly<Record<string, unknown>> = {}) =>
+      Effect.flatMap(
+        request({
+          url: path.startsWith("http") ? path : `${origin}${path}`,
+          formats: ["markdown"],
+          screenshot: {},
+          // One attempt, which the Retry Rules do not act on.
+          retryRules: { blocked: [] },
+          timeoutMs: 10_000 * timeScale,
+          ...fields
+        }),
+        fetcher.fetch
+      )
+    /** How many requests the local site has received for `path`. */
+    const requestsOf = (path: string) => received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
+    return { fetchOf, requestsOf }
+  })
+
+/** That `refused` is `Blocked`, of one attempt at a thin 403 that says `text`, with its page and no Screenshot. */
+const assertBlockedWithoutImage = (refused: { readonly _tag: string; readonly message: string }, text: string) => {
+  const blocked = refused instanceof Blocked ? refused : undefined
+  assert.deepStrictEqual(
+    [refused._tag, blocked?.verdict, blocked?.status, blocked?.attempts],
+    ["Blocked", "blocked", 403, 1],
+    refused.message
+  )
+  assert.include(blocked?.page?.markdown ?? "", text)
+  assert.notProperty(blocked?.page, "screenshot")
+}
+
 const fetchPath = (path: string, fields: Readonly<Record<string, unknown>> = {}) =>
   Effect.gen(function*() {
     const fetcher = yield* Fetcher.Fetcher
@@ -786,6 +843,27 @@ const refusingFirst = (
       response.end(status === 403 ? refusal : page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))
     })
     return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, statuses, cookies }
+  })
+
+/**
+ * A site that refuses every request for its page, each with a refusal that
+ * says which it is, `Refusal 1` first, and holds `more` of its own; with how
+ * many it has answered.
+ */
+const refusingEvery = (more = "") =>
+  Effect.gen(function*() {
+    let refusals = 0
+    const server = createServer((incoming, response) => {
+      // The browser's own requests, such as for a favicon, are not the page's.
+      if (incoming.url !== "/") {
+        response.writeHead(404).end()
+        return
+      }
+      refusals++
+      response.writeHead(403, { "content-type": "text/html; charset=utf-8" })
+      response.end(page(`<h1>Access denied</h1><p>Refusal ${refusals}</p>${more}`))
+    })
+    return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, refusals: () => refusals }
   })
 
 /** How long after its load event a page of the waiting site changes: well past its default wait. */
@@ -1822,7 +1900,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const result = yield* Effect.result(fetchPath("/screenshot-refusal-acts", {
             formats: ["text"],
             actions: [{ type: "click", selector: "#grow" }],
-            screenshot: { area: "page", whenBlocked: true },
+            screenshot: { area: "page" },
+            blockedPage: true,
             retryRules: { blocked: [] }
           }))
           // Whether the next page commits before the capture ends is a race; a
@@ -1845,41 +1924,136 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isFalse(received.some(({ line }) => line.startsWith("GET /screenshot-tall-held ")))
         }))
 
-      it.effect("carries a refused page's Screenshot in Blocked only when the request asks for it", () =>
+      it.effect("carries a refused page's Screenshot in Blocked's page only when the request asks for the page", () =>
         Effect.gen(function*() {
           // One attempt, so that each Fetch is one request of the page.
-          const fields = { retryRules: { blocked: [] }, timeoutMs: 10_000 * timeScale }
-          const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, screenshot: {} }))
+          const fields = { retryRules: { blocked: [] }, timeoutMs: 10_000 * timeScale, screenshot: {} }
+          const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", fields))
           assert.strictEqual(unasked._tag, "Blocked")
-          assert.notProperty(unasked, "screenshot")
-          const asked = yield* Effect.flip(
-            fetchPath("/screenshot-refusal", { ...fields, screenshot: { whenBlocked: true } })
-          )
+          assert.notProperty(unasked, "page")
+          const asked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, blockedPage: true }))
           assert.strictEqual(asked._tag, "Blocked")
           const blocked = asked._tag === "Blocked" ? asked : undefined
-          const captured = shapeOf(blocked?.screenshot)
+          const captured = shapeOf(blocked?.page?.screenshot)
           assert.strictEqual(captured?.mediaType, "image/png")
           assert.deepStrictEqual(captured?.header, { width: captured?.width, height: captured?.height })
-          assert.strictEqual(blocked?.attempts, 1)
+          assert.deepStrictEqual([blocked?.status, blocked?.attempts], [403, 1])
+        }))
+
+      it.effect("carries a refused page in Blocked, in the request's Formats, only when the request asks, in both Modes", () =>
+        Effect.gen(function*() {
+          for (const mode of ["http", "headless"] as const) {
+            // One attempt, so that each Fetch is one request of the page.
+            const fields = { mode, formats: ["markdown", "rawHtml", "links"], retryRules: { blocked: [] } }
+            const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", fields))
+            assert.strictEqual(unasked._tag, "Blocked", mode)
+            assert.notProperty(unasked, "page", mode)
+            const asked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, blockedPage: true }))
+            const blocked = asked._tag === "Blocked" ? asked : undefined
+            assert.deepStrictEqual([blocked?.verdict, blocked?.status, blocked?.attempts], ["blocked", 403, 1], mode)
+            const refusedPage = blocked?.page
+            assert.isTrue(refusedPage?.url.endsWith("/screenshot-refusal"), mode)
+            assert.include(refusedPage?.markdown ?? "", "Request refused", mode)
+            assert.include(refusedPage?.rawHtml ?? "", "<h1>Request refused</h1>", mode)
+            assert.deepStrictEqual(refusedPage?.links, [], mode)
+            // Only the Formats asked for, and no Screenshot unless asked.
+            assert.sameMembers(Object.keys(refusedPage ?? {}), ["url", "markdown", "rawHtml", "links"], mode)
+          }
+        }))
+
+      it.effect("carries the last attempt's refused page, not an earlier one's", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const refusing = yield* refusingEvery()
+          const refused = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${refusing.origin}/`,
+              mode: "headless",
+              blockedPage: true,
+              retryRules: { blocked: ["new-session"] }
+            })
+          ))
+          const blocked = refused._tag === "Blocked" ? refused : undefined
+          assert.isAtLeast(blocked?.attempts ?? 0, 2, refused.message)
+          assert.strictEqual(blocked?.attempts, refusing.refusals())
+          assert.include(blocked?.page?.markdown ?? "", `Refusal ${refusing.refusals()}`)
+          assert.notInclude(blocked?.page?.markdown ?? "", "Refusal 1")
+        }))
+
+      it.effect("carries the site's own content from under a CAPTCHA drawn over it, which is captcha", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeBlockSite
+          const refused = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/captcha-over-the-page`,
+              mode: "headless",
+              blockedPage: true,
+              // A block is waited for until its time is up, so the page has less than the default.
+              timeoutMs: 10_000 * timeScale,
+              retryRules: { maxAttempts: 1 }
+            })
+          ))
+          const blocked = refused._tag === "Blocked" ? refused : undefined
+          assert.deepStrictEqual([blocked?.verdict, blocked?.status], ["captcha", 200], refused.message)
+          assert.include(blocked?.page?.markdown ?? "", "old stone bridges")
+        }))
+
+      it.effect("carries no page of a refusal in http Mode whose response is no page, such as an image", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const refusing = yield* refusingFirst(onePixel, "image/png")
+          const refused = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${refusing.origin}/`,
+              mode: "http",
+              formats: ["html", "rawHtml"],
+              blockedPage: true,
+              retryRules: { blocked: [] }
+            })
+          ))
+          const blocked = refused._tag === "Blocked" ? refused : undefined
+          assert.deepStrictEqual([blocked?.status, refusing.statuses], [403, [403]], refused.message)
+          assert.notProperty(blocked, "page")
+        }))
+
+      it.effect("never keeps a refused page in the cache, whose next request fetches the page again", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const refusing = yield* refusingEvery()
+          const asked = yield* request({
+            url: `${refusing.origin}/`,
+            mode: "headless",
+            maxAgeMs: 60_000,
+            blockedPage: true,
+            retryRules: { blocked: [] }
+          })
+          for (const refusal of [1, 2]) {
+            const refused = yield* Effect.flip(fetcher.fetch(asked))
+            const markdown = refused._tag === "Blocked" ? refused.page?.markdown ?? "" : ""
+            assert.include(markdown, `Refusal ${refusal}`, refused.message)
+          }
+          assert.strictEqual(refusing.refusals(), 2)
         }))
 
       it.effect("draws a refused page's whole page in the time kept for it, after a wait on the block to the page's deadline", () =>
         Effect.gen(function*() {
           const timeoutMs = 10_000 * timeScale
           // Half of `timeoutMs`, which is less than a whole page's time kept.
-          const keptMs = EngineScreenshot.timeKept({ timeoutMs, screenshot: { area: "page", whenBlocked: true } })
+          const keptMs = EngineScreenshot.timeKept({ timeoutMs, screenshot: { area: "page" } })
           const deadlineMs = timeoutMs * 0.9 - keptMs
           const took = yield* Stopwatch.start
           // A rule that waits on a block, with no action after it, waits until
           // the page's deadline, as the default rules end.
           const refused = yield* Effect.flip(fetchPath("/screenshot-refusal", {
-            screenshot: { area: "page", whenBlocked: true },
+            screenshot: { area: "page" },
+            blockedPage: true,
             retryRules: { blocked: ["wait"] },
             timeoutMs
           }))
           const tookMs = yield* took
           assert.strictEqual(refused._tag, "Blocked", refused.message)
-          const captured = shapeOf(refused._tag === "Blocked" ? refused.screenshot : undefined)
+          const captured = shapeOf(refused._tag === "Blocked" ? refused.page?.screenshot : undefined)
           assert.strictEqual(captured?.mediaType, "image/png")
           // The wait ended at the deadline, which leaves the time kept to draw
           // the page in; without it, the wait would end at nine tenths.
@@ -1887,14 +2061,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow(tookMs, deadlineMs + keptMs / 2)
         }))
 
-      it.effect("takes each page's Screenshot in a Fetch of several URLs, a refused one's in its error when asked", () =>
+      it.effect("takes each page's Screenshot in a Fetch of several URLs, a refused one's in its error's page when asked", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
           const { origin } = yield* LocalSite
           const asked = (fields: Readonly<Record<string, unknown>>) =>
             Schema.decodeUnknownEffect(FetchUrlsRequest)({
               urls: [`${origin}/screenshot-tall`, `${origin}/screenshot-refusal`],
-              screenshot: { whenBlocked: true },
+              screenshot: {},
+              blockedPage: true,
               // One attempt, so that the refusal is one request.
               retryRules: { blocked: [] },
               timeoutMs: 10_000 * timeScale,
@@ -1904,9 +2079,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(shown?.status === "succeeded" ? shown.data.screenshot?.mediaType : undefined, "image/png")
           const details = refused?.status === "failed" ? refused.error.details : undefined
           assert.strictEqual(refused?.status === "failed" ? refused.error.type : undefined, "blocked")
-          // An error's details are the wire's; the Screenshot among them decodes as one.
-          const screenshot = Schema.decodeUnknownOption(Screenshot)(details?.["screenshot"])
-          assert.strictEqual(Option.getOrUndefined(screenshot)?.mediaType, "image/png")
+          // An error's details are the wire's; the page among them decodes as a result's content.
+          const refusedPage = Option.getOrUndefined(Schema.decodeUnknownOption(FetchData)(details?.["page"]))
+          assert.include(refusedPage?.markdown ?? "", "Request refused")
+          assert.strictEqual(refusedPage?.screenshot?.mediaType, "image/png")
           // In http Mode each page fails as the request does, before anything is requested.
           const held = (yield* fetcher.fetchUrls(yield* asked({ mode: "http" }))).pages
           assert.deepStrictEqual(
@@ -3118,17 +3294,27 @@ return { title: document.title, heading: document.querySelector("h1").textConten
               { index: 2 },
               { index: 3, value: "?case=again" }
             ])
-            // A script is input: the refusal it leads to takes no other attempt.
+            // A script is input: the refusal it leads to takes no other attempt,
+            // and the refused page asked for carries what the scripts returned.
             const refused = yield* Effect.flip(
               fetcher.fetch(
                 yield* request({
                   url: `${origin}/scripting?case=refused`,
                   timeoutMs,
-                  actions: [{ type: "script", code: "location.href = \"/refused\"" }]
+                  blockedPage: true,
+                  actions: [
+                    { type: "script", code: "return \"before\"" },
+                    { type: "script", code: "location.href = \"/refused\"" }
+                  ]
                 })
               )
             )
-            assert.deepStrictEqual([refused._tag, refused._tag === "Blocked" ? refused.attempts : 0], ["Blocked", 1])
+            const blocked = refused instanceof Blocked ? refused : undefined
+            assert.deepStrictEqual([refused._tag, blocked?.attempts], ["Blocked", 1])
+            assert.deepStrictEqual([blocked?.page?.url, blocked?.page?.scripts], [`${origin}/refused`, [
+              { index: 0, value: "before" },
+              { index: 1 }
+            ]])
             assert.deepStrictEqual(received.filter((url) => url.includes("refused")), [
               "/scripting?case=refused",
               "/refused"
@@ -3483,14 +3669,15 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           }
         }))
 
-      it.effect("refuses a PDF Chrome would save as a file with no Screenshot, even when asked whenBlocked", () =>
+      it.effect("refuses a PDF Chrome would save as a file with no Screenshot, even when asked for the refused page", () =>
         Effect.gen(function*() {
           const refused = yield* Effect.flip(fetchPath("/report-refused-attached", {
-            screenshot: { area: "page", whenBlocked: true },
+            screenshot: { area: "page" },
+            blockedPage: true,
             retryRules: { blocked: [] }
           }))
           assert.strictEqual(refused._tag, "Blocked", refused.message)
-          assert.notProperty(refused, "screenshot")
+          assert.notProperty(refused._tag === "Blocked" ? refused.page : undefined, "screenshot")
         }))
 
       it.effect("fails any other body sent under a type Chrome saves as a file as a file to download, in both Modes", () =>
@@ -3861,7 +4048,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const callerWaitMs = 5_000 * timeScale
         // No rule's wait after the block, so that it clears only by moving on during its capture.
         const result = yield* Effect.result(fetchPath("/screenshot-refusal-moves", {
-          screenshot: { area: "page", whenBlocked: true },
+          screenshot: { area: "page" },
+          blockedPage: true,
           waitFor: { type: "time", ms: callerWaitMs },
           retryRules: { blocked: [] },
           timeoutMs: 60_000 * timeScale
@@ -3886,7 +4074,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         // The first page after the block clears it; the second, which comes
         // after the caller's wait on the first, must not time it again.
         const result = yield* Effect.result(fetchPath("/screenshot-refusal-moves-twice", {
-          screenshot: { area: "page", whenBlocked: true },
+          screenshot: { area: "page" },
+          blockedPage: true,
           waitFor: { type: "time", ms: callerWaitMs },
           retryRules: { blocked: [] },
           timeoutMs: 60_000 * timeScale
@@ -4137,6 +4326,193 @@ return { title: document.title, heading: document.querySelector("h1").textConten
   })
 
   layer(NodeServices.layer, { excludeTestServices: true })(
+    "and a browser that does not draw Screenshots, or closes Sessions slowly",
+    (it) => {
+      // The relay is a POSIX script, which Windows does not run.
+      const unlessWindows = it.effect.skipIf(process.platform === "win32")
+
+      unlessWindows(
+        "ends a refused page whose capture the browser fails Blocked, with its page and no Screenshot",
+        () =>
+          Effect.gen(function*() {
+            const { fetchOf } = yield* keptCaptures("fails")
+            assertBlockedWithoutImage(
+              yield* Effect.flip(fetchOf("/screenshot-refusal", { blockedPage: true })),
+              "Request refused"
+            )
+            // A fetched page's capture that fails fails its Fetch, as before.
+            const fetched = yield* Effect.flip(fetchOf("/screenshot-tall"))
+            assert.strictEqual(fetched._tag, "Internal", fetched.message)
+          })
+      )
+
+      unlessWindows(
+        "ends a refused page whose capture is never answered Blocked in its time, with no Screenshot",
+        () =>
+          Effect.gen(function*() {
+            const { fetchOf } = yield* keptCaptures("dropsAnswers")
+            const took = yield* Stopwatch.start
+            assertBlockedWithoutImage(
+              yield* Effect.flip(fetchOf("/screenshot-refusal", { blockedPage: true })),
+              "Request refused"
+            )
+            // Within the request's time, which the capture alone would have taken all of.
+            assert.isBelow(yield* took, 10_000 * timeScale)
+          })
+      )
+
+      unlessWindows(
+        "ends a refusal that reloads at each capture Blocked once all three captures are given up",
+        () =>
+          Effect.gen(function*() {
+            // The browser draws each whole page, whose resize event reloads the
+            // refusal, and the whole page's answer is dropped: each capture is
+            // given up as the reload commits, three in all, which ended the Fetch
+            // as internal. Each refusal says which it is, so that the page the
+            // Fetch ends with shows the third capture's replacement was judged.
+            const { fetchOf } = yield* keptCaptures("dropsWholePageAnswers")
+            const refusing = yield* refusingEvery(
+              "<script>addEventListener('resize', () => location.reload())</script>"
+            )
+            const refused = yield* Effect.flip(fetchOf(`${refusing.origin}/`, {
+              screenshot: { area: "page" },
+              blockedPage: true,
+              timeoutMs: 20_000 * timeScale
+            }))
+            assertBlockedWithoutImage(refused, "Refusal 4")
+            assert.strictEqual(refusing.refusals(), 4)
+          })
+      )
+
+      unlessWindows(
+        "bounds the capture of a refusal an ordinary page goes on to as the refusal's, and ends Blocked",
+        () =>
+          Effect.gen(function*() {
+            // The ordinary page's whole-page capture fires its resize event, at
+            // which it goes on to the refusal, whose capture is never answered:
+            // that ended the Fetch as a timeout while only the first document's
+            // Verdict set the bound.
+            const { fetchOf, requestsOf } = yield* keptCaptures("dropsWholePageAnswers")
+            const took = yield* Stopwatch.start
+            assertBlockedWithoutImage(
+              yield* Effect.flip(fetchOf("/screenshot-goes-to-refusal", {
+                screenshot: { area: "page" },
+                blockedPage: true,
+                timeoutMs: 20_000 * timeScale
+              })),
+              "Request refused"
+            )
+            assert.strictEqual(requestsOf("/screenshot-refusal"), 1)
+            assert.isBelow(yield* took, 20_000 * timeScale)
+          })
+      )
+
+      unlessWindows(
+        "ends with the page a refusal goes on to during its capture, not with the refusal",
+        () =>
+          Effect.gen(function*() {
+            // The refusal goes on to an ordinary page at its capture's resize
+            // event, whose own capture is never answered: the Fetch ends as that
+            // page does, never as the block it replaced.
+            const { fetchOf, requestsOf } = yield* keptCaptures("dropsWholePageAnswers")
+            const failed = yield* Effect.flip(fetchOf("/screenshot-refusal-moves", {
+              screenshot: { area: "page" },
+              blockedPage: true
+            }))
+            assert.strictEqual(failed._tag, "Timeout", failed.message)
+            assert.strictEqual(requestsOf("/screenshot-moved"), 1)
+          })
+      )
+
+      unlessWindows(
+        "ends a refused page whose renderer crashes while it is drawn Blocked, with no Screenshot",
+        () =>
+          Effect.gen(function*() {
+            // The relay holds the whole page's answer and crashes the renderer, so
+            // that only the crash ends the capture before the end of the time kept
+            // for drawing, 18 seconds in.
+            const { fetchOf } = yield* keptCaptures("crashes")
+            const took = yield* Stopwatch.start
+            assertBlockedWithoutImage(
+              yield* Effect.flip(fetchOf("/screenshot-refusal", {
+                screenshot: { area: "page" },
+                blockedPage: true,
+                timeoutMs: 20_000 * timeScale
+              })),
+              "Request refused"
+            )
+            assert.isBelow(yield* took, 12_000 * timeScale)
+          })
+      )
+
+      unlessWindows(
+        "ends a refused page whose document check fails while it is drawn Blocked, with no Screenshot",
+        () =>
+          Effect.gen(function*() {
+            const { fetchOf } = yield* keptCaptures("failsChecks")
+            assertBlockedWithoutImage(
+              yield* Effect.flip(fetchOf("/screenshot-refusal", { blockedPage: true })),
+              "Request refused"
+            )
+          })
+      )
+
+      unlessWindows(
+        "ends a refused page whose document check is never answered Blocked in its time, with no Screenshot",
+        () =>
+          Effect.gen(function*() {
+            const { fetchOf } = yield* keptCaptures("withholdsChecks")
+            const took = yield* Stopwatch.start
+            assertBlockedWithoutImage(
+              yield* Effect.flip(fetchOf("/screenshot-refusal", { blockedPage: true })),
+              "Request refused"
+            )
+            assert.isBelow(yield* took, 10_000 * timeScale)
+          })
+      )
+
+      unlessWindows(
+        "ends a refusal in http Mode Blocked when the request's time runs out as its Session closes for a retry",
+        () =>
+          Effect.gen(function*() {
+            const { origin } = yield* site
+            const browser = yield* keepingCaptures(executablePath ?? "", "slowsClosing")
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, browser }))
+            const refusing = yield* refusingEvery()
+            // The Retry Rules take a new Session for the refusal, and the
+            // request's time runs out as the first one closes, which the relay
+            // holds for more than all of that time.
+            // Each message logged, and the reason the Fetch ended on its settled refusal for.
+            const messages: Array<string> = []
+            const endedFor: Array<unknown> = []
+            const logger = Logger.make((options) => {
+              const message = String(options.message)
+              messages.push(message)
+              if (message === "The Fetch ends with the refusal it settled on") {
+                endedFor.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
+              }
+            })
+            const timeoutMs = 3_000 * timeScale
+            const refused = yield* Effect.flip(
+              Context.get(engine, Fetcher.Fetcher).fetch(
+                yield* request({ url: `${refusing.origin}/`, mode: "http", timeoutMs })
+              )
+            ).pipe(Effect.provide(Logger.layer([logger])))
+            const blocked = refused instanceof Blocked ? refused : undefined
+            assert.deepStrictEqual(
+              [refused._tag, blocked?.verdict, blocked?.status, blocked?.attempts, refusing.refusals()],
+              ["Blocked", "blocked", 403, 1, 1]
+            )
+            // The Rules chose a retry, and the request's time, not their end on
+            // the refusal nor a failure, ended the Fetch on the block it had settled on.
+            assert.include(messages, "The attempt's page was not ok, so the Retry Rules try again")
+            assert.deepStrictEqual(endedFor, [`the request's time of ${timeoutMs} ms ran out`])
+          })
+      )
+    }
+  )
+
+  layer(NodeServices.layer, { excludeTestServices: true })(
     "and a browser that answers a whole-page capture after its page goes on",
     (it) => {
       // The relay is a POSIX script, which Windows does not run.
@@ -4164,6 +4540,57 @@ return { title: document.title, heading: document.querySelector("h1").textConten
             // The viewport fires no event, so the same page has one.
             const { data } = yield* fetchReloads({})
             assert.deepStrictEqual([data.metadata?.title, data.screenshot?.mediaType], ["Reloads", "image/png"])
+          })
+      )
+
+      it.effect.skipIf(process.platform === "win32")(
+        "ends an ordinary page whose three captures are given up InvalidRequest at once with blockedPage too",
+        () =>
+          Effect.gen(function*() {
+            const { origin } = yield* site
+            const browser = yield* holdingWholePageCaptures(executablePath ?? "")
+            const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, browser }))
+            // A page that reloads at each capture's resize, and whose fourth
+            // document, the one that replaced the third capture's, keeps four
+            // requests open that are never answered, more than the two that
+            // Chrome's network quiet allows, so that its network never goes
+            // quiet. Only a refused page waits for that document; an
+            // ordinary one waiting would end at the page's deadline, 24
+            // seconds in, rather than once its three captures are given up.
+            const reloading = createServer((incoming, response) => {
+              if (incoming.url?.startsWith("/never") === true) return
+              if (incoming.url !== "/") {
+                response.writeHead(404).end()
+                return
+              }
+              response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+              response.end(
+                tallPage(3_000).replace(
+                  "<title>Tall</title>",
+                  "<title>Reloads</title><script>"
+                    + "const loads = Number(sessionStorage.getItem('loads') ?? 0) + 1;"
+                    + "sessionStorage.setItem('loads', String(loads));"
+                    + "if (loads > 3) addEventListener('load', () => { for (let i = 0; i < 4; i++) fetch('/never?' + i) });"
+                    + "addEventListener('resize', () => location.reload())</script>"
+                )
+              )
+            })
+            const url = `http://127.0.0.1:${yield* listen(reloading, new Set())}/`
+            const took = yield* Stopwatch.start
+            const refused = yield* Effect.flip(
+              Context.get(engine, Fetcher.Fetcher).fetch(
+                yield* request({
+                  url,
+                  formats: ["metadata"],
+                  screenshot: { area: "page" },
+                  blockedPage: true,
+                  timeoutMs: 40_000 * timeScale
+                })
+              )
+            )
+            assert.strictEqual(refused._tag, "InvalidRequest", refused.message)
+            assert.include(refused.message, "drawing the whole page fires a resize event at it")
+            assert.isBelow(yield* took, 15_000 * timeScale)
           })
       )
     }

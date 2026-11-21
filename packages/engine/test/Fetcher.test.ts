@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
-import { Blocked, FetchRequest, ForbiddenTarget, Internal, NavigationFailed, Timeout } from "@xrio/contract"
+import {
+  Blocked,
+  FetchRequest,
+  ForbiddenTarget,
+  HttpUrl,
+  Internal,
+  maxPageDepth,
+  NavigationFailed,
+  Timeout
+} from "@xrio/contract"
 import { CdpConnectionClosed, CdpProtocolError, CdpTargetGone, CdpTimeout, Page, Targets } from "@xrio/driver"
-import { Effect, Exit, Schema } from "effect"
+import { Clock, Effect, Exit, Fiber, Logger, Option, References, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import {
   autoModesFrom,
   checkRequest,
@@ -11,13 +21,16 @@ import {
   diagnosticError,
   diagnosticRetryVerdictOf,
   failedOnItsExit,
+  madeBy,
   NoAnswer,
   notSetUp,
   pdfRefused,
+  refusedPageOf,
   rendererCrashed,
   retryVerdictOf,
   screenshotRefused,
-  verdictOf
+  verdictOf,
+  withinTimeLimit
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 
@@ -72,8 +85,7 @@ describe("verdictOf", () => {
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok", pdf: false })), "ok")
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "empty", pdf: false })), "empty")
     assert.strictEqual(verdictOf(Exit.succeed({ verdict: "ok", pdf: true })), "ok")
-    const blocked = new Blocked({ message: "refused", verdict: "challenge", attempts: 1 })
-    assert.strictEqual(verdictOf(Exit.fail(blocked)), "challenge")
+    assert.strictEqual(verdictOf(Exit.succeed({ verdict: "challenge", pdf: false })), "challenge")
   })
 
   it("is error for a page that could not be loaded or crashed, and timeout for one that did not answer", () => {
@@ -120,8 +132,7 @@ describe("retryVerdictOf", () => {
 
   it("is the Verdict of a page, a block's included, and timeout for a page that did not answer", () => {
     assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "empty", pdf: false })), "empty")
-    const blocked = new Blocked({ message: "refused", verdict: "captcha", attempts: 1 })
-    assert.strictEqual(retryVerdictOf(Exit.fail(blocked)), "captcha")
+    assert.strictEqual(retryVerdictOf(Exit.succeed({ verdict: "captcha", pdf: false })), "captcha")
     assert.strictEqual(retryVerdictOf(Exit.fail(new NoAnswer({ url: "https://a.test/" }))), "timeout")
   })
 
@@ -321,4 +332,180 @@ describe("diagnosticRetryVerdictOf", () => {
     }
     assert.isUndefined(diagnosticRetryVerdictOf(Exit.fail(new Internal({ message: "" }))))
   })
+})
+
+/** How a load that takes `ms` milliseconds, settling on `settled` in turn first, ends within one second. */
+const endOf = (ms: number, ...settled: ReadonlyArray<Blocked | undefined>) =>
+  Effect.gen(function*() {
+    const fiber = yield* withinTimeLimit(
+      1_000,
+      (settle) => Effect.forEach(settled, settle).pipe(Effect.andThen(Effect.sleep(ms)), Effect.as("loaded"))
+    ).pipe(Effect.exit, Effect.forkChild)
+    yield* TestClock.adjust(2_000)
+    return yield* Fiber.join(fiber)
+  })
+
+describe("withinTimeLimit", () => {
+  const refusal = { message: "refused", verdict: "captcha", status: 200, attempts: 2 } as const
+  const refused = new Blocked(refusal)
+  const withPage = new Blocked({ ...refusal, page: { url: "https://a.test/", markdown: "# Listings" } })
+
+  it.effect("returns what the load gives in time, whatever it settled on", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* endOf(500, refused), Exit.succeed("loaded"))
+    }))
+
+  it.effect("fails with Timeout when the time runs out before the load settled on a block", () =>
+    Effect.gen(function*() {
+      const ended = yield* endOf(1_500)
+      const error = Exit.isFailure(ended) ? Option.getOrUndefined(Exit.findErrorOption(ended)) : undefined
+      assert.instanceOf(error, Timeout)
+    }))
+
+  it.effect("fails with the last block the load settled on when the time runs out after, as while its Sessions close", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* endOf(1_500, refused), Exit.fail(refused))
+      assert.deepStrictEqual(yield* endOf(1_500, refused, withPage), Exit.fail(withPage))
+    }))
+
+  it.effect("fails with the block it settled on whatever the load then fails with, a defect included", () =>
+    Effect.gen(function*() {
+      const failing = (after: Effect.Effect<never, Internal>, settleFirst: boolean) =>
+        withinTimeLimit(1_000, (settle) => (settleFirst ? settle(refused) : Effect.void).pipe(Effect.andThen(after)))
+          .pipe(Effect.exit)
+      const internal = new Internal({ message: "The browser stopped answering" })
+      assert.deepStrictEqual(yield* failing(Effect.fail(internal), true), Exit.fail(refused))
+      assert.deepStrictEqual(yield* failing(Effect.die(Object.create(null)), true), Exit.fail(refused))
+      // Before the load settled on a block, its failure is its own.
+      assert.deepStrictEqual(yield* failing(Effect.fail(internal), false), Exit.fail(internal))
+      // A block of the load's own, as with its page, is the one it ends with.
+      const ended = yield* withinTimeLimit(
+        1_000,
+        (settle) => settle(refused).pipe(Effect.andThen(Effect.fail(withPage)))
+      )
+        .pipe(Effect.exit)
+      assert.deepStrictEqual(ended, Exit.fail(withPage))
+    }))
+
+  it.effect("fails with Timeout when the load unsettled its block before the time ran out, as a new attempt does", () =>
+    Effect.gen(function*() {
+      const ended = yield* endOf(1_500, refused, undefined)
+      const error = Exit.isFailure(ended) ? Option.getOrUndefined(Exit.findErrorOption(ended)) : undefined
+      assert.instanceOf(error, Timeout)
+    }))
+})
+
+describe("refusedPageOf", () => {
+  const url = "https://a.test/listings"
+  const html = "<!DOCTYPE html><title>Listings</title><h1>Listings</h1><p>Three rooms by the river.</p>"
+
+  /** A refused page as an attempt judged it, read in this process, as with `contentWorkers: 0`. */
+  const refused = Effect.gen(function*() {
+    const content = yield* Content.Content
+    const inspected = yield* content.inspect({ html, url }, { mode: "headless" })
+    return { url, status: 200, verdict: "captcha" as const, inspected, rawHtml: html, pdf: false }
+  })
+  const request = new FetchRequest({
+    url: Schema.decodeSync(HttpUrl)(url),
+    formats: ["markdown"],
+    blockedPage: true
+  })
+
+  it.effect("carries the page in the request's Formats when they are made by the cutoff", () =>
+    Effect.gen(function*() {
+      const { page } = yield* refusedPageOf(request, yield* refused, (yield* Clock.currentTimeMillis) + 60_000)
+      assert.include(page?.markdown ?? "", "Three rooms by the river.")
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.effect("leaves out a page whose cutoff has passed", () =>
+    Effect.gen(function*() {
+      const { page } = yield* refusedPageOf(request, yield* refused, (yield* Clock.currentTimeMillis) - 1)
+      assert.isUndefined(page)
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.effect("leaves out a page too deep to read into its Formats, and logs why", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      // A refusal in http Mode whose <noscript> holds an element it never
+      // closes: read for its Verdict, with scripting on, the <noscript> is
+      // text, and the page nests within the bound; read again for its
+      // Formats, with scripting off, its element holds the rest, one level
+      // past the bound.
+      const deep = `<!DOCTYPE html><title>Refused</title><noscript><div></noscript>${"<div>".repeat(maxPageDepth - 2)}`
+      const inspected = yield* content.inspect({ html: deep, url }, { mode: "http" })
+      const tooDeep = { url, status: 403, verdict: "blocked" as const, inspected, rawHtml: deep, pdf: false }
+      const reasons: Array<unknown> = []
+      const logger = Logger.make((options) => {
+        reasons.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
+      })
+      const { page: carried } = yield* refusedPageOf(request, tooDeep, (yield* Clock.currentTimeMillis) + 60_000).pipe(
+        Effect.provide(Logger.layer([logger]))
+      )
+      assert.isUndefined(carried)
+      assert.deepStrictEqual(reasons, [
+        `it could not be read into its Formats: it holds more than ${maxPageDepth} elements open inside one another`
+      ])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.effect("carries no page of a response that was no page", () =>
+    Effect.gen(function*() {
+      const noPage = { ...(yield* refused), noPage: true as const }
+      const { page } = yield* refusedPageOf(request, noPage, (yield* Clock.currentTimeMillis) + 60_000)
+      assert.isUndefined(page)
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+})
+
+/**
+ * Holds this thread for `ms` milliseconds, as a page read on the Engine's
+ * thread does, and gives "made"; `began` records that it began.
+ */
+const holdingTheThread = (ms: number, began: { value: boolean }) =>
+  Effect.sync(() => {
+    began.value = true
+    const until = Date.now() + ms
+    while (Date.now() < until) {
+      // Nothing else runs on this thread meanwhile, the deadline's timer included.
+    }
+    return "made"
+  })
+
+/** What `madeBy` gives of work that takes `ms` milliseconds, with a deadline one second away. */
+const madeIn = (ms: number) =>
+  Effect.gen(function*() {
+    const deadline = (yield* Clock.currentTimeMillis) + 1_000
+    const fiber = yield* madeBy(deadline, Effect.sleep(ms).pipe(Effect.as("made"))).pipe(Effect.forkChild)
+    yield* TestClock.adjust(2_000)
+    return yield* Fiber.join(fiber)
+  })
+
+describe("madeBy", () => {
+  it.effect("gives what is made by the deadline", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* madeIn(500), Option.some("made"))
+    }))
+
+  it.effect("gives none of work the deadline cuts off", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* madeIn(1_500), Option.none())
+    }))
+
+  it.effect("begins no work when no time is left", () =>
+    Effect.gen(function*() {
+      let began = false
+      const made = yield* madeBy(
+        yield* Clock.currentTimeMillis,
+        Effect.sync(() => {
+          began = true
+        })
+      )
+      assert.deepStrictEqual([made, began], [Option.none(), false])
+    }))
+
+  it.live("gives none of work that holds the thread past the deadline and ends before its timer fires", () =>
+    Effect.gen(function*() {
+      const began = { value: false }
+      // A deadline far enough off that the work begins before it, however late this test runs.
+      const made = yield* madeBy((yield* Clock.currentTimeMillis) + 200, holdingTheThread(400, began))
+      assert.deepStrictEqual([made, began.value], [Option.none(), true])
+    }))
 })

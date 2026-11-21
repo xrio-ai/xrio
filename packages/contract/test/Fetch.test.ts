@@ -27,6 +27,7 @@ describe("FetchRequest", () => {
       assert.isUndefined(request.country)
       assert.isUndefined(request.persona)
       assert.isUndefined(request.referer)
+      assert.strictEqual(request.blockedPage, false)
       // A decoded request always has them, so its type says so: this does
       // not compile if they are typed as possibly missing.
       const filled: {
@@ -34,6 +35,7 @@ describe("FetchRequest", () => {
         readonly mode: Mode
         readonly fullPage: boolean
         readonly timeoutMs: number
+        readonly blockedPage: boolean
       } = request
       assert.strictEqual(filled.timeoutMs, 60_000)
     }))
@@ -41,8 +43,8 @@ describe("FetchRequest", () => {
   it("fills in the same defaults when constructed in code", () => {
     const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/") })
     assert.deepStrictEqual(
-      [request.formats, request.mode, request.fullPage, request.timeoutMs],
-      [["markdown"], "auto", false, 60_000]
+      [request.formats, request.mode, request.fullPage, request.timeoutMs, request.blockedPage],
+      [["markdown"], "auto", false, 60_000, false]
     )
   })
 
@@ -56,13 +58,15 @@ describe("FetchRequest", () => {
         persona: { os: "macos" },
         referer: "https://www.example.org/search?q=a",
         fullPage: true,
-        timeoutMs: 5_000
+        timeoutMs: 5_000,
+        blockedPage: true
       })
       assert.deepStrictEqual(request.formats, ["html", "links"])
       assert.strictEqual(request.country, "DE")
       assert.deepStrictEqual(request.persona, { os: "macos" })
       assert.strictEqual(request.referer, "https://www.example.org/search?q=a")
       assert.strictEqual(request.timeoutMs, 5_000)
+      assert.strictEqual(request.blockedPage, true)
     }))
 
   it.effect("takes each wait condition, an element attached unless it must be visible", () =>
@@ -219,20 +223,19 @@ describe("FetchRequest", () => {
 })
 
 describe("Screenshots", () => {
-  it.effect("asks for none unless named, and for the viewport alone, and never of a block, unless said", () =>
+  it.effect("asks for none unless named, and for the viewport alone unless said", () =>
     Effect.gen(function*() {
       assert.isUndefined((yield* decode({ url: "https://example.com/" })).screenshot)
       assert.deepStrictEqual((yield* decode({ url: "https://example.com/", screenshot: {} })).screenshot, {
-        area: "viewport",
-        whenBlocked: false
+        area: "viewport"
       })
-      const asked = yield* decode({ url: "https://example.com/", screenshot: { area: "page", whenBlocked: true } })
-      assert.deepStrictEqual(asked.screenshot, { area: "page", whenBlocked: true })
+      const asked = yield* decode({ url: "https://example.com/", screenshot: { area: "page" } })
+      assert.deepStrictEqual(asked.screenshot, { area: "page" })
     }))
 
   it("fills in its defaults when a request that asks for one is constructed in code", () => {
     const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/"), screenshot: {} })
-    assert.deepStrictEqual(request.screenshot, { area: "viewport", whenBlocked: false })
+    assert.deepStrictEqual(request.screenshot, { area: "viewport" })
   })
 
   it.effect("accepts as a result's only a PNG in base64 whose size is a whole number of pixels above 0", () =>
@@ -254,7 +257,7 @@ describe("Screenshots", () => {
         urls: ["https://example.com/a", "https://example.com/b"],
         screenshot: { area: "page" }
       })
-      assert.deepStrictEqual(request.screenshot, { area: "page", whenBlocked: false })
+      assert.deepStrictEqual(request.screenshot, { area: "page" })
     }))
 })
 

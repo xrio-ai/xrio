@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { layOut, pdfOf } from "@xrio/content/test/Pdfs"
-import { FetchResponse, FetchUrlsResponse } from "@xrio/contract"
+import { ErrorBody, FetchData, FetchResponse, FetchUrlsResponse } from "@xrio/contract"
 import { Browser } from "@xrio/driver"
 import { Cost, Playbook, Site, Storage } from "@xrio/engine"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
@@ -221,7 +221,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.isAtLeast(whole?.[1] ?? 0, 3_000)
     }).pipe(Effect.provide(NodeServices.layer)))
 
-  it.effect("writes a refused page's Screenshot only with --screenshot-when-blocked, and exits as blocked", () =>
+  it.effect("writes a refused page and its Screenshot only with --blocked-page, then exits as blocked", () =>
     Effect.gen(function*() {
       const { origin } = yield* site
       const fileSystem = yield* FileSystem.FileSystem
@@ -231,11 +231,57 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       const refused = ["fetch", `${origin}/refused`, "--timeout", "6", "--screenshot", file, ...settings(origin)]
       const unasked = yield* xrio(refused)
       assert.strictEqual(unasked.code, exitCodes.blocked)
+      assert.strictEqual(unasked.stdout, "")
       assert.isFalse(yield* fileSystem.exists(file))
-      const asked = yield* xrio([...refused, "--screenshot-when-blocked"])
+      const asked = yield* xrio([...refused, "--blocked-page"])
       assert.strictEqual(asked.code, exitCodes.blocked)
+      assert.match(asked.stdout, /^# Access denied/)
       assert.match(asked.stderr, /^xrio: blocked: /m)
       assert.strictEqual(Buffer.from(yield* fileSystem.readFile(file)).toString("latin1", 1, 4), "PNG")
+      // As JSON, the error carries the page, once, and its Screenshot is written to the file too.
+      yield* fileSystem.remove(file)
+      const json = yield* xrio([...refused, "--blocked-page", "--json"])
+      assert.strictEqual(json.code, exitCodes.blocked)
+      const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(json.stdout.trim())
+      const details = body.error.details ?? {}
+      assert.strictEqual(details["status"], 403)
+      const refusedPage = yield* Schema.decodeUnknownEffect(FetchData)(details["page"])
+      assert.match(refusedPage.markdown ?? "", /^# Access denied/)
+      assert.strictEqual(refusedPage.screenshot?.mediaType, "image/png")
+      assert.strictEqual(Buffer.from(yield* fileSystem.readFile(file)).toString("latin1", 1, 4), "PNG")
+      // A Screenshot that cannot be written is told, and the page and the block are written all the same.
+      const missing = `${file}.missing/refused.png`
+      const unwritten = yield* xrio([
+        "fetch",
+        `${origin}/refused`,
+        "--timeout",
+        "6",
+        "--screenshot",
+        missing,
+        "--blocked-page",
+        ...settings(origin)
+      ])
+      assert.strictEqual(unwritten.code, exitCodes.blocked)
+      assert.match(unwritten.stdout, /^# Access denied/)
+      assert.include(unwritten.stderr, `xrio: Cannot write the Screenshot to ${missing}`)
+      assert.match(unwritten.stderr, /^xrio: blocked: /m)
+      // And when standard error cannot take that line either, the block is still written, as JSON here.
+      const untold = yield* xrio([
+        "fetch",
+        `${origin}/refused`,
+        "--timeout",
+        "6",
+        "--screenshot",
+        missing,
+        "--blocked-page",
+        "--json",
+        ...settings(origin)
+      ], { failingStderr: true })
+      assert.strictEqual(untold.code, exitCodes.blocked)
+      const untoldBody = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(untold.stdout.trim())
+      assert.strictEqual(untoldBody.error.type, "blocked")
+      const untoldPage = yield* Schema.decodeUnknownEffect(FetchData)(untoldBody.error.details?.["page"])
+      assert.match(untoldPage.markdown ?? "", /^# Access denied/)
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("writes the content and no Screenshot of a response that shows no page, and says so", () =>
@@ -259,11 +305,11 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
         "6",
         "--screenshot",
         file,
-        "--screenshot-when-blocked",
+        "--blocked-page",
         ...settings(origin)
       ])
       assert.strictEqual(refused.code, exitCodes.blocked, refused.stderr)
-      assert.include(refused.stderr, `xrio: no Screenshot written to ${file}: the response showed no page`)
+      assert.include(refused.stderr, `xrio: no Screenshot written to ${file}: none was drawn of the refused page`)
       assert.match(refused.stderr, /^xrio: blocked: /m)
       assert.strictEqual(yield* fileSystem.readFileString(file), "earlier")
     }).pipe(Effect.provide(NodeServices.layer)))

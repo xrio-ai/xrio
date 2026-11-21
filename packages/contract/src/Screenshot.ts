@@ -40,7 +40,6 @@ export const ScreenshotArea = Schema.Literals(["viewport", "page"])
 export type ScreenshotArea = typeof ScreenshotArea.Type
 
 const defaultArea = Effect.succeed<ScreenshotArea>("viewport")
-const defaultWhenBlocked = Effect.succeed(false)
 
 /** What a request asks of its Screenshot. */
 export const ScreenshotRequest = Schema.Struct({
@@ -138,16 +137,7 @@ export const ScreenshotRequest = Schema.Struct({
    * threshold and back within one frame. A viewport Screenshot fires none of
    * them.
    */
-  area: ScreenshotArea.pipe(Schema.withDecodingDefault(defaultArea), Schema.withConstructorDefault(defaultArea)),
-  /**
-   * Also of a page the site refused, which is never a result: the error
-   * `Blocked` then carries the Screenshot of the last attempt's page, when
-   * that response showed a page.
-   */
-  whenBlocked: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(defaultWhenBlocked),
-    Schema.withConstructorDefault(defaultWhenBlocked)
-  )
+  area: ScreenshotArea.pipe(Schema.withDecodingDefault(defaultArea), Schema.withConstructorDefault(defaultArea))
 })
 export type ScreenshotRequest = typeof ScreenshotRequest.Type
 

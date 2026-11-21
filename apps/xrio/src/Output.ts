@@ -6,7 +6,6 @@ import {
   FetchUrlsResponse,
   type Format,
   Internal,
-  type Screenshot,
   toErrorBody,
   type XrioError
 } from "@xrio/contract"
@@ -49,8 +48,16 @@ const plain = (data: FetchData, format: Format): string => {
 }
 
 /**
+ * Writes a page's content in its one Format to standard output, as it is
+ * (links one per line): a fetched page's, or a refused one's.
+ */
+export const writeContent = Effect.fn("Output.writeContent")(function*(data: FetchData, format: Format) {
+  yield* writeLine("stdout", plain(data, format))
+})
+
+/**
  * Writes a fetched page to standard output: the envelope as JSON, or the
- * content of its one Format as it is (links one per line).
+ * content of its one Format as it is (`writeContent`).
  */
 export const writeFetched = Effect.fn("Output.writeFetched")(
   function*(response: FetchResponse, format: Format, json: boolean) {
@@ -58,7 +65,7 @@ export const writeFetched = Effect.fn("Output.writeFetched")(
       const encoded = yield* Schema.encodeEffect(FetchResponse)(response).pipe(Effect.orDie)
       return yield* writeLine("stdout", JSON.stringify(encoded))
     }
-    return yield* writeLine("stdout", plain(response.data, format))
+    return yield* writeContent(response.data, format)
   }
 )
 
@@ -127,31 +134,42 @@ export const failToStart = Effect.fn("Output.failToStart")(
 )
 
 /**
- * Says on standard error that no Screenshot was written to `path`, where the
- * response showed no page, as a PDF the browser would save as a file does:
- * the content is written as without it, and any file at `path` is left as it
- * was, so that a script can tell an earlier run's image from none.
+ * Writes `message` as a line of `xrio`'s on standard error, as a warning that
+ * does not end the fetch. When standard error cannot take it, it fails with
+ * `Exit` as for an internal failure, as `writeLine` does, for a caller that
+ * must go on regardless to let go of.
  */
-export const sayNoScreenshot = Effect.fn("Output.sayNoScreenshot")(function*(path: string) {
-  yield* writeLine(
-    "stderr",
-    `xrio: no Screenshot written to ${path}: the response showed no page; any file there is unchanged`
-  )
+export const warn = Effect.fn("Output.warn")(function*(message: string) {
+  yield* writeLine("stderr", `xrio: ${message}`)
 })
 
 /**
- * Writes a Screenshot's PNG to `path`, replacing any file there. When it
- * cannot, `xrio` says why as an internal failure, as `failWith` writes one,
- * and exits with its code: the page was fetched, but not all of what was
- * asked for is written.
+ * Says on standard error that no Screenshot was written to `path`, and why,
+ * such as that the response showed no page, as for a PDF the browser would
+ * save as a file: the content is written as without it, and any file at
+ * `path` is left as it was, so that a script can tell an earlier run's image
+ * from none.
  */
-export const writeScreenshot = Effect.fn("Output.writeScreenshot")(
-  function*(path: string, screenshot: Screenshot, requestId: string, json: boolean) {
+export const sayNoScreenshot = Effect.fn("Output.sayNoScreenshot")(function*(path: string, why: string) {
+  yield* warn(`no Screenshot written to ${path}: ${why}; any file there is unchanged`)
+})
+
+/** Why `xrio` could not write the Screenshot to `path`. */
+export const screenshotNotWritten = (path: string, error: { readonly message: string }) =>
+  `Cannot write the Screenshot to ${path}: ${error.message}`
+
+/**
+ * Writes the Screenshot a page's content carries, a fetched page's or a
+ * refused one's, to `path`, replacing any file there; or says that none was
+ * written, and `whyNone` (`sayNoScreenshot`). It fails
+ * with the file system's error, `PlatformError`, for the caller to tell as
+ * the fetch needs; a line it cannot write to standard error ends `xrio` as
+ * `writeLine` says.
+ */
+export const writeScreenshotOf = Effect.fn("Output.writeScreenshotOf")(
+  function*(path: string, data: FetchData, whyNone: string) {
+    if (data.screenshot === undefined) return yield* sayNoScreenshot(path, whyNone)
     const fileSystem = yield* FileSystem.FileSystem
-    yield* fileSystem.writeFile(path, Buffer.from(screenshot.data, "base64")).pipe(
-      Effect.catch((error) =>
-        failWith(new Internal({ message: `Cannot write the Screenshot to ${path}: ${error.message}` }), requestId, json)
-      )
-    )
+    return yield* fileSystem.writeFile(path, Buffer.from(data.screenshot.data, "base64"))
   }
 )

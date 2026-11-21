@@ -3,6 +3,7 @@ import {
   FetchRequest,
   FetchUrlsRequest,
   Format,
+  Internal,
   InvalidRequest,
   maxScreenshotSize,
   Mode,
@@ -16,7 +17,17 @@ import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
 import { engineUnavailable } from "./ExitCode.ts"
-import { failToStart, failWith, sayNoScreenshot, writeFetched, writePages, writeScreenshot } from "./Output.ts"
+import {
+  failToStart,
+  failWith,
+  sayNoScreenshot,
+  screenshotNotWritten,
+  warn,
+  writeContent,
+  writeFetched,
+  writePages,
+  writeScreenshotOf
+} from "./Output.ts"
 import { engineOptions, proxySource, settingsFlags, telemetry } from "./Settings.ts"
 
 const fetchFlags = {
@@ -81,9 +92,11 @@ const fetchFlags = {
       } by ${maxScreenshotSize.height.toLocaleString("en-US")} of the image's pixels`
     )
   ),
-  screenshotWhenBlocked: Flag.Boolean("screenshot-when-blocked").pipe(
+  blockedPage: Flag.Boolean("blocked-page").pipe(
     Flag.withDefault(false),
-    Flag.withDescription("With --screenshot, write it of a page the site refused too, before saying it was blocked")
+    Flag.withDescription(
+      "Also write a page the site refused, as a fetched page's content is written, and its Screenshot with --screenshot, before saying it was blocked; with --json, the error carries the page"
+    )
   ),
   waitForSelector: Flag.String("wait-for-selector").pipe(
     Flag.optional,
@@ -109,7 +122,7 @@ const fetchFlags = {
   action: Flag.String("action").pipe(
     Flag.atLeast(0),
     Flag.withDescription(
-      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts; may be repeated, and the actions run in order"
+      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts, or, for a refused page asked for with --blocked-page, in the error's details.page.scripts; may be repeated, and the actions run in order"
     )
   ),
   json: Flag.Boolean("json").pipe(
@@ -196,10 +209,8 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   if (input.noReferer && Option.isSome(input.referer)) {
     return yield* refuse(new InvalidRequest({ message: "Give --referer or --no-referer, not both" }))
   }
-  if ((Option.isSome(input.screenshotArea) || input.screenshotWhenBlocked) && Option.isNone(input.screenshot)) {
-    return yield* refuse(
-      new InvalidRequest({ message: "--screenshot-area and --screenshot-when-blocked need --screenshot <file>" })
-    )
+  if (Option.isSome(input.screenshotArea) && Option.isNone(input.screenshot)) {
+    return yield* refuse(new InvalidRequest({ message: "--screenshot-area needs --screenshot <file>" }))
   }
   // One file holds one page's Screenshot.
   if (Option.isSome(input.screenshot) && input.urls.length > 1) {
@@ -222,6 +233,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     mode: input.mode,
     fullPage: input.fullPage,
     timeoutMs: input.timeout * 1000,
+    blockedPage: input.blockedPage,
     ...(waitFor === undefined ? {} : { waitFor }),
     ...(actions.length === 0 ? {} : { actions }),
     ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
@@ -232,12 +244,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     }),
     ...(screenshotFile === undefined
       ? {}
-      : {
-        screenshot: {
-          ...Option.match(input.screenshotArea, { onNone: () => ({}), onSome: (area) => ({ area }) }),
-          whenBlocked: input.screenshotWhenBlocked
-        }
-      })
+      : { screenshot: Option.match(input.screenshotArea, { onNone: () => ({}), onSome: (area) => ({ area }) }) })
   }
   // One URL is a Fetch of one page, written as it is; several are the pages
   // of a `FetchUrlsRequest`, written as JSON.
@@ -294,24 +301,49 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     const fetcher = yield* Fetcher.Fetcher
     if (request instanceof FetchUrlsRequest) return yield* writePages(yield* fetcher.fetchUrls(request))
     const response = yield* fetcher.fetch(request, { requestId })
+    // The page was fetched, but not all of what was asked for is written: an internal failure.
     if (screenshotFile !== undefined) {
-      yield* response.data.screenshot === undefined
-        ? sayNoScreenshot(screenshotFile)
-        : writeScreenshot(screenshotFile, response.data.screenshot, requestId, input.json)
+      yield* writeScreenshotOf(screenshotFile, response.data, "the response showed no page").pipe(
+        Effect.catchTag(
+          "PlatformError",
+          (error) => refuse(new Internal({ message: screenshotNotWritten(screenshotFile, error) }))
+        )
+      )
     }
     return yield* writeFetched(response, format, input.json)
   }).pipe(
     Effect.provide(Engine.layer(options)),
     Effect.catch((error) => {
       if (error._tag === "Exit") return Effect.fail(error)
-      // A refused page's Screenshot, asked for, is written before the error is told.
-      if (error._tag === "Blocked" && screenshotFile !== undefined && input.screenshotWhenBlocked) {
-        return Effect.andThen(
-          error.screenshot === undefined
-            ? sayNoScreenshot(screenshotFile)
-            : writeScreenshot(screenshotFile, error.screenshot, requestId, input.json),
-          refuse(error)
-        )
+      // A refused page, asked for, is written before the error is told: its
+      // Screenshot to its file, and its content as a fetched page's, unless
+      // the error, written as JSON, carries it. What is told of the Screenshot
+      // is beside the block, which says what the site did: a Screenshot that
+      // cannot be written is told, and a line of it that cannot be written to
+      // standard error is let go, so that the block is still written. With
+      // `--json` that is the error body on standard output; without it, the
+      // block is a line on standard error too, and `xrio` exits as an internal
+      // failure when it cannot write that one either.
+      if (error._tag === "Blocked" && input.blockedPage) {
+        const { page } = error
+        return Effect.gen(function*() {
+          if (screenshotFile !== undefined) {
+            yield* (page === undefined
+              ? sayNoScreenshot(
+                screenshotFile,
+                "the refused page could not be read into its Formats, in time or at all"
+              )
+              : writeScreenshotOf(
+                screenshotFile,
+                page,
+                "none was drawn of the refused page: its response showed no page, or the browser did not draw it in time"
+              ).pipe(
+                Effect.catchTag("PlatformError", (unwritten) => warn(screenshotNotWritten(screenshotFile, unwritten)))
+              )).pipe(Effect.catchTag("Exit", () => Effect.void))
+          }
+          if (page !== undefined && !input.json) yield* writeContent(page, format)
+          return yield* refuse(error)
+        })
       }
       if (isXrioError(error)) return refuse(error)
       return failToStart(startProblem(error, input), requestId, input.json, engineUnavailable)

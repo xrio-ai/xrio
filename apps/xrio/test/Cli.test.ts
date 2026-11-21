@@ -165,7 +165,8 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         [["https://example.com/", "--echo-endpoint", "not a url"], usageError],
         [["https://example.com/", "--screenshot-area", "page"], exitCodes.invalid_request],
         [["https://example.com/", "--screenshot", "page.png", "--screenshot-area", "element"], usageError],
-        [["https://example.com/", "--screenshot-when-blocked"], exitCodes.invalid_request],
+        // A refused page is asked for with or without its Screenshot.
+        [["https://example.com/", "--blocked-page"], engineUnavailable],
         [["https://example.com/", "--screenshot", "page.png", "--mode", "http"], exitCodes.invalid_request],
         [["https://example.com/", "--screenshot", "page.png", "--screenshot-area", "page"], engineUnavailable],
         // For several URLs, what their pages share is refused before the

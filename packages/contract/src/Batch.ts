@@ -18,7 +18,8 @@ export const maxBatchUrls = 10_000
  * Besides its `urls`, a Batch takes these fields of a `FetchRequest`, with
  * their defaults, for each of its pages: `formats`, `mode`, `country`,
  * `persona`, `referer`, `fullPage`, `timeoutMs`, `waitFor`, `actions`,
- * `maxAgeMs` and `retryRules`. It takes no `screenshot` for now: its results
+ * `maxAgeMs`, `retryRules` and `blockedPage`, whose refused page it keeps
+ * with its other results. It takes no `screenshot` for now: its results
  * are kept in the Engine's database until the Batch expires, which is no
  * place for images, and keeping a job's Screenshots as files is still to
  * come. A request that names one is refused, however it is decoded.

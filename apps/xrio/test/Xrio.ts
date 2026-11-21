@@ -28,10 +28,13 @@ interface XrioOptions {
   readonly env?: Readonly<Record<string, string | undefined>>
   /** Whether writing to standard output fails, as on a full disk. */
   readonly failingStdout?: boolean
+  /** Whether writing to standard error fails, as when it is closed. */
+  readonly failingStderr?: boolean
 }
 
-/** Standard output that cannot be written to, as on a full disk. */
-const failing = () => Sink.fail(PlatformError.systemError({ _tag: "WriteZero", module: "Stdio", method: "stdout" }))
+/** A standard stream that cannot be written to, as on a full disk. */
+const failing = (method: "stdout" | "stderr") => () =>
+  Sink.fail(PlatformError.systemError({ _tag: "WriteZero", module: "Stdio", method }))
 
 /**
  * Runs `xrio` in this process with `args`, the command line without the
@@ -53,8 +56,8 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
         Effect.sync(() => append(to, typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
       )
     const stdio = Stdio.layerTest({
-      stdout: options.failingStdout === true ? failing : collect("stdout"),
-      stderr: collect("stderr")
+      stdout: options.failingStdout === true ? failing("stdout") : collect("stdout"),
+      stderr: options.failingStderr === true ? failing("stderr") : collect("stderr")
     })
     const console = new Proxy(globalThis.console, {
       get: (target, key, receiver) => {

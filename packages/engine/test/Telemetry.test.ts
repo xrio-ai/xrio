@@ -51,7 +51,7 @@ describe("Telemetry's metrics", () => {
         })
       yield* run(Effect.succeed(response(false)), 1_500)
       yield* run(Effect.succeed(response(true)), 20)
-      yield* run(Effect.fail(new Blocked({ message: "refused", verdict: "blocked", attempts: 1 })), 3_000)
+      yield* run(Effect.fail(new Blocked({ message: "refused", verdict: "blocked", status: 403, attempts: 1 })), 3_000)
       assert.deepStrictEqual(yield* timed("fetched"), { count: 1, sum: 1_500 })
       assert.deepStrictEqual(yield* timed("cached"), { count: 1, sum: 20 })
       assert.deepStrictEqual(yield* timed("Blocked"), { count: 1, sum: 3_000 })

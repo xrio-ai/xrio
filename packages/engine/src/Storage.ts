@@ -155,6 +155,28 @@ export const migrations: ReadonlyArray<Migration> = [
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     yield* sql`ALTER TABLE job_items ADD COLUMN site TEXT`
+  }),
+  // 8. The HTTP status of each Batch page that ended `Blocked`, which the
+  // error now carries as `status`. Before this step, only its message held it:
+  // every Engine that wrote one ended the message with the last attempt's
+  // status, as "(HTTP 403)", and an HTTP status has three digits. So the step
+  // reads it from there, once, into the stored error; any outcome it does not
+  // find in that shape is left as it was.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`UPDATE job_items
+      SET outcome = json_set(
+        outcome,
+        '$.error.error.status',
+        CAST(substr(json_extract(outcome, '$.error.error.message'), -4, 3) AS INTEGER)
+      )
+      WHERE status = 'failed'
+        AND job_id IN (SELECT id FROM jobs WHERE kind = 'batch')
+        AND json_valid(outcome)
+        AND json_extract(outcome, '$._tag') = 'Failed'
+        AND json_extract(outcome, '$.error.error._tag') = 'Blocked'
+        AND json_type(outcome, '$.error.error.status') IS NULL
+        AND json_extract(outcome, '$.error.error.message') GLOB '*(HTTP [0-9][0-9][0-9])'`
   })
 ]
 

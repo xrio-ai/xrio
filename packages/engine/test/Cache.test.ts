@@ -117,7 +117,7 @@ const empty = (requestId: string) => Effect.succeed(loaded("empty", requestId))
 
 /** A live load the site refused. */
 const blocked = () =>
-  Effect.fail(new Blocked({ message: "The site refused the page", verdict: "blocked", attempts: 1 }))
+  Effect.fail(new Blocked({ message: "The site refused the page", verdict: "blocked", status: 403, attempts: 1 }))
 
 /** What `effect` gives, with the warnings it logged. */
 const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -889,8 +889,8 @@ describe("Cache", () => {
         assert.isFalse(response.meta.cached, JSON.stringify(fields))
         assert.strictEqual(yield* loads, index + 2)
       }
-      // A block is never kept, so whether one may carry a Screenshot does not count.
-      assert.isTrue((yield* fetch({ maxAgeMs: minute, screenshot: { whenBlocked: true } })).meta.cached)
+      // A block is never kept, so whether one carries its page does not count.
+      assert.isTrue((yield* fetch({ maxAgeMs: minute, blockedPage: true })).meta.cached)
       assert.strictEqual(yield* loads, others.length + 1)
     })))
 

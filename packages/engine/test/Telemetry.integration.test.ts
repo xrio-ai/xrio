@@ -205,7 +205,7 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
       }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer))
   )
 
-  it.live("sends nothing of a refused page's Screenshot to the collector, which its Blocked error alone carries", () =>
+  it.live("sends nothing of a refused page or its Screenshot to the collector, which its Blocked error alone carries", () =>
     Effect.gen(function*() {
       const collector = yield* makeCollector
       const site = yield* makeTextSite({
@@ -215,15 +215,18 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
       const refused = yield* Effect.gen(function*() {
         const fetcher = yield* fetcherOf({ echoEndpoint: `${site.origin}/trace` })
         // One attempt, which the Retry Rules do not act on.
-        const asked = { screenshot: { whenBlocked: true }, retryRules: { blocked: [] } }
+        const asked = { screenshot: {}, blockedPage: true, retryRules: { blocked: [] } }
         return yield* Effect.flip(fetcher.fetch(yield* request(`${site.origin}/refused`, asked)))
       }).pipe(Effect.scoped, Effect.provide(Telemetry.layer(Schema.decodeUnknownSync(HttpUrl)(collector.endpoint))))
-      const data = refused._tag === "Blocked" ? refused.screenshot?.data ?? "" : ""
+      const refusedPage = refused._tag === "Blocked" ? refused.page : undefined
+      assert.include(refusedPage?.markdown ?? "", "You may not see this page")
+      const data = refusedPage?.screenshot?.data ?? ""
       assert.isAbove(data.length, 1_000)
       const traces = exportedAt(collector.received, "/v1/traces")
       assert.include(traces, "\"stringValue\":\"Blocked\"")
       // Any stretch of the image's base64 would be the image, or part of it.
       const everything = collector.received.map((sent) => sent.body).join("\n")
       assert.notInclude(everything, data.slice(100, 164))
+      assert.notInclude(everything, "You may not see this page")
     }).pipe(Effect.scoped, isolated, Effect.provide(NodeServices.layer)))
 })

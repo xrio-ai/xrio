@@ -6,6 +6,7 @@ import {
   BlockVerdict,
   cutScriptError,
   type EndedPage,
+  type FetchData,
   FetchRequest,
   type FetchResponse,
   type FetchUrlsRequest,
@@ -136,7 +137,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * browser did not confirm in time that the Session acts on Early Hints
    * again, when the attempt takes a new Session; and from `headless` to
    * `headed` always in a new Session, of the headed browser. A Fetch whose
-   * last attempt was a block fails with `Blocked`.
+   * last attempt was a block fails with `Blocked`, which carries that
+   * attempt's page when the request asks for it (`blockedPage`).
    * `meta.attempts` counts the attempts, and `meta.cost` counts the bytes
    * and the browser time of every Session the Fetch used, with their price
    * under the Engine's rates, if it has any (`Cost.Rates`). An attempt that
@@ -288,7 +290,8 @@ export class Fetcher extends Context.Service<Fetcher, {
 // Shares of a request's time: at most this much for checking the Session's
 // Exit IP, which the Session can do without; and this much kept, once the
 // wait for the page ends, for reading and rendering it, beside the time a
-// Screenshot keeps (see `pageDeadline`).
+// Screenshot keeps (see `pageDeadline`); a refused page's Formats must be
+// made before its last half (see `refusedPageDeadline`).
 const checkShare = 0.3
 const renderShare = 0.1
 
@@ -684,6 +687,62 @@ const toldNothingOfItsSite = (error: Page.NavigationError): boolean => error.dow
 const pageDeadline = (request: FetchRequest, startedAt: number) =>
   startedAt + request.timeoutMs * (1 - renderShare) - Screenshot.timeKept(request)
 
+/**
+ * When a refused page's Formats must be made by, for `Blocked`: `timeoutMs`
+ * past `startedAt`, less half of what reading and rendering keep, so that the
+ * rest is left for the Sessions to close. A page whose Formats take longer is
+ * left out of `Blocked` (`refusedPageOf`).
+ */
+const refusedPageDeadline = (request: FetchRequest, startedAt: number) =>
+  startedAt + request.timeoutMs * (1 - renderShare / 2)
+
+/** Logs why a Fetch ends with the refusal it settled on, and fails with it. */
+const asSettled = (refusal: Blocked, reason: string) =>
+  Effect.logWarning("The Fetch ends with the refusal it settled on").pipe(
+    Effect.annotateLogs({ reason }),
+    Effect.andThen(Effect.fail(refusal))
+  )
+
+/**
+ * Runs a Fetch's live load within `timeoutMs`, and is the one place that
+ * keeps a refused page refused. The load settles on the `Blocked` it would
+ * end with as soon as it knows the page is refused: as its capture judges a
+ * refusal, and again once the Retry Rules end on one; an attempt whose turn
+ * starts unsettles it. Once it has settled, whatever the load goes on to do
+ * that ends it otherwise, a failure, a defect or the end of `timeoutMs`, ends
+ * the Fetch with that `Blocked`, which says what the site did, and the reason
+ * is logged. Only an interruption from outside, or a `Blocked` of its own,
+ * passes as it is.
+ */
+export const withinTimeLimit = <A, E, R>(
+  timeoutMs: number,
+  load: (settle: (blocked: Blocked | undefined) => Effect.Effect<void>) => Effect.Effect<A, E, R>
+): Effect.Effect<A, E | Blocked | Timeout, R> =>
+  Effect.suspend(() => {
+    let settled: Blocked | undefined
+    const settle = (blocked: Blocked | undefined) =>
+      Effect.sync(() => {
+        settled = blocked
+      })
+    return load(settle).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(timeoutMs),
+        orElse: (): Effect.Effect<never, Blocked | Timeout> =>
+          settled === undefined
+            ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
+            : asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
+      }),
+      Effect.catchCause((cause) => {
+        const refusal = settled
+        if (refusal === undefined || Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+        const failure = Option.getOrUndefined(Cause.findErrorOption(cause))
+        if (failure instanceof Blocked) return Effect.failCause(cause)
+        // Nothing of a defect is put in the log, which it could carry a page's data into.
+        return asSettled(refusal, failure === undefined ? "an unexpected failure" : `it then failed: ${tagOf(failure)}`)
+      })
+    )
+  })
+
 /** When the Fetch ends, from its page's deadline: what reading, rendering and the Screenshot keep, after it. */
 const fetchEndOf = (request: FetchRequest, deadline: number) =>
   deadline + request.timeoutMs * renderShare + Screenshot.timeKept(request)
@@ -725,7 +784,107 @@ interface Fetched {
   readonly scripts?: ReadonlyArray<ScriptResult> | undefined
   /** Whether the page is a PDF, whose Formats are made of all of its text. */
   readonly pdf: boolean
+  /**
+   * A refusal whose response is no page, such as an image, judged as a page
+   * that shows nothing: there is no page of it to carry.
+   */
+  readonly noPage?: true
 }
+
+/**
+ * A judged page's content in the request's Formats, as a result's `data` and
+ * a refused page in `Blocked` hold it: rendered from the parse its Verdict was
+ * read from, so a Fetch renders only the page it ends with.
+ */
+const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page: Fetched) {
+  // A PDF has no menus or other parts around its content to leave out.
+  const rendered = yield* page.inspected.render({ formats: request.formats, fullPage: request.fullPage || page.pdf })
+  // In `http` Mode, the HTML before cleaning is what the server sent, even
+  // text the page shows in a `<pre>`; for a PDF, the HTML made of its text.
+  const data: FetchData = {
+    url: page.url,
+    ...rendered,
+    ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }),
+    ...(page.screenshot === undefined ? {} : { screenshot: page.screenshot }),
+    ...(page.scripts !== undefined && Arr.isReadonlyArrayNonEmpty(page.scripts) ? { scripts: page.scripts } : {})
+  }
+  return data
+})
+
+/**
+ * What `make` gives, when it is made by `deadline`: none when no time is left
+ * to begin it, when `deadline` cuts it off, or when it ends after `deadline`
+ * all the same. Work that holds the thread, as a page read on the Engine's
+ * thread does, keeps the deadline's timer from firing until it returns, so it
+ * can end after `deadline` and still win the race; it then counts as cut off.
+ */
+export const madeBy = <A, E, R>(deadline: number, make: Effect.Effect<A, E, R>) =>
+  Effect.gen(function*() {
+    const left = deadline - (yield* Clock.currentTimeMillis)
+    if (left <= 0) return Option.none<A>()
+    const made = yield* Effect.timeoutOption(make, Duration.millis(left))
+    return Option.isSome(made) && (yield* Clock.currentTimeMillis) > deadline ? Option.none<A>() : made
+  })
+
+/** The tag of a failure, for the log, or what it is when it has none. */
+const tagOf = (error: unknown): string =>
+  typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
+    ? error._tag
+    : typeof error
+
+/** Logs why the page the site refused has no Screenshot, and gives `null`, which stands for none drawn. */
+const notDrawn = (reason: string) =>
+  Effect.logWarning("The Screenshot of the page the site refused was not drawn, so its page has none").pipe(
+    Effect.annotateLogs({ reason }),
+    Effect.as(null)
+  )
+
+/**
+ * The page the site refused, for `Blocked`: its content as `dataOf` renders
+ * it, made by `renderBy` (`madeBy`); or nothing when its response, in `http`
+ * Mode, is no page, when it cannot be read into its Formats, or when they are
+ * not made by `renderBy`. A read in a worker is ended at `renderBy`; one on
+ * the Engine's thread, which nothing ends, delays the Fetch until it returns,
+ * and its page is then left out too. The Fetch still fails with `Blocked`,
+ * which says what the site did, and for the last two the reason is logged,
+ * as it is when the Fetch's own time limit ends the render
+ * (`withinTimeLimit`): the page was asked for beside the error, never in
+ * its place.
+ */
+export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
+  function*(request: FetchRequest, page: Fetched, renderBy: number) {
+    const none: { readonly page?: FetchData } = {}
+    if (page.noPage) return none
+    const leftOut = (reason: string) =>
+      Effect.logWarning("The page the site refused is left out of Blocked").pipe(
+        Effect.annotateLogs({ reason }),
+        Effect.as(none)
+      )
+    return yield* madeBy(renderBy, dataOf(request, page)).pipe(
+      // Interrupted when the request's time runs out, or when the Fetch is
+      // cancelled: the log names neither, since the work cannot tell them apart.
+      Effect.onInterrupt(() =>
+        Effect.logWarning("The page the site refused is left out of Blocked").pipe(
+          Effect.annotateLogs({ reason: "the Fetch was interrupted while its Formats were made" })
+        )
+      ),
+      Effect.flatMap(Option.match({
+        onNone: () => leftOut("its Formats were not made by the time kept for them"),
+        onSome: (data) => Effect.succeed({ page: data })
+      })),
+      // Whatever the render fails with, a defect included, the page is left out, and the block stays.
+      Effect.catch((error) =>
+        leftOut(`it could not be read into its Formats: ${
+          error._tag === "PageTooDeep"
+            ? `it holds more than ${error.maxDepth} elements open inside one another`
+            : error.reason
+        }`)
+      ),
+      // Nothing of a defect is put in the log, which it could carry the page's data into, or fail to be written as.
+      Effect.catchDefect(() => leftOut("it could not be read into its Formats: an unexpected failure"))
+    )
+  }
+)
 
 /** How the Retry Rules shape one attempt, for it to carry out. */
 interface AttemptPlan {
@@ -747,7 +906,26 @@ interface AttemptPlan {
    * with: another attempt would send that input again.
    */
   readonly inputBegins: Effect.Effect<void>
+  /** The attempt's number, the first being 1. */
+  readonly attempt: number
+  /**
+   * Tells the Fetch that the attempt's page is now this refusal, or no longer
+   * one, so that the Fetch settles on its `Blocked` as soon as the page is
+   * known to be refused (`withinTimeLimit`).
+   */
+  readonly refused: (refusal: Refusal | undefined) => Effect.Effect<void>
 }
+
+/** A page the site refused, as the Fetch's `Blocked` names it. */
+interface Refusal {
+  readonly url: string
+  readonly status: number
+  readonly verdict: BlockVerdict
+}
+
+/** What `Blocked` says of a refusal. */
+const refusalMessage = (refusal: Pick<Refusal, "url" | "status">) =>
+  `The site refused ${withoutQuery(refusal.url)} (HTTP ${refusal.status})`
 
 /** An attempt the Retry Rules acted on: how it ended, how long it took, and what they did then. */
 interface Retried {
@@ -992,22 +1170,22 @@ interface Learned {
 type AttemptExit<A> = Exit.Exit<A & { readonly verdict: VerdictName }, { readonly _tag: string }>
 
 /**
- * The Verdict an attempt that failed ended with: a block's own; `error` when
- * the page could not be loaded, or its renderer crashed; `timeout` when it did
- * not answer in time; and `empty` for a response in `http` Mode that is no
- * page, such as an image, and no refusal, which shows nothing there that a
- * Format could hold, so that a request in `auto` escalates it to `headless`,
- * where Chrome shows it as it would. One the site refused is a block, as
- * `attemptHeld` judges it. A file to download, a PDF that cannot be read, a
- * page closed because one of its targets was not set up, a wait condition the
- * browser cannot read or that did not hold in the page's time, an action whose
- * element is not there or that did not end in the page's time, a request with
- * actions whose page is a PDF, a page that nests deeper than Xrio parses, a
- * failure of the Engine's own, and an attempt cut short have none.
+ * The Verdict an attempt that failed ended with: `error` when the page could
+ * not be loaded, or its renderer crashed; `timeout` when it did not answer in
+ * time; and `empty` for a response in `http` Mode that is no page, such as an
+ * image, and no refusal, which shows nothing there that a Format could hold,
+ * so that a request in `auto` escalates it to `headless`, where Chrome shows
+ * it as it would. A block is no failure of the attempt but a page it judged,
+ * as one the site refused in `http` Mode is (`attemptHeld`). A file to
+ * download, a PDF that cannot be read, a page closed because one of its
+ * targets was not set up, a wait condition the browser cannot read or that
+ * did not hold in the page's time, an action whose element is not there or
+ * that did not end in the page's time, a request with actions whose page is a
+ * PDF, a page that nests deeper than Xrio parses, a failure of the Engine's
+ * own, and an attempt cut short have none.
  */
 const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): VerdictName | undefined => {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause))
-  if (error instanceof Blocked) return error.verdict
   if (error instanceof Page.NavigationError) return error.download ? undefined : "error"
   if (error instanceof NavigationFailed || error instanceof Page.PageCrashed) return "error"
   if (error instanceof NoAnswer) return "timeout"
@@ -1237,9 +1415,22 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * and captured, up to three captures in all. `clearedAfterMs` is how long
    * the block `blockedFor` times took to clear, before any wait of the
    * caller's, read from the first such document that is no block. No
-   * Screenshot when the request asks for none, or asks for none of a block
-   * and the page is one. Each capture is bounded by the request's own time,
-   * which bounds the Fetch.
+   * Screenshot when the request asks for none, or the page is a block and
+   * the request does not ask for the page the site refused (`blockedPage`).
+   * Each capture is bounded by the request's own time, which bounds the
+   * Fetch.
+   *
+   * With `blockedPage`, a block's image is part of the page the site refused,
+   * which is asked for beside the error, and a page known to be refused stays
+   * refused whatever its drawing does. So this one place keeps the latest
+   * document judged, as soon as it is judged; and whenever that document is
+   * a block, any failure while it is drawn, its document's checks, the wait
+   * for a document that replaces it and that document's reading included,
+   * and the end of the time the request keeps for drawing
+   * (`Screenshot.timeKept`), each leave that block without a Screenshot,
+   * logged, so that a Fetch that ends with it is still `Blocked` in its time.
+   * A replacement that has not loaded by the page's deadline leaves the block
+   * too. A document that is no block is drawn, and fails, as its own.
    */
   const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E>(
     request: FetchRequest,
@@ -1249,47 +1440,114 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     ready: WaitCondition.Watched | undefined,
     deadline: number,
     blockedFor: Stopwatch.Elapsed | undefined,
-    act: Act<E>
+    act: Act<E>,
+    setUpFailed: Effect.Effect<never, Targets.TargetNotSetUp>,
+    refused: (refusal: Refusal | undefined) => Effect.Effect<void>
   ) {
     const asked = request.screenshot
     const { page, snapshot } = opened
+    // The latest document judged, which a failure or the cutoff leaves the page with when it is a block.
     let shown = read
     let clearedAfterMs: number | undefined
-    for (let capture = 0; capture < 3; capture++) {
-      if (asked === undefined || (isBlock(shown.verdict) && !asked.whenBlocked)) {
-        return { read: shown, screenshot: undefined, clearedAfterMs }
-      }
-      const { loaderId } = shown.navigation
-      const screenshot = yield* Effect.raceFirst(
-        Screenshot.capture(page, asked, Duration.millis(request.timeoutMs)),
-        Effect.gen(function*() {
-          while ((yield* snapshot()).loaderId === loaderId) yield* Effect.sleep("100 millis")
-          return undefined
-        })
+    const asBlocked = (reason: string) =>
+      Effect.map(notDrawn(reason), () => ({ read: shown, screenshot: undefined, clearedAfterMs }))
+    // Tells the Fetch whether the latest document judged is refused, so that
+    // it settles on that refusal while the page is drawn.
+    const judgedNow = (judgedRead: Read) => {
+      const { verdict } = judgedRead
+      return refused(
+        isBlock(verdict) ? { url: judgedRead.navigation.url, status: judgedRead.response.status, verdict } : undefined
       )
-      if (screenshot !== undefined && (yield* snapshot()).loaderId === loaderId) {
-        return { read: shown, screenshot, clearedAfterMs }
-      }
-      // The last capture given up: no document is waited for that none would capture.
-      if (capture === 2) break
-      // The Screenshot's step leaves a read the browser holds past a
-      // command's limit to fail, rather than making it again.
-      yield* awaitOwnNavigation(snapshot, loaderId, "networkQuiet", deadline, false)
-      const taken = yield* readyToRead(
-        request,
-        opened,
-        keep,
-        yield* judged(request, opened, keep),
-        ready,
-        deadline,
-        blockedFor,
-        act
-      )
-      shown = taken.read
-      // The first document that cleared the block times its clearance; a later one would count the caller's wait.
-      clearedAfterMs ??= taken.clearedAfterMs
     }
-    return yield* screenshotRefused(request.url, asked?.area ?? "viewport")
+    const drawnBy = deadline + Screenshot.timeKept(request)
+    // Whether the page is now a refusal asked for whose time for drawing has
+    // ended, which is then left as it is at once, with no wait for the cutoff.
+    const pastItsTime = Effect.map(
+      Clock.currentTimeMillis,
+      (now) => request.blockedPage && isBlock(shown.verdict) && now >= drawnBy
+    )
+    const captures = Effect.gen(function*() {
+      yield* judgedNow(shown)
+      for (let capture = 0; capture < 3; capture++) {
+        if (asked === undefined || (isBlock(shown.verdict) && !request.blockedPage)) {
+          return { read: shown, screenshot: undefined, clearedAfterMs }
+        }
+        if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
+        const { loaderId } = shown.navigation
+        const screenshot = yield* Effect.raceFirst(
+          Screenshot.capture(page, asked, Duration.millis(request.timeoutMs)),
+          Effect.gen(function*() {
+            while ((yield* snapshot()).loaderId === loaderId) yield* Effect.sleep("100 millis")
+            return undefined
+          })
+        )
+        if (screenshot !== undefined && (yield* snapshot()).loaderId === loaderId) {
+          return { read: shown, screenshot, clearedAfterMs }
+        }
+        // The last capture given up: only a refused page asked for waits for,
+        // and judges, the document that replaced it, which is the page's. An
+        // ordinary page ends as it would without `blockedPage`, at once.
+        if (capture === 2 && !(request.blockedPage && isBlock(shown.verdict))) break
+        // The Screenshot's step leaves a read the browser holds past a
+        // command's limit to fail, rather than making it again.
+        const reached = yield* awaitOwnNavigation(snapshot, loaderId, "networkQuiet", deadline, false)
+        // A replacement takes over from a refusal only when it had loaded
+        // before it was read, and the document read is that one.
+        if (!reached.loaded && isBlock(shown.verdict)) {
+          return yield* asBlocked("the document that replaced it did not load in time")
+        }
+        const replacement = yield* judged(request, opened, keep)
+        if (
+          isBlock(shown.verdict) &&
+          (!replacement.navigation.loaded || replacement.navigation.loaderId !== reached.loaderId)
+        ) {
+          return yield* asBlocked("the document that replaced it did not load in time")
+        }
+        shown = replacement
+        yield* judgedNow(shown)
+        if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
+        if (capture === 2) break
+        const taken = yield* readyToRead(request, opened, keep, shown, ready, deadline, blockedFor, act)
+        shown = taken.read
+        yield* judgedNow(shown)
+        if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
+        // The first document that cleared the block times its clearance; a later one would count the caller's wait.
+        clearedAfterMs ??= taken.clearedAfterMs
+      }
+      if (isBlock(shown.verdict)) return yield* asBlocked("the document kept changing while it was drawn")
+      return yield* screenshotRefused(request.url, asked?.area ?? "viewport")
+    })
+    if (asked === undefined || !request.blockedPage) return yield* Effect.raceFirst(captures, setUpFailed)
+    // Once the time kept for drawing has ended, the page is left as it is
+    // whenever its latest document judged is a block; while it is none, its
+    // drawing goes on, bounded by the request's own time.
+    const cutoff = Effect.gen(function*() {
+      yield* Effect.sleep(Duration.millis(Math.max(0, drawnBy - (yield* Clock.currentTimeMillis))))
+      while (!isBlock(shown.verdict)) yield* Effect.sleep("100 millis")
+      return yield* asBlocked("it was not drawn by the end of the time kept for it")
+    })
+    // The captures race the Session's set-up failure here, so that it is
+    // caught as any other failure while a refusal is drawn; a defect too. The
+    // request's time ending the drawing of a refusal, which the Fetch has
+    // settled on, is logged as the other reasons are.
+    return yield* Effect.raceFirst(
+      Effect.raceFirst(captures, setUpFailed).pipe(
+        Effect.catch((error) =>
+          isBlock(shown.verdict)
+            ? asBlocked(`it failed while it was drawn: ${tagOf(error)}`)
+            : Effect.fail(error)
+        ),
+        Effect.catchDefect((defect) =>
+          isBlock(shown.verdict) ? asBlocked("it failed while it was drawn: an unexpected failure") : Effect.die(defect)
+        )
+      ),
+      cutoff
+    ).pipe(
+      // As the Formats' render: the request's time, or a cancelled Fetch.
+      Effect.onInterrupt(() =>
+        isBlock(shown.verdict) ? Effect.asVoid(notDrawn("the Fetch was interrupted while it was drawn")) : Effect.void
+      )
+    )
   })
 
   /**
@@ -1391,7 +1649,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           answerShare: retryActionCanFollow("timeout") ? answerShare : 1,
           inputBegins: Effect.sync(() => {
             inputBegun = true
-          })
+          }),
+          attempt: attempts,
+          refused: () => Effect.void
         }
         // The turns' scope is forked before the Session's, so that the
         // request's scope, closing, closes the Session before the turns.
@@ -1584,23 +1844,25 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
   /**
    * Judges the page a navigation reached; a navigation the browser could not
-   * load, or whose renderer crashed, fails with its error, one that got no
-   * answer with `NoAnswer`, and a block is the error `Blocked`. When the Retry
-   * Rules `wait` after a block (`plan`), the page is given until the wait ends
-   * to replace itself, and each document it brings is judged; a check of the
-   * page the browser holds is made again, as each read that judges the page
-   * is, until the request's time ends it. A page that was first a block and then
-   * replaced itself with one that is not, as a check in the browser does once
-   * it passes, gives how long that took, from the block's Verdict to the new
-   * page's. A page that is then no block runs the request's actions, if any:
-   * before the first that sends input, it tells `plan` that input begins and
-   * gives `beforeInput` how the page had ended until then. It then waits for
-   * the request's wait condition, if any (`ready`). All of it ends by
-   * `deadline`, and the page is read and judged again; one whose condition
-   * does not hold by then fails with `NotReady`, and an action fails as
-   * `Action.Prepared` says. The page's Screenshot, when the request asks for
-   * one, is taken last, of the document it returns or, when asked, of the
-   * block it fails with; a document that replaces it meanwhile is waited for
+   * load, or whose renderer crashed, fails with its error, and one that got no
+   * answer with `NoAnswer`. A block is returned as the page it is, for the
+   * Retry Rules to act on and the Fetch to fail with as `Blocked`. When the
+   * Retry Rules `wait` after a block (`plan`), the page is given until the
+   * wait ends to replace itself, and each document it brings is judged; a
+   * check of the page the browser holds is made again, as each read that
+   * judges the page is, until the request's time ends it. A page that was
+   * first a block and then replaced itself with one that is not, as a check
+   * in the browser does once it passes, gives how long that took, from the
+   * block's Verdict to the new page's. A page that is then no block runs the
+   * request's actions, if any: before the first that sends input, it tells
+   * `plan` that input begins and gives `beforeInput` how the page had ended
+   * until then. It then waits for the request's wait condition, if any
+   * (`ready`). All of it ends by `deadline`, and the page is read and judged
+   * again; one whose condition does not hold by then fails with `NotReady`,
+   * and an action fails as `Action.Prepared` says. The page's Screenshot,
+   * when the request asks for one, is taken last, of the document it returns,
+   * and of a block only when the request asks for the page the site refused
+   * (`blockedPage`); a document that replaces it meanwhile is waited for
    * until `deadline` too, and runs the actions if they have not run.
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
@@ -1613,7 +1875,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     plan: AttemptPlan,
     deadline: number,
     keep: KeepRead,
-    beforeInput: (page: Learned) => Effect.Effect<void>
+    beforeInput: (page: Learned) => Effect.Effect<void>,
+    setUpFailed: Effect.Effect<never, Targets.TargetNotSetUp>
   ) {
     const { url } = request
     const { actions, navigation, ready, snapshot } = opened
@@ -1629,23 +1892,6 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         : yield* new NoAnswer({ url })
     }
 
-    let read = yield* judged(request, opened, keep)
-    const blockedFor = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
-    // A check in a frame of another site can pass after the page's own
-    // network has gone quiet, where the navigation ends; the page then
-    // replaces itself. While the rules wait, each document the Verdict reads
-    // as a block waits for that. Chrome's own error page runs nothing of the
-    // site's, so it never replaces itself.
-    const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
-      ? yield* plan.waitUntil(read.verdict)
-      : undefined
-    if (waitEnds !== undefined) {
-      while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds) {
-        const reached = yield* awaitOwnNavigation(snapshot, read.navigation.loaderId, "networkQuiet", waitEnds, true)
-        if (reached.loaderId === read.navigation.loaderId) break
-        read = yield* judged(request, opened, keep)
-      }
-    }
     // The request's actions, at most once an attempt, on the first document
     // that is no block: the one the rules' wait left, or one that replaced a
     // block during its capture.
@@ -1667,7 +1913,41 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // The document the actions left, which may be another, a PDF or a block among them.
       return yield* judged(request, opened, keep)
     })
-    const taken = yield* readyToRead(request, opened, keep, read, ready, deadline, blockedFor, act)
+    // Up to its Screenshot, the attempt fails as soon as one of the Session's
+    // targets is not set up; its Screenshot races that failure itself, so that
+    // a refused page that is drawn stays refused (`withScreenshot`).
+    const { taken, blockedFor } = yield* Effect.raceFirst(
+      Effect.gen(function*() {
+        let read = yield* judged(request, opened, keep)
+        const timing = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
+        // A check in a frame of another site can pass after the page's own
+        // network has gone quiet, where the navigation ends; the page then
+        // replaces itself. While the rules wait, each document the Verdict reads
+        // as a block waits for that. Chrome's own error page runs nothing of the
+        // site's, so it never replaces itself.
+        const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
+          ? yield* plan.waitUntil(read.verdict)
+          : undefined
+        if (waitEnds !== undefined) {
+          while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds) {
+            const reached = yield* awaitOwnNavigation(
+              snapshot,
+              read.navigation.loaderId,
+              "networkQuiet",
+              waitEnds,
+              true
+            )
+            if (reached.loaderId === read.navigation.loaderId) break
+            read = yield* judged(request, opened, keep)
+          }
+        }
+        return {
+          taken: yield* readyToRead(request, opened, keep, read, ready, deadline, timing, act),
+          blockedFor: timing
+        }
+      }),
+      setUpFailed
+    )
     const { read: shown, screenshot, clearedAfterMs: clearedDuringCapture } = yield* withScreenshot(
       request,
       opened,
@@ -1676,24 +1956,19 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       ready,
       deadline,
       blockedFor,
-      act
+      act,
+      setUpFailed,
+      plan.refused
     )
     const { response, verdict } = shown
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
-    if (isBlock(verdict)) {
-      return yield* new Blocked({
-        message: `The site refused ${withoutQuery(shown.navigation.url)} (HTTP ${response.status})`,
-        verdict,
-        attempts: 1,
-        ...(screenshot === undefined ? {} : { screenshot })
-      })
-    }
     return {
       ...shown,
       screenshot,
       scripts,
-      // Or a block a document replaced during the capture cleared.
-      clearedAfterMs: taken.clearedAfterMs ?? clearedDuringCapture
+      // Or a block a document replaced during the capture cleared. A page
+      // that ends a block has cleared none, as far as its Playbook learns.
+      clearedAfterMs: isBlock(verdict) ? undefined : taken.clearedAfterMs ?? clearedDuringCapture
     }
   })
 
@@ -1856,15 +2131,19 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
    * sent: nothing of it ran, so a refusal cannot replace itself. A PDF is
    * read as the HTML made of its text. A navigation the browser could not
    * load fails with its error, one that got no answer with `NoAnswer`, a
-   * block is the error `Blocked`, a response that is no page `NotAPage`
-   * unless it is a refusal, judged as a page that shows nothing, when it is
-   * `Blocked`, and a file to download `InvalidRequest`.
+   * response that is no page `NotAPage` unless it is a refusal, judged as a
+   * page that shows nothing and returned as one, as any block is, and a file
+   * to download `InvalidRequest`. A refusal settles the Fetch through
+   * `refused` as soon as it is judged, so that a time limit reached as the
+   * Playbook learns of it, or as its Session closes, still says what the
+   * site did.
    */
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(
       request: FetchRequest,
       held: Option.Option<Page.HeldResponse> | Page.NavigationError | NoAnswer,
-      keep: KeepRead
+      keep: KeepRead,
+      refused: AttemptPlan["refused"]
     ) {
       if (held instanceof Page.NavigationError || held instanceof NoAnswer) return yield* held
       if (Option.isNone(held)) return yield* new NoAnswer({ url: request.url })
@@ -1888,14 +2167,12 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // `http` Mode lays nothing out, so nothing is drawn.
       const { verdict, inspected } = yield* keep(inspect(source, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
-      if (isBlock(verdict)) {
-        return yield* new Blocked({
-          message: `The site refused ${withoutQuery(url)} (HTTP ${status})`,
-          verdict,
-          attempts: 1
-        })
+      if (isBlock(verdict)) yield* refused({ url, status, verdict })
+      if (served._tag === "NotAPage") {
+        if (!isBlock(verdict)) return yield* new NotAPage({ url, mediaType: served.mediaType })
+        const refusal: Fetched = { url, status, verdict, inspected, rawHtml: "", pdf: false, noPage: true }
+        return refusal
       }
-      if (served._tag === "NotAPage") return yield* new NotAPage({ url, mediaType: served.mediaType })
       const fetched: Fetched = served._tag === "Pdf"
         ? { url, status, verdict, inspected, rawHtml: html, pdf: true }
         : { url, status, verdict, inspected, rawHtml: served.text, pdf: false }
@@ -1921,21 +2198,30 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         const { actions } = loaded
         // A held response is a PDF, whose text is read and which is never shown, so actions do not reach it: the
         // attempt fails inside the step the Playbook learns from, which then learns nothing, as for a PDF Chrome shows.
-        const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep)).pipe(
+        const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
+          // A refusal ends the attempt before any action, as in a page Chrome shows.
           Effect.flatMap((heldPdf) =>
-            actions === undefined ? Effect.succeed(heldPdf) : actionsOnPdf(heldPdf.url, actions)
+            actions === undefined || isBlock(heldPdf.verdict)
+              ? Effect.succeed(heldPdf)
+              : actionsOnPdf(heldPdf.url, actions)
           ),
           Effect.onExit((exit) => learn(request, mode, exit))
         )
         return fetched
       }
       let beforeInput: Learned | undefined
-      const { navigation, pdf, response, source, verdict, inspected, screenshot, scripts } = yield* whileSetUp(
-        session,
-        attempt(request, loaded, plan, deadline, keep, (page) =>
+      // The attempt races the Session's set-up failure itself (`attempt`).
+      const { navigation, pdf, response, source, verdict, inspected, screenshot, scripts } = yield* attempt(
+        request,
+        loaded,
+        plan,
+        deadline,
+        keep,
+        (page) =>
           Effect.sync(() => {
             beforeInput = page
-          }))
+          }),
+        session.failed
       ).pipe(
         Effect.onExit((exit) =>
           learn(request, mode, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
@@ -1958,7 +2244,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
   const heldPage = (request: FetchRequest, deadline: number, keep: KeepRead) =>
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan))
-      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep)).pipe(
+      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
         Effect.onExit((exit) => learn(request, "http", exit))
       )
       return fetched
@@ -2010,7 +2296,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     whenNoTurn: (error: NoTurnInTime) => Effect.Effect<never, E>
   ) {
     const elapsed = yield* Stopwatch.start
-    const { formats, fullPage, timeoutMs, url } = request
+    const { timeoutMs, url } = request
     yield* Effect.annotateCurrentSpan({ "fetch.requestId": requestId, "fetch.host": new URL(url).hostname })
 
     yield* checkRequest(request, guard)
@@ -2022,74 +2308,100 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       || (request.mode === "auto" && playbooks.pinnedMode(Site.of(url)) === "headed")
     yield* pool.refuseHeaded(headed).pipe(Effect.mapError(headedRefused))
 
-    const fetched = Effect.scoped(Effect.gen(function*() {
-      // The page's time counts from the live load's start, after any look
-      // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
-      // start to its result, but not the time the cache then takes to keep it.
-      const loadStartedAt = yield* Clock.currentTimeMillis
-      const deadline = pageDeadline(request, loadStartedAt)
-      const keep = latestReadIn(yield* Scope.Scope)
-      const load = (mode: ResolvedMode): (
-        session: Session,
-        turn: Turn,
-        plan: AttemptPlan
-      ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> =>
-        mode === "http" ? heldPage(request, deadline, keep) : loadedPage(request, deadline, keep, mode)
-      const { outcome, session, mode, attempts, usage } = yield* underRetryRules(
-        request,
-        loadStartedAt,
-        yield* modesOf(request),
-        load,
-        retryVerdictOf
-      )
-      const page = yield* outcome.pipe(
-        // A block counts every attempt the Fetch made, not the last alone.
-        Effect.catchTag("Blocked", ({ message, verdict, screenshot }) =>
-          Effect.fail(
-            new Blocked({ message, verdict, attempts, ...(screenshot === undefined ? {} : { screenshot }) })
-          ))
-      )
-      // A PDF has no menus or other parts around its content to leave out.
-      const rendered = yield* page.inspected.render({ formats, fullPage: fullPage || page.pdf })
-      // Read before the total, so that Sessions one after another never count more time than the Fetch took.
-      const used = yield* usage
-      const meta: Meta = {
-        requestId,
-        status: page.status,
-        verdict: page.verdict,
-        mode,
-        session: {
-          id: session.id,
-          os: session.os,
-          ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
-        },
-        cached: false,
-        attempts,
-        timingsMs: { total: yield* elapsed },
-        cost: { ...used, llmTokens: 0 }
-      }
-      // In `http` Mode, the HTML before cleaning is what the server sent, even
-      // text the page shows in a `<pre>`; for a PDF, the HTML made of its text.
-      const data = {
-        url: page.url,
-        ...rendered,
-        ...(rendered.rawHtml === undefined ? {} : { rawHtml: page.rawHtml }),
-        ...(page.screenshot === undefined ? {} : { screenshot: page.screenshot }),
-        ...(page.scripts !== undefined && Arr.isReadonlyArrayNonEmpty(page.scripts) ? { scripts: page.scripts } : {})
-      }
-      const result: FetchResponse = { data, meta }
-      return result
-    }))
+    const fetched = (settle: (blocked: Blocked | undefined) => Effect.Effect<void>) =>
+      Effect.scoped(Effect.gen(function*() {
+        // The page's time counts from the live load's start, after any look
+        // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
+        // start to its result, but not the time the cache then takes to keep it.
+        const loadStartedAt = yield* Clock.currentTimeMillis
+        const deadline = pageDeadline(request, loadStartedAt)
+        const keep = latestReadIn(yield* Scope.Scope)
+        const load = (mode: ResolvedMode): (
+          session: Session,
+          turn: Turn,
+          plan: AttemptPlan
+        ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> =>
+        (session, turn, plan) => {
+          // Each attempt that starts unsettles the Fetch; its page, once known
+          // to be refused, settles the Fetch on that refusal at once.
+          const each: (
+            session: Session,
+            turn: Turn,
+            plan: AttemptPlan
+          ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> = mode === "http"
+            ? heldPage(request, deadline, keep)
+            : loadedPage(request, deadline, keep, mode)
+          const refused = (refusal: Refusal | undefined) =>
+            settle(
+              refusal === undefined
+                ? undefined
+                : new Blocked({
+                  message: refusalMessage(refusal),
+                  verdict: refusal.verdict,
+                  status: refusal.status,
+                  attempts: plan.attempt
+                })
+            )
+          // Unsettled once the attempt's turn has started, so that one that
+          // never starts leaves the Fetch on the refusal before it.
+          const started: Turn = { ...turn, start: Effect.andThen(turn.start, settle(undefined)) }
+          return each(session, started, { ...plan, refused })
+        }
+        const { outcome, session, mode, attempts, usage } = yield* underRetryRules(
+          request,
+          loadStartedAt,
+          yield* modesOf(request),
+          load,
+          retryVerdictOf
+        )
+        const page = yield* outcome
+        const { verdict } = page
+        if (isBlock(verdict)) {
+          // A block counts every attempt the Fetch made, not the last alone.
+          const refusal = {
+            message: refusalMessage(page),
+            verdict,
+            status: page.status,
+            attempts
+          }
+          // Settled on before the page is rendered and the Sessions close, so
+          // that a time limit reached meanwhile still says what the site did.
+          const blocked = new Blocked(refusal)
+          yield* settle(blocked)
+          if (!request.blockedPage) return yield* blocked
+          const refused = new Blocked({
+            ...refusal,
+            ...(yield* refusedPageOf(request, page, refusedPageDeadline(request, loadStartedAt)))
+          })
+          yield* settle(refused)
+          return yield* refused
+        }
+        const data = yield* dataOf(request, page)
+        // Read before the total, so that Sessions one after another never count more time than the Fetch took.
+        const used = yield* usage
+        const meta: Meta = {
+          requestId,
+          status: page.status,
+          verdict,
+          mode,
+          session: {
+            id: session.id,
+            os: session.os,
+            ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry })
+          },
+          cached: false,
+          attempts,
+          timingsMs: { total: yield* elapsed },
+          cost: { ...used, llmTokens: 0 }
+        }
+        const result: FetchResponse = { data, meta }
+        return result
+      }))
 
     // The time limit is the page's: a result loaded in time is returned
     // whether or not the cache then keeps it. A result from the cache loads
     // no page, so it takes no turn of its Site.
-    const live = fetched.pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(timeoutMs),
-        orElse: () => Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
-      })
-    )
+    const live = withinTimeLimit(timeoutMs, fetched)
     return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({

@@ -14,7 +14,7 @@ describe("Screenshot.timeKept", () => {
       ["viewport", 1_000, 500]
     ] as const
     for (const [area, timeoutMs, kept] of cases) {
-      const request = area === undefined ? { timeoutMs } : { timeoutMs, screenshot: { area, whenBlocked: false } }
+      const request = area === undefined ? { timeoutMs } : { timeoutMs, screenshot: { area } }
       assert.strictEqual(Screenshot.timeKept(request), kept, `${area} within ${timeoutMs} ms`)
     }
   })

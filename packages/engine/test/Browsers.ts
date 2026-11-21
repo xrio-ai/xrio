@@ -5,6 +5,7 @@ import { Browser, type Connection } from "@xrio/driver"
 import { Effect, FileSystem, Path, Schedule } from "effect"
 import { pathToFileURL } from "node:url"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
+import { timeScale } from "./TimeScale.ts"
 
 /**
  * Whether a headed browser's windows stay out of sight here, as the Session
@@ -59,6 +60,140 @@ export const recordingLaunches = (executablePath: string) =>
       Effect.map((text) => text.split("\n\n").filter((launch) => launch !== "").map((launch) => launch.split("\n")))
     )
     return { path: wrapper, launches }
+  })
+
+/**
+ * How `keepingCaptures` keeps the browser's Screenshots from the driver:
+ *
+ * - `fails`: each `Page.captureScreenshot` is answered at once with an error,
+ *   as by a browser that fails to draw the page, and the browser never sees it.
+ * - `dropsAnswers`: each is passed to the browser, which draws the page, and
+ *   its answer is dropped, as by a browser that never finishes drawing.
+ * - `dropsWholePageAnswers`: as `dropsAnswers`, for each capture beyond the
+ *   viewport, which a whole-page Screenshot's second capture is and which
+ *   fires a `resize` event at the page; the first, of the viewport, which
+ *   the driver measures the page with, is answered.
+ * - `crashes`: each capture beyond the viewport is passed to the browser, its
+ *   answer dropped, and the page's renderer is then crashed with
+ *   `Page.crash`, whose answer is dropped too.
+ * - `failsChecks`: as `dropsAnswers`, and each `Page.getFrameTree` from the
+ *   first capture on, with which the driver checks the page's document, is
+ *   answered at once with an error and never reaches the browser.
+ * - `withholdsChecks`: as `dropsAnswers`, and each `Page.getFrameTree` from
+ *   the first capture on is answered by no one.
+ * - `slowsClosing`: no Screenshot is kept; once the browser has paused a
+ *   response of 403 (`Fetch.requestPaused`), each
+ *   `Target.disposeBrowserContext`, with which a Session closes, reaches the
+ *   browser ten seconds late, thirty for an ASan build (`timeScale`). A
+ *   Session's Exit IP check before then, which closes a BrowserContext of its
+ *   own, is not slowed.
+ */
+export type KeptCaptures =
+  | "fails"
+  | "dropsAnswers"
+  | "dropsWholePageAnswers"
+  | "crashes"
+  | "failsChecks"
+  | "withholdsChecks"
+  | "slowsClosing"
+
+/**
+ * The browser at `executablePath` behind a relay of its DevTools pipes that
+ * keeps its Screenshots from the driver as `keeps` says, and passes
+ * everything else on as it is. Messages on the pipes end with a NUL byte.
+ * Gives the path of a program to launch as the browser, removed with the
+ * scope. Not for Windows, which does not run its script.
+ */
+export const keepingCaptures = (executablePath: string, keeps: KeptCaptures) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const relay = path.join(directory, "relay.mjs")
+    const wrapper = path.join(directory, "browser")
+    yield* fileSystem.writeFileString(
+      relay,
+      `import { spawn } from "node:child_process"
+import { createReadStream, createWriteStream } from "node:fs"
+const keeps = ${JSON.stringify(keeps)}
+const browser = spawn(${JSON.stringify(executablePath)}, process.argv.slice(2), {
+  stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"]
+})
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => browser.kill(signal))
+browser.on("exit", (code, signal) => process.exit(code ?? (signal === null ? 1 : 128)))
+const toDriver = createWriteStream(null, { fd: 4 })
+const toBrowser = browser.stdio[3]
+const messages = (stream, each) => {
+  let buffered = Buffer.alloc(0)
+  stream.on("data", (chunk) => {
+    buffered = Buffer.concat([buffered, chunk])
+    for (let end = buffered.indexOf(0); end !== -1; end = buffered.indexOf(0)) {
+      each(buffered.subarray(0, end + 1))
+      buffered = buffered.subarray(end + 1)
+    }
+  })
+}
+const parsed = (raw) => {
+  try {
+    return JSON.parse(raw.subarray(0, -1).toString())
+  } catch {
+    return undefined
+  }
+}
+const failed = (message) => {
+  const answer = { id: message.id, error: { code: -32000, message: "Kept by the relay" } }
+  if (message.sessionId !== undefined) answer.sessionId = message.sessionId
+  toDriver.write(JSON.stringify(answer) + "\\0")
+}
+// The ids of the commands passed to the browser whose answers are dropped.
+const dropped = new Set()
+// Ids of the relay's own commands, apart from the driver's, which count up.
+let ownIds = 2 ** 30
+let captured = false
+// How late \`slowsClosing\` passes a Session's closing on: past any request's time in its test.
+const closeLateMs = ${10_000 * timeScale}
+// Whether the browser has paused a response of 403, for \`slowsClosing\`.
+let refusedSeen = false
+messages(createReadStream(null, { fd: 3 }), (raw) => {
+  const message = parsed(raw)
+  const command = Number.isInteger(message?.id) ? message.method : undefined
+  if (keeps === "slowsClosing") {
+    if (refusedSeen && command === "Target.disposeBrowserContext") return setTimeout(() => toBrowser.write(raw), closeLateMs)
+    return toBrowser.write(raw)
+  }
+  if (command === "Page.captureScreenshot") {
+    captured = true
+    const wholePage = message.params?.captureBeyondViewport === true
+    if (keeps === "fails") return failed(message)
+    if (keeps === "crashes" && wholePage) {
+      dropped.add(message.id)
+      toBrowser.write(raw)
+      const crash = { id: ownIds++, method: "Page.crash", sessionId: message.sessionId }
+      dropped.add(crash.id)
+      return toBrowser.write(JSON.stringify(crash) + "\\0")
+    }
+    if ((keeps !== "dropsWholePageAnswers" && keeps !== "crashes") || wholePage) dropped.add(message.id)
+  }
+  if (command === "Page.getFrameTree" && captured) {
+    if (keeps === "failsChecks") return failed(message)
+    if (keeps === "withholdsChecks") return
+  }
+  toBrowser.write(raw)
+})
+messages(browser.stdio[4], (raw) => {
+  const message = parsed(raw)
+  if (message?.method === "Fetch.requestPaused" && message.params?.responseStatusCode === 403) refusedSeen = true
+  if (Number.isInteger(message?.id) && message.method === undefined && dropped.delete(message.id)) return
+  toDriver.write(raw)
+})
+`
+    )
+    yield* fileSystem.writeFileString(
+      wrapper,
+      `#!/bin/sh\nexec ${shellQuoted(process.execPath)} ${shellQuoted(relay)} "$@"\n`
+    )
+    yield* fileSystem.chmod(wrapper, 0o755)
+    return wrapper
   })
 
 /**
