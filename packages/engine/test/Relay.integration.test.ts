@@ -4,10 +4,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio/driver"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
-import { makeFakeProxy, makeFakeSocks5Proxy, makeHttpSite } from "./Servers.ts"
+import { makeFakeProxy, makeFakeSocks5Proxy, makeHttpSite, makeSlowBodySite } from "./Servers.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -94,6 +94,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Relay with a browser",
         const headers = site.received[0]?.headers ?? []
         assert.include(headers, "Connection: keep-alive")
         assert.isFalse(headers.some((header) => header.toLowerCase().startsWith("proxy-")), headers.join("\n"))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives the page its answer as the site sends its head, before the body",
+    () =>
+      Effect.gen(function*() {
+        const site = yield* makeSlowBodySite("<p>at last</p>")
+        const page = yield* openPage({ _tag: "Direct" }, ["127.0.0.1"])
+        // The site sends its body only once the browser reports the answer,
+        // so a Relay that held the head until the body came would leave the
+        // navigation waiting until it gave up.
+        const responses = yield* Page.observeDocumentResponses(page)
+        yield* Effect.forkScoped(Stream.runForEach(Stream.take(responses, 1), () => Effect.sync(site.release)))
+        const navigation = yield* Page.navigate(page, `http://127.0.0.1:${site.port}/`, { maxWait })
+        assert.strictEqual(navigation.response?.status, 200)
+        assert.include(yield* Page.content(page), "at last")
       })
   )
 })

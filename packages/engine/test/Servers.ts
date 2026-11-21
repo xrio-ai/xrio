@@ -4,10 +4,18 @@ import { type Duration, Effect, FileSystem, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, createPublicKey } from "node:crypto"
 import { createSocket as createUdpSocket } from "node:dgram"
-import { createServer as createHttpServer, type IncomingMessage, request, type RequestListener } from "node:http"
+import {
+  Agent,
+  createServer as createHttpServer,
+  type IncomingMessage,
+  request,
+  type RequestListener,
+  type ServerResponse
+} from "node:http"
 import { createSecureServer } from "node:http2"
 import { createServer as createHttpsServer } from "node:https"
 import { connect, createServer, isIP, type Server, type Socket } from "node:net"
+import { performance } from "node:perf_hooks"
 import { createServer as createTlsServer, TLSSocket } from "node:tls"
 import * as ConnectUdp from "../src/ConnectUdp.ts"
 import { addressBytes, answer as dnsAnswer, questionOf } from "./DnsAnswers.ts"
@@ -885,6 +893,30 @@ export const makeStalledSite = (
     return { origin: `http://127.0.0.1:${port}/`, requests: () => requests }
   })
 
+/**
+ * A plain-HTTP site that sends its answer's head at once and its body, `body`,
+ * only when `release` is called, as a site does whose page is slow to make.
+ */
+export const makeSlowBodySite = (body: string) =>
+  Effect.gen(function*() {
+    const connections = new Set<Socket>()
+    const waiting: Array<ServerResponse> = []
+    const server = createHttpServer((_req, res) => {
+      // HTML, which Chrome does not sniff, so that it needs none of the body
+      // to take the answer.
+      res.writeHead(200, { "content-type": "text/html", "content-length": Buffer.byteLength(body) })
+      res.flushHeaders()
+      waiting.push(res)
+    })
+    const port = yield* listen(server, connections)
+    return {
+      port,
+      release: () => {
+        for (const res of waiting.splice(0)) res.end(body)
+      }
+    }
+  })
+
 /** A plain-HTTP site whose answer starts and never ends, with its open connections. */
 export const makeStreamingSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -1095,6 +1127,78 @@ export const getThrough = (port: number, url: string, headers: ReadonlyArray<str
     socket.on("close", () => finish({ _tag: "Closed" }))
     socket.on("error", () => finish({ _tag: "Closed" }))
     return Effect.sync(() => socket.destroy())
+  })
+
+/**
+ * Sends a GET for `url` through the proxy at `port` with `headers`, using
+ * Node's client, and returns as soon as the answer's head has arrived, with
+ * its status and its body to wait for. The connection closes with the scope.
+ */
+export const getHeadThrough = (port: number, url: string, headers: Readonly<Record<string, string>>) =>
+  Effect.gen(function*() {
+    const outbound = yield* Effect.acquireRelease(
+      Effect.sync(() => request({ host: "127.0.0.1", port, path: url, headers, agent: false })),
+      (opened) => Effect.sync(() => opened.destroy())
+    )
+    const response = yield* Effect.callback<IncomingMessage>((resume) => {
+      outbound.once("response", (answer) => resume(Effect.succeed(answer)))
+      outbound.once("error", (error) => resume(Effect.die(error)))
+      outbound.end()
+    })
+    const body = Effect.callback<string>((resume) => {
+      const chunks: Array<Buffer> = []
+      response.on("data", (chunk: Buffer) => chunks.push(chunk))
+      response.once("end", () => resume(Effect.succeed(Buffer.concat(chunks).toString("latin1"))))
+      response.once("error", (error) => resume(Effect.die(error)))
+    })
+    return { status: response.statusCode, body }
+  })
+
+/** One answer `bodyTimesThrough` timed. */
+export interface BodyTime {
+  readonly status: number | undefined
+  /** Whether the request went on a connection an earlier one had used. */
+  readonly reused: boolean
+  /** The milliseconds from the answer's head's arrival to its body's end. */
+  readonly ms: number
+}
+
+/**
+ * Sends `count` GETs for `url`, one after another, through the proxy at `port`
+ * on one connection kept alive, as a browser keeps its connection to the
+ * Relay, and times each answer. An answer cut short fails it at once.
+ */
+export const bodyTimesThrough = (port: number, url: string, headers: Readonly<Record<string, string>>, count: number) =>
+  Effect.gen(function*() {
+    const agent = yield* Effect.acquireRelease(
+      Effect.sync(() => new Agent({ keepAlive: true, maxSockets: 1 })),
+      (kept) => Effect.sync(() => kept.destroy())
+    )
+    const times: Array<BodyTime> = []
+    for (let index = 0; index < count; index++) {
+      times.push(
+        yield* Effect.callback<BodyTime>((resume) => {
+          const outbound = request({ host: "127.0.0.1", port, path: url, headers, agent }, (response) => {
+            const headAt = performance.now()
+            response.resume()
+            response.once("close", () =>
+              resume(
+                response.complete
+                  ? Effect.succeed({
+                    status: response.statusCode,
+                    reused: outbound.reusedSocket,
+                    ms: performance.now() - headAt
+                  })
+                  : Effect.die("the answer was cut short")
+              ))
+          })
+          outbound.once("error", (error) => resume(Effect.die(error)))
+          outbound.end()
+          return Effect.sync(() => outbound.destroy())
+        })
+      )
+    }
+    return times
   })
 
 /**

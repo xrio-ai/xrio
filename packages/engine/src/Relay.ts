@@ -987,6 +987,11 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
               return
             }
             res.writeHead(response.statusCode ?? 502, response.statusMessage, response.rawHeaders)
+            // Node holds a head until the body's first write. Sending it now
+            // gives the browser the answer when the site sends it, as a
+            // direct connection does, even when the body is slow or never
+            // comes.
+            res.flushHeaders()
             // Ends the answer when the site's ends, and cuts both when either
             // side fails, so the browser never waits on a dead answer.
             pipeline(response, res, (error) => {
@@ -1079,8 +1084,10 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       )
       yield* exchange(req, res, outgoing).pipe(Effect.tapError(countSourceFailure))
     }, (effect, req) =>
-      // Any failure closes the connection without an answer, so a page sees a
-      // network error rather than an HTTP status it could read.
+      // Any failure closes the connection. Before the site's head has been
+      // passed on, it closes with no head on it, so the browser reads a
+      // network error, or tries again, rather than an HTTP status it could
+      // read; after it, the answer is cut short, as on a direct connection.
       Effect.catch(effect, () => Effect.sync(() => req.socket.destroy())))
 
     // Asks the HTTP source for a CONNECT-UDP tunnel to `target` (RFC 9298),
@@ -1257,8 +1264,13 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // to arrive only to connections an HTTP server accepts itself, so these
     // have none, and a long upload is not cut short. On Linux they are the
     // browser's own; elsewhere they are any local process's, which could
-    // already use the Session's Route.
-    const listener = createListener({ pauseOnConnect: true }, (socket) => {
+    // already use the Session's Route. Node's HTTP server also turns Nagle's
+    // algorithm off on the connections it accepts, as Chrome does on its own
+    // connections to a site, so it is turned off here. With it on, a small
+    // write sent while an earlier one is still unacknowledged, such as an
+    // answer's body after its head, can be held until that acknowledgement,
+    // which the browser's end may delay by 40 ms or more, as Linux does.
+    const listener = createListener({ pauseOnConnect: true, noDelay: true }, (socket) => {
       track(socket)
       if (admits === undefined) {
         serve(socket)

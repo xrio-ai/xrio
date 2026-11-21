@@ -24,7 +24,9 @@ import * as Telemetry from "../src/Telemetry.ts"
 import { isolated } from "./Collector.ts"
 import {
   askForTunnel,
+  bodyTimesThrough,
   eventually,
+  getHeadThrough,
   getThrough,
   isListening,
   leaveMidAnswer,
@@ -35,6 +37,7 @@ import {
   makeForgetfulSite,
   makeHttpSite,
   makeNameResolver,
+  makeSlowBodySite,
   makeStreamingSite,
   makeUdpEcho,
   openAssociation,
@@ -600,6 +603,53 @@ describe("Relay with plain HTTP", () => {
       const result = yield* getThrough(port, `http://${host}/`, ["Host", host, "Cookie", large])
       assert.deepStrictEqual(result, { _tag: "Response", status: 200, body: "from the site" })
       assert.include(site.received[0]?.headers ?? [], `Cookie: ${large}`)
+    }))
+
+  it.live("passes on an answer's head as it arrives, before its body", () =>
+    Effect.gen(function*() {
+      const site = yield* makeSlowBodySite("at last")
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port } = yield* relay.open(direct)
+      const host = `127.0.0.1:${site.port}`
+      // The site sends its body only once the head has reached the browser,
+      // so a Relay that held the head until the body came would never pass
+      // on either.
+      const answer = yield* getHeadThrough(port, `http://${host}/`, { Host: host })
+      assert.strictEqual(answer.status, 200)
+      site.release()
+      assert.strictEqual(yield* answer.body, "at last")
+    }))
+
+  it.live("sends an answer's body right after its head, on a connection the browser keeps", () =>
+    Effect.gen(function*() {
+      // The site writes each answer whole, head and body at once.
+      const site = yield* makeHttpSite()
+      const relay = yield* makeRelay(["127.0.0.1"])
+      const { port } = yield* relay.open(direct)
+      const host = `127.0.0.1:${site.port}`
+      const answers = 21
+      const times = yield* bodyTimesThrough(
+        port,
+        `http://${host}/`,
+        { Host: host, "Proxy-Connection": "keep-alive" },
+        answers
+      )
+      assert.deepStrictEqual(times.map(({ status }) => status), Array.from({ length: answers }, () => 200))
+      assert.deepStrictEqual(
+        times.map(({ reused }) => reused),
+        Array.from({ length: answers }, (_, index) => index > 0)
+      )
+      // The Relay writes the head on its own and the body after it. With
+      // Nagle's algorithm on the browser's connection, the body waits for
+      // the head's acknowledgement, which Linux delays by 40 ms or more on
+      // every answer after the first; without it, the body follows within a
+      // millisecond on loopback. The middle answer is held to 20 ms, about
+      // half the shortest such delay. Scheduling pauses would fail it too if
+      // they held at least 11 of the 21 answers for 20 ms or more. On
+      // macOS the stall did not show: there the test passed with Nagle's
+      // algorithm on as well.
+      const middle = times.map(({ ms }) => ms).toSorted((a, b) => a - b)[Math.floor(answers / 2)] ?? Infinity
+      assert.isBelow(middle, 20, times.map(({ ms }) => ms.toFixed(1)).join(", "))
     }))
 
   it.live("keeps one connection to a site for many requests", () =>
