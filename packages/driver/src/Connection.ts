@@ -42,6 +42,17 @@ export interface SendOptions {
   /** How long to wait for the answer. Defaults to 30 seconds. */
   readonly timeout?: Duration.Input
   /**
+   * Runs once the transport has taken the command for the browser, in the
+   * same step, which an interruption cannot split, and before its answer is
+   * awaited. A command refused before that, as on a closed connection, never
+   * runs it. It must not wait on anything: it runs with interruption
+   * disabled, so the command's timeout, and any stop, wait for it to end.
+   * With it, the transport's `send` runs with interruption disabled too, so
+   * a transport given it must take the command without waiting, as the
+   * pipe transport does by queueing it.
+   */
+  readonly onSent?: Effect.Effect<void>
+  /**
    * When the command must have been answered by, in milliseconds since the
    * epoch, by the effect's clock. Read once the message is made: past it,
    * nothing is sent, and the command fails with a `CdpTimeout` whose `sent`
@@ -352,6 +363,7 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         ...(entry.target === undefined ? {} : { sessionId: entry.target.cdpSessionId })
       })
       const deadline = options?.deadline
+      const onSent = options?.onSent
       return Effect.flatMap(Clock.currentTimeMillis, (now) => {
         // Read once the message is made, right before it goes to the transport. A deadline that is no number,
         // `NaN`, has passed.
@@ -362,7 +374,8 @@ export const make = Effect.fn("Connection.make")(function*(transport: Transport)
         const wait = deadline === undefined
           ? Duration.fromInputUnsafe(timeout)
           : Duration.min(Duration.fromInputUnsafe(timeout), Duration.millis(deadline - now))
-        return transport.send(message, deadline).pipe(
+        const sent = transport.send(message, deadline)
+        return (onSent === undefined ? sent : Effect.uninterruptible(Effect.andThen(sent, onSent))).pipe(
           Effect.andThen(Deferred.await(deferred)),
           Effect.timeoutOrElse({
             duration: wait,

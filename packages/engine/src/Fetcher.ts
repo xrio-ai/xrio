@@ -53,6 +53,7 @@ import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
 import { autoModes, Playbooks } from "./Playbook.ts"
 import { type Answer, NoTurnInTime, Politeness, type Turn, turnAfter } from "./Politeness.ts"
+import { recorded, together } from "./Recorded.ts"
 import type { InvalidProxySource, RelayUnavailable } from "./Relay.ts"
 import * as Screenshot from "./Screenshot.ts"
 import {
@@ -65,6 +66,7 @@ import {
 import * as Site from "./Site.ts"
 import * as Stopwatch from "./Stopwatch.ts"
 import * as Telemetry from "./Telemetry.ts"
+import * as TimeLimit from "./TimeLimit.ts"
 import * as Verdict from "./Verdict.ts"
 import * as WaitCondition from "./WaitCondition.ts"
 
@@ -129,7 +131,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * `timeoutMs` less a tenth kept for reading and rendering, and less the
    * time a Screenshot keeps for drawing it when the request asks for one.
    * Chrome's own error page for a refusal without a body runs nothing of the
-   * site's, and is not waited for. `new-session` and `new-exit` close the
+   * site's, and is not waited for. Each wait is logged as it begins and
+   * ends, with how it went (see `waitForCheck`), and so is each attempt,
+   * with its Mode, Verdict and time. `new-session` and `new-exit` close the
    * attempt's Session and try again in a new one. `escalate` tries again in
    * the next Mode: from `http` to `headless` in the same Session, whose
    * cookies the page keeps, unless the page was a block, when a new Session
@@ -712,11 +716,15 @@ const asSettled = (refusal: Blocked, reason: string) =>
  * that ends it otherwise, a failure, a defect or the end of `timeoutMs`, ends
  * the Fetch with that `Blocked`, which says what the site did, and the reason
  * is logged. Only an interruption from outside, or a `Blocked` of its own,
- * passes as it is.
+ * passes as it is. The load is given its time limit (`TimeLimit.within`), so
+ * that an attempt the limit stops is timed to the moment it ran out.
  */
 export const withinTimeLimit = <A, E, R>(
   timeoutMs: number,
-  load: (settle: (blocked: Blocked | undefined) => Effect.Effect<void>) => Effect.Effect<A, E, R>
+  load: (
+    settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
+    limit: TimeLimit.TimeLimit
+  ) => Effect.Effect<A, E, R>
 ): Effect.Effect<A, E | Blocked | Timeout, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
@@ -724,14 +732,14 @@ export const withinTimeLimit = <A, E, R>(
       Effect.sync(() => {
         settled = blocked
       })
-    return load(settle).pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(timeoutMs),
-        orElse: (): Effect.Effect<never, Blocked | Timeout> =>
-          settled === undefined
-            ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
-            : asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
-      }),
+    return TimeLimit.within(
+      timeoutMs,
+      (limit) => load(settle, limit),
+      (): Effect.Effect<never, Blocked | Timeout> =>
+        settled === undefined
+          ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
+          : asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
+    ).pipe(
       Effect.catchCause((cause) => {
         const refusal = settled
         if (refusal === undefined || Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
@@ -906,6 +914,11 @@ interface AttemptPlan {
    * with: another attempt would send that input again.
    */
   readonly inputBegins: Effect.Effect<void>
+  /**
+   * Tells the rules that the attempt's page is asked for, its turn started
+   * and nothing left to refuse it: the attempt began, which they log.
+   */
+  readonly pageAskedFor: Effect.Effect<void>
   /** The attempt's number, the first being 1. */
   readonly attempt: number
   /**
@@ -972,6 +985,23 @@ interface Ended<A, E> {
  * after it to the next.
  */
 export type ModeLadder = readonly [ResolvedMode, ...Array<ResolvedMode>]
+
+/** Why an attempt did not begin, for its line: the failure's tag. */
+const reasonOf = (failure: unknown) =>
+  typeof failure === "object" && failure !== null && "_tag" in failure ? failure._tag : "a defect"
+
+/**
+ * Logs one of the records this measurement reads, at the `info` level, with its fields as annotations. A logger
+ * that fails leaves the request as it was: a record never changes what a Fetch or a diagnosis returns.
+ */
+const logRecord = (message: string, annotations: Record<string, unknown>): Effect.Effect<void> =>
+  Effect.logInfo(message).pipe(Effect.annotateLogs(annotations), Effect.catchCause(() => Effect.void))
+
+/**
+ * How much longer than its request's `timeoutMs` a diagnosis may take, for
+ * its capture, before it is stopped.
+ */
+const diagnosisGraceMs = 10_000
 
 /**
  * The Modes the attempts of a request in `auto` run in, from `start`, the
@@ -1359,6 +1389,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         response,
         source,
         pdf,
+        drawnSizes,
         ...yield* keep(inspect(source, response, "headless", drawnSizes))
       }
     }
@@ -1366,6 +1397,76 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
 
   /** A document an attempt read and judged. */
   type Read = Effect.Success<ReturnType<typeof judged>>
+
+  /**
+   * How a wait of the Retry Rules ended: `cleared`, on a document that is no
+   * block; `expired`, on a block, when its time ran out or the page stopped
+   * replacing itself; `error-page`, on Chrome's own error page, which a
+   * document it brought failed to, and which runs nothing that could clear;
+   * and, so that no wait that began goes unrecorded, `failed`, when judging a
+   * document it brought failed the attempt, or `interrupted`, when the Fetch
+   * was stopped during it.
+   */
+  type WaitOutcome = "cleared" | "expired" | "error-page" | "failed" | "interrupted"
+
+  /**
+   * The Retry Rules' wait on `read`, a document the Verdict read as a block:
+   * each document the page replaces itself with is judged, until one is no
+   * block, or is Chrome's own error page, which runs nothing of the site's,
+   * or until `waitEnds`. Gives the document it ended on.
+   *
+   * How the wait went is recorded in a line of the Engine's log, beside the line for the action the rules take next, so that what
+   * `waitMs` costs and saves can be read from a Fetch as it ran: the Verdict
+   * that began it, whether that page drew a CAPTCHA a person must solve
+   * (`Verdict.drawsACaptcha`), how it ended (`WaitOutcome`), and how long it
+   * took; and its start is logged too, with the same Verdict and CAPTCHA, so
+   * that a wait whose process ends during it, which records no end, still
+   * counts. The lines are at the `info` level, which the command line shows
+   * with `--log-level info`.
+   */
+  const waitForCheck = Effect.fnUntraced(
+    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, waitEnds: number) {
+      const took = yield* Stopwatch.start
+      const began = { verdict: read.verdict, drawn: Verdict.drawsACaptcha(read.drawnSizes) }
+      // The wait's end, logged with how it went.
+      const record = (outcome: WaitOutcome) =>
+        Effect.gen(function*() {
+          const ended = { ...began, outcome, waitedMs: Math.round(yield* took) }
+          yield* logRecord("The Retry Rules' wait ended", ended)
+        })
+      // The wait itself: each document the page replaces itself with, judged, until the loop's end.
+      const waitFor = Effect.gen(function*() {
+        let current = read
+        while (
+          isBlock(current.verdict) && !current.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds
+        ) {
+          const reached = yield* awaitOwnNavigation(
+            opened.snapshot,
+            current.navigation.loaderId,
+            "networkQuiet",
+            waitEnds,
+            true
+          )
+          if (reached.loaderId === current.navigation.loaderId) break
+          current = yield* judged(request, opened, keep)
+        }
+        return current
+      })
+      // Its start and its end recorded as one, so that a wait stopped as it starts records both.
+      return yield* recorded(
+        logRecord("The Retry Rules' wait began", began),
+        waitFor,
+        (exit) =>
+          record(
+            Exit.isSuccess(exit)
+              ? (exit.value.navigation.errorPage ? "error-page" : isBlock(exit.value.verdict) ? "expired" : "cleared")
+              : Exit.hasInterrupts(exit)
+              ? "interrupted"
+              : "failed"
+          )
+      )
+    }
+  )
 
   /**
    * Runs the request's actions on a document that is no block, at most once
@@ -1607,12 +1708,73 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       load: (
         mode: ResolvedMode
       ) => (session: Session, turn: Turn, plan: AttemptPlan) => Effect.Effect<A, E, Scope.Scope>,
-      retryVerdict: (exit: Exit.Exit<A, NoInfer<E>>) => VerdictName | undefined
+      retryVerdict: (exit: Exit.Exit<A, NoInfer<E>>) => VerdictName | undefined,
+      limit: TimeLimit.TimeLimit
     ) {
       const scope = yield* Scope.Scope
       const rules = request.retryRules
       const deadline = pageDeadline(request, startedAt)
+      // The operation's own time limit, read on its monotonic stopwatch, for a stop's time: an attempt stopped
+      // when that limit runs out is timed to the moment it ran out, not to when its cleanup after was done.
       const retried: Array<Retried> = []
+      // The attempt whose page was last asked for, until its end is logged: one the request is stopped during,
+      // at any point after it began, is logged as stopped as the request's scope closes, so that an attempt that
+      // began always has an end.
+      let live:
+        | {
+          readonly attempt: number
+          readonly mode: ResolvedMode
+          readonly took: Stopwatch.Elapsed
+          ended: boolean
+          stoppedAfterMs?: number
+        }
+        | undefined
+      // The attempt being prepared, until its page is asked for: one the request is stopped during, before its
+      // page, is logged as not begun.
+      let pending: { readonly attempt: number; readonly mode: ResolvedMode } | undefined
+      yield* Scope.addFinalizerExit(scope, (exit) =>
+        !Exit.hasInterrupts(exit)
+          ? Effect.void
+          : pending !== undefined && (live === undefined || live.attempt !== pending.attempt)
+          ? logRecord("The request's attempt did not begin", {
+            attempt: pending.attempt,
+            mode: pending.mode,
+            reason: "stopped"
+          })
+          : live === undefined || live.ended
+          ? Effect.void
+          : Effect.gen(function*() {
+            const stopped = live!
+            // Its time when it was stopped, before its page and Session closed, as a finished attempt's is.
+            const tookMs = stopped.stoppedAfterMs ?? Math.round(yield* stopped.took)
+            yield* logRecord("The request's attempt was stopped", {
+              attempt: stopped.attempt,
+              mode: stopped.mode,
+              tookMs
+            })
+          }))
+      // An attempt's end logged and marked as one step, which a stop cannot split, so that an attempt is never
+      // logged as both ended and stopped.
+      // The retry line was logged before this measurement, and fails as it did with a logger that fails; the lines
+      // this measurement adds are its records, which never do (`logRecord`).
+      const logEnded = (message: string, annotations: Record<string, unknown>, existing = false) =>
+        together(
+          existing
+            ? Effect.logInfo(message).pipe(Effect.annotateLogs(annotations))
+            : logRecord(message, annotations),
+          Effect.sync(() => {
+            if (live !== undefined) live.ended = true
+          })
+        )
+      // An attempt logged as not begun, and marked so, as one step, so that the request's finalizer never logs it
+      // again.
+      const logNotBegun = (annotations: Record<string, unknown>) =>
+        together(
+          logRecord("The request's attempt did not begin", annotations),
+          Effect.sync(() => {
+            pending = undefined
+          })
+        )
       // What the Sessions closed so far used.
       let carried = noUsage
       let rung = 0
@@ -1624,6 +1786,10 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       for (let attempts = 1;; attempts++) {
         const mode = modes[rung]!
         const attemptTook = yield* Stopwatch.start
+        // When the attempt began, for a stop's time: a request stopped at its own time's end is timed to that
+        // end, not to when its page's and Session's teardown after it was done.
+        const attemptStartedAfterMs = yield* limit.since
+        pending = { attempt: attempts, mode }
         const taken = new Set<RetryAction>()
         let inputBegun = false
         const situation = (pageCanWait: boolean): NextAction.Situation => ({
@@ -1650,6 +1816,25 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           inputBegins: Effect.sync(() => {
             inputBegun = true
           }),
+          // Once its turn has started, so that an attempt refused before its page is never logged as begun.
+          // Logged and marked as one step, which a stop cannot split, so that an attempt logged as begun always
+          // has an end.
+          // With the attempt's time so far, its Session's preparation and its turn, so that a reader who sees no
+          // end, as when the process ends, can time the attempt from where the Engine's own times run; and with
+          // when the attempt started on its request's time limit, the stopwatch "The request's time ran out" reads,
+          // so that such a reader can time an attempt the limit stopped to that moment.
+          pageAskedFor: Effect.flatMap(attemptTook, (tookMs) =>
+            together(
+              logRecord("The request's attempt began", {
+                attempt: attempts,
+                mode,
+                tookMs: Math.round(tookMs),
+                startedAfterMs: Math.round(attemptStartedAfterMs)
+              }),
+              Effect.sync(() => {
+                live = { attempt: attempts, mode, took: attemptTook, ended: false }
+              })
+            )),
           attempt: attempts,
           refused: () => Effect.void
         }
@@ -1680,7 +1865,25 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
               .pipe(Scope.provide(turnScope))
             const pageScope = yield* Scope.fork(sessionScope)
             attemptScope = pageScope
-            const outcome = yield* Effect.exit(load(mode)(session, turn, plan).pipe(Scope.provide(pageScope)))
+            const outcome = yield* Effect.exit(
+              load(mode)(session, turn, plan).pipe(
+                Scope.provide(pageScope),
+                // Timed as it is stopped, before its page and Session close.
+                Effect.onInterrupt(() =>
+                  Effect.gen(function*() {
+                    if (live !== undefined && live.attempt === attempts) {
+                      const took = yield* attemptTook
+                      const ranOutAfterMs = limit.ranOutAfterMs()
+                      live.stoppedAfterMs = Math.round(
+                        ranOutAfterMs === undefined
+                          ? took
+                          : Math.min(took, Math.max(0, ranOutAfterMs - attemptStartedAfterMs))
+                      )
+                    }
+                  })
+                )
+              )
+            )
             return { session, outcome }
           })
         )
@@ -1701,7 +1904,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           const preparedSession: Session | undefined = prepared
           // A Session kept for this attempt is the one before's, open until
           // the request's scope closes; one prepared for it is read once it
-          // has closed, so that its browser time covers its closing.
+          // has closed, so that its browser time covers its closing. Logged first, so that no closing can
+          // keep the record from being made.
+          yield* logNotBegun({ attempt: attempts, mode, reason: failure._tag })
           yield* close(kept !== undefined)
           const usage = kept !== undefined
             ? usedBy(kept.session, carried)
@@ -1711,7 +1916,12 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           const ended: Ended<A, E> = { ...before, usage, retried }
           return ended
         }
-        if (Exit.isFailure(begun)) return yield* Effect.failCause(begun.cause)
+        if (Exit.isFailure(begun)) {
+          // An attempt whose Session or turn failed, the first or a later one, as when its browser fails to start
+          // or its Site is held, did not begin: logged so, before the request fails with it.
+          yield* logNotBegun({ attempt: attempts, mode, reason: reasonOf(failure) })
+          return yield* Effect.failCause(begun.cause)
+        }
         const { session, outcome } = begun.value
         const verdict = retryVerdict(outcome)
         const retryAction = verdict === undefined || inputBegun ? undefined : nextAfter(verdict)
@@ -1726,6 +1936,30 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           modes[rung + 1] !== "headed"
         const cleared = escalatesInSession && mode === "http" ? yield* clearEarlyHints(session, deadline) : true
         if (verdict === undefined || retryAction === undefined || (yield* Clock.currentTimeMillis) >= deadline) {
+          // The request's last attempt, beside the line for each attempt
+          // the rules acted on, so that every attempt's Mode, Verdict and
+          // time can be read from the log; one with no Verdict failed. Its
+          // Verdict is the page's own, which the rules' may leave out, as for
+          // a PDF with no text.
+          // An attempt whose page was never asked for, failing before it, as on opening its page or at its turn,
+          // did not begin, and is logged so.
+          const pageVerdict = Exit.isSuccess(outcome) ? outcome.value.verdict : verdict
+          const tookMs = Math.round(yield* attemptTook)
+          if (live !== undefined && live.attempt === attempts) {
+            yield* logEnded("The request's last attempt ended", {
+              session: session.id,
+              attempt: attempts,
+              mode,
+              ...(pageVerdict === undefined ? {} : { verdict: pageVerdict }),
+              tookMs
+            })
+          } else {
+            yield* logNotBegun({
+              attempt: attempts,
+              mode,
+              reason: reasonOf(Option.getOrUndefined(Exit.findErrorOption(outcome)))
+            })
+          }
           const ended: Ended<A, E> = {
             outcome,
             session,
@@ -1736,9 +1970,33 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           }
           return ended
         }
-        yield* Effect.logInfo("The attempt's page was not ok, so the Retry Rules try again").pipe(
-          Effect.annotateLogs({ session: session.id, attempt: attempts, mode, verdict, action: retryAction })
-        )
+        // The retry line, which `main` logs for every retry, and which fails as it did with a logger that fails.
+        const retryLine = {
+          session: session.id,
+          attempt: attempts,
+          mode,
+          verdict,
+          action: retryAction,
+          tookMs: Math.round(yield* attemptTook)
+        }
+        if (live !== undefined && live.attempt === attempts) {
+          yield* logEnded("The attempt's page was not ok, so the Retry Rules try again", retryLine, true)
+        } else {
+          // One whose page was never asked for, as when `http` Mode's interception did not come up before the
+          // page's first answer was due, did not begin, though the rules go on as its Verdict says: the retry line,
+          // as before, then this measurement's record of it.
+          yield* Effect.logInfo("The attempt's page was not ok, so the Retry Rules try again").pipe(
+            Effect.annotateLogs(retryLine)
+          )
+          yield* logNotBegun({
+            attempt: attempts,
+            mode,
+            reason: verdict,
+            action: retryAction,
+            tookMs: Math.round(yield* attemptTook)
+          })
+        }
+        // Read once logged, as before the line was, so that a diagnosis's notes give the time they always did.
         retried.push({ verdict, action: retryAction, tookMs: yield* attemptTook, begun: true })
         const keepsSession = escalatesInSession && cleared
         yield* close(keepsSession)
@@ -1829,7 +2087,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       // started, so that the navigation ends by `deadline`.
       const watched = yield* watchInTurn(turn, page, request.url, {
         maxWait: Duration.millis(deadline - (yield* Clock.currentTimeMillis)),
-        ...navigateOptions(request, pool)
+        ...navigateOptions(request, pool),
+        onNavigating: plan.pageAskedFor
       }, told)
       const answerBy = yield* answerByOf(plan, deadline)
       const navigation = yield* answeredBy(page, watched, request.url, answerBy).pipe(
@@ -1879,7 +2138,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
     setUpFailed: Effect.Effect<never, Targets.TargetNotSetUp>
   ) {
     const { url } = request
-    const { actions, navigation, ready, snapshot } = opened
+    const { actions, navigation, ready } = opened
     if (
       navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
       navigation instanceof NoAnswer
@@ -1928,19 +2187,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
           ? yield* plan.waitUntil(read.verdict)
           : undefined
-        if (waitEnds !== undefined) {
-          while (isBlock(read.verdict) && !read.navigation.errorPage && (yield* Clock.currentTimeMillis) < waitEnds) {
-            const reached = yield* awaitOwnNavigation(
-              snapshot,
-              read.navigation.loaderId,
-              "networkQuiet",
-              waitEnds,
-              true
-            )
-            if (reached.loaderId === read.navigation.loaderId) break
-            read = yield* judged(request, opened, keep)
-          }
-        }
+        if (waitEnds !== undefined) read = yield* waitForCheck(request, opened, keep, read, waitEnds)
         return {
           taken: yield* readyToRead(request, opened, keep, read, ready, deadline, timing, act),
           blockedFor: timing
@@ -2114,7 +2361,9 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
         onHeld: (response) => {
           answered = true
           return turn.answered(respondedPaused(response))
-        }
+        },
+        // Once interception is enabled, as the browser's connection takes the navigation's command.
+        onNavigating: plan.pageAskedFor
       }).pipe(Effect.catchTag("NavigationError", Effect.succeed))
       const answerBy = yield* answerByOf(plan, deadline)
       // The setting stays on after the hold: an escalation that keeps the
@@ -2308,7 +2557,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       || (request.mode === "auto" && playbooks.pinnedMode(Site.of(url)) === "headed")
     yield* pool.refuseHeaded(headed).pipe(Effect.mapError(headedRefused))
 
-    const fetched = (settle: (blocked: Blocked | undefined) => Effect.Effect<void>) =>
+    const fetched = (settle: (blocked: Blocked | undefined) => Effect.Effect<void>, limit: TimeLimit.TimeLimit) =>
       Effect.scoped(Effect.gen(function*() {
         // The page's time counts from the live load's start, after any look
         // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
@@ -2352,7 +2601,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           loadStartedAt,
           yield* modesOf(request),
           load,
-          retryVerdictOf
+          retryVerdictOf,
+          limit
         )
         const page = yield* outcome
         const { verdict } = page
@@ -2560,7 +2810,8 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           const watched = yield* watchInTurn(turn, opened, request.url, {
             maxWait: Duration.millis(loadBudget),
             until: "load",
-            ...navigateOptions(request, pool)
+            ...navigateOptions(request, pool),
+            onNavigating: plan.pageAskedFor
           })
           // As a Fetch's attempt does, so that a page that gives no answer leaves time for a new exit.
           const answerBy = yield* answerByOf(plan, pageDeadline(request, startedAt))
@@ -2764,52 +3015,57 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
       }
     })
 
-    return yield* Effect.scoped(Effect.gen(function*() {
-      // Always in `headless`, whatever the Site's Playbook says, and never
-      // escalated: a diagnosis loads its page to capture it.
-      const { outcome, session, retried } = yield* underRetryRules(
-        request,
-        startedAt,
-        ["headless"],
-        () => diagnoseIn,
-        diagnosticRetryVerdictOf
-      )
-      const { pageStartedAfterMs, capturedAfterMs, notes, ...attempted } = yield* outcome
-      const result: DiagnosticResult = {
-        ...attempted,
-        notes: [
-          ...retried.map(({ verdict, action, tookMs, begun }, index) =>
-            `attempt ${index + 1} ended ${verdict} after ${tookMs} ms; the Retry Rules took ${action}${
-              begun ? "" : ", which got no turn or no time for its page"
-            }`
-          ),
-          ...notes
-        ],
-        session: {
-          id: session.id,
-          os: session.os,
-          ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry }),
-          ...(session.personaId === undefined ? {} : { personaId: session.personaId })
-        },
-        timingsMs: {
-          session: pageStartedAfterMs,
-          page: capturedAfterMs - pageStartedAfterMs,
-          total: yield* elapsed
-        }
-      }
-      return result
-    })).pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(request.timeoutMs + 10_000),
-        orElse: () =>
-          Effect.fail(
-            new Timeout({ message: "Diagnostic capture exceeded its time budget", timeoutMs: request.timeoutMs })
+    return yield* TimeLimit.within(
+      request.timeoutMs + diagnosisGraceMs,
+      (limit) =>
+        Effect.scoped(Effect.gen(function*() {
+          // Always in `headless`, whatever the Site's Playbook says, and never
+          // escalated: a diagnosis loads its page to capture it.
+          const { outcome, session, retried } = yield* underRetryRules(
+            request,
+            startedAt,
+            ["headless"],
+            () => diagnoseIn,
+            diagnosticRetryVerdictOf,
+            limit
           )
-      }),
+          const { pageStartedAfterMs, capturedAfterMs, notes, ...attempted } = yield* outcome
+          const result: DiagnosticResult = {
+            ...attempted,
+            notes: [
+              ...retried.map(({ verdict, action, tookMs, begun }, index) =>
+                `attempt ${index + 1} ended ${verdict} after ${tookMs} ms; the Retry Rules took ${action}${
+                  begun ? "" : ", which got no turn or no time for its page"
+                }`
+              ),
+              ...notes
+            ],
+            session: {
+              id: session.id,
+              os: session.os,
+              ...(session.exitCountry === undefined ? {} : { exitCountry: session.exitCountry }),
+              ...(session.personaId === undefined ? {} : { personaId: session.personaId })
+            },
+            timingsMs: {
+              session: pageStartedAfterMs,
+              page: capturedAfterMs - pageStartedAfterMs,
+              total: yield* elapsed
+            }
+          }
+          return result
+        })),
+      () =>
+        Effect.fail(
+          new Timeout({ message: "Diagnostic capture exceeded its time budget", timeoutMs: request.timeoutMs })
+        )
+    ).pipe(
       Effect.catchTag("NoTurnInTime", (error) => Effect.fail(noTurn(request)(error))),
       Effect.catchTags(failures())
     )
-  })
+  }, (diagnosis) =>
+    // A request id of its own on every line, as a Fetch has, so that concurrent diagnoses' attempts and waits
+    // can be told apart in the log.
+    Effect.suspend(() => diagnosis.pipe(Effect.annotateLogs({ requestId: randomUUID() }))))
 
   return Fetcher.of({ fetch, fetchUnlessHeld, fetchUrls, diagnose })
 })

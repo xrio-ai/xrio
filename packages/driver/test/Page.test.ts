@@ -552,6 +552,43 @@ describe("Page.navigate", () => {
       assert.strictEqual((yield* Fiber.join(fiber))._tag, "CdpConnectionClosed")
     }))
 
+  it.effect("runs onNavigating once the connection takes the navigation's command, and never on one closed before", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage()
+      const asked: Array<string> = []
+      const onNavigating = Effect.sync(() => asked.push("https://a.test/"))
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(Page.navigate(page, "https://a.test/", { maxWait, onNavigating }))
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* browser.close
+      yield* Fiber.join(fiber)
+      assert.deepStrictEqual(asked, ["https://a.test/"])
+      // The connection closed, as when the browser has gone: no command reaches it, and the page was never asked for.
+      const error = yield* Effect.flip(Page.navigate(page, "https://b.test/", { maxWait, onNavigating }))
+      assert.strictEqual(error._tag, "CdpConnectionClosed")
+      assert.deepStrictEqual(asked, ["https://a.test/"])
+    }))
+
+  it.effect("asks for no held page while the browser has not enabled interception", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        unanswered: ["Fetch.enable"]
+      })
+      const asked: Array<string> = []
+      const onNavigating = Effect.sync(() => asked.push("https://a.test/"))
+      const fiber = yield* Effect.forkChild(Page.navigateHeld(page, "https://a.test/", { maxWait, onNavigating }))
+      const enable = yield* browser.waitFor("Fetch.enable")
+      // Stopped before the browser answers, as by a Fetch's timeout, which takes effect once it has: the page was
+      // never asked for.
+      const stopping = yield* Effect.forkChild(Fiber.interrupt(fiber))
+      yield* Effect.yieldNow
+      yield* browser.reply({ id: enable.id, result: {}, sessionId: "S1" })
+      yield* Fiber.join(stopping)
+      assert.deepStrictEqual(asked, [])
+    }))
+
   it.effect("fails with the browser's reason when the page cannot load", () =>
     Effect.gen(function*() {
       const { page } = yield* openPage({ navigate: { frameId: "F1", errorText: "net::ERR_NAME_NOT_RESOLVED" } })

@@ -207,6 +207,12 @@ const site = makeTextSite({
   ),
   "/gone": html(404, page("<h1>Not found</h1><p>This page is not here any more.</p>")),
   "/gone-without-body": html(404, ""),
+  // A refusal that replaces itself with a page that has no body, which Chrome shows a page of its own for, late
+  // enough to be judged first, so that the rules' wait sees the replacement.
+  "/refusal-to-bodiless": html(
+    403,
+    page("<h1>Checking</h1><script>setTimeout(() => location.replace('/gone-without-body'), 3000)</script>")
+  ),
   "/blank": html(200, page("")),
   // More unclosed elements than the 4,096 Xrio parses open at once, with
   // `<html>` and `<body>` beneath them. Chrome places elements past 512
@@ -682,6 +688,42 @@ const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     })
     const value = yield* effect.pipe(Effect.provide(Logger.layer([logger])))
     return { value, messages }
+  })
+
+/**
+ * What the effect `make` makes gives, with each start and end of a Retry
+ * Rules wait it logged, and each attempt it logged, as their lines'
+ * annotations record them. `make` is given the starts as they are logged, so
+ * that it can act once a wait has begun.
+ */
+const waitsOf = <A, E, R>(
+  make: (logged: { readonly began: ReadonlyArray<Readonly<Record<string, unknown>>> }) => Effect.Effect<A, E, R>
+) =>
+  Effect.gen(function*() {
+    const began: Array<Readonly<Record<string, unknown>>> = []
+    const waits: Array<Readonly<Record<string, unknown>>> = []
+    const attempts: Array<Readonly<Record<string, unknown>>> = []
+    const notBegun: Array<Readonly<Record<string, unknown>>> = []
+    const started: Array<Readonly<Record<string, unknown>>> = []
+    const stopped: Array<Readonly<Record<string, unknown>>> = []
+    const logger = Logger.make((options) => {
+      const message = String(options.message)
+      const { action, attempt, drawn, mode, outcome, reason, requestId, startedAfterMs, tookMs, verdict, waitedMs } =
+        options
+          .fiber
+          .getRef(
+            References.CurrentLogAnnotations
+          )
+      if (message === "The Retry Rules' wait began") began.push({ drawn, verdict })
+      if (message === "The Retry Rules' wait ended") waits.push({ drawn, outcome, verdict, waitedMs })
+      if (message === retryMessage) attempts.push({ action, attempt, mode, tookMs, verdict })
+      if (message === "The request's last attempt ended") attempts.push({ attempt, mode, requestId, tookMs, verdict })
+      if (message === "The request's attempt did not begin") notBegun.push({ attempt, mode, reason })
+      if (message === "The request's attempt began") started.push({ attempt, mode, requestId, startedAfterMs, tookMs })
+      if (message === "The request's attempt was stopped") stopped.push({ attempt, mode, tookMs })
+    })
+    const value = yield* make({ began }).pipe(Effect.provide(Logger.layer([logger])))
+    return { value, began, waits, attempts, notBegun, started, stopped }
   })
 
 const request = Schema.decodeUnknownEffect(FetchRequest)
@@ -2219,6 +2261,142 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow((yield* Clock.currentTimeMillis) - bodilessStartedAt, 10_000 * timeScale)
         }))
 
+      it.effect("records each wait of the Retry Rules: the Verdict that began it, a drawn CAPTCHA, cleared or expired, and its time", () =>
+        Effect.gen(function*() {
+          // A refusal whose check passes, and the page replaces itself: one wait, cleared well within `waitMs`.
+          const cleared = yield* waitsOf(() => fetchPath("/diagnostic-challenge"))
+          assert.strictEqual(cleared.value.meta.verdict, "ok")
+          assert.lengthOf(cleared.waits, 1)
+          const [wait] = cleared.waits
+          assert.deepInclude(wait, { drawn: false, outcome: "cleared" })
+          assert.include(["blocked", "challenge"], wait?.["verdict"])
+          assert.isAbove(Number(wait?.["waitedMs"]), 0)
+          assert.isBelow(Number(wait?.["waitedMs"]), 15_000 * timeScale)
+          // Its start carries the attempt's time so far, its Session's preparation, no more than its whole.
+          assert.isAtMost(Number(cleared.started[0]?.["tookMs"]), Number(cleared.attempts[0]?.["tookMs"]))
+          // When the attempt started on the request's time limit: the first, at its start.
+          assert.isAtLeast(Number(cleared.started[0]?.["startedAfterMs"]), 0)
+          assert.isBelow(Number(cleared.started[0]?.["startedAfterMs"]), Number(cleared.started[0]?.["tookMs"]) + 1_000)
+          // The one attempt, which gave the result, is logged as it began and with its Mode, Verdict and time.
+          assert.deepStrictEqual(cleared.started.map(({ attempt, mode }) => ({ attempt, mode })), [{
+            attempt: 1,
+            mode: "headless"
+          }])
+          assert.deepInclude(cleared.attempts[0], { attempt: 1, mode: "headless", verdict: "ok" })
+          assert.isAtLeast(Number(cleared.attempts[0]?.["tookMs"]), Number(wait?.["waitedMs"]))
+          // A CAPTCHA drawn over the page, which never goes: each attempt's wait expires, the first at `waitMs`,
+          // since a new Session can follow it, and the last when the page's time runs out.
+          const { origin } = yield* makeBlockSite
+          const timeoutMs = 15_000 * timeScale
+          const fetcher = yield* Fetcher.Fetcher
+          const overlaid = yield* request({
+            url: `${origin}/captcha-over-the-page`,
+            timeoutMs,
+            retryRules: { maxAttempts: 2, waitMs: 1_000 }
+          })
+          const expired = yield* waitsOf(() => Effect.flip(fetcher.fetch(overlaid)))
+          assert.deepInclude(expired.value, { _tag: "Blocked", verdict: "captcha", attempts: 2 })
+          assert.deepStrictEqual(
+            expired.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
+            [{ drawn: true, outcome: "expired", verdict: "captcha" }, {
+              drawn: true,
+              outcome: "expired",
+              verdict: "captcha"
+            }]
+          )
+          assert.deepStrictEqual(expired.began, [{ drawn: true, verdict: "captcha" }, {
+            drawn: true,
+            verdict: "captcha"
+          }])
+          // Each attempt, timed by the Engine, its wait and more: the first the rules acted on, then the last.
+          assert.deepStrictEqual(
+            expired.attempts.map(({ action, attempt, mode, verdict }) => ({ action, attempt, mode, verdict })),
+            [
+              { action: "new-session", attempt: 1, mode: "headless", verdict: "captcha" },
+              { action: undefined, attempt: 2, mode: "headless", verdict: "captcha" }
+            ]
+          )
+          assert.isAtLeast(Number(expired.attempts[0]?.["tookMs"]), Number(expired.waits[0]?.["waitedMs"]))
+          // Its `waitMs`, less what the attempt took between reading the page's time and starting the wait.
+          assert.isAtLeast(Number(expired.waits[0]?.["waitedMs"]), 900)
+          assert.isBelow(Number(expired.waits[0]?.["waitedMs"]), 1_000 + 1_000 * timeScale)
+          // The last wait runs until the page's time is out, however much of it is left.
+          assert.isAtLeast(Number(expired.waits[1]?.["waitedMs"]), 0)
+          // A Fetch stopped during a wait still records it: stopped once its start is logged.
+          let forkedAt = 0
+          let interruptedAt = 0
+          const interrupted = yield* waitsOf((logged) =>
+            Effect.gen(function*() {
+              forkedAt = yield* Clock.currentTimeMillis
+              const loading = yield* Effect.forkChild(
+                fetchPath("/diagnostic-refusal", { timeoutMs: 30_000 * timeScale })
+              )
+              while (logged.began.length === 0) yield* Effect.sleep(Duration.millis(50))
+              interruptedAt = yield* Clock.currentTimeMillis
+              yield* Fiber.interrupt(loading)
+            })
+          )
+          assert.deepStrictEqual(
+            interrupted.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
+            [{ drawn: false, outcome: "interrupted", verdict: "blocked" }]
+          )
+          assert.deepStrictEqual(interrupted.began, [{ drawn: false, verdict: "blocked" }])
+          // Its attempt, which began, is logged as stopped, not left as one that never ran.
+          assert.deepStrictEqual(interrupted.started.map(({ attempt, mode }) => ({ attempt, mode })), [{
+            attempt: 1,
+            mode: "headless"
+          }])
+          assert.deepStrictEqual(interrupted.stopped.map(({ attempt, mode }) => ({ attempt, mode })), [{
+            attempt: 1,
+            mode: "headless"
+          }])
+          // Timed as it was stopped, before its page and Session closed: within the time the test gave it.
+          assert.isAtMost(Number(interrupted.stopped[0]?.["tookMs"]), interruptedAt - forkedAt + 100)
+          // A logger that fails on the retry line, which was logged before these records, still stops the Fetch, as it
+          // did: only the records this measurement adds ignore a logger's failure.
+          const throwingOnRetry = Logger.make(({ message }) => {
+            if (String(message) === retryMessage) throw new Error("the sink broke")
+          })
+          const broken = yield* Effect.exit(
+            // An empty page, which is no refusal, so that no `Blocked` is settled on before the logger throws.
+            fetchPath("/blank", { retryRules: { maxAttempts: 2, empty: ["new-session"] } }).pipe(
+              Effect.provide(Logger.layer([throwingOnRetry], { mergeWithExisting: true }))
+            )
+          )
+          assert.isTrue(
+            Exit.isFailure(broken) &&
+              broken.cause.reasons.some((reason) =>
+                reason._tag === "Die" && reason.defect instanceof Error && reason.defect.message === "the sink broke"
+              )
+          )
+          // A refusal that replaces itself with Chrome's own page for a response without a body: neither cleared nor
+          // expired.
+          const errorPage = yield* waitsOf(() => Effect.exit(fetchPath("/refusal-to-bodiless")))
+          assert.deepStrictEqual(errorPage.waits.map(({ outcome }) => outcome), ["error-page"])
+          // A refusal that replaces itself with a page the browser cannot load: judging it fails the attempt.
+          const failed = yield* waitsOf(() => Effect.flip(fetchPath("/refusal-failed-replacement")))
+          assert.strictEqual(failed.value._tag, "NavigationFailed")
+          assert.deepStrictEqual(failed.waits.map(({ outcome }) => outcome), ["failed"])
+        }))
+
+      it.effect("tags each diagnosis's lines with a request id of its own, as a Fetch's are", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const both = yield* waitsOf(() =>
+            Effect.all([fetcherDiagnose(`${origin}/article`), fetcherDiagnose(`${origin}/article`)], {
+              concurrency: 2
+            })
+          )
+          const ids = both.started.map(({ requestId }) => requestId)
+          assert.lengthOf(ids, 2)
+          assert.strictEqual(new Set(ids).size, 2)
+          // Each diagnosis's last attempt carries its start's id.
+          for (const id of ids) {
+            assert.isString(id)
+            assert.lengthOf(both.attempts.filter(({ requestId }) => requestId === id), 1)
+          }
+        }))
+
       it.effect("returns a site's own error page and an empty page as results, with their status and Verdict", () =>
         Effect.gen(function*() {
           const gone = yield* fetchPath("/gone")
@@ -3554,8 +3732,15 @@ return { title: document.title, heading: document.querySelector("h1").textConten
 
       it.effect("judges a page in http Mode as sent: a refusal is Blocked at once", () =>
         Effect.gen(function*() {
-          const error = yield* Effect.flip(fetchPath("/held-refusal", { mode: "http" }))
+          const { started, value: error } = yield* waitsOf(() =>
+            Effect.flip(fetchPath("/held-refusal", { mode: "http" }))
+          )
           assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+          // Begun as the held navigation is asked of the browser, its interception enabled: once each attempt.
+          assert.deepStrictEqual(started.map(({ attempt, mode }) => ({ attempt, mode })).slice(0, 1), [{
+            attempt: 1,
+            mode: "http"
+          }])
         }))
 
       it.effect("reads a page in http Mode from its HTML alone: a CAPTCHA a script lays over it is never drawn", () =>
@@ -4134,7 +4319,10 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const local = Site.Site.make("127.0.0.1")
         yield* playbooks.reset(local)
         for (const mode of ["http", "headless"] as const) {
-          assert.strictEqual((yield* fetchPath("/scan.pdf", { mode })).meta.verdict, "empty", mode)
+          // Its own Verdict on its attempt's line, though the Retry Rules leave it out of theirs.
+          const scan = yield* waitsOf(() => fetchPath("/scan.pdf", { mode }))
+          assert.strictEqual(scan.value.meta.verdict, "empty", mode)
+          assert.deepInclude(scan.attempts.at(-1), { attempt: 1, verdict: "empty" }, mode)
         }
         assert.deepStrictEqual((yield* playbooks.show(local)).modes, {})
         assert.strictEqual((yield* fetchPath("/report.pdf", { mode: "http" })).meta.verdict, "ok")
@@ -5017,6 +5205,17 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article`, timeoutMs })))
           assert.deepStrictEqual([error._tag, error._tag === "Timeout" ? error.timeoutMs : 0], ["Timeout", timeoutMs])
           assert.include(error.message, "had no turn among 127.0.0.1's requests in time")
+          // A Fetch stopped while it waits for its turn, before its page: its attempt is logged as not begun.
+          const waiting = yield* request({ url: `${origin}/article`, timeoutMs: 30_000 * timeScale })
+          const stopped = yield* waitsOf(() =>
+            Effect.gen(function*() {
+              const held = yield* Effect.forkChild(fetcher.fetch(waiting))
+              yield* Effect.sleep(Duration.seconds(1))
+              yield* Fiber.interrupt(held)
+            })
+          )
+          assert.deepStrictEqual(stopped.notBegun, [{ attempt: 1, mode: "headless", reason: "stopped" }])
+          assert.deepStrictEqual(stopped.started, [])
           // The Site localhost is another, which goes on.
           const other = yield* fetcher.fetch(
             yield* request({ url: `${origin.replace("127.0.0.1", "localhost")}/article` })
@@ -5111,8 +5310,20 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           fetcher.fetch(yield* request({ url: `${limiting.origin}/limited`, mode: "http" }))
         )
         assert.strictEqual(error._tag, "Blocked")
-        const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article`, mode: "http" })))
+        const article = yield* request({ url: `${origin}/article`, mode: "http" })
+        const { notBegun, started, value: held } = yield* waitsOf(() => Effect.flip(fetcher.fetch(article)))
         assert.include(held.message, "its errors or its Retry-After hold it")
+        // Its first attempt, refused its turn, is logged as one that did not begin.
+        assert.deepStrictEqual(notBegun, [{ attempt: 1, mode: "http", reason: "NoTurnInTime" }])
+        assert.deepStrictEqual(started, [])
+        // A logger that fails on that record leaves the Fetch's error as it was.
+        const throwing = Logger.make(({ message }) => {
+          if (String(message) === "The request's attempt did not begin") throw new Error("the sink broke")
+        })
+        const again = yield* Effect.flip(fetcher.fetch(article)).pipe(
+          Effect.provide(Logger.layer([throwing], { mergeWithExisting: true }))
+        )
+        assert.strictEqual(again._tag, held._tag)
       }))
   })
 
@@ -5775,9 +5986,11 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         Effect.gen(function*() {
           // Ten minutes between two of a Site's requests leave the second no turn.
           const { fetcher, httpsSite, proxy } = yield* throughProxy([], { ...unlimited, intervalMs: 600_000 })
-          const { meta } = yield* fetcher.fetch(
-            yield* request({ url: `${httpsSite.origin}/blank`, retryRules: { empty: ["new-session"] } })
-          )
+          const blank = yield* request({ url: `${httpsSite.origin}/blank`, retryRules: { empty: ["new-session"] } })
+          const { notBegun, started, value: { meta } } = yield* waitsOf(() => fetcher.fetch(blank))
+          // Logged, with the Mode it would have run in, and never as begun: only the first attempt's page was asked for.
+          assert.deepStrictEqual(notBegun, [{ attempt: 2, mode: "headless", reason: "NoTurnInTime" }])
+          assert.deepStrictEqual(started.map(({ attempt }) => attempt), [1])
           const [first, second] = proxy.exits()
           assert.deepStrictEqual([meta.verdict, meta.attempts, second === undefined], ["empty", 1, false])
           // The second Session checked its Exit IP through its own exit before its page got no turn.

@@ -73,7 +73,7 @@ export const drawnCaptchaAtLeast: Page.DrawnSize = { width: 200, height: 90 }
 type Loaded = Extract<Attempt, { readonly _tag: "Loaded" }>
 
 /** Whether the page draws a CAPTCHA a person must solve before using it. */
-const drawsACaptcha = (captchasDrawn: ReadonlyArray<Page.DrawnSize>): boolean =>
+export const drawsACaptcha = (captchasDrawn: ReadonlyArray<Page.DrawnSize>): boolean =>
   captchasDrawn.some(({ height, width }) => width >= drawnCaptchaAtLeast.width && height >= drawnCaptchaAtLeast.height)
 
 // A 401 asks for credentials, and two kinds of 401 page do only that: one

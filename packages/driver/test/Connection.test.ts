@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Clock, Duration, Effect, Exit, Fiber, Logger, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Connection from "../src/Connection.ts"
-import { CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
+import { CdpConnectionClosed, CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
 import { attach, makeFakeBrowser, targetInfo } from "./FakeBrowser.ts"
 import { steppableWallClock } from "./SteppableClock.ts"
 
@@ -149,6 +149,33 @@ describe("Connection", () => {
         )
       }
       yield* connection.closed
+    }))
+
+  it.effect("runs onSent once the transport has taken the command, and never for one refused before", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      const sent: Array<string> = []
+      const onSent = Effect.sync(() => sent.push("sent"))
+      const fiber = yield* Effect.forkChild(connection.send("Browser.getVersion", undefined, { onSent }))
+      const command = yield* browser.nextSent
+      yield* browser.reply({ id: command.id, result: { product: "Chrome/156.0.8078.80" } })
+      yield* Fiber.join(fiber)
+      assert.deepStrictEqual(sent, ["sent"])
+      // A transport that refuses the command, on a connection still open: no command was queued, so no hook.
+      const other = yield* makeFakeBrowser()
+      const refusing = yield* Connection.make({
+        ...other.transport,
+        send: () => Effect.fail(new CdpConnectionClosed({ reason: "The browser pipe is closed" }))
+      })
+      const refused = yield* Effect.flip(refusing.send("Browser.getVersion", undefined, { onSent }))
+      assert.strictEqual(refused._tag, "CdpConnectionClosed")
+      assert.deepStrictEqual(sent, ["sent"])
+      // On a closed connection, the command is refused before the transport sees it.
+      yield* connection.abandon("It stopped answering")
+      const error = yield* Effect.flip(connection.send("Browser.getVersion", undefined, { onSent }))
+      assert.strictEqual(error._tag, "CdpConnectionClosed")
+      assert.deepStrictEqual(sent, ["sent"])
     }))
 
   it.effect("writes nothing once a command's deadline has passed, and waits for an answer only until the deadline", () =>

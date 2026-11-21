@@ -98,6 +98,13 @@ export interface NavigateOptions {
    */
   readonly maxWait: Duration.Input
   /**
+   * Runs once the browser's connection has taken the navigation's command:
+   * the moment the page is asked for. A navigation that fails before, as on
+   * a connection already closed, never runs it. It must not wait on
+   * anything, as `onSent` must not.
+   */
+  readonly onNavigating?: Effect.Effect<void>
+  /**
    * What ends the wait: by default the wait rule, the page's `load` event and
    * then the network going quiet; or `load` alone, for a page whose content
    * is its own document, such as a short text answer.
@@ -409,8 +416,8 @@ const notWebUrl = (url: string) =>
  * no time limit of its own: its caller bounds it.
  */
 const startNavigation = Effect.fn("Page.startNavigation")(
-  function*(page: Page, url: string, options: Pick<NavigateOptions, "referrer" | "referrerPolicy">) {
-    const { referrer, referrerPolicy } = options
+  function*(page: Page, url: string, options: Pick<NavigateOptions, "referrer" | "referrerPolicy" | "onNavigating">) {
+    const { referrer, referrerPolicy, onNavigating } = options
     return yield* page.send(
       "Page.navigate",
       {
@@ -418,7 +425,7 @@ const startNavigation = Effect.fn("Page.startNavigation")(
         ...(referrer === undefined ? {} : { referrer }),
         ...(referrerPolicy === undefined ? {} : { referrerPolicy })
       },
-      { timeout: Duration.infinity }
+      { timeout: Duration.infinity, ...(onNavigating === undefined ? {} : { onSent: onNavigating }) }
     )
   }
 )
@@ -598,7 +605,7 @@ export interface HeldResponse {
 }
 
 /** How to navigate to a page held at its response, and how long to wait for it. */
-export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy"> & {
+export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | "onNavigating"> & {
   /**
    * How long the whole navigation may take, its redirects and the body
    * included. A navigation that fails within it fails as `navigate`'s
