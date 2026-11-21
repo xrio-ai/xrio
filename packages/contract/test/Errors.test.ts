@@ -5,12 +5,16 @@ import {
   ActionFailed,
   Blocked,
   cutScriptError,
+  ErrorBody,
   errorInfo,
   ErrorType,
+  FailureMeta,
+  ForbiddenTarget,
   Internal,
   maxScriptErrorLength,
   Timeout,
-  toErrorBody
+  toErrorBody,
+  toErrorReport
 } from "../src/index.ts"
 
 describe("toErrorBody", () => {
@@ -62,6 +66,88 @@ describe("toErrorBody", () => {
       })
     )
     assert.deepStrictEqual(body.error.details, { index: 0, scriptError: "RangeError: later\n    at <anonymous>:1:7" })
+  })
+
+  const meta = Schema.decodeUnknownSync(FailureMeta)({
+    mode: "headed",
+    session: { id: "s4", os: "windows", exitCountry: "US" },
+    attempts: 4,
+    timingsMs: { total: 21_000 },
+    cost: { bytes: 1_200_000, browserMs: 19_500, llmTokens: 0, price: 0.0084 }
+  })
+
+  it("puts how the Fetch ran beside the error, never in its details", () => {
+    const body = toErrorBody(
+      new Blocked({ message: "Blocked by the site", verdict: "challenge", status: 403, attempts: 4, meta }),
+      "r1"
+    )
+    assert.deepStrictEqual(body, {
+      error: {
+        type: "blocked",
+        message: "Blocked by the site",
+        retryable: true,
+        requestId: "r1",
+        details: { verdict: "challenge", status: 403, attempts: 4 }
+      },
+      meta
+    })
+    assert.deepStrictEqual(toErrorBody(new Internal({ message: "Unexpected", meta })), {
+      error: { type: "internal", message: "Unexpected", retryable: false },
+      meta
+    })
+    assert.deepStrictEqual(toErrorReport(new Timeout({ message: "Too slow", timeoutMs: 5_000, meta })), {
+      type: "timeout",
+      message: "Too slow",
+      retryable: true,
+      details: { timeoutMs: 5_000 }
+    })
+  })
+
+  it("reads an error body with and without its meta", () => {
+    const decode = Schema.decodeUnknownExit(ErrorBody)
+    const error = { type: "navigation_failed", message: "m", retryable: true, details: { reason: "ERR_TIMED_OUT" } }
+    assert.isTrue(Exit.isSuccess(decode({ error })))
+    assert.deepStrictEqual<unknown>(Schema.decodeUnknownSync(ErrorBody)({ error, meta }), { error, meta })
+    const { session: _session, ...sessionless } = meta
+    assert.isTrue(Exit.isSuccess(decode({ error, meta: sessionless })))
+    assert.isTrue(Exit.isFailure(decode({ error, meta: { ...meta, session: { id: "s4" } } })))
+    assert.isTrue(Exit.isFailure(decode({ error, meta: { ...meta, cost: { bytes: 0 } } })))
+    // A meta means at least one attempt began.
+    assert.isTrue(Exit.isFailure(decode({ error, meta: { ...meta, attempts: 0 } })))
+  })
+
+  it("refuses a meta beside an error a Fetch ends with only before any attempt began", () => {
+    const decode = Schema.decodeUnknownExit(ErrorBody)
+    const withMeta = (type: ErrorType) => decode({ error: { type, message: "m", retryable: false }, meta })
+    const types = ErrorType.literals.filter((type) => Exit.isSuccess(withMeta(type)))
+    assert.sameMembers(types, [
+      "invalid_request",
+      "blocked",
+      "navigation_failed",
+      "timeout",
+      "action_failed",
+      "internal"
+    ])
+    assert.isTrue(Exit.isSuccess(decode({ error: { type: "forbidden_target", message: "m", retryable: false } })))
+  })
+
+  it("reports only the fields the schemas declare, of the error and of its meta", () => {
+    const internal = new Internal({ message: "Unexpected", meta: { ...meta } })
+    Object.assign(internal.meta ?? {}, { status: 403, cached: false })
+    assert.deepStrictEqual(toErrorBody(internal).meta, meta)
+    const refused = new ForbiddenTarget({ message: "The Guard refuses http://10.0.0.1/", url: "http://10.0.0.1/" })
+    Object.assign(refused, { meta })
+    assert.notProperty(toErrorBody(refused), "meta")
+  })
+
+  it("gives no meta to an error only a request refused before any attempt ends with", () => {
+    const refused = Schema.decodeUnknownSync(ForbiddenTarget)({
+      _tag: "ForbiddenTarget",
+      message: "The Guard refuses http://10.0.0.1/",
+      url: "http://10.0.0.1/",
+      meta
+    })
+    assert.notProperty(toErrorBody(refused), "meta")
   })
 
   it("maps every error to a distinct wire type, covering every ErrorType", () => {

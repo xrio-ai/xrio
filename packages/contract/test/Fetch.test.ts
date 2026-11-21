@@ -336,12 +336,38 @@ describe("FetchUrlsResponse", () => {
             url: "https://example.org/",
             status: "failed",
             error: { type: "timeout", message: "It took too long", retryable: true, requestId: "r2" }
+          },
+          {
+            url: "https://example.net/",
+            status: "failed",
+            error: {
+              type: "blocked",
+              message: "The site refused https://example.net/ (HTTP 403)",
+              retryable: true,
+              requestId: "r3",
+              details: { verdict: "challenge", status: 403, attempts: 4 }
+            },
+            meta: {
+              mode: "headless",
+              session: { id: "s4", os: "macos", exitCountry: "DE" },
+              attempts: 4,
+              timingsMs: { total: 9_800 },
+              cost: { bytes: 310_000, browserMs: 9_400, llmTokens: 0 }
+            }
           }
         ]
       }
       const response = yield* Schema.decodeUnknownEffect(FetchUrlsResponse)(wire)
-      assert.deepStrictEqual(response.pages.map((page) => page.status), ["succeeded", "failed"])
+      assert.deepStrictEqual(response.pages.map((page) => page.status), ["succeeded", "failed", "failed"])
       assert.deepStrictEqual<unknown>(yield* Schema.encodeEffect(FetchUrlsResponse)(response), wire)
+      // A refusal before any attempt began has no meta to give.
+      const refused = {
+        ...wire.pages[2],
+        error: { type: "forbidden_target", message: "The Guard refuses it", retryable: false }
+      }
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)({ pages: [refused] })))
+      )
       // One page for each URL of a request, which has 1 to 10.
       for (const pages of [[], Array.from({ length: maxFetchUrls + 1 }, () => wire.pages[1])]) {
         assert.isTrue(Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(FetchUrlsResponse)({ pages }))))

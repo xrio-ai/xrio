@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+import { Schema } from "effect"
+import { CountryCode, PersonaOs, ResolvedMode, Verdict } from "./Common.ts"
+
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+/**
+ * What a Fetch cost to obtain, whether it gave a result or ended with an
+ * error. A result from the cache cost nothing, so its counts are 0, as is its
+ * price when the Engine has rates.
+ */
+export const Cost = Schema.Struct({
+  /**
+   * Bytes sent and received through the request's routes, as a metered
+   * Proxy Source counts them: those of every Session the request used, the
+   * ones its Retry Rules closed included. Bytes that a connection which has
+   * opened holds to send can count as sent, though they may never leave, so
+   * a request whose upload was cut off counts more than its route carried.
+   * A connection counted while it is open or still closing, as those of the
+   * Session that gave the result are, among others, can count all it holds
+   * then. Once one has finished closing, it still counts up to about 64 KiB
+   * of what it held on Linux, and on macOS all of it. A request counts this
+   * excess for each of its connections, in one Session or across its
+   * attempts.
+   */
+  bytes: NonNegativeInt,
+  /**
+   * Browser time, in milliseconds: how long the request's Sessions held a
+   * place in the browser, each from when it began preparing, its Exit IP's
+   * check included, until it closed, or until the result was made. Summed
+   * over every Session the request used, the ones its Retry Rules closed
+   * included, in every Mode, since `http` Mode also loads its page in a
+   * Session. A wait for the browser itself to start is not counted.
+   */
+  browserMs: NonNegativeInt,
+  /** Tokens of language models the request used. */
+  llmTokens: NonNegativeInt,
+  /**
+   * An estimate of what the request cost, from the rates the Engine was
+   * given: one for a gigabyte (1,000,000,000 bytes) of its Proxy Source's
+   * traffic, applied to `bytes`, and one for an hour of browser time,
+   * applied to `browserMs`, in whatever currency the rates are in. A rate the
+   * Engine was not given counts nothing. When Sessions go Direct, through no
+   * Proxy Source, the rate for traffic prices none of their bytes, though it
+   * still gives a price. Without either rate, there is no price.
+   */
+  price: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+})
+export type Cost = typeof Cost.Type
+
+/** A Session as `meta` names it. */
+const MetaSession = Schema.Struct({
+  id: Schema.String,
+  os: PersonaOs,
+  exitCountry: Schema.optionalKey(CountryCode)
+})
+
+/** How a result was obtained. */
+export const Meta = Schema.Struct({
+  requestId: Schema.String,
+  /** The HTTP status of the site's final response. */
+  status: Schema.Int,
+  verdict: Verdict,
+  /**
+   * The Mode of the attempt that gave the result, which in `auto` may be a
+   * later one than the first, after the Retry Rules' `escalate`.
+   */
+  mode: ResolvedMode,
+  /** The Session of the attempt that gave the result. */
+  session: MetaSession,
+  /** Whether the result came from the cache, rather than from loading the page now. */
+  cached: Schema.Boolean,
+  /**
+   * With `cached`, how long ago the page was loaded, in milliseconds. A
+   * cached result's `status`, `verdict`, `mode` and `session` are those of
+   * that load, as are its `attempts`, and its `cost` is 0, since nothing was
+   * loaded for it.
+   */
+  ageMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /**
+   * How many attempts the result took, the first included (see `RetryRules`).
+   * A cached result keeps those of the load it came from.
+   */
+  attempts: Schema.Int,
+  timingsMs: Schema.Struct({ total: Schema.Finite }),
+  cost: Cost
+})
+export type Meta = typeof Meta.Type
+
+/**
+ * How a Fetch that ended with an error ran, once at least one of its
+ * attempts began: its fields mean what a result's `meta` holds under the same
+ * names. `mode` and `session` are those of the Fetch's last attempt that
+ * began; `attempts`, `timingsMs` and `cost` are the whole Fetch's. It has no `status` or
+ * `verdict`, which an error that has them, such as `Blocked`, gives itself,
+ * nor the cache's fields, since an error is never cached; and the request's
+ * id is the error's own (`ErrorReport.requestId`). A request refused before
+ * any attempt began, as a malformed one, a target the Engine refuses or one
+ * whose page had no turn among its Site's requests in time, has none.
+ */
+export const FailureMeta = Schema.Struct({
+  /** The Mode of the last attempt that began. */
+  mode: ResolvedMode,
+  /** The Session of the last attempt that began, when one opened. */
+  session: Schema.optionalKey(MetaSession),
+  /**
+   * How many attempts the Fetch made, the first included (see `RetryRules`):
+   * at least one, since one began.
+   */
+  attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  /** From the Fetch's start until it ended with the error. */
+  timingsMs: Schema.Struct({ total: Schema.Finite }),
+  /**
+   * What every attempt cost, as a result's `cost` counts it: every Session
+   * the Fetch used, each until it closed.
+   */
+  cost: Cost
+})
+export type FailureMeta = typeof FailureMeta.Type

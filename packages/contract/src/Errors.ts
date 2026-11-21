@@ -2,6 +2,7 @@
 import { Schema } from "effect"
 import { BlockVerdict } from "./Common.ts"
 import { FetchData } from "./FetchData.ts"
+import { FailureMeta } from "./FetchMeta.ts"
 
 /**
  * The most characters, as JavaScript counts a string's length, of a script's
@@ -32,6 +33,14 @@ export const cutScriptError = (text: string): string => {
 }
 
 /**
+ * The field of each error a Fetch can end with after one of its attempts
+ * began: how that Fetch ran and what it cost, which every interface reports
+ * beside the error rather than in its `details` (`toErrorBody`). An error of
+ * a request refused before any attempt began has none.
+ */
+const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
+
+/**
  * The request itself is malformed or asks for something unsupported, or its
  * URL answers with something Xrio cannot make Formats of, such as a file to
  * download, a PDF it cannot read, or a page whose elements nest deeper than
@@ -47,7 +56,8 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("Invali
    * which an Engine's traces record, since it can quote the code, and the
    * code can hold what the caller keeps secret.
    */
-  scriptError: Schema.optionalKey(Schema.String)
+  scriptError: Schema.optionalKey(Schema.String),
+  ...afterAttempts
 }) {}
 
 /** The API key is missing or wrong. */
@@ -96,7 +106,8 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
    * read into its Formats in the time the request keeps for that, or at all,
    * as one whose Formats nest past `maxPageDepth`, which the Engine logs: the error then still gives the page's status and Verdict.
    */
-  page: Schema.optionalKey(FetchData)
+  page: Schema.optionalKey(FetchData),
+  ...afterAttempts
 }) {}
 
 /**
@@ -116,13 +127,15 @@ export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("Na
    * its workers, or took too long, as when it stops answering, and the page
    * is closed rather than run without its set-up.
    */
-  reason: Schema.String
+  reason: Schema.String,
+  ...afterAttempts
 }) {}
 
 /** The request did not finish within its time limit. */
 export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {
   message: Schema.String,
-  timeoutMs: Schema.Int
+  timeoutMs: Schema.Int,
+  ...afterAttempts
 }) {}
 
 /**
@@ -152,7 +165,8 @@ export class ActionFailed extends Schema.TaggedError<ActionFailed>()("ActionFail
    * Engine's traces record, since it can hold anything the script or the page
    * held.
    */
-  scriptError: Schema.optionalKey(Schema.String)
+  scriptError: Schema.optionalKey(Schema.String),
+  ...afterAttempts
 }) {}
 
 /** The LLM could not produce output that matches the requested schema. */
@@ -162,7 +176,8 @@ export class ExtractionFailed extends Schema.TaggedError<ExtractionFailed>()("Ex
 
 /** An unexpected failure inside Xrio. */
 export class Internal extends Schema.TaggedError<Internal>()("Internal", {
-  message: Schema.String
+  message: Schema.String,
+  ...afterAttempts
 }) {}
 
 /** Every error an Xrio operation can fail with. */
@@ -234,29 +249,67 @@ export const ErrorReport = Schema.Struct({
 })
 export type ErrorReport = typeof ErrorReport.Type
 
-/** An error as the response to a request: `{ "error": { ... } }`. */
-export const ErrorBody = Schema.Struct({ error: ErrorReport })
+/** The wire types of the errors that carry a `meta`: those a Fetch can end with after one of its attempts began. */
+const typesWithMeta: ReadonlySet<ErrorType> = new Set(
+  XrioError.members.flatMap((member) =>
+    "meta" in member.fields ? [errorInfo[member.fields._tag.schema.literal].type] : []
+  )
+)
+
+/**
+ * Refuses a response that gives a `meta` beside an error no Fetch ends with
+ * after an attempt began, such as `forbidden_target`, which would count an
+ * attempt that never was: for `ErrorBody` and every response that holds one.
+ */
+export const metaOnlyAfterAttempts = () =>
+  Schema.makeFilter((body: { readonly error: ErrorReport; readonly meta?: FailureMeta }) =>
+    body.meta === undefined || typesWithMeta.has(body.error.type)
+      ? undefined
+      : `Expected no meta beside a ${body.error.type} error, which a Fetch ends with only before any attempt began`
+  )
+
+/**
+ * An error as the response to a request: `{ "error": { ... } }`, and, for a
+ * Fetch that ended with it after at least one of its attempts began, how that
+ * Fetch ran and what it cost beside it, `{ "error": { ... }, "meta": { ... } }`,
+ * as a result's `meta` sits beside its `data`.
+ */
+export const ErrorBody = Schema.Struct({ error: ErrorReport, meta: Schema.optionalKey(FailureMeta) }).check(
+  metaOnlyAfterAttempts()
+)
 export type ErrorBody = typeof ErrorBody.Type
 
 const encodeError = Schema.encodeSync(XrioError)
+const decodeFailureMeta = Schema.decodeSync(FailureMeta)
 
-/** Turns an error into its wire form. Fields beyond the message become `details`. */
-export const toErrorReport = (error: XrioError, requestId?: string): ErrorReport => {
+/** An error's fields as its schema encodes them, with the `meta` that only some errors have. */
+type EncodedError = typeof XrioError.Encoded & { readonly meta?: typeof FailureMeta.Encoded }
+
+/**
+ * Turns an error into its wire form. Fields beyond the message become
+ * `details`, but for its `meta`, which is not about the error but about the
+ * Fetch that ended with it, and which `toErrorBody` puts beside it.
+ */
+export const toErrorReport = (error: XrioError, requestId?: string): ErrorReport => toErrorBody(error, requestId).error
+
+/** Turns an error into the response to its request, with its `meta` beside it when it has one. */
+export const toErrorBody = (error: XrioError, requestId?: string): ErrorBody => {
   // Encoding through the schema yields a plain object holding exactly the
   // declared fields; error instances themselves also carry a stack and are
   // iterable, so they must not be spread directly.
-  const { _tag, message, ...details } = encodeError(error)
+  const encoded: EncodedError = encodeError(error)
+  const { _tag, message, meta: encodedMeta, ...details } = encoded
+  // Read back from its encoding, so that it holds only the fields its schema declares.
+  const meta = encodedMeta === undefined ? undefined : decodeFailureMeta(encodedMeta)
   const info = errorInfo[_tag]
   return {
-    type: info.type,
-    message,
-    retryable: info.retryable,
-    ...(requestId === undefined ? {} : { requestId }),
-    ...(Object.keys(details).length === 0 ? {} : { details })
+    error: {
+      type: info.type,
+      message,
+      retryable: info.retryable,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(Object.keys(details).length === 0 ? {} : { details })
+    },
+    ...(meta === undefined ? {} : { meta })
   }
 }
-
-/** Turns an error into the response to its request. */
-export const toErrorBody = (error: XrioError, requestId?: string): ErrorBody => ({
-  error: toErrorReport(error, requestId)
-})
