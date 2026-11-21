@@ -53,7 +53,11 @@ describe("Engine.layer", () => {
           { keepEndedForMs: Number.MAX_SAFE_INTEGER },
           { maxSiteWaitMs: -1 },
           { maxSiteWaitMs: 1.5 },
-          { maxSiteWaitMs: 86_400_001 }
+          { maxSiteWaitMs: 86_400_001 },
+          { maxStoredBytes: 0 },
+          { maxStoredBytes: 1.5 },
+          { maxStoredBytes: Infinity },
+          { maxStoredBytes: Number.MAX_SAFE_INTEGER + 2 }
         ]
       ) {
         const error = yield* startWith(jobs)
@@ -85,7 +89,8 @@ describe("Engine.layer", () => {
       concurrency: 4,
       leaseMs: 30_000,
       keepEndedForMs: 7 * 24 * 60 * 60 * 1_000,
-      maxSiteWaitMs: 10 * 60 * 1_000
+      maxSiteWaitMs: 10 * 60 * 1_000,
+      maxStoredBytes: 32 * 2 ** 30
     })
   })
 
@@ -100,7 +105,9 @@ describe("Engine.layer", () => {
           { keepEndedForMs: 0 },
           { keepEndedForMs: 100 * 365 * 24 * 60 * 60 * 1_000 },
           { maxSiteWaitMs: 0 },
-          { maxSiteWaitMs: 86_400_000 }
+          { maxSiteWaitMs: 86_400_000 },
+          { maxStoredBytes: 1 },
+          { maxStoredBytes: Number.MAX_SAFE_INTEGER }
         ]
       ) {
         // Past the settings, the state directory, a file, stops it.

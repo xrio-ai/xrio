@@ -19,6 +19,7 @@ import {
   Path,
   Ref,
   Schema,
+  SchemaTransformation,
   Scope,
   Stream
 } from "effect"
@@ -77,6 +78,11 @@ const warningsOf = (message: string) => {
     count: Effect.sync(() => reasons.length)
   }
 }
+
+// A logger that fails on every line it is given.
+const failingLogs = Logger.layer([Logger.make(() => {
+  throw new Error("the logger failed")
+})])
 
 /** Storage in memory, open until the scope closes. */
 const memoryStorage = Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
@@ -143,8 +149,139 @@ const heldHandler = Effect.gen(function*() {
 /** Whether `error` is SQLite refusing a write for a full disk or database, SQLITE_FULL. */
 const isFull = (error: unknown) => error instanceof SqlError && ((Storage.sqliteCodeOf(error) ?? 0) & 0xff) === 13
 
+// Words again, whose items end with an error of their own when their outcome
+// is not kept for its size: `ran` when their job kept no more, `unstarted`
+// when it never started once its job reached its bound, `started before` when
+// it had started before and was not started again, and `too large` with the
+// bytes it took when it took more than one item's may, 2,000.
+const Bounded = JobQueue.makeKind("bounded", {
+  item: Schema.String,
+  result: Schema.String,
+  error: Schema.Struct({ word: Schema.String })
+}, {
+  maxOutcomeBytes: 2_000,
+  overBoundError: (detail) => ({
+    word: detail.bound === "item"
+      ? `too large: ${detail.bytes}`
+      : detail.outcome !== undefined
+      ? `ran: ${detail.outcome._tag}`
+      : detail.started
+      ? "started before"
+      : "unstarted"
+  })
+})
+
+// A word that encodes as itself the first time, and `times` as long after:
+// an item whose inputs are written longer than they were measured.
+const shifting = (times: number) => {
+  let encodings = 0
+  return JobQueue.makeKind("shifting", {
+    item: Schema.String.pipe(Schema.decodeTo(
+      Schema.String,
+      SchemaTransformation.transform({
+        decode: (word) => word,
+        encode: (word) => (encodings += 1) === 1 ? word : word.repeat(times)
+      })
+    )),
+    result: Schema.String,
+    error: Schema.String
+  })
+}
+
+// A kind of its own bound for one item's outcome.
+const smallKind = (maxOutcomeBytes: number) =>
+  JobQueue.makeKind("small", { item: Schema.String, result: Schema.String, error: Schema.String }, {
+    maxOutcomeBytes
+  })
+
+// Words of a bound of 1,024 bytes for one outcome, whose error for an
+// outcome not kept for its size takes more than that.
+const Wordy = JobQueue.makeKind("wordy", {
+  item: Schema.String,
+  result: Schema.String,
+  error: Schema.Struct({ word: Schema.String })
+}, {
+  maxOutcomeBytes: JobQueue.minOutcomeBytes,
+  overBoundError: () => ({ word: "w".repeat(2_000) })
+})
+
+// Words whose results can be anything, so that one can be made that cannot
+// be written as one string, as V8 refuses a string past its longest.
+const Unwritable = JobQueue.makeKind("unwritable", {
+  item: Schema.String,
+  result: Schema.Unknown,
+  error: Schema.Struct({ word: Schema.String })
+}, {
+  maxOutcomeBytes: 2_000,
+  overBoundError: (detail) => ({
+    word: detail.bound === "item"
+      ? `too large: ${detail.bytes ?? "more than one string holds"}`
+      : detail.outcome !== undefined
+      ? `ran: ${detail.outcome._tag}`
+      : "unstarted"
+  })
+})
+
+// A JSON value as Effect reads it, whose `toJSON`, which it does not see,
+// throws what `thrown` gives.
+function refusingToJson(thrown: () => unknown): unknown {
+  return Object.defineProperty({}, "toJSON", {
+    enumerable: false,
+    value: () => {
+      throw thrown()
+    }
+  })
+}
+
+// A result whose JSON V8 cannot write, as it cannot one longer than its
+// longest string, without making one that long: a JSON value as Effect reads
+// it, whose `toJSON`, which it does not see, refuses as V8 does.
+const tooLongToWrite: unknown = refusingToJson(() => new RangeError("Invalid string length"))
+
+/** A thousand characters, a result whose size is known. */
+const thousand = "x".repeat(1_000)
+
+/** The bytes an item's result of `thousand` takes as it is kept. */
+const thousandOutcomeBytes = Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result: thousand }))
+
+/** A handler of `kind` that gives `thousand` for every item and records which items start, in order. */
+const thousands = <Failure>(kind: JobQueue.JobKind<string, string, Failure>) =>
+  Effect.map(Ref.make<ReadonlyArray<string>>([]), (started) => ({
+    handler: JobQueue.handle(
+      kind,
+      (word) => Ref.update(started, (words) => [...words, word]).pipe(Effect.as(thousand))
+    ),
+    started: Ref.get(started)
+  }))
+
 /** Moves the test clock on by `duration`, and lets what it wakes run. */
 const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
+
+// An item whose job reached its bound, whose kind's error in place of its
+// outcome is refused for good: it ends with why.
+const endsWithWhyWhenRefused = () =>
+  Effect.gen(function*() {
+    const storage = yield* memoryStorage
+    const { handler, started } = yield* thousands(Bounded)
+    // The error in place of the outcome is refused, as a full disk refuses it.
+    yield* storage.sql`CREATE TRIGGER refuse_error BEFORE UPDATE OF status ON job_items
+      WHEN NEW.outcome GLOB '*ran: *' BEGIN SELECT RAISE(ABORT, 'the error is refused'); END`
+    // No room for any result.
+    const queue = yield* openQueue(storage, {
+      handlers: [handler],
+      concurrency: 1,
+      maxStoredBytes: Buffer.byteLength(JSON.stringify("a"))
+    })
+    const job = yield* queue.submit(Bounded, ["a"])
+    yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+    const [item] = yield* everyItem(queue, Bounded, job)
+    assert.deepStrictEqual([item?.status, item?.attempts], ["abandoned", 1])
+    assert.match(
+      item?.outcome?._tag === "Abandoned" ? item.outcome.reason : "",
+      /^its outcome could not be written: .*the error is refused/
+    )
+    assert.deepStrictEqual(yield* started, ["a"])
+  }).pipe(Effect.scoped)
 
 describe("JobQueue", () => {
   it.live("reads a job's events at most ten at a time, each with its item's outcome", () =>
@@ -665,6 +802,769 @@ describe("JobQueue", () => {
       )
       assert.strictEqual(yield* Ref.get(runs), 1)
       assert.strictEqual((yield* queue.get(job)).status, "completed")
+    }).pipe(Effect.scoped))
+
+  it.live("ends the item whose outcome would take its job past maxStoredBytes, and the items not yet started, never starting them", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { handler, started } = yield* thousands(Bounded)
+      const items = ["a", "b", "c", "d", "e"]
+      // Each input is a word in quotes: three bytes. Two results fit, and the
+      // third does not.
+      const maxStoredBytes = 3 * items.length + 2 * thousandOutcomeBytes + thousandOutcomeBytes - 1
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes })
+      const job = yield* queue.submit(Bounded, items)
+      const events = yield* Stream.runCollect(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(
+        (yield* everyItem(queue, Bounded, job)).map(({ status, attempts, outcome }) => ({ status, attempts, outcome })),
+        [
+          { status: "succeeded", attempts: 1, outcome: { _tag: "Succeeded", result: thousand } },
+          { status: "succeeded", attempts: 1, outcome: { _tag: "Succeeded", result: thousand } },
+          { status: "failed", attempts: 1, outcome: { _tag: "Failed", error: { word: "ran: Succeeded" } } },
+          { status: "failed", attempts: 0, outcome: { _tag: "Failed", error: { word: "unstarted" } } },
+          { status: "failed", attempts: 0, outcome: { _tag: "Failed", error: { word: "unstarted" } } }
+        ]
+      )
+      assert.deepStrictEqual(yield* started, ["a", "b", "c"])
+      // One event for each item, in order, and the job's.
+      assert.deepStrictEqual(
+        events.map((event) => event._tag === "ItemEnded" ? event.position : event.status),
+        [0, 1, 2, 3, 4, "completed"]
+      )
+      assert.deepStrictEqual(events.map((event) => event.sequence), [1, 2, 3, 4, 5, 6])
+      // What it keeps: the inputs and the two results it kept, within the bound.
+      const [kept] = yield* storage.sql<{ readonly stored: number }>`SELECT stored_bytes AS stored FROM jobs`
+      assert.strictEqual(kept?.stored, 3 * items.length + 2 * thousandOutcomeBytes)
+    }).pipe(Effect.scoped))
+
+  it.live("ends an item whose outcome takes more than one item's may with its kind's error, and goes on with the others", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word === "large" ? "x".repeat(3_000) : word))
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      const job = yield* queue.submit(Bounded, ["large", "small"])
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      const tooLarge = Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result: "x".repeat(3_000) }))
+      assert.deepStrictEqual(
+        (yield* everyItem(queue, Bounded, job)).map(({ status, outcome }) => ({ status, outcome })),
+        [
+          { status: "failed", outcome: { _tag: "Failed", error: { word: `too large: ${tooLarge}` } } },
+          { status: "succeeded", outcome: { _tag: "Succeeded", result: "small" } }
+        ]
+      )
+      // The short error is not counted: the job keeps its inputs and the result it kept.
+      const [kept] = yield* storage.sql<{ readonly stored: number }>`SELECT stored_bytes AS stored FROM jobs`
+      assert.strictEqual(
+        kept?.stored,
+        Buffer.byteLength(`"large""small"`) + Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result: "small" }))
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("keeps its job from starting more items in the same transaction that finds an outcome no room, before it ends them", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { handler, started } = yield* thousands(Bounded)
+      const items = ["a", "b", "c"]
+      const maxStoredBytes = 3 * items.length + thousandOutcomeBytes + thousandOutcomeBytes - 1
+      // The first Engine's client, paused after the transaction that finds
+      // `b`'s outcome no room, while a second Engine claims.
+      const noRoom = yield* Deferred.make<void>()
+      const goOn = yield* Deferred.make<void>()
+      let paused = false
+      const pausing = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(Effect.tap((value) => {
+                if (paused || value !== "over") return Effect.void
+                paused = true
+                return Deferred.succeed(noRoom, undefined).pipe(Effect.andThen(Deferred.await(goOn)))
+              }))
+            : Reflect.get(target, property, receiver)
+      })
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+        handlers: [handler],
+        concurrency: 1,
+        maxStoredBytes
+      })
+      const job = yield* first.submit(Bounded, items)
+      yield* Deferred.await(noRoom).pipe(Effect.timeout("4 seconds"))
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes })
+      // The second Engine takes up `c` while the first is paused: it ends it, or, without the bound kept, starts it.
+      yield* everyItem(first, Bounded, job).pipe(
+        Effect.repeat({ until: (all) => all[2]?.status !== "queued" }),
+        Effect.timeout("4 seconds")
+      )
+      yield* Deferred.succeed(goOn, undefined)
+      yield* Stream.runDrain(first.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* started, ["a", "b"])
+      assert.deepStrictEqual(
+        (yield* everyItem(first, Bounded, job)).map(({ outcome }) => outcome),
+        [
+          { _tag: "Succeeded", result: thousand },
+          { _tag: "Failed", error: { word: "ran: Succeeded" } },
+          { _tag: "Failed", error: { word: "unstarted" } }
+        ]
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("keeps its job from starting more items in the transaction that finds an outcome past both bounds", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const runs = yield* Ref.make<ReadonlyArray<string>>([])
+      const handler = JobQueue.handle(
+        Bounded,
+        (word) => Ref.update(runs, (all) => [...all, word]).pipe(Effect.as(word === "large" ? "x".repeat(3_000) : word))
+      )
+      const items = ["large", "b"]
+      const maxStoredBytes = items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0) + 100
+      const noRoom = yield* Deferred.make<void>()
+      const goOn = yield* Deferred.make<void>()
+      let paused = false
+      const pausing = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(Effect.tap((value) => {
+                if (paused || value !== "over") return Effect.void
+                paused = true
+                return Deferred.succeed(noRoom, undefined).pipe(Effect.andThen(Deferred.await(goOn)))
+              }))
+            : Reflect.get(target, property, receiver)
+      })
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+        handlers: [handler],
+        concurrency: 1,
+        maxStoredBytes
+      })
+      const job = yield* first.submit(Bounded, items)
+      yield* Deferred.await(noRoom).pipe(Effect.timeout("4 seconds"))
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes })
+      yield* everyItem(first, Bounded, job).pipe(
+        Effect.repeat({ until: (all) => all[1]?.status !== "queued" }),
+        Effect.timeout("4 seconds")
+      )
+      yield* Deferred.succeed(goOn, undefined)
+      yield* Stream.runDrain(first.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* Ref.get(runs), ["large"])
+      assert.deepStrictEqual(
+        (yield* everyItem(first, Bounded, job)).map(({ outcome }) => outcome),
+        [{ _tag: "Failed", error: { word: "ran: Succeeded" } }, { _tag: "Failed", error: { word: "unstarted" } }]
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("ends an item that had started before its job reached its bound with the error for that, and one never started with its own", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 })
+      const job = yield* waiting.submit(Bounded, ["a", "b"])
+      // As an Engine leaves an item it stopped while running it, and a job
+      // that reached its bound.
+      yield* storage.sql`UPDATE job_items SET started = 1 WHERE position = 0`
+      yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
+      const { handler, started } = yield* thousands(Bounded)
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(
+        (yield* everyItem(queue, Bounded, job)).map(({ outcome }) => outcome),
+        [{ _tag: "Failed", error: { word: "started before" } }, { _tag: "Failed", error: { word: "unstarted" } }]
+      )
+      assert.deepStrictEqual(yield* started, [])
+    }).pipe(Effect.scoped))
+
+  it.live("ends the item that reached its job's bound with its error, and runs the jobs after it, when one of its items waiting cannot end", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { handler, started } = yield* thousands(Bounded)
+      const items = Array.from({ length: 300 }, (_, index) => `item ${index}`)
+      // Ending the last item while it waits in the queue is refused, as a
+      // full disk refuses a write.
+      yield* storage.sql`CREATE TRIGGER refuse_last BEFORE UPDATE OF status ON job_items
+        WHEN NEW.position = 299 AND OLD.status = 'queued' AND NEW.status = 'failed'
+        BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      // No room for any result: the first ends the job.
+      const inputs = items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0)
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes: inputs })
+      const job = yield* queue.submit(Bounded, items)
+      const first = yield* everyItem(queue, Bounded, job).pipe(
+        Effect.map(([item]) => item),
+        Effect.repeat({ until: (item) => item?.status === "failed" }),
+        Effect.timeout("4 seconds")
+      )
+      assert.deepStrictEqual([first?.attempts, first?.outcome], [1, {
+        _tag: "Failed",
+        error: { word: "ran: Succeeded" }
+      }])
+      // A job queued after it goes on, though its last item cannot end.
+      const after = yield* queue.submit(Bounded, ["later"])
+      yield* Stream.runDrain(queue.events(Bounded, after)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* started, ["item 0", "later"])
+    }).pipe(Effect.scoped))
+
+  it.live("bounds a job submitted before jobs had bounds by the Engine's own", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { handler, started } = yield* thousands(Bounded)
+      const items = ["a", "b", "c"]
+      // Submitted with no bound, as a job queued before the bound was is kept.
+      const before = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const job = yield* before.submit(Bounded, items)
+      const maxStoredBytes = 3 * items.length + thousandOutcomeBytes + thousandOutcomeBytes - 1
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(
+        (yield* everyItem(queue, Bounded, job)).map(({ outcome }) =>
+          outcome?._tag === "Failed" ? outcome.error.word : "kept"
+        ),
+        ["kept", "ran: Succeeded", "unstarted"]
+      )
+      assert.deepStrictEqual(yield* started, ["a", "b"])
+    }).pipe(Effect.scoped))
+
+  it.live("ends its job's items not yet started when an outcome is larger than one item's may and its job could not have held it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word === "large" ? "x".repeat(3_000) : word))
+      const items = ["large", "b"]
+      const maxStoredBytes = items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0) + 100
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes })
+      const job = yield* queue.submit(Bounded, items)
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(
+        (yield* everyItem(queue, Bounded, job)).map(({ outcome }) => outcome),
+        [{ _tag: "Failed", error: { word: "ran: Succeeded" } }, { _tag: "Failed", error: { word: "unstarted" } }]
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("counts none of the queue's own short outcomes, and never puts its job's error in their place", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // `die` dies, which the queue keeps as a short reason of its own.
+      const items = ["die", "b"]
+      const inputs = items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0)
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Bounded, echo)],
+        concurrency: 1,
+        maxStoredBytes: inputs
+      })
+      const job = yield* queue.submit(Bounded, items)
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      const [died, b] = yield* everyItem(queue, Bounded, job)
+      assert.deepStrictEqual(died?.outcome, { _tag: "Abandoned", reason: "it died: the handler broke" })
+      assert.deepStrictEqual(b?.outcome, { _tag: "Failed", error: { word: "ran: Succeeded" } })
+    }).pipe(Effect.scoped))
+
+  it.live("ends an item whose outcome is too long to write as one string with its kind's error for one too large", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const handler = JobQueue.handle(Unwritable, (word) => Effect.succeed(word === "long" ? tooLongToWrite : word))
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      const job = yield* queue.submit(Unwritable, ["long", "short"])
+      yield* Stream.runDrain(queue.events(Unwritable, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, Unwritable, job)).map(({ outcome }) => outcome), [
+        { _tag: "Failed", error: { word: "too large: more than one string holds" } },
+        { _tag: "Succeeded", result: "short" }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.live("ends its job's items waiting when an outcome too long to write is more than its job's room", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const handler = JobQueue.handle(Unwritable, (word) => Effect.succeed(word === "long" ? tooLongToWrite : word))
+      // Room for 100,000,000 bytes, and such an outcome takes more than 536,870,888.
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes: 100_000_000 })
+      const job = yield* queue.submit(Unwritable, ["long", "short"])
+      yield* Stream.runDrain(queue.events(Unwritable, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, Unwritable, job)).map(({ outcome }) => outcome), [
+        { _tag: "Failed", error: { word: "ran: Succeeded" } },
+        { _tag: "Failed", error: { word: "unstarted" } }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.live("ends its job's items waiting when an outcome too long to write leaves its job exactly as many bytes as one string holds", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const handler = JobQueue.handle(Unwritable, (word) => Effect.succeed(word === "long" ? tooLongToWrite : word))
+      const items = ["long", "short"]
+      const inputs = items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0)
+      // Such an outcome takes more characters than one string holds, each at
+      // least a byte, so this room is not enough for it.
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        maxStoredBytes: inputs + JobQueue.maxStringLength
+      })
+      const job = yield* queue.submit(Unwritable, items)
+      yield* Stream.runDrain(queue.events(Unwritable, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, Unwritable, job)).map(({ outcome }) => outcome), [
+        { _tag: "Failed", error: { word: "ran: Succeeded" } },
+        { _tag: "Failed", error: { word: "unstarted" } }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.live("ends an item of a job that reached its bound whose Engine stopped while it ran, once its lease runs out, as one started before", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 })
+      const job = yield* waiting.submit(Bounded, ["a", "b"])
+      // As an Engine that died while running `a` leaves it, and a job at its bound.
+      yield* storage.sql`UPDATE job_items
+        SET status = 'running', lease = 'gone', lease_expires_at = 0, attempts = 1, started = 1 WHERE position = 0`
+      yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
+      const { handler, started } = yield* thousands(Bounded)
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(
+        (yield* everyItem(queue, Bounded, job)).map(({ outcome }) => outcome),
+        [{ _tag: "Failed", error: { word: "started before" } }, { _tag: "Failed", error: { word: "unstarted" } }]
+      )
+      assert.strictEqual((yield* queue.get(job)).status, "completed")
+      assert.deepStrictEqual(yield* started, [])
+    }).pipe(Effect.scoped))
+
+  it.live("leaves to run an item of a job that reached its bound whose lease was renewed as the queue went to end it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 })
+      const job = yield* waiting.submit(Bounded, ["a"])
+      yield* storage.sql`UPDATE job_items
+        SET status = 'running', lease = 'live', lease_expires_at = 0, attempts = 1, started = 1`
+      yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
+      // The queue's first transaction, which would end `a`, waits until the
+      // Engine running `a` has renewed its lease, and then says what it did.
+      const reached = yield* Deferred.make<void>()
+      const renewed = yield* Deferred.make<void>()
+      const result = yield* Deferred.make<unknown>()
+      let first = true
+      const waitingForRenewal = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+              if (!first) return target.withTransaction(effect)
+              first = false
+              return Deferred.succeed(reached, undefined).pipe(
+                Effect.andThen(Deferred.await(renewed)),
+                Effect.andThen(target.withTransaction(effect)),
+                Effect.tap((value) => Deferred.succeed(result, value))
+              )
+            }
+            : Reflect.get(target, property, receiver)
+      })
+      yield* openQueue(Storage.Storage.of({ sql: waitingForRenewal }), {
+        handlers: [JobQueue.handle(Bounded, echo)],
+        concurrency: 1
+      })
+      yield* Deferred.await(reached).pipe(Effect.timeout("4 seconds"))
+      yield* storage.sql`UPDATE job_items SET lease_expires_at = ${Date.now() + 60_000}`
+      yield* Deferred.succeed(renewed, undefined)
+      assert.strictEqual(yield* Deferred.await(result).pipe(Effect.timeout("4 seconds")), "lost")
+      const [item] = yield* everyItem(waiting, Bounded, job)
+      assert.deepStrictEqual([item?.status, item?.outcome], ["running", undefined])
+    }).pipe(Effect.scoped))
+
+  it.live("tries again an item of a job that reached its bound whose end was refused, and ends the other jobs' meanwhile", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 })
+      const stuck = yield* waiting.submit(Bounded, ["a", "b"])
+      const other = yield* waiting.submit(Bounded, ["c"])
+      yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
+      // Ending `a` is refused, as a full disk refuses it, until the trigger goes.
+      yield* storage.sql`CREATE TRIGGER refuse_a BEFORE UPDATE OF status ON job_items
+        WHEN NEW.input = '"a"' AND NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      const queue = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 1 })
+      yield* Stream.runDrain(queue.events(Bounded, other)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, Bounded, stuck)).map(({ status }) => status), [
+        "queued",
+        "failed"
+      ])
+      // Room returns, and nothing tells the queue: it tries again by itself.
+      yield* storage.sql`DROP TRIGGER refuse_a`
+      yield* Stream.runDrain(queue.events(Bounded, stuck)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, Bounded, stuck)).map(({ status }) => status), [
+        "failed",
+        "failed"
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("ends an item of a job that reached its bound after more refused ones than one claim tries, before trying them again, however long each refusal takes", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 })
+      yield* waiting.submit(Bounded, Array.from({ length: 40 }, (_, index) => `stuck ${index}`))
+      const after = yield* waiting.submit(Bounded, ["after"])
+      yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
+      // Ending any of `stuck`'s items is refused, as a full disk refuses it,
+      // and each refusal takes 60 milliseconds of the test's clock: 20 of
+      // them, as many as one claim ends at most, take longer than a refused
+      // item waits. The client counts the refusals, and how many there had
+      // been when `after` first reads as ended.
+      yield* storage.sql`CREATE TRIGGER refuse_stuck BEFORE UPDATE OF status ON job_items
+        WHEN NEW.input GLOB '"stuck *' AND NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      let refusals = 0
+      let refusalsBeforeAfter: number | undefined
+      const slow = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(
+                Effect.tapError(() =>
+                  Effect.sync(() => (refusals += 1)).pipe(Effect.andThen(TestClock.adjust("60 millis")))
+                ),
+                Effect.tap(() =>
+                  refusalsBeforeAfter !== undefined
+                    ? Effect.void
+                    : target<{ readonly status: string }>`SELECT status FROM job_items WHERE input = '"after"'`.pipe(
+                      Effect.map(([item]) => {
+                        if (item?.status === "failed") refusalsBeforeAfter = refusals
+                      }),
+                      Effect.orDie
+                    )
+                )
+              )
+            : Reflect.get(target, property, receiver)
+      })
+      const queue = yield* openQueue(Storage.Storage.of({ sql: slow }), {
+        handlers: [JobQueue.handle(Bounded, echo)],
+        concurrency: 1
+      })
+      yield* Stream.runDrain(queue.events(Bounded, after)).pipe(Effect.timeout("10 seconds"))
+      // Every stuck item was tried once, and none again, before `after` ended.
+      assert.strictEqual(refusalsBeforeAfter, 40)
+    }).pipe(Effect.scoped))
+
+  it.live(
+    "ends with why an item whose job reached its bound, when its kind's error in place of its outcome is refused for good",
+    endsWithWhyWhenRefused
+  )
+
+  it.live("ends with why an item whose job reached its bound, when its kind's error in place of its outcome is refused for good, though the logger fails on every line", () =>
+    endsWithWhyWhenRefused().pipe(Effect.provide(failingLogs)))
+
+  it("raises a kind's bound for one item's outcome to a whole number that holds the queue's own outcome", () => {
+    assert.strictEqual(smallKind(33).maxOutcomeBytes, 1024)
+    assert.strictEqual(smallKind(1500.5).maxOutcomeBytes, 1501)
+    assert.strictEqual(smallKind(2000).maxOutcomeBytes, 2000)
+    assert.strictEqual(smallKind(Number.NaN).maxOutcomeBytes, 1024)
+    assert.strictEqual(smallKind(-Infinity).maxOutcomeBytes, 1024)
+    // As one left out.
+    assert.strictEqual(smallKind(Infinity).maxOutcomeBytes, undefined)
+  })
+
+  it.live("gives up on an item whose kind's error in place of its outcome takes more than one item's outcome may", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const handler = JobQueue.handle(Wordy, (word) => Effect.succeed(word.repeat(1_000)))
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      const job = yield* queue.submit(Wordy, ["a"])
+      yield* Stream.runDrain(queue.events(Wordy, job)).pipe(Effect.timeout("4 seconds"))
+      const [item] = yield* everyItem(queue, Wordy, job)
+      assert.deepStrictEqual(item?.outcome, {
+        _tag: "Abandoned",
+        reason: "its outcome took 1032 bytes, more than the 1024 bytes one item's may"
+      })
+    }).pipe(Effect.scoped))
+
+  it.live("cuts short why it gave up on an item whose reason would be too long for one string as JSON, and logs its start", () => {
+    // The lines the log wrote as JSON, as the command line writes it.
+    const lines: Array<string> = []
+    return Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // Each NUL is six characters as JSON: 540,000,000 of them, more than
+      // one string holds. The handler dies with an `Error` of them, with the
+      // string itself, or with an object holding a value that refuses to be
+      // written as JSON, as V8 refuses one past its longest string, which
+      // Effect cannot render for a log.
+      const message = "\u0000".repeat(90_000_000)
+      const defects: Record<string, unknown> = {
+        error: new Error(message),
+        string: message,
+        object: { data: tooLongToWrite }
+      }
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, (word) => Effect.die(defects[word]))],
+        concurrency: 1
+      })
+      const job = yield* queue.submit(Echo, ["error", "string", "object"])
+      yield* eventsOf(queue, job).pipe(Effect.timeout("4 seconds"))
+      const items = yield* everyItem(queue, Echo, job)
+      assert.deepStrictEqual(items.map(({ status }) => status), ["abandoned", "abandoned", "abandoned"])
+      for (const item of items.slice(0, 2)) {
+        const reason = item.outcome?._tag === "Abandoned" ? item.outcome.reason : ""
+        // Why, then as many NULs as fit, then an ellipsis.
+        assert.isAbove(reason.length, 1000)
+        assert.strictEqual(reason, `it died: ${"\u0000".repeat(reason.length - 10)}…`)
+      }
+      // One line for each, with the start of its message alone.
+      const died = lines.filter((line) => line.includes("A job's item died"))
+      assert.strictEqual(died.length, 3)
+      for (const line of died) assert.include(line, "begins:")
+      assert.include(died[2] ?? "", "that cannot be rendered")
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Logger.layer([Logger.map(Logger.formatJson, (line) => {
+        lines.push(line)
+      })]))
+    )
+  })
+
+  it.live("ends at its first start an item whose defect does not convert to text, or has no message of text, and one that died, when the logger fails on every line", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const defects: Record<string, unknown> = {
+        bare: Object.create(null),
+        // As Effect makes one, as `Effect.fromNullishOr` does.
+        none: new Cause.NoSuchElementError(),
+        null: Object.assign(new Error("original"), { message: null })
+      }
+      const queue = yield* openQueue(storage, {
+        handlers: [
+          JobQueue.handle(Echo, (word) => word in defects ? Effect.die(defects[word]) : echo(word))
+        ],
+        concurrency: 1
+      })
+      const job = yield* queue.submit(Echo, ["bare", "none", "null", "die"])
+      yield* eventsOf(queue, job).pipe(Effect.timeout("4 seconds"))
+      const items = yield* everyItem(queue, Echo, job)
+      assert.deepStrictEqual(items.map(({ attempts }) => attempts), [1, 1, 1, 1])
+      assert.deepStrictEqual(yield* outcomesOf(queue, job), [
+        {
+          status: "abandoned",
+          outcome: { _tag: "Abandoned", reason: "it died: a defect that cannot be written as text" }
+        },
+        { status: "abandoned", outcome: { _tag: "Abandoned", reason: "it died: NoSuchElementError" } },
+        { status: "abandoned", outcome: { _tag: "Abandoned", reason: "it died: Error: null" } },
+        { status: "abandoned", outcome: { _tag: "Abandoned", reason: "it died: the handler broke" } }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(failingLogs)))
+
+  it.live("ends at its first start an item whose outcome's writing throws what does not convert to text", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // One throws an object with no prototype; one a `RangeError` whose
+      // message cannot be read.
+      const refusing: Record<string, unknown> = {
+        bare: refusingToJson(() => Object.create(null)),
+        unread: refusingToJson(() =>
+          Object.defineProperty(new RangeError("Invalid string length"), "message", {
+            get: () => {
+              throw new Error("the message cannot be read")
+            }
+          })
+        )
+      }
+      const handler = JobQueue.handle(Unwritable, (word) => Effect.succeed(refusing[word]))
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      const job = yield* queue.submit(Unwritable, ["bare", "unread"])
+      yield* Stream.runDrain(queue.events(Unwritable, job)).pipe(Effect.timeout("4 seconds"))
+      const items = yield* everyItem(queue, Unwritable, job)
+      assert.deepStrictEqual(items.map(({ attempts, outcome }) => [attempts, outcome]), [[1, {
+        _tag: "Abandoned",
+        reason: "its outcome cannot be kept: an error that cannot be written as text"
+      }], [1, {
+        _tag: "Abandoned",
+        reason: "its outcome cannot be kept: an error that cannot be written as text"
+      }]])
+    }).pipe(Effect.scoped))
+
+  it.live("cuts short why it gave up on an item, to one item's bound and at most 16,384 bytes, without splitting a character", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // A defect whose message alone, of quotes and characters of four
+      // bytes, takes far more than either bound.
+      const message = "\"🦊".repeat(50_000)
+      const dies = () => Effect.die(new Error(message))
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Bounded, dies), JobQueue.handle(Echo, dies)],
+        concurrency: 1
+      })
+      const bounded = yield* queue.submit(Bounded, ["a"])
+      const unbounded = yield* queue.submit(Echo, ["b"])
+      yield* Stream.runDrain(queue.events(Bounded, bounded)).pipe(Effect.timeout("4 seconds"))
+      yield* eventsOf(queue, unbounded)
+      const rows = yield* storage.sql<{ readonly bytes: number }>`SELECT octet_length(i.outcome) AS bytes
+        FROM job_items i JOIN jobs j ON j.id = i.job_id ORDER BY j.sequence`
+      const [boundedItem] = yield* everyItem(queue, Bounded, bounded)
+      const [unboundedItem] = yield* everyItem(queue, Echo, unbounded)
+      for (const [item, row, most] of [[boundedItem, rows[0], 2000], [unboundedItem, rows[1], 16_384]] as const) {
+        assert.isAtMost(row?.bytes ?? Infinity, most)
+        assert.isAbove(row?.bytes ?? 0, most - 12)
+        assert.match(item?.outcome?._tag === "Abandoned" ? item.outcome.reason : "", /^it died: ("🦊)+"?…$/u)
+      }
+    }).pipe(Effect.scoped))
+
+  it.live("stops looking again for an item whose end was refused once its job is cancelled", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 })
+      const job = yield* waiting.submit(Bounded, ["a"])
+      yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
+      // Ending `a` is refused, as a full disk refuses it; the queue's client
+      // counts its transactions, and says when the first was refused.
+      yield* storage.sql`CREATE TRIGGER refuse_a BEFORE UPDATE OF status ON job_items
+        WHEN NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      const refused = yield* Deferred.make<void>()
+      let transactions = 0
+      const counting = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+              transactions += 1
+              return target.withTransaction(effect).pipe(
+                Effect.tapError(() => Deferred.succeed(refused, undefined))
+              )
+            }
+            : Reflect.get(target, property, receiver)
+      })
+      const queue = yield* openQueue(Storage.Storage.of({ sql: counting }), {
+        handlers: [JobQueue.handle(Bounded, echo)],
+        concurrency: 1
+      })
+      yield* Deferred.await(refused).pipe(Effect.timeout("4 seconds"))
+      yield* queue.cancel(job)
+      const before = transactions
+      // Past the second after which the refused item would be tried again.
+      yield* Effect.sleep("2 seconds")
+      assert.isAtMost(transactions - before, 5)
+    }).pipe(Effect.scoped))
+
+  it.live("keeps with a job submitted before jobs had bounds the bound that refused its outcome, for every Engine after", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const before = yield* openQueue(storage, { handlers: [JobQueue.handle(Echo, echo)], concurrency: 0 })
+      const job = yield* before.submit(Echo, ["a", "b"])
+      // The first Engine, which keeps 100 bytes, finds no room for `a`'s
+      // outcome, and then pauses, before it ends `a` or `b`.
+      const noRoom = yield* Deferred.make<void>()
+      const goOn = yield* Deferred.make<void>()
+      let paused = false
+      const pausing = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(Effect.tap((value) => {
+                if (paused || value !== "over") return Effect.void
+                paused = true
+                return Deferred.succeed(noRoom, undefined).pipe(Effect.andThen(Deferred.await(goOn)))
+              }))
+            : Reflect.get(target, property, receiver)
+      })
+      const { handler } = yield* thousands(Echo)
+      const first = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+        handlers: [handler],
+        concurrency: 1,
+        maxStoredBytes: 100
+      })
+      yield* Deferred.await(noRoom).pipe(Effect.timeout("4 seconds"))
+      // An Engine that keeps 1,000 bytes ends `b` with the bound that refused `a`.
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes: 1000 })
+      yield* outcomesOf(first, job).pipe(
+        Effect.repeat({ until: (all) => all[1]?.status !== "queued" }),
+        Effect.timeout("4 seconds")
+      )
+      yield* Deferred.succeed(goOn, undefined)
+      yield* eventsOf(first, job).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* outcomesOf(first, job)).map(({ outcome }) => outcome), [
+        { _tag: "Abandoned", reason: "its job keeps at most 100 bytes, and its outcome would have taken it past them" },
+        { _tag: "Abandoned", reason: "its job keeps at most 100 bytes, and had reached them, so it never started" }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.live("abandons an item past its job's bound, with why, when its kind names no error for it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { handler } = yield* thousands(Echo)
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, maxStoredBytes: 10 })
+      const job = yield* queue.submit(Echo, ["a", "b"])
+      yield* eventsOf(queue, job).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* outcomesOf(queue, job), [
+        {
+          status: "abandoned",
+          outcome: {
+            _tag: "Abandoned",
+            reason: "its job keeps at most 10 bytes, and its outcome would have taken it past them"
+          }
+        },
+        {
+          status: "abandoned",
+          outcome: {
+            _tag: "Abandoned",
+            reason: "its job keeps at most 10 bytes, and had reached them, so it never started"
+          }
+        }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job whose inputs, as it writes them, take more than maxStoredBytes, though they took less as it measured them", () =>
+    Effect.gen(function*() {
+      const Shifting = shifting(500)
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Shifting, Effect.succeed)],
+        concurrency: 0,
+        maxStoredBytes: 5
+      })
+      const refused = yield* Effect.flip(queue.submit(Shifting, ["a"]))
+      assert.instanceOf(refused, JobQueue.JobOverBound)
+      assert.deepStrictEqual([refused.bytes, refused.maxStoredBytes], [502, 5])
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job whose inputs take more than maxStoredBytes as encoded the second time, before writing one, on a disk without room for it", () =>
+    Effect.gen(function*() {
+      const Shifting = shifting(100_000)
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Shifting, Effect.succeed)],
+        concurrency: 0,
+        maxStoredBytes: 5
+      })
+      // One page to spare: the input as written, of 100,002 bytes, does not fit.
+      const [counted] = yield* storage.sql<
+        { readonly pages: number }
+      >`SELECT page_count AS pages FROM pragma_page_count`
+      yield* storage.sql.unsafe(`PRAGMA max_page_count = ${(counted?.pages ?? 0) + 1}`)
+      const refused = yield* Effect.flip(queue.submit(Shifting, ["a"]))
+      assert.instanceOf(refused, JobQueue.JobOverBound)
+      assert.deepStrictEqual([refused.bytes, refused.maxStoredBytes], [100_002, 5])
+    }).pipe(Effect.scoped))
+
+  it.live("counts a job's inputs as it writes them, when they take more than it measured but fit", () =>
+    Effect.gen(function*() {
+      const Shifting = shifting(500)
+      const storage = yield* memoryStorage
+      // The input is written as 502 bytes, and its outcome, the 500 `a`s,
+      // takes 532: more than the 1,000 the job keeps, though 3 and 532 fit.
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Shifting, Effect.succeed)],
+        concurrency: 1,
+        maxStoredBytes: 1000
+      })
+      const job = yield* queue.submit(Shifting, ["a"])
+      yield* Stream.runDrain(queue.events(Shifting, job)).pipe(Effect.timeout("4 seconds"))
+      const [item] = yield* everyItem(queue, Shifting, job)
+      assert.deepStrictEqual(item?.outcome, {
+        _tag: "Abandoned",
+        reason: "its job keeps at most 1000 bytes, and its outcome would have taken it past them"
+      })
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job whose inputs alone take more than maxStoredBytes, and keeps nothing of it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 0,
+        maxStoredBytes: 5
+      })
+      // Each word in quotes, in UTF-8: `"ab"` four bytes, `"狐"` five.
+      const refused = yield* Effect.flip(queue.submit(Echo, ["ab", "狐"]))
+      assert.instanceOf(refused, JobQueue.JobOverBound)
+      assert.deepStrictEqual([refused.bytes, refused.maxStoredBytes], [9, 5])
+      assert.deepStrictEqual(yield* queue.list, [])
+      // Inputs that fit are queued.
+      yield* queue.submit(Echo, ["狐"])
+      assert.strictEqual((yield* queue.list).length, 1)
     }).pipe(Effect.scoped))
 
   it.live("waits a second between failed reads of other Engines' changes", () =>

@@ -11,12 +11,14 @@ import {
   Layer,
   Option,
   PubSub,
+  Result,
   Schema,
   Semaphore,
   Stream
 } from "effect"
 import { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
+import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
 import { Site } from "./Site.ts"
 import { reasonOf, sqliteCodeOf, Storage } from "./Storage.ts"
@@ -26,6 +28,15 @@ export { JobId, JobStatus }
 /** No job has this id, or none of the kind asked for. */
 export class JobNotFound extends Schema.TaggedError<JobNotFound>()("JobNotFound", {
   job: Schema.String
+}) {}
+
+/**
+ * A job was not queued: its items' inputs alone take more than the bytes
+ * one job keeps at most (`JobQueueOptions.maxStoredBytes`).
+ */
+export class JobOverBound extends Schema.TaggedError<JobOverBound>()("JobOverBound", {
+  bytes: Schema.Number,
+  maxStoredBytes: Schema.Number
 }) {}
 
 /**
@@ -46,13 +57,42 @@ export class JobQueueFailed extends Schema.TaggedError<JobQueueFailed>()("JobQue
  * How an item ended: with its kind's result or error, or abandoned by the
  * queue, which gives the reason: its handler died with a defect, its input no
  * longer reads as its kind's item, its outcome could not be encoded or the
- * database refused to write it, or its lease ran out each of the
- * `maxAttempts` times it started.
+ * database refused to write it, its outcome was not kept for its size and
+ * its kind names no error for that, or one larger than one item's outcome
+ * may be, or its lease ran out each of the `maxAttempts` times it started.
  */
 export type ItemOutcome<Result, Failure> =
   | { readonly _tag: "Succeeded"; readonly result: Result }
   | { readonly _tag: "Failed"; readonly error: Failure }
   | { readonly _tag: "Abandoned"; readonly reason: string }
+
+/**
+ * Why an item's outcome was not kept, for its kind to give the error the item
+ * ends with in its place:
+ * - `job`: its job keeps no more (`JobQueueOptions.maxStoredBytes`). An item
+ *   that ran has the outcome that was not kept; one waiting in the queue has
+ *   none, and `started` says whether it had started before, as one an Engine
+ *   stopped while it ran had, or never.
+ * - `item`: the outcome took more than one item's may (`makeKind`'s
+ *   `maxOutcomeBytes`): `bytes` of it, or, with none, more than one string
+ *   can hold, `maxStringLength` characters of JSON.
+ */
+export type OverBound<Result, Failure> =
+  | {
+    readonly bound: "job"
+    readonly maxStoredBytes: number
+    readonly outcome: ItemOutcome<Result, Failure> | undefined
+    readonly started: boolean
+  }
+  | {
+    readonly bound: "item"
+    readonly maxOutcomeBytes: number
+    readonly bytes: number | undefined
+    readonly outcome: ItemOutcome<Result, Failure>
+  }
+
+/** The most characters one JavaScript string holds, as Node says: 2^29 - 24 in V8 today. */
+export const maxStringLength: number = constants.MAX_STRING_LENGTH
 
 /**
  * A kind of job, such as Batch: a name, unique among kinds, and the schemas
@@ -69,13 +109,48 @@ export interface JobKind<Item, Result, Failure> {
   readonly itemJson: Schema.Codec<Item, string>
   /** @internal Outcomes as they are kept. */
   readonly outcomeJson: Schema.Codec<ItemOutcome<Result, Failure>, string>
+  /** @internal Outcomes as the JSON value they are kept as, before it is written as a string. */
+  readonly outcomeJsonValue: Schema.Codec<ItemOutcome<Result, Failure>, unknown>
   /** @internal The Site an item loads, kept beside it. */
   readonly siteOf: ((item: Item) => Site) | undefined
+  /** @internal The error an item ends with when its outcome is not kept for its size. */
+  readonly overBoundError: ((detail: OverBound<Result, Failure>) => Failure) | undefined
+  /** @internal The most bytes one item's outcome may take as it is kept. */
+  readonly maxOutcomeBytes: number | undefined
 }
+
+// An outcome's JSON value that does not write as a string: one too long for
+// a string, as V8's `RangeError` says, or for another reason, as a value too
+// deep for the stack has.
+class OutcomeUnwritten extends Schema.TaggedError<OutcomeUnwritten>()("OutcomeUnwritten", {
+  tooLong: Schema.Boolean,
+  reason: Schema.String
+}) {}
+
+// An outcome's JSON value, and that value as the string it is kept as.
+const outcomeCodecs = <Outcome>(jsonValue: Schema.Codec<Outcome, unknown>) => ({
+  outcomeJsonValue: jsonValue,
+  outcomeJson: Schema.fromJsonString(jsonValue)
+})
+
+/**
+ * The least `maxOutcomeBytes` a kind has, since `makeKind` raises a smaller
+ * one to it: room for the queue's own outcome of an item it gave up on, with
+ * the gist of why.
+ */
+export const minOutcomeBytes = 1024
 
 /**
  * Defines a kind of job: its name, the schemas of its items, results and
- * errors, and, for items that each load a Site, how to find an item's Site.
+ * errors, for items that each load a Site, how to find an item's Site, the
+ * most bytes one item's outcome may take as it is kept, in UTF-8, and the
+ * error an item ends with when its outcome is not kept for its size, because
+ * its job keeps no more or it takes more than that. Without that error, such
+ * an item is abandoned, with the reason, as it is when that error takes more
+ * than the bound. A bound of fewer than `minOutcomeBytes`, or not a whole
+ * number, is raised to the next whole number of at least that; one that is
+ * not a number, or negative infinity, to `minOutcomeBytes`. Positive
+ * infinity is no bound, as one left out is.
  */
 export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, FailureEncoded>(
   name: string,
@@ -84,12 +159,20 @@ export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, Fail
     readonly result: Schema.Codec<Result, ResultEncoded>
     readonly error: Schema.Codec<Failure, FailureEncoded>
   },
-  options: { readonly siteOf?: (item: Item) => Site } = {}
+  options: {
+    readonly siteOf?: (item: Item) => Site
+    readonly maxOutcomeBytes?: number
+    readonly overBoundError?: (detail: OverBound<Result, Failure>) => Failure
+  } = {}
 ): JobKind<Item, Result, Failure> => ({
   name,
   siteOf: options.siteOf,
+  overBoundError: options.overBoundError,
+  maxOutcomeBytes: options.maxOutcomeBytes === undefined || options.maxOutcomeBytes === Infinity
+    ? undefined
+    : Math.max(Number.isFinite(options.maxOutcomeBytes) ? Math.ceil(options.maxOutcomeBytes) : 0, minOutcomeBytes),
   itemJson: Schema.fromJsonString(Schema.toCodecJson(schemas.item)),
-  outcomeJson: Schema.fromJsonString(Schema.toCodecJson(Schema.Union([
+  ...outcomeCodecs(Schema.toCodecJson(Schema.Union([
     Schema.TaggedStruct("Succeeded", { result: schemas.result }),
     Schema.TaggedStruct("Failed", { error: schemas.error }),
     Schema.TaggedStruct("Abandoned", { reason: Schema.String })
@@ -175,11 +258,15 @@ export type JobEvent<Result, Failure> =
  * what it changes itself at once.
  */
 export class JobQueue extends Context.Service<JobQueue, {
-  /** Queues a job of `kind` with `items`, in order, and gives its id at once. */
+  /**
+   * Queues a job of `kind` with `items`, in order, and gives its id at once.
+   * The job keeps the bytes this Engine's `maxStoredBytes` sets at most, and
+   * one whose inputs alone take more is not queued.
+   */
   readonly submit: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
     items: ReadonlyArray<Item>
-  ) => Effect.Effect<JobId, JobQueueFailed>
+  ) => Effect.Effect<JobId, JobOverBound | JobQueueFailed>
   /** A job, of any kind. */
   readonly get: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
   /** Every job, of any kind, oldest first. */
@@ -258,22 +345,161 @@ export interface JobHandler<R> {
    * still reads: for an item kept before its kind named Sites.
    */
   readonly siteOf: (input: string) => Effect.Effect<Site | undefined>
+  /**
+   * @internal What an item waiting in the queue ends with, as it is kept,
+   * once its job keeps no more than `maxStoredBytes`: one that never
+   * started, or, with `started`, one that had started before.
+   */
+  readonly waiting: (maxStoredBytes: number, started: boolean) => Effect.Effect<EndedItem>
+  /** @internal The most bytes one item's outcome may take as it is kept, if its kind bounds it. */
+  readonly maxOutcomeBytes: number | undefined
 }
+
+/** Why an outcome is not kept for its size, as the queue tells the item's kind. */
+type Refusal =
+  | { readonly bound: "job"; readonly maxStoredBytes: number }
+  | { readonly bound: "item"; readonly maxOutcomeBytes: number; readonly bytes: number | undefined }
 
 interface EndedItem {
   readonly status: typeof EndedItemStatus.Type
   readonly outcome: string
+  /**
+   * What the item ends with in place of this outcome when it is not kept
+   * for its size, from the outcome as its handler gave it. The queue's own
+   * short outcomes have none: they are never refused.
+   */
+  readonly refused?: (refusal: Refusal) => Effect.Effect<EndedItem>
+  /**
+   * Why the outcome could not be written, set when it was too long for one
+   * string. `outcome` is then empty, and the queue ends the item as one
+   * past the bytes one item's outcome may take, or, for a kind that bounds
+   * none, abandoned.
+   */
+  readonly tooLong?: string
 }
 
-// What a defect says, without its stack.
-const defectMessage = (defect: unknown) => defect instanceof Error ? defect.message : String(defect)
+// Why an item of a kind that names no error for it ended with its outcome not
+// kept for its size.
+const overBoundReason = (detail: OverBound<unknown, unknown>) => {
+  if (detail.bound === "item") {
+    const took = detail.bytes === undefined ? `more than ${maxStringLength} characters` : `${detail.bytes} bytes`
+    return `its outcome took ${took}, more than the ${detail.maxOutcomeBytes} bytes one item's may`
+  }
+  const keeps = `its job keeps at most ${detail.maxStoredBytes} bytes, and `
+  if (detail.outcome !== undefined) return `${keeps}its outcome would have taken it past them`
+  return `${keeps}had reached them, so it ${detail.started ? "was not started again" : "never started"}`
+}
 
-// An item the queue gave up on, as it is kept. Written directly, since a
-// string always encodes: the queue never loses why it gave up.
-const abandoned = (reason: string): EndedItem => ({
-  status: "abandoned",
-  outcome: JSON.stringify({ _tag: "Abandoned", reason })
-})
+// The most bytes the outcome of an item the queue gave up on takes as it is
+// kept: enough for any reason of its own, while one with a long error in it,
+// as one naming a value that did not encode can be, is cut short. It counts
+// toward no job's bound, so it is kept small, and never more than one item's
+// outcome may take, for a kind that bounds it, so that what is set aside for
+// one item's outcome covers it too.
+const maxAbandonedBytes = 16_384
+
+const abandonedOutcome = (reason: string) => JSON.stringify({ _tag: "Abandoned", reason })
+
+// An item the queue gave up on, as it is kept, in at most `maxBytes`, its
+// kind's bound for one item's outcome, and at most `maxAbandonedBytes`.
+// Written directly, since a string always encodes: the queue never loses
+// why it gave up, though it may cut it short.
+const abandoned = (reason: string, maxBytes?: number): EndedItem => {
+  const most = Math.min(maxBytes ?? maxAbandonedBytes, maxAbandonedBytes)
+  // Each character takes at least a byte, so a longer reason cannot fit,
+  // and is never written whole: as JSON it could be too long for a string.
+  if (reason.length <= most) {
+    const whole = abandonedOutcome(reason)
+    if (Buffer.byteLength(whole) <= most) return { status: "abandoned", outcome: whole }
+  }
+  // The first `characters` of it, never half of a character, and an ellipsis.
+  const cut = (characters: number) => {
+    const code = reason.charCodeAt(characters - 1)
+    return abandonedOutcome(`${reason.slice(0, code >= 0xd800 && code <= 0xdbff ? characters - 1 : characters)}…`)
+  }
+  // The most characters that fit, each one of them at least a byte.
+  let fits = 0
+  let over = Math.min(reason.length, most) + 1
+  while (over - fits > 1) {
+    const middle = Math.floor((fits + over) / 2)
+    if (Buffer.byteLength(cut(middle)) <= most) fits = middle
+    else over = middle
+  }
+  // A kind's bound is at least `minOutcomeBytes`, which always holds the
+  // ellipsis and the start of why.
+  return { status: "abandoned", outcome: cut(fits) }
+}
+
+// Effect's log lines, made never to fail: a logger that throws, as one
+// writing JSON does for a string too long for V8, loses its line, never what
+// the queue was doing.
+const logWarning = (...message: ReadonlyArray<unknown>) =>
+  Effect.logWarning(...message).pipe(Effect.catchCause(() => Effect.void))
+const logInfo = (...message: ReadonlyArray<unknown>) =>
+  Effect.logInfo(...message).pipe(Effect.catchCause(() => Effect.void))
+
+// What `write` gives, cut to the queue's longest reason, so that what is
+// added to it never makes a string too long for V8; or, should it throw, as
+// `String` does for a value that does not convert to text, a phrase naming
+// `what` as one that does not.
+const textOf = (write: () => string, what: string) => {
+  try {
+    const text = write()
+    return text.length > maxAbandonedBytes ? text.slice(0, maxAbandonedBytes) : text
+  } catch {
+    return `${what} that cannot be written as text`
+  }
+}
+
+// What a defect says, without its stack. An error without a message of text,
+// as Effect's own `NoSuchElementError` can be, is written as `String` writes
+// it, and one that does not convert to text, as an object with no prototype
+// does not, is named as such.
+const defectMessage = (defect: unknown) =>
+  textOf(() => {
+    const own: unknown = defect instanceof Error ? defect.message : undefined
+    return typeof own === "string" ? own : String(defect)
+  }, "a defect")
+
+// Whether what `JSON.stringify` threw is V8's refusal of a string past its
+// longest, read as reading it never throws.
+const isTooLongForString = (error: unknown) => {
+  try {
+    return error instanceof RangeError && error.message === "Invalid string length"
+  } catch {
+    return false
+  }
+}
+
+// The most characters of a defect's cause, as Effect renders it for a log,
+// with its message, its stack and any error it wraps, that the log is given:
+// a few stacks' worth, and as JSON, at most six characters each, far below
+// the longest string.
+const maxLoggedCauseLength = 65_536
+
+// Logs a defect an item died of, with its cause as Effect renders it, unless
+// that rendering, which a logger writing JSON writes again, is longer than
+// `maxLoggedCauseLength`, as a long message of any kind of defect or of an
+// error it wraps makes it, or cannot be built at all, as for an object
+// holding a string too long to write as JSON: the log then has the start of
+// the defect's message alone.
+const logDied = (cause: Cause.Cause<unknown>) =>
+  Effect.suspend(() => {
+    let rendered: string | undefined
+    try {
+      rendered = Cause.pretty(cause)
+    } catch {
+      rendered = undefined
+    }
+    if (rendered !== undefined && rendered.length <= maxLoggedCauseLength) {
+      return logWarning("A job's item died", cause)
+    }
+    const told = rendered === undefined ? "that cannot be rendered" : `of ${rendered.length} characters as logged`
+    return logWarning(
+      "A job's item died",
+      `of a defect whose cause, ${told}, begins: ${defectMessage(Cause.squash(cause))}`
+    )
+  })
 
 /**
  * Runs each item of `kind` with `run`. Its error ends the item as failed, but
@@ -289,15 +515,68 @@ export const handle = <Item, Result, Failure, R>(
 ): JobHandler<R> => {
   const decodeInput = Schema.decodeEffect(kind.itemJson)
   const encodeOutcome = Schema.encodeEffect(kind.outcomeJson)
+  const { siteOf, overBoundError, maxOutcomeBytes } = kind
+  // The kind's error in place of an outcome, as it is kept; without one, or
+  // should it not encode, the item is abandoned with the reason.
+  const replacement = (detail: OverBound<Result, Failure>): Effect.Effect<EndedItem> =>
+    overBoundError === undefined
+      ? Effect.succeed(abandoned(overBoundReason(detail), maxOutcomeBytes))
+      : encodeOutcome({ _tag: "Failed", error: overBoundError(detail) }).pipe(
+        // Kept only within the kind's bound for one item's outcome, as any
+        // outcome is: a larger one gives way to the queue's own, cut to it.
+        Effect.flatMap((encoded) =>
+          maxOutcomeBytes !== undefined && Buffer.byteLength(encoded) > maxOutcomeBytes
+            ? logWarning(
+              "A job's item's error in place of its outcome takes more than one item's outcome may, so it is not kept"
+            ).pipe(
+              Effect.annotateLogs({ kind: kind.name, bytes: Buffer.byteLength(encoded), maxOutcomeBytes }),
+              Effect.as(abandoned(overBoundReason(detail), maxOutcomeBytes))
+            )
+            : Effect.succeed<EndedItem>({ status: "failed", outcome: encoded })
+        ),
+        Effect.catch((error) =>
+          logWarning("A job's item's error in place of its outcome could not be kept", error).pipe(
+            Effect.as(abandoned(overBoundReason(detail), maxOutcomeBytes))
+          )
+        )
+      )
+  const refusedOf = (outcome: ItemOutcome<Result, Failure>) => (refusal: Refusal) =>
+    replacement(refusal.bound === "job" ? { ...refusal, outcome, started: true } : { ...refusal, outcome })
+  const encodeJsonValue = Schema.encodeEffect(kind.outcomeJsonValue)
+  // The outcome as it is kept: its JSON value, then that value written as a
+  // string, apart, so that a value too long for one string is known as such,
+  // where Effect's own encoding to a string would say only that it does not
+  // encode; the queue decides what such an item ends with. Any other outcome
+  // that does not encode ends its item abandoned.
   const ended = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) =>
-    encodeOutcome(outcome).pipe(
-      Effect.map((encoded): EndedItem => ({ status, outcome: encoded })),
-      Effect.catch((error) => Effect.succeed(abandoned(`its outcome cannot be kept: ${error.message}`))),
+    encodeJsonValue(outcome).pipe(
+      Effect.flatMap((value) =>
+        Effect.try({
+          try: () => JSON.stringify(value),
+          catch: (error) =>
+            new OutcomeUnwritten({
+              tooLong: isTooLongForString(error),
+              reason: textOf(() => String(error), "an error")
+            })
+        })
+      ),
+      Effect.map((encoded): EndedItem => ({ status, outcome: encoded, refused: refusedOf(outcome) })),
+      Effect.catch((error) =>
+        Effect.succeed(
+          error._tag === "OutcomeUnwritten" && error.tooLong
+            ? { status, outcome: "", refused: refusedOf(outcome), tooLong: error.reason }
+            : abandoned(
+              `its outcome cannot be kept: ${error._tag === "OutcomeUnwritten" ? error.reason : error.message}`,
+              maxOutcomeBytes
+            )
+        )
+      ),
       Effect.map(Option.some)
     )
-  const { siteOf } = kind
   return {
     kind: kind.name,
+    maxOutcomeBytes,
+    waiting: (maxStoredBytes, started) => replacement({ bound: "job", maxStoredBytes, outcome: undefined, started }),
     siteOf: (input) =>
       siteOf === undefined
         ? Effect.succeed(undefined)
@@ -307,7 +586,12 @@ export const handle = <Item, Result, Failure, R>(
         Effect.matchEffect({
           onFailure: (error) =>
             Effect.succeed(
-              Option.some(abandoned(`its input no longer reads as an item of kind ${kind.name}: ${error.message}`))
+              Option.some(
+                abandoned(
+                  `its input no longer reads as an item of kind ${kind.name}: ${error.message}`,
+                  maxOutcomeBytes
+                )
+              )
             ),
           onSuccess: (item) =>
             run(item, context).pipe(
@@ -324,8 +608,10 @@ export const handle = <Item, Result, Failure, R>(
                       // The reason is kept and shown to whoever reads the
                       // item, so it gives the defect's message alone; the
                       // cause, with its stack, goes to the log.
-                      Effect.logWarning("A job's item died", cause).pipe(
-                        Effect.as(Option.some(abandoned(`it died: ${defectMessage(Cause.squash(cause))}`)))
+                      logDied(cause).pipe(
+                        Effect.as(
+                          Option.some(abandoned(`it died: ${defectMessage(Cause.squash(cause))}`, maxOutcomeBytes))
+                        )
                       )
                   })
               }))
@@ -378,6 +664,23 @@ export interface JobQueueOptions<R> {
    * setting of another Engine, or of this one later.
    */
   readonly keepEndedFor?: Duration.Input
+  /**
+   * How many bytes one job submitted to this Engine keeps at most: its
+   * items' inputs and the outcomes its handlers gave, as SQLite keeps them,
+   * in UTF-8. A job keeps the bound it was submitted with, whatever the
+   * setting of another Engine, or of this one later. One submitted before
+   * jobs had bounds is checked against the bound of each Engine that runs
+   * it, until one finds it full; that Engine's bound is then kept with it,
+   * so that every Engine after tells the same. The outcome that would take
+   * it past them is not kept: its item ends with its kind's error for that,
+   * and from then each item of the job waiting ends with its kind's error
+   * for that, a few at a time, none starting, while those running end as
+   * they would, each kept if it fits. Those short outcomes are not counted,
+   * nor the queue's own for an item it gave up on, each of at most 16,384
+   * bytes. A job whose inputs alone take more is not queued. Without it, a
+   * job keeps as much as its items give.
+   */
+  readonly maxStoredBytes?: number
   /**
    * The politeness limits, for the items of kinds that name their Sites:
    * without them, items start in their order however busy their Sites are.
@@ -435,6 +738,29 @@ const ClaimRows = Schema.Array(Schema.Struct({
   site: Schema.NullOr(Site)
 }))
 
+const BoundRows = Schema.Array(Schema.Struct({ max_stored_bytes: Schema.NullOr(Count) }))
+
+const WaitingRows = Schema.Array(Schema.Struct({
+  job_id: JobId,
+  position: Count,
+  started: Schema.Literals([0, 1]),
+  kind: Schema.String,
+  max_stored_bytes: Schema.NullOr(Count)
+}))
+
+// An item as `refusedEnds` knows it.
+const keyOf = (item: { readonly job_id: string; readonly position: number }) => `${item.job_id}:${item.position}`
+
+const LeaseRows = Schema.Array(Schema.Struct({ lease: Schema.NullOr(Schema.String) }))
+
+// How many items of jobs that keep no more one claim ends at most, each in a
+// transaction of its own, so that the claims take their turns between.
+const endsPerCall = 20
+
+// How long an item of a job that keeps no more whose end was refused waits
+// before it is tried again: the database tells nothing when room returns.
+const recheckRefusedEndEvery = Duration.seconds(1)
+
 const DueRows = Schema.Array(Schema.Struct({ id: JobId }))
 
 const ItemSizeRows = Schema.Array(Schema.Struct({ id: Schema.Int, bytes: Count }))
@@ -476,7 +802,13 @@ interface Claim {
  */
 type ClaimResult =
   | { readonly _tag: "Claimed"; readonly claim: Claim }
-  | { readonly _tag: "NoneReady"; readonly at: number; readonly kept: ReadonlyMap<Site, number> }
+  | {
+    readonly _tag: "NoneReady"
+    readonly at: number
+    readonly kept: ReadonlyMap<Site, number>
+    /** When to look again, for an item whose end was refused. */
+    readonly recheckAt?: number
+  }
 
 // A running item's lease was taken from it: its job was cancelled, or its
 // Engine could not renew the lease in time and another Engine took it up.
@@ -567,6 +899,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const renewEvery = Duration.millis(leaseMillis / 3)
       const maxAttempts = options.maxAttempts ?? 3
       const keepEndedForMillis = Duration.toMillis(options.keepEndedFor ?? Duration.millis(defaultJobRetentionMs))
+      const maxStoredBytes = options.maxStoredBytes
+      // A job's bound: its own, or for one submitted before jobs had bounds,
+      // this Engine's, so that no job keeps more than an Engine's bound
+      // from the upgrade on.
+      const boundOf = (column: Statement.Fragment) => sql`COALESCE(${column}, ${maxStoredBytes ?? null})`
       const handlers = new Map(options.handlers.map((handler) => [handler.kind, handler]))
       const kinds = [...handlers.keys()]
       const sites = options.sites
@@ -623,21 +960,58 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         if (completed.length > 0) yield* appendEvent(job, "JobEnded", null)
       })
 
-      // Records how an item ended, if `lease` is still the one it holds (none
-      // for a queued item), and completes its job if it was the last. Gives
-      // whether it recorded it: never twice, and never for a lost lease.
+      // Records how an item ended, as `kept`, if `lease` is still the one it
+      // holds (none for a queued item), and completes its job if it was the
+      // last. With `check`, its handler's outcome of `check.bytes` is first
+      // checked against its job's bound: counted toward it if it fits, as
+      // when `kept` is that outcome, or, with `count` false, as when `kept`
+      // is the short error in place of an outcome larger than one item's may,
+      // only checked, so that its job keeps no more if it could not have held
+      // it either. An outcome that does not fit is not recorded, and its job
+      // keeps no more, its bound, as this Engine reads it, kept with it, from
+      // this transaction on. The queue's own short outcomes are not checked.
+      // Gives whether it recorded it, never twice and never for a lost
+      // lease, or found no room for it. The check and the mark that the job
+      // keeps no more must stay in the one transaction its caller runs this
+      // in: split, another item loop, of this Engine or another, could claim
+      // an item of the job, or keep a smaller outcome of it, after its job
+      // was found full. No test tells the two apart, since the SQL client
+      // sees transactions, not what each one runs.
       const endItem = Effect.fn("JobQueue.endItem")(
-        function*(job: JobId, position: number, lease: string | null, ended: EndedItem, now: number) {
+        function*(
+          job: JobId,
+          position: number,
+          lease: string | null,
+          kept: EndedItem,
+          now: number,
+          check?: { readonly bytes: number; readonly count: boolean }
+        ) {
+          if (check !== undefined) {
+            const held = yield* sql`SELECT 1 AS held FROM job_items
+              WHERE job_id = ${job} AND position = ${position} AND lease IS ${lease}
+                AND status IN ('queued', 'running')`
+            if (held.length === 0) return "lost" as const
+            const bound = boundOf(sql`max_stored_bytes`)
+            const within = sql`(${bound} IS NULL OR stored_bytes + ${check.bytes} <= ${bound})`
+            const fits = check.count
+              ? yield* sql`UPDATE jobs SET stored_bytes = stored_bytes + ${check.bytes}
+                WHERE id = ${job} AND ${within} RETURNING id`
+              : yield* sql`SELECT id FROM jobs WHERE id = ${job} AND ${within}`
+            if (fits.length === 0) {
+              yield* sql`UPDATE jobs SET bounded = 1, max_stored_bytes = ${bound} WHERE id = ${job}`
+              return "over" as const
+            }
+          }
           const updated = yield* sql`UPDATE job_items
-            SET status = ${ended.status}, outcome = ${ended.outcome}, lease = NULL, lease_expires_at = NULL,
+            SET status = ${kept.status}, outcome = ${kept.outcome}, lease = NULL, lease_expires_at = NULL,
               ended_at = ${now}
             WHERE job_id = ${job} AND position = ${position} AND lease IS ${lease}
               AND status IN ('queued', 'running')
             RETURNING position`
-          if (updated.length === 0) return false
+          if (updated.length === 0) return "lost" as const
           yield* appendEvent(job, "ItemEnded", position)
           yield* completeIfDone(job, now)
-          return true
+          return "recorded" as const
         }
       )
 
@@ -691,28 +1065,42 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         kind: JobKind<Item, Result, Failure>,
         items: ReadonlyArray<Item>
       ) {
-        const encode = Schema.encodeEffect(kind.itemJson)
-        const inputs = yield* Effect.forEach(items, (item, position) =>
-          encode(item).pipe(
-            Effect.map((input) => ({ input, site: kind.siteOf?.(item) ?? null })),
+        const encodeItem = Schema.encodeEffect(kind.itemJson)
+        const encode = (item: Item, position: number) =>
+          encodeItem(item).pipe(
             Effect.mapError((error) =>
               new JobQueueFailed({ reason: `item ${position} is not an item of kind ${kind.name}: ${error.message}` })
             )
-          ))
+          )
+        // Their bytes as SQLite keeps them, in UTF-8, measured one at a
+        // time, so that a job refused for its size is never held whole.
+        let bytes = 0
+        for (const [position, item] of items.entries()) bytes += Buffer.byteLength(yield* encode(item, position))
+        if (maxStoredBytes !== undefined && bytes > maxStoredBytes) {
+          return yield* new JobOverBound({ bytes, maxStoredBytes })
+        }
         const job = JobId.make(randomUUID())
         const now = yield* Clock.currentTimeMillis
         yield* transaction(Effect.gen(function*() {
-          yield* sql`INSERT INTO jobs (id, kind, status, submitted_at)
-            VALUES (${job}, ${kind.name}, 'running', ${now})`
-          yield* Effect.forEach(
-            inputs,
-            ({ input, site }, position) =>
-              sql`INSERT INTO job_items (job_id, position, input, site, status)
-                VALUES (${job}, ${position}, ${input}, ${site}, 'queued')`,
-            { discard: true }
-          )
+          yield* sql`INSERT INTO jobs (id, kind, status, submitted_at, stored_bytes, max_stored_bytes)
+            VALUES (${job}, ${kind.name}, 'running', ${now}, ${bytes}, ${maxStoredBytes ?? null})`
+          // What is written is counted again, should an item encode
+          // otherwise the second time, and the job refused if it is more.
+          // It is checked before each item is written, so that a job known
+          // to be too large is refused for that, not for a disk it filled.
+          let written = 0
+          for (const [position, item] of items.entries()) {
+            const input = yield* encode(item, position)
+            written += Buffer.byteLength(input)
+            if (maxStoredBytes !== undefined && written > maxStoredBytes) {
+              return yield* new JobOverBound({ bytes: written, maxStoredBytes })
+            }
+            yield* sql`INSERT INTO job_items (job_id, position, input, site, status, started)
+              VALUES (${job}, ${position}, ${input}, ${kind.siteOf?.(item) ?? null}, 'queued', 0)`
+          }
+          if (written !== bytes) yield* sql`UPDATE jobs SET stored_bytes = ${written} WHERE id = ${job}`
           // A job without items has nothing to wait for.
-          yield* completeIfDone(job, now)
+          return yield* completeIfDone(job, now)
         }))
         yield* notify
         yield* Effect.annotateCurrentSpan({ job, kind: kind.name, items: items.length })
@@ -915,22 +1303,105 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           return sites !== undefined && running === sites.maxInFlight ? notify : Effect.void
         })
 
+      // Items of jobs that keep no more whose end the database refused, each
+      // with when it was last refused, so that the next calls end others
+      // first, and try a refused one again only a while after its refusal.
+      const refusedEnds = new Map<string, number>()
+
+      // Ends up to `endsPerCall` items waiting in the queue of jobs that keep
+      // no more, each with its kind's error for it: one never started, or one
+      // started before, as an Engine stopped while it ran leaves it. Each ends
+      // in a transaction of its own, which reads it again, so that one whose
+      // lease was renewed since is left to run. Items never refused go
+      // first, then those refused longest ago, once `recheckRefusedEndEvery`
+      // has passed since their refusal, as a disk too full refuses them, so
+      // that each item waiting gets its turn however long the refusals take.
+      // Gives whether it ended any, and, while any item waits refused, when
+      // the idle loop should look again.
+      const endWaitingOfBounded = Effect.fn("JobQueue.endWaitingOfBounded")(function*(now: number) {
+        const limit = endsPerCall + refusedEnds.size
+        const candidates = yield* sql`SELECT i.job_id, i.position, i.started, j.kind, j.max_stored_bytes
+          FROM jobs j JOIN job_items i ON i.job_id = j.id
+          WHERE j.status = 'running' AND j.bounded = 1 AND ${sql.in("j.kind", kinds)}
+            AND i.status IN ('queued', 'running') AND (i.status = 'queued' OR i.lease_expires_at <= ${now})
+          ORDER BY j.sequence, i.position LIMIT ${limit}`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(WaitingRows))
+        )
+        // All of them were read, so a refused item not among them, as one
+        // whose job was cancelled, waits no more.
+        if (candidates.length < limit) {
+          const read = new Set(candidates.map(keyOf))
+          for (const key of refusedEnds.keys()) if (!read.has(key)) refusedEnds.delete(key)
+        }
+        const recheck = Duration.toMillis(recheckRefusedEndEvery)
+        const refusedAt = (item: typeof candidates[number]) => refusedEnds.get(keyOf(item)) ?? 0
+        const waiting = [
+          ...candidates.filter((item) => !refusedEnds.has(keyOf(item))),
+          ...candidates.filter((item) => refusedEnds.has(keyOf(item)) && refusedAt(item) + recheck <= now)
+            .toSorted((a, b) => refusedAt(a) - refusedAt(b))
+        ].slice(0, endsPerCall)
+        let endedAny = false
+        let refusedNow = 0
+        let refusal: JobQueueFailed | undefined
+        for (const item of waiting) {
+          const handler = handlers.get(item.kind)
+          // Never: the query takes only kinds handled here, and a job that
+          // keeps no more has its bound kept with it.
+          if (handler === undefined || item.max_stored_bytes === null) continue
+          const ended = yield* handler.waiting(item.max_stored_bytes, item.started === 1)
+          const result = yield* transaction(Effect.gen(function*() {
+            const [still] = yield* sql`SELECT lease FROM job_items
+              WHERE job_id = ${item.job_id} AND position = ${item.position}
+                AND status IN ('queued', 'running') AND (status = 'queued' OR lease_expires_at <= ${now})`.pipe(
+              Effect.flatMap(decode(LeaseRows))
+            )
+            return still === undefined
+              ? "lost" as const
+              : yield* endItem(item.job_id, item.position, still.lease, ended, now)
+          })).pipe(Effect.result)
+          if (Result.isSuccess(result)) {
+            refusedEnds.delete(keyOf(item))
+            if (result.success === "recorded") endedAny = true
+            continue
+          }
+          refusedEnds.set(keyOf(item), yield* Clock.currentTimeMillis)
+          refusedNow += 1
+          refusal = result.failure
+        }
+        if (refusal !== undefined) {
+          yield* logWarning("The job queue could not end items of jobs that keep no more, for now", refusal)
+            .pipe(
+              Effect.annotateLogs({ refused: refusedNow, waitingRefused: refusedEnds.size })
+            )
+        }
+        // The oldest refusal, read one at a time: a call of `Math.min` with
+        // every one as an argument would fail for very many.
+        let oldest = Infinity
+        for (const at of refusedEnds.values()) if (at < oldest) oldest = at
+        return { endedAny, ...(oldest === Infinity ? {} : { recheckAt: oldest + recheck }) }
+      })
+
       // Takes the next item a handler here can run, oldest job first, whose
       // Site is not kept back: a queued one, or one whose lease ran out. An
       // item already started `maxAttempts` times is abandoned instead, and
       // an item kept before its kind named Sites is given its Site first.
+      // First it ends some items waiting in jobs that keep no more, whose
+      // items it never takes.
       const claimNext = Effect.fn("JobQueue.claim")(function*() {
         let abandonedAny = false
         // One time for all it reads, so that what it refuses is what the
         // idle loop then waits for.
         const now = yield* Clock.currentTimeMillis
         const keptSites = yield* keptBack(now)
+        const bounded = yield* endWaitingOfBounded(now)
+        if (bounded.endedAny) yield* notify
         const kept = [...keptSites.keys()]
         const claimed = yield* transaction(Effect.gen(function*() {
           while (true) {
             const [next] = yield* sql`SELECT i.job_id, i.position, i.input, i.attempts, i.lease, j.kind, i.site
               FROM jobs j JOIN job_items i ON i.job_id = j.id
-              WHERE j.status = 'running' AND ${sql.in("j.kind", kinds)}
+              WHERE j.status = 'running' AND j.bounded = 0 AND ${sql.in("j.kind", kinds)}
                 AND i.status IN ('queued', 'running')
                 AND (i.status = 'queued' OR i.lease_expires_at <= ${now})
                 AND (i.site IS NULL OR i.site NOT IN ${sql.in(kept)})
@@ -945,13 +1416,15 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             }
             if (next.attempts >= maxAttempts) {
               const reason = `it started ${next.attempts} times, and each time its lease ran out before it ended`
-              yield* endItem(next.job_id, next.position, next.lease, abandoned(reason), now)
+              const gaveUp = abandoned(reason, handlers.get(next.kind)?.maxOutcomeBytes)
+              yield* endItem(next.job_id, next.position, next.lease, gaveUp, now)
               abandonedAny = true
               continue
             }
             const lease = randomUUID()
+            const expires = now + leaseMillis
             yield* sql`UPDATE job_items
-              SET status = 'running', lease = ${lease}, lease_expires_at = ${now + leaseMillis}, attempts = attempts + 1
+              SET status = 'running', lease = ${lease}, lease_expires_at = ${expires}, attempts = attempts + 1, started = 1
               WHERE job_id = ${next.job_id} AND position = ${next.position}`
             return Option.some<Claim>({
               job: next.job_id,
@@ -965,7 +1438,14 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           }
         }))
         if (abandonedAny) yield* notify
-        if (Option.isNone(claimed)) return { _tag: "NoneReady", at: now, kept: keptSites } satisfies ClaimResult
+        if (Option.isNone(claimed)) {
+          return {
+            _tag: "NoneReady",
+            at: now,
+            kept: keptSites,
+            ...(bounded.recheckAt !== undefined ? { recheckAt: bounded.recheckAt } : {})
+          } satisfies ClaimResult
+        }
         const { site } = claimed.value
         if (site !== undefined) {
           runningOfSite.set(site, (runningOfSite.get(site) ?? 0) + 1)
@@ -987,9 +1467,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           Effect.map((renewed) => renewed.length > 0),
           // Tried again at the next renewal; until the lease runs out, the
           // item is still this Engine's.
-          Effect.catch((error) =>
-            Effect.logWarning("A job's item lease could not be renewed", error).pipe(Effect.as(true))
-          )
+          Effect.catch((error) => logWarning("A job's item lease could not be renewed", error).pipe(Effect.as(true)))
         )
 
       // Renews the lease of `claim` at once, which finds a cancel committed
@@ -1012,7 +1490,44 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           WHERE job_id = ${claim.job} AND position = ${claim.position} AND lease = ${claim.lease}
             AND status = 'running'`
         yield* notify
-      }, Effect.catch((error) => Effect.logWarning("A job's item could not be handed back", error)))
+      }, Effect.catch((error) => logWarning("A job's item could not be handed back", error)))
+
+      // Ends a claimed item with `kept`, as `endItem` does. An outcome the
+      // database refuses for good, as a full disk refuses a large one, gives
+      // way to a short one that says why: left to its lease, the item would
+      // start again and lose its outcome each time, until its last start was
+      // abandoned for a reason that is not why. Should the short outcome be
+      // refused too, or the first refusal be one that may pass, the item is
+      // left to its lease.
+      const endClaimed = Effect.fn("JobQueue.endClaimed")((
+        claim: Claim,
+        kept: EndedItem,
+        now: number,
+        check?: { readonly bytes: number; readonly count: boolean }
+      ) =>
+        transaction(endItem(claim.job, claim.position, claim.lease, kept, now, check)).pipe(
+          Effect.catchIf(refusedForGood, (error) =>
+            logWarning(
+              "A job's item's outcome could not be written, so the queue tries to write why in its place",
+              error
+            ).pipe(
+              Effect.andThen(
+                transaction(
+                  endItem(
+                    claim.job,
+                    claim.position,
+                    claim.lease,
+                    abandoned(
+                      `its outcome could not be written: ${error.reason}`,
+                      handlers.get(claim.kind)?.maxOutcomeBytes
+                    ),
+                    now
+                  )
+                )
+              )
+            ))
+        )
+      )
 
       // Runs a claimed item and records its outcome, or hands it back if its
       // handler did. Called uninterruptibly: only its handler can be
@@ -1034,34 +1549,76 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           return
         }
         const now = yield* Clock.currentTimeMillis
-        const end = (ended: EndedItem) => transaction(endItem(claim.job, claim.position, claim.lease, ended, now))
-        // An outcome the database refuses for good, as a full disk refuses a
-        // large one, gives way to a short one that says why: left to its
-        // lease, the item would start again and lose its outcome each time,
-        // until its last start was abandoned for a reason that is not why.
-        // Should the short outcome be refused too, or the first refusal be
-        // one that may pass, the item is left to its lease.
-        const record = end(outcome.value.value).pipe(
-          Effect.catchIf(refusedForGood, (error) =>
-            Effect.logWarning(
-              "A job's item's outcome could not be written, so the queue tries to write why in its place",
-              error
-            ).pipe(Effect.andThen(end(abandoned(`its outcome could not be written: ${error.reason}`)))))
+        const ended = outcome.value.value
+        const { maxOutcomeBytes } = handler
+        const end = (kept: EndedItem, check?: { readonly bytes: number; readonly count: boolean }) =>
+          endClaimed(claim, kept, now, check)
+        // The queue's own short outcomes are never refused, and count nothing.
+        // An outcome larger than one item's may is not kept, but its short
+        // error is, which counts nothing, unless its job could not have held
+        // the outcome either, which `endItem` decides in the same transaction;
+        // so is one too long to write as one string, which would have taken
+        // more than `maxStringLength` characters, each at least a byte. For a
+        // kind that bounds no item's outcome, that one is abandoned.
+        const { refused, tooLong } = ended
+        const bytes = tooLong === undefined ? Buffer.byteLength(ended.outcome) : maxStringLength + 1
+        const first = refused === undefined
+          ? end(ended)
+          : maxOutcomeBytes !== undefined && (tooLong !== undefined || bytes > maxOutcomeBytes)
+          ? refused({ bound: "item", maxOutcomeBytes, bytes: tooLong === undefined ? bytes : undefined }).pipe(
+            Effect.flatMap((tooLarge) => end(tooLarge, { bytes, count: false }))
+          )
+          : tooLong !== undefined
+          ? end(abandoned(`its outcome cannot be kept: ${tooLong}`, maxOutcomeBytes))
+          : end(ended, { bytes, count: true })
+        // An outcome its job has no room left for ends the job's items not
+        // yet started.
+        const record = first.pipe(
+          Effect.flatMap((recorded) =>
+            recorded === "over" && refused !== undefined ? endOverBound(claim, refused, now) : Effect.succeed(recorded)
+          )
         )
         // The lease is renewed while its outcome is written, as while its
-        // handler ran, so that no other loop takes the item between the two
+        // handler ran, so that no other loop takes the item between the
         // writes.
         const recorded = yield* Effect.scoped(
           Effect.forkScoped(Effect.sleep(renewEvery).pipe(Effect.andThen(renew(claim)), Effect.forever)).pipe(
             Effect.andThen(record)
           )
         )
-        if (recorded) yield* notify
+        if (recorded === "recorded") yield* notify
+      })
+
+      // Ends a claimed item whose outcome its job has no room left for, with
+      // its kind's error in its place. The job keeps no more already, so its
+      // items waiting in the queue end at the next claims, a few at a time.
+      const endOverBound = Effect.fn("JobQueue.endOverBound")(function*(
+        claim: Claim,
+        refused: NonNullable<EndedItem["refused"]>,
+        now: number
+      ) {
+        const [row] = yield* sql`SELECT max_stored_bytes FROM jobs WHERE id = ${claim.job}`.pipe(
+          Effect.mapError(storageFailed),
+          Effect.flatMap(decode(BoundRows))
+        )
+        // Never: the transaction that found no room kept the bound with the job.
+        if (row?.max_stored_bytes === undefined || row.max_stored_bytes === null) return "lost" as const
+        const bound = row.max_stored_bytes
+        const kept = yield* refused({ bound: "job", maxStoredBytes: bound })
+        const recorded = yield* endClaimed(claim, kept, now)
+        if (recorded === "recorded") {
+          yield* logInfo("A job reached the bytes it keeps, so its items not yet started never will").pipe(
+            Effect.annotateLogs({ job: claim.job, maxStoredBytes: bound })
+          )
+        }
+        return recorded
       })
 
       // Waits until the database changed, until the first lease of an item
       // this Engine could run runs out after the claim that took nothing
-      // looked, or until the first Site that claim kept back may start one.
+      // looked, until the first Site that claim kept back may start one, or
+      // until the first item of a job that keeps no more whose end was
+      // refused may be tried again.
       // A lease that had run out by then belongs to an item the claim kept
       // back, whose Site wakes the loop instead: as its time comes, or as
       // one of its items here ends. A time that passed since the claim
@@ -1077,7 +1634,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(NextExpiryRows))
         )
-        const wakeAt = Math.min(next ?? Infinity, ...refused.kept.values())
+        const wakeAt = Math.min(next ?? Infinity, refused.recheckAt ?? Infinity, ...refused.kept.values())
         const wake = wakeAt === Infinity
           ? Effect.never
           : Effect.flatMap(Clock.currentTimeMillis, (at) => Effect.sleep(Duration.millis(Math.max(0, wakeAt - at))))
@@ -1101,7 +1658,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           Effect.catchCause((cause) =>
             Cause.hasInterrupts(cause)
               ? Effect.failCause(cause)
-              : Effect.logWarning("The job queue could not run its items", cause).pipe(
+              : logWarning("The job queue could not run its items", cause).pipe(
                 Effect.andThen(Effect.sleep("1 second"))
               )
           ),
@@ -1128,7 +1685,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           } else {
             // `seen` is kept, so the next read that succeeds still finds what
             // another Engine committed in the meantime.
-            yield* Effect.logWarning("The job queue could not look for other Engines' changes", read.cause)
+            yield* logWarning("The job queue could not look for other Engines' changes", read.cause)
           }
           yield* Effect.sleep(recheckEvery)
         }
@@ -1187,13 +1744,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           yield* Effect.yieldNow
         }
         if (removed > 0) {
-          yield* Effect.logInfo("The job queue removed the jobs it no longer keeps").pipe(
+          yield* logInfo("The job queue removed the jobs it no longer keeps").pipe(
             Effect.annotateLogs({ jobs: removed })
           )
           yield* notify
         }
       }).pipe(
-        Effect.catch((error) => Effect.logWarning("The job queue could not remove the jobs it no longer keeps", error)),
+        Effect.catch((error) => logWarning("The job queue could not remove the jobs it no longer keeps", error)),
         Effect.withSpan("JobQueue.removeExpired")
       )
 

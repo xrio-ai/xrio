@@ -177,6 +177,33 @@ export const migrations: ReadonlyArray<Migration> = [
         AND json_extract(outcome, '$.error.error._tag') = 'Blocked'
         AND json_type(outcome, '$.error.error.status') IS NULL
         AND json_extract(outcome, '$.error.error.message') GLOB '*(HTTP [0-9][0-9][0-9])'`
+  }),
+  // 9. What each job keeps (`JobQueue`): the bytes of its items' inputs and
+  // of the outcomes its handlers gave, as SQLite keeps them; the most it may
+  // keep, as the Engine that queued it was set; and whether it reached that,
+  // after which its items that have not started never will; and whether
+  // each item has ever started, for the error one ends with then. A job
+  // queued before this step counts what it holds as one queued after it
+  // does, its inputs and its handlers' outcomes, not the queue's own for an
+  // item it gave up on. It has no bound of its own: each Engine checks it
+  // against its own, and the first to find it full keeps that one with it.
+  // Each of its items counts as started, since a start handed back left no
+  // trace, so none is told it was never fetched.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE jobs ADD COLUMN stored_bytes INTEGER NOT NULL DEFAULT 0`
+    yield* sql`ALTER TABLE jobs ADD COLUMN max_stored_bytes INTEGER`
+    yield* sql`ALTER TABLE jobs ADD COLUMN bounded INTEGER NOT NULL DEFAULT 0 CHECK (bounded IN (0, 1))`
+    // Its default is for the items already kept, so adding it rewrites none
+    // of them, on a disk that may be full; each item queued from now on says
+    // it has not started.
+    yield* sql`ALTER TABLE job_items ADD COLUMN started INTEGER NOT NULL DEFAULT 1 CHECK (started IN (0, 1))`
+    yield* sql`UPDATE jobs SET stored_bytes = (
+      SELECT COALESCE(SUM(
+        octet_length(input) + CASE WHEN status = 'abandoned' THEN 0 ELSE COALESCE(octet_length(outcome), 0) END
+      ), 0)
+      FROM job_items WHERE job_id = jobs.id
+    )`
   })
 ]
 

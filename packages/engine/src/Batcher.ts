@@ -5,12 +5,16 @@ import {
   type BatchPage,
   type BatchRequest,
   type EndedPage,
+  errorInfo,
+  type FailureMeta,
   FetchRequest,
   FetchResponse,
   type HttpUrl,
   Internal,
+  InvalidRequest,
   type JobId,
   maxFetchUrls,
+  maxScriptBytes,
   NotFound,
   toErrorBody,
   toErrorReport,
@@ -22,17 +26,118 @@ import { Fetcher } from "./Fetcher.ts"
 import * as JobQueue from "./JobQueue.ts"
 import * as Site from "./Site.ts"
 
-/** A page's failed Fetch: its error, and the id of its request, which its logs and spans carry. */
-const PageFailure = Schema.Struct({ requestId: Schema.String, error: XrioError })
+/**
+ * A page's failed Fetch: its error, and the id of its request, which its logs
+ * and spans carry; a page with no Fetch of its own, as one its Batch's bound
+ * kept from starting, has no request.
+ */
+const PageFailure = Schema.Struct({ requestId: Schema.optionalKey(Schema.String), error: XrioError })
 
-/** Batch as a kind of job: each item is one page's Fetch, of its URL's Site. */
+type PageOutcome = JobQueue.ItemOutcome<FetchResponse, typeof PageFailure.Type>
+
+const byteCount = (count: number) => `${count.toLocaleString("en-US")} bytes`
+
+// What a result too large took: its bytes, or, too long to write at all, more than one string holds.
+const tookBytes = (bytes: number | undefined) =>
+  bytes === undefined
+    ? `more than one string can hold, ${JobQueue.maxStringLength.toLocaleString("en-US")} characters`
+    : byteCount(bytes)
+
+// Where the bound comes from, so that its caller can find what to change.
+const batchBoundPhrase = (maxStoredBytes: number) =>
+  `the ${byteCount(maxStoredBytes)} a Batch keeps at most of its pages' requests and results, as the Engine's job ` +
+  "setting maxStoredBytes sets"
+
+/**
+ * The most bytes one page's result, or its error, may take as a Batch keeps
+ * it, in UTF-8: its Formats, at most 33,554,432 characters of JSON once
+ * Content bounds them, at most three bytes each; its scripts' values, at most
+ * `maxScriptBytes`, and their entries; and its `meta` and the rest, a few
+ * hundred bytes, within 64 KiB. A Batch keeps no larger one, so that what
+ * one page can add to it is known whether Content bounds the Formats or not.
+ */
+export const maxPageOutcomeBytes = 3 * 33_554_432 + maxScriptBytes + 65_536
+
+/**
+ * How a page ran, from the outcome that was not kept, for its error: its
+ * request's id, its `meta` as a failure carries it, and `got`, the opening
+ * of the error's message, which names what was not kept. A result from the
+ * cache, which this Fetch did not load, has its request's id alone, since
+ * the attempts and the cost in its `meta` are those of the load it came
+ * from; a failed Fetch may have ended before any attempt began, as one whose
+ * Site was held too long does, so its error is named, not a fetch.
+ */
+const ranAs = (outcome: PageOutcome) => {
+  if (outcome._tag === "Succeeded") {
+    const { requestId, mode, session, attempts, timingsMs, cost, cached } = outcome.result.meta
+    // A result from the cache was not fetched by this Fetch.
+    const got = cached ? "This page's result came from the cache, and" : "This page was fetched, but its result"
+    if (cached) return { requestId, meta: undefined, got }
+    const meta: FailureMeta = { mode, ...(session === undefined ? {} : { session }), attempts, timingsMs, cost }
+    return { requestId, meta, got }
+  }
+  if (outcome._tag === "Failed") {
+    const { error } = outcome.error
+    const meta = "meta" in error ? error.meta : undefined
+    const got = `This page's Fetch ended with ${errorInfo[error._tag].type}, and that error`
+    return { requestId: outcome.error.requestId, meta, got }
+  }
+  // Never: a handler's outcome is a result or an error, the queue's own
+  // never refused for its size.
+  return { requestId: undefined, meta: undefined, got: "This page's outcome" }
+}
+
+/** The page's error, with its request's id and `meta` when it has them. */
+const failure = (
+  message: string,
+  ran: { readonly requestId: string | undefined; readonly meta: FailureMeta | undefined }
+): typeof PageFailure.Type => ({
+  ...(ran.requestId === undefined ? {} : { requestId: ran.requestId }),
+  error: new InvalidRequest({ message, ...(ran.meta === undefined ? {} : { meta: ran.meta }) })
+})
+
+/**
+ * The error of a page whose result is not kept for its size, each saying
+ * what is known of whether the page was fetched, so that its caller can
+ * submit again those that were not: one whose result would take its Batch
+ * past its bound, or whose failed Fetch's error would, or a page of the
+ * Batch waiting once the Batch reached it, never fetched, or started before
+ * and not started again, which may have been; or one whose result was
+ * larger than one page's may be.
+ */
+const overBoundError = (detail: JobQueue.OverBound<FetchResponse, typeof PageFailure.Type>) => {
+  if (detail.bound === "item") {
+    const ran = ranAs(detail.outcome)
+    return failure(
+      `${ran.got} took ${tookBytes(detail.bytes)}, more than the ${byteCount(detail.maxOutcomeBytes)} ` +
+        "a Batch keeps of one page's result, so it was not kept",
+      ran
+    )
+  }
+  const bound = batchBoundPhrase(detail.maxStoredBytes)
+  if (detail.outcome !== undefined) {
+    const ran = ranAs(detail.outcome)
+    return failure(`${ran.got} would have taken the Batch past ${bound}, so it was not kept`, ran)
+  }
+  // A page waiting, with no outcome to tell how it ran.
+  return failure(
+    detail.started
+      ? `The Batch reached ${bound}, before this page ended, and it was not started again, so it has no result; ` +
+        "it may have been fetched"
+      : `The Batch reached ${bound}, so this page was not fetched: submit it again in a new Batch to fetch it`,
+    { requestId: undefined, meta: undefined }
+  )
+}
+
+/**
+ * Batch as a kind of job: each item is one page's Fetch, of its URL's Site,
+ * and a page whose result is not kept for its size ends with `InvalidRequest`.
+ */
 export const kind = JobQueue.makeKind(
   "batch",
   { item: FetchRequest, result: FetchResponse, error: PageFailure },
-  { siteOf: (request) => Site.of(request.url) }
+  { siteOf: (request) => Site.of(request.url), maxOutcomeBytes: maxPageOutcomeBytes, overBoundError }
 )
-
-type PageOutcome = JobQueue.ItemOutcome<FetchResponse, typeof PageFailure.Type>
 
 /**
  * Runs Batches on the job queue: many URLs in one call, each fetched as a
@@ -41,8 +146,12 @@ type PageOutcome = JobQueue.ItemOutcome<FetchResponse, typeof PageFailure.Type>
  * was fetching when it stopped is fetched again by the next, from the start.
  */
 export class Batcher extends Context.Service<Batcher, {
-  /** Queues a Batch, one page for each of its URLs, and gives its id at once. */
-  readonly submit: (request: BatchRequest) => Effect.Effect<JobId, Internal>
+  /**
+   * Queues a Batch, one page for each of its URLs, and gives its id at once.
+   * A Batch whose pages' requests alone take more than the bytes a Batch
+   * keeps at most fails with `InvalidRequest`, and is not queued.
+   */
+  readonly submit: (request: BatchRequest) => Effect.Effect<JobId, InvalidRequest | Internal>
   /** A Batch, and how many of its pages are where. */
   readonly get: (batch: JobId) => Effect.Effect<Batch, NotFound | Internal>
   /**
@@ -141,7 +250,15 @@ export const make = Effect.fn("Batcher.make")(function*() {
   const submit = Effect.fn("Batcher.submit")(function*(request: BatchRequest) {
     const { urls, ...options } = request
     const batch = yield* queue.submit(kind, urls.map((url) => new FetchRequest({ ...options, url }))).pipe(
-      Effect.mapError((error) => new Internal({ message: `The Batch could not be queued: ${error.reason}` }))
+      Effect.mapError((error) =>
+        error._tag === "JobOverBound"
+          ? new InvalidRequest({
+            message: `The Batch's pages' requests alone take ${byteCount(error.bytes)}, more than ${
+              batchBoundPhrase(error.maxStoredBytes)
+            }`
+          })
+          : new Internal({ message: `The Batch could not be queued: ${error.reason}` })
+      )
     )
     yield* Effect.annotateCurrentSpan({ batch, pages: urls.length })
     return batch

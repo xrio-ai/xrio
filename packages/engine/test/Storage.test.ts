@@ -297,6 +297,62 @@ describe("Storage, the step that gives a stored Blocked its status", () => {
     }).pipe(Effect.scoped))
 })
 
+const StoredRows = Schema.Array(Schema.Struct({
+  id: Schema.String,
+  stored_bytes: Schema.Int,
+  max_stored_bytes: Schema.NullOr(Schema.Int),
+  bounded: Schema.Int
+}))
+
+describe("Storage, the step that counts what each job keeps", () => {
+  it.effect("counts each job's inputs and its handlers' outcomes in bytes of UTF-8, not the queue's own, gives a job queued before it no bound of its own, and counts each of its items as started", () =>
+    Effect.gen(function*() {
+      const stepsBefore = Storage.migrations.slice(0, 8)
+      const storage = yield* Storage.connectMemory(stepsBefore)
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('kept', 'batch', 'running', 0)`
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('empty', 'batch', 'completed', 0)`
+      // Three bytes of UTF-8 for each of these characters, and an item with no outcome yet.
+      yield* sql`INSERT INTO job_items (job_id, position, input, status, outcome)
+        VALUES ('kept', 0, '"狐狸"', 'succeeded', '{"result":"狗"}')`
+      yield* sql`INSERT INTO job_items (job_id, position, input, status) VALUES ('kept', 1, '"ab"', 'queued')`
+      // The queue gave up on this one: its input counts, and its outcome,
+      // the queue's own, does not, as for a job queued after the step.
+      yield* sql`INSERT INTO job_items (job_id, position, input, status, outcome)
+        VALUES ('kept', 2, '"c"', 'abandoned', '{"_tag":"Abandoned","reason":"it died"}')`
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 8)
+      const rows = yield* sql`SELECT id, stored_bytes, max_stored_bytes, bounded FROM jobs ORDER BY id`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(StoredRows))
+      )
+      assert.deepStrictEqual(rows, [
+        { id: "empty", stored_bytes: 0, max_stored_bytes: null, bounded: 0 },
+        { id: "kept", stored_bytes: 8 + 16 + 4 + 3, max_stored_bytes: null, bounded: 0 }
+      ])
+      // Every item from before the step counts as started: a start handed
+      // back left no trace, so none can be said never to have been fetched.
+      const items = yield* sql<{ readonly started: number }>`SELECT started FROM job_items ORDER BY position`
+      assert.deepStrictEqual(items.map((item) => item.started), [1, 1, 1])
+    }).pipe(Effect.scoped))
+
+  it.effect("adds the mark of each item's start without rewriting the items, so it runs on a full disk", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 8))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('kept', 'batch', 'running', 0)`
+      yield* sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+        INSERT INTO job_items (job_id, position, input, status) SELECT 'kept', i, '"a page"', 'queued' FROM n`
+      // No page more than the database has: a step that rewrote each item,
+      // one byte longer, would need more of them.
+      const [counted] = yield* sql<{ readonly pages: number }>`SELECT page_count AS pages FROM pragma_page_count`
+      yield* sql.unsafe(`PRAGMA max_page_count = ${counted?.pages ?? 0}`)
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 8)
+      const [started] = yield* sql<
+        { readonly items: number }
+      >`SELECT COUNT(*) AS items FROM job_items WHERE started = 1`
+      assert.strictEqual(started?.items, 2000)
+    }).pipe(Effect.scoped))
+})
+
 const DataVersionRows = Schema.Tuple([Schema.Struct({ data_version: Schema.Int })])
 
 describe("Storage, removing", () => {

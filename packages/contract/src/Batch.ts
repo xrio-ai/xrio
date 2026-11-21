@@ -24,6 +24,21 @@ export const maxBatchUrls = 10_000
  * place for images, and keeping a job's Screenshots as files is still to
  * come. A request that names one is refused, however it is decoded.
  *
+ * A Batch keeps its pages' requests and results until it expires, and at
+ * most the bytes the Engine's settings give, `defaultJobMaxStoredBytes`
+ * unless they say otherwise. The page whose result would take it past them
+ * ends `failed` with `InvalidRequest`, its result not kept, and from then
+ * each of its pages waiting ends with `InvalidRequest` too, so that the
+ * Batch completes: one never started says it was not fetched, and one that
+ * had started before, as one an Engine stopped while fetching it, says it
+ * may have been, so that the caller can tell which to submit again. A Batch
+ * submitted before Batches had this bound takes the Engine's. A Batch whose
+ * pages' requests alone take more is refused with `InvalidRequest`. The
+ * bound counts the pages' requests and the results and errors their Fetches
+ * gave, not the short errors written in their place, nor those Xrio writes
+ * when it gives up on a page. One page's result larger than the most one
+ * may take ends its page with `InvalidRequest` too.
+ *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeBatchRequest`, which refuses it.
  */

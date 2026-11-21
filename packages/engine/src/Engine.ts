@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
-import { defaultJobRetentionMs } from "@xrio/contract"
+import { defaultJobMaxStoredBytes, defaultJobRetentionMs } from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
 import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
@@ -25,14 +25,16 @@ import * as Storage from "./Storage.ts"
 // Each default applies to a job setting the settings leave out: a few
 // Sessions beside any Fetches, in the one browser, while the politeness
 // limits keep each Site to its own share; the job queue's own lease; the
-// time a finished job is kept by default; and a wait for a held Site of ten
+// time a finished job is kept by default; a wait for a held Site of ten
 // times the longest backoff for errors by default, beyond which a hold fails
-// the pages it keeps from their turns at once.
+// the pages it keeps from their turns at once; and the bytes one job keeps
+// at most (`defaultJobMaxStoredBytes`).
 const defaultJobPagesAtOnce = 4
 const defaultJobConcurrency = Effect.succeed(defaultJobPagesAtOnce)
 const defaultLeaseMs = Effect.succeed(30_000)
 const defaultKeepEndedForMs = Effect.succeed(defaultJobRetentionMs)
 const defaultMaxSiteWaitMs = Effect.succeed(600_000)
+const defaultMaxStoredBytes = Effect.succeed(defaultJobMaxStoredBytes)
 
 // The longest a job is kept: a century, which keeps the time it is removed,
 // its end plus this, well inside what a date can hold.
@@ -75,6 +77,24 @@ export const JobSettings = Schema.Struct({
    */
   maxSiteWaitMs: Schema.Natural.check(Schema.isLessThanOrEqualTo(86_400_000)).pipe(
     Schema.withDecodingDefault(defaultMaxSiteWaitMs)
+  ),
+  /**
+   * How many bytes one job this Engine queues keeps at most: its pages'
+   * requests and results, as the database keeps them, in UTF-8; 32 GiB by
+   * default (`defaultJobMaxStoredBytes`), at least 1. A job keeps the bound
+   * it was queued with. One queued before jobs had bounds is checked against
+   * the bound of each Engine that runs it, until one finds it full; that
+   * Engine's bound is then kept with the job, so that every Engine after
+   * says the same. The result of a Batch's page that would take it past them
+   * is not kept, and the page ends `InvalidRequest`. From then each of its
+   * pages waiting ends `InvalidRequest` too: one that never started says it
+   * was not fetched, and one that had started before says it may have been.
+   * Those being fetched end as they would, each kept if it fits. Those
+   * errors are not counted. A Batch whose pages' requests alone take more is
+   * refused with `InvalidRequest`.
+   */
+  maxStoredBytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })).pipe(
+    Schema.withDecodingDefault(defaultMaxStoredBytes)
   )
 })
 
@@ -320,6 +340,7 @@ const jobQueue = (settings: typeof JobSettings.Type) =>
       concurrency: settings.concurrency,
       lease: Duration.millis(settings.leaseMs),
       keepEndedFor: Duration.millis(settings.keepEndedForMs),
+      maxStoredBytes: settings.maxStoredBytes,
       sites: {
         maxInFlight: politeness.limits.maxInFlight,
         intervalMs: politeness.limits.intervalMs,
