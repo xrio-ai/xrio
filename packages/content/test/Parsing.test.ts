@@ -307,17 +307,32 @@ describe("parseDocument, how many elements a page may make", () => {
     { timeout: 60_000, arbitrary: { runs: 300 } }
   )
 
-  it("reads unclosed formatting elements as real pages have them", () => {
+  it("reads unclosed formatting elements as real pages have them, and refuses the same paragraphs past the bound", () => {
     // A font and a bold left open in a first paragraph, and an italic left
     // open in each after, all opened again in every paragraph that follows.
     const sentence = "Tides rise and fall twice a day, pulled by the moon and the sun."
-    const html = `<!doctype html><html><head><title>Tides</title></head><body><p><font face=serif><b>Tides</p>${
-      `<p>${sentence}<i>and the coast changes</p>`.repeat(300)
-    }</body></html>`
+    const paragraphs = `<p>${sentence}<i>and the coast changes</p>`.repeat(300)
+    const page = (opened: string) =>
+      `<!doctype html><html><head><title>Tides</title></head><body><p>${opened}Tides</p>${paragraphs}</body></html>`
+    const real = page("<font face=serif><b>")
     for (const scripting of [false, true]) {
-      const result = parseDocument(html, { scripting })
+      // Counted: 2,101 elements, under a sixth of the page's bound, as the
+      // italics are opened again no more than three at once: the standard's
+      // algorithm keeps at most three alike formatting elements to open again.
+      const made = elementsOf(real, scripting)
+      assert.strictEqual(made, 2101)
+      assert.isBelow(made, maxPageElements(real.length) / 6)
+      const result = parseDocument(real, { scripting })
       assert.isTrue(Result.isSuccess(result))
       if (Result.isSuccess(result)) assert.lengthOf(result.success.querySelectorAll("p > font > b"), 301)
+    }
+    // The same paragraphs, after 60 distinct bolds left open, each opened
+    // again in every one, pass the bound and are refused.
+    const distinct = page(Array.from({ length: 60 }, (_, n) => `<b class=${n}>`).join(""))
+    for (const scripting of [false, true]) {
+      const result = parseDocument(distinct, { scripting })
+      assert.strictEqual(result._tag, "Failure", `scripting ${scripting}`)
+      assert.deepStrictEqual(result, tooManyElements(distinct))
     }
   })
 
