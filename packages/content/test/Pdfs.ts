@@ -235,6 +235,11 @@ const bodySize = 11
 const lineAdvance = 14
 const margin = 72
 const pageRight = pageWidth - margin
+// Where a list item's marker starts, and where its text and wrapped lines do.
+const markerX = margin + 6
+const textX = margin + 20
+// Where this layout sets its tab stops: every half inch from the margin.
+const tabStop = 36
 
 // Helvetica's widths, in thousandths of its size: its lowercase letters, and
 // a rough width for anything else, enough to wrap lines where a word
@@ -276,13 +281,16 @@ const otherWidth = 667
 const widthOf = (text: string, size: number): number =>
   Array.from(text).reduce((width, character) => width + (helvetica[character] ?? otherWidth), 0) * size / 1000
 
-/** Words wrapped into lines no wider than `width` at the body's size, as a word processor wraps them. */
-const wrap = (text: string, width: number): Array<string> => {
+/**
+ * Words wrapped into lines no wider than `width` at the body's size, the
+ * first no wider than `firstWidth`, as a word processor wraps them.
+ */
+const wrap = (text: string, width: number, firstWidth = width): Array<string> => {
   const lines: Array<string> = []
   let line = ""
   for (const word of text.split(" ")) {
     const longer = line === "" ? word : `${line} ${word}`
-    if (line !== "" && widthOf(longer, bodySize) > width) {
+    if (line !== "" && widthOf(longer, bodySize) > (lines.length === 0 ? firstWidth : width)) {
       lines.push(line)
       line = word
     } else {
@@ -330,11 +338,16 @@ export const layOut = (blocks: ReadonlyArray<Block>): Array<Array<Run>> => {
         ? `${++number}.`
         : `${String.fromCodePoint(0x60 + ++number)}.`
       const text = "bullet" in block ? block.bullet : "numbered" in block ? block.numbered : block.lettered
-      wrap(text, pageRight - margin - 20).forEach((part, index) =>
+      // The text starts at its indent, unless the marker reaches it, as
+      // "10." does: then at the next tab stop past the marker, as a tab
+      // after the marker puts it, rather than over the marker.
+      const markerEnd = markerX + widthOf(marker, bodySize)
+      const start = markerEnd < textX ? textX : margin + (Math.floor((markerEnd - margin) / tabStop) + 1) * tabStop
+      wrap(text, pageRight - textX, pageRight - start).forEach((part, index) =>
         line(
           index === 0
-            ? [{ text: marker, x: margin + 6, size: bodySize }, { text: part, x: margin + 20, size: bodySize }]
-            : [{ text: part, x: margin + 20, size: bodySize }],
+            ? [{ text: marker, x: markerX, size: bodySize }, { text: part, x: start, size: bodySize }]
+            : [{ text: part, x: textX, size: bodySize }],
           lineAdvance
         )
       )

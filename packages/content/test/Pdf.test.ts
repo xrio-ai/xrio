@@ -1213,51 +1213,94 @@ const GeneratedDocument = Schema.Array(GeneratedBlock).check(
   })
 )
 
+/**
+ * Checks that `generated`, laid out as a word processor lays it out, reads
+ * back block by block, in order, each with its kind.
+ */
+const readsBack = Effect.fn("readsBack")(function*(generated: typeof GeneratedDocument.Type) {
+  // Lettered items come two at a time, as a list's do: one alone reads as a paragraph that opens with an initial.
+  const blocks: Array<Block> = generated.flatMap((block): Array<Block> => {
+    const text = block.words.join(" ")
+    if ("heading" in block) return [{ heading: block.heading, text }]
+    if (block.kind === "paragraph") return [{ paragraph: text }]
+    if (block.kind === "bullet") return [{ bullet: text }]
+    return block.kind === "numbered" ? [{ numbered: text }] : [{ lettered: text }, { lettered: text }]
+  })
+  const content = yield* Content.Content
+  const html = yield* content.readPdf(pdfOf({ pages: layOut(blocks) }))
+  // Each block as the HTML holds it: its tag and its text, in order.
+  const read = [...html.matchAll(/<(h[1-6]|p|li)>([^<]*)<\/\1>/g)].map((match) => [match[1], match[2]])
+  // A heading's level is its size's rank among the headings the document has.
+  const levels = [...new Set(blocks.flatMap((block) => "heading" in block ? [block.heading] : []))].toSorted((
+    a,
+    b
+  ) => a - b)
+  // An item keeps its label, as the writer numbers or letters it, from 1 after each heading or paragraph.
+  let number = 0
+  assert.deepStrictEqual(
+    read,
+    blocks.map((block) => {
+      if ("heading" in block || "paragraph" in block) number = 0
+      if ("heading" in block) return [`h${levels.indexOf(block.heading) + 1}`, block.text]
+      if ("paragraph" in block) return ["p", block.paragraph]
+      if ("bullet" in block) return ["li", block.bullet]
+      number++
+      return "numbered" in block
+        ? ["li", `${number}. ${block.numbered}`]
+        : ["li", `${String.fromCodePoint(0x60 + number)}. ${block.lettered}`]
+    }),
+    JSON.stringify(blocks)
+  )
+})
+
 layer(Content.layer)("Content.readPdf, for any document laid out as a word processor lays one out", (it) => {
   it.effect.prop(
     "reads back each block, in order, with its kind",
     [GeneratedDocument],
-    ([generated]) =>
-      Effect.gen(function*() {
-        // Lettered items come two at a time, as a list's do: one alone reads as a paragraph that opens with an initial.
-        const blocks: Array<Block> = generated.flatMap((block): Array<Block> => {
-          const text = block.words.join(" ")
-          if ("heading" in block) return [{ heading: block.heading, text }]
-          if (block.kind === "paragraph") return [{ paragraph: text }]
-          if (block.kind === "bullet") return [{ bullet: text }]
-          return block.kind === "numbered" ? [{ numbered: text }] : [{ lettered: text }, { lettered: text }]
-        })
-        const html = yield* Effect.gen(function*() {
-          const content = yield* Content.Content
-          return yield* content.readPdf(pdfOf({ pages: layOut(blocks) }))
-        })
-        // Each block as the HTML holds it: its tag and its text, in order.
-        const read = [...html.matchAll(/<(h[1-6]|p|li)>([^<]*)<\/\1>/g)].map((match) => [match[1], match[2]])
-        // A heading's level is its size's rank among the headings the document has.
-        const levels = [...new Set(blocks.flatMap((block) => "heading" in block ? [block.heading] : []))].toSorted((
-          a,
-          b
-        ) => a - b)
-        // An item keeps its label, as the writer numbers or letters it, from 1 after each heading or paragraph.
-        let number = 0
-        assert.deepStrictEqual(
-          read,
-          blocks.map((block) => {
-            if ("heading" in block || "paragraph" in block) number = 0
-            if ("heading" in block) return [`h${levels.indexOf(block.heading) + 1}`, block.text]
-            if ("paragraph" in block) return ["p", block.paragraph]
-            if ("bullet" in block) return ["li", block.bullet]
-            number++
-            return "numbered" in block
-              ? ["li", `${number}. ${block.numbered}`]
-              : ["li", `${String.fromCodePoint(0x60 + number)}. ${block.lettered}`]
-          }),
-          JSON.stringify(blocks)
-        )
-      }),
+    ([generated]) => readsBack(generated),
     // Each run starts a worker that loads pdf.js, about a fifth of a second.
     { timeout: 60_000, arbitrary: { runs: 15 } }
   )
+
+  it.effect("reads back a list item numbered past 9, whose wider marker pushes its text to the next tab stop", () =>
+    // The property's case that made the tenth item's text start over its
+    // marker: four lettered blocks, two items each, around two numbered ones.
+    readsBack(
+      Schema.decodeUnknownSync(GeneratedDocument)(
+        [
+          [
+            "lettered",
+            "delta current current river estuary valley stone valley river river",
+            "delta bridge harbor harbor current river harbor delta harbor stone"
+          ],
+          [
+            "lettered",
+            "stone delta harbor harbor stone estuary bridge current bridge valley",
+            "estuary stone harbor harbor harbor bridge bridge current stone delta"
+          ],
+          [
+            "lettered",
+            "valley current river delta estuary river current delta estuary delta",
+            "river harbor valley bridge current estuary current bridge river estuary"
+          ],
+          [
+            "numbered",
+            "stone bridge valley bridge delta stone delta bridge estuary valley",
+            "current river estuary river harbor estuary current stone estuary current"
+          ],
+          [
+            "lettered",
+            "delta valley harbor bridge bridge bridge current current stone estuary",
+            "harbor stone stone valley bridge delta delta bridge harbor bridge"
+          ],
+          [
+            "numbered",
+            "delta bridge river stone river stone harbor harbor delta current",
+            "harbor harbor valley harbor harbor valley current harbor valley estuary"
+          ]
+        ].map(([kind, ...halves]) => ({ kind, words: halves.join(" ").split(" ") }))
+      )
+    ), { timeout: 60_000 })
 })
 
 // Tokens of text a page may hold, those that read as list markers, initials,
