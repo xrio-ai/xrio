@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Exit, Schema } from "effect"
-import { ActionFailed, Blocked, errorInfo, ErrorType, Internal, Timeout, toErrorBody } from "../src/index.ts"
+import {
+  ActionFailed,
+  Blocked,
+  cutScriptError,
+  errorInfo,
+  ErrorType,
+  Internal,
+  maxScriptErrorLength,
+  Timeout,
+  toErrorBody
+} from "../src/index.ts"
 
 describe("toErrorBody", () => {
   it("moves extra fields into details", () => {
@@ -81,5 +91,37 @@ describe("Blocked", () => {
       vendor: "Example Shield"
     })
     assert.deepStrictEqual(toErrorBody(blocked).error.details, { verdict: "challenge", attempts: 1 })
+  })
+})
+
+describe("cutScriptError", () => {
+  it("keeps a text within the limit whole", () => {
+    const text = "x".repeat(maxScriptErrorLength)
+    assert.strictEqual(cutScriptError(text), text)
+    assert.strictEqual(cutScriptError(""), "")
+  })
+
+  it("cuts a longer text at the limit, with a line that says how many characters were left out", () => {
+    assert.strictEqual(
+      cutScriptError("x".repeat(maxScriptErrorLength + 1_234)),
+      `${"x".repeat(maxScriptErrorLength)}\n[cut: 1,234 more characters left out]`
+    )
+  })
+
+  it("keeps an unpaired high surrogate at the limit, which splits no character", () => {
+    const text = `${"x".repeat(maxScriptErrorLength - 1)}\uD800y`
+    assert.strictEqual(
+      cutScriptError(text),
+      `${"x".repeat(maxScriptErrorLength - 1)}\uD800\n[cut: 1 more character left out]`
+    )
+  })
+
+  it("cuts before a character the limit would split in two", () => {
+    // A character of two UTF-16 code units, the first of them the last the limit keeps.
+    const text = `${"x".repeat(maxScriptErrorLength - 1)}😀tail`
+    assert.strictEqual(
+      cutScriptError(text),
+      `${"x".repeat(maxScriptErrorLength - 1)}\n[cut: 6 more characters left out]`
+    )
   })
 })

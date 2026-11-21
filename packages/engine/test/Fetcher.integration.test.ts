@@ -4,7 +4,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio/content/test/Pdfs"
-import { FetchRequest, type FetchResponse, FetchUrlsRequest, maxScreenshotSize, Screenshot } from "@xrio/contract"
+import {
+  FetchRequest,
+  type FetchResponse,
+  FetchUrlsRequest,
+  maxScreenshotSize,
+  maxScriptErrorLength,
+  Screenshot
+} from "@xrio/contract"
 import { Browser, BrowserContext, Page, Png } from "@xrio/driver"
 import {
   Clock,
@@ -2881,6 +2888,14 @@ return { title: document.title, heading: document.querySelector("h1").textConten
               ],
               ["rejects", ["await Promise.reject(new RangeError(\"later\"))"], 0, threw, /^RangeError: later\n/],
               ["throws no error", ["throw { code: 7 }"], 0, threw, /^\{"code":7\}$/],
+              // Cut at maxScriptErrorLength characters, with a line that says how many more were left out.
+              [
+                "throws a long text",
+                ["throw \"x\".repeat(1_000_000)"],
+                0,
+                threw,
+                /^x{16384}\n\[cut: 983,616 more characters left out\]$/
+              ],
               [
                 "a cycle",
                 ["const cycle = {}; cycle.cycle = cycle; return cycle"],
@@ -3052,6 +3067,19 @@ return { title: document.title, heading: document.querySelector("h1").textConten
             )
             assert.match(error._tag === "InvalidRequest" ? error.scriptError ?? "" : "", /^SyntaxError: /, code)
           }
+          // A SyntaxError that quotes a long name is cut at maxScriptErrorLength characters too.
+          const name = "a".repeat(17_000)
+          const refused = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/scripting`,
+                actions: [{ type: "script", code: `const ${name} = 1; const ${name} = 2` }]
+              })
+            )
+          )
+          const scriptError = refused._tag === "InvalidRequest" ? refused.scriptError ?? "" : ""
+          assert.match(scriptError, /^SyntaxError: Identifier 'a+\n\[cut: [\d,]+ more characters left out\]$/)
+          assert.strictEqual(scriptError.split("\n")[0]?.length, maxScriptErrorLength)
           assert.deepStrictEqual(received, [])
         }))
 

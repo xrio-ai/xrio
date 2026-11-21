@@ -4,6 +4,34 @@ import { BlockVerdict } from "./Common.ts"
 import { Screenshot } from "./Screenshot.ts"
 
 /**
+ * The most characters, as JavaScript counts a string's length, of a script's
+ * own text that a `scriptError` holds: 16,384. What a script throws, or its
+ * code's `SyntaxError`, can be as long as the script makes it, so a longer
+ * text is cut there and a line after it says how many characters were left
+ * out (`cutScriptError`).
+ */
+export const maxScriptErrorLength = 16_384
+
+/**
+ * `text` as a `scriptError` holds it: whole within `maxScriptErrorLength`,
+ * otherwise its first characters up to that length, one fewer where the cut
+ * would split a character in two, and then a line that says how many more
+ * were left out.
+ */
+export const cutScriptError = (text: string): string => {
+  if (text.length <= maxScriptErrorLength) return text
+  const last = text.charCodeAt(maxScriptErrorLength - 1)
+  const next = text.charCodeAt(maxScriptErrorLength)
+  // A high surrogate followed by a low one is a character the cut would split; an unpaired one is kept.
+  const splits = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+  const end = splits ? maxScriptErrorLength - 1 : maxScriptErrorLength
+  const left = text.length - end
+  return `${text.slice(0, end)}\n[cut: ${left.toLocaleString("en-US")} more ${
+    left === 1 ? "character" : "characters"
+  } left out]`
+}
+
+/**
  * The request itself is malformed or asks for something unsupported, or its
  * URL answers with something Xrio cannot make Formats of, such as a file to
  * download, a PDF it cannot read, or a page whose elements nest deeper than
@@ -13,9 +41,11 @@ import { Screenshot } from "./Screenshot.ts"
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
   message: Schema.String,
   /**
-   * For a script's code the browser cannot read, the browser's `SyntaxError`.
-   * It is kept out of `message`, which an Engine's traces record, since it
-   * can quote the code, and the code can hold what the caller keeps secret.
+   * For a script's code the browser cannot read, the browser's `SyntaxError`;
+   * one longer than `maxScriptErrorLength` characters is cut there, with a
+   * line after it that says how many were left out. It is kept out of `message`,
+   * which an Engine's traces record, since it can quote the code, and the
+   * code can hold what the caller keeps secret.
    */
   scriptError: Schema.optionalKey(Schema.String)
 }) {}
@@ -104,7 +134,9 @@ export class ActionFailed extends Schema.TaggedError<ActionFailed>()("ActionFail
    * stack, as for a cycle, a BigInt or a `toJSON` of the script's that throws,
    * or, when turning what it threw into text throws, a sentence that says so;
    * or Xrio's own, for a value nested too deep or JSON it cannot read, as for a
-   * number past JavaScript's range. It is kept out of `message`, which an
+   * number past JavaScript's range. A text longer than
+   * `maxScriptErrorLength` characters is cut there, with a line after it
+   * that says how many were left out. It is kept out of `message`, which an
    * Engine's traces record, since it can hold anything the script or the page
    * held.
    */

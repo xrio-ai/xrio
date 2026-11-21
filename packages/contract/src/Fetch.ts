@@ -185,7 +185,10 @@ const defaultDistance = Effect.succeed(0)
  * may return (`maxScriptBytes`). Code that is no function body, as
  * one with a syntax error, fails the request with `InvalidRequest` before
  * the page is asked for, whose `scriptError` has the browser's
- * `SyntaxError`. A script can send input of its own, such as a
+ * `SyntaxError`. `ActionFailed.scriptError` and `InvalidRequest.scriptError`
+ * each hold at most `maxScriptErrorLength` characters of their text; one cut
+ * there ends with a line that says how many more were left out.
+ * A script can send input of its own, such as a
  * form's submission, so it counts as input, as a click does: a page whose
  * script has begun takes no other attempt. One that takes the page to
  * another document, as setting `location` does, is followed as a click's

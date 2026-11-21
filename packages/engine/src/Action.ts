@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Content } from "@xrio/content"
-import { type Action, ActionFailed, maxScriptBytes, type ScriptResult } from "@xrio/contract"
+import { type Action, ActionFailed, cutScriptError, maxScriptBytes, type ScriptResult } from "@xrio/contract"
 import { Input, IsolatedWorld, Page } from "@xrio/driver"
 import { Clock, Duration, Effect, Option, Schema, type Scope } from "effect"
 import { Buffer } from "node:buffer"
@@ -161,7 +161,7 @@ const scriptFailed = (
       message: `${description}: ${
         error.kind === "threw" ? "it threw, or its promise rejected" : "its value cannot be written as JSON"
       }; scriptError says how`,
-      scriptError: error.thrown
+      scriptError: cutScriptError(error.thrown)
     })
   }
   return new ActionFailed({

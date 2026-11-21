@@ -4,6 +4,7 @@ import {
   ActionFailed,
   Blocked,
   BlockVerdict,
+  cutScriptError,
   type EndedPage,
   FetchRequest,
   type FetchResponse,
@@ -2141,7 +2142,7 @@ export const make = Effect.fn("Fetcher.make")(function*({ rates = {} }: FetcherO
           Effect.fail(
             new InvalidRequest({
               message: `The browser cannot read the code of ${error.action}; scriptError says why`,
-              scriptError: error.reason
+              scriptError: cutScriptError(error.reason)
             })
           )
       }),
