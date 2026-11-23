@@ -12,6 +12,7 @@ import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { standInBrowser } from "./StandInBrowser.ts"
 import { makeTestServer } from "./TestServer.ts"
+import { isXrioBrowser } from "./XrioBrowser.ts"
 
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 const screen = { width: 1920, height: 1080 }
@@ -20,6 +21,9 @@ const screen = { width: 1920, height: 1080 }
 const hasXvfb = (process.env["PATH"] ?? "").split(delimiter).some((directory) =>
   directory !== "" && existsSync(join(directory, "Xvfb"))
 )
+
+/** Whether the browser is Xrio Browser, asked only where the browser's windows are tested. */
+const xrioBrowser = process.platform === "linux" && hasXvfb && (await isXrioBrowser())
 
 /**
  * What a page reads of the surfaces an X server could change: the screen and
@@ -280,16 +284,14 @@ describe.skipIf(process.platform !== "linux" || !hasXvfb)("A browser with window
         assert.isString(targetId)
       }))
 
-    it.effect.skipIf(executablePath === undefined)("reads as a headless one", () =>
+    // In Xrio Browser alone: only its GPU sandbox starts here, and without it
+    // the driver's switches leave a browser no GL, so no WebGL.
+    it.effect.skipIf(!xrioBrowser)("reads as a headless one", () =>
       Effect.gen(function*() {
         const headless = yield* read(true)
         const headed = yield* read(false)
-        // Only Xrio Browser's GPU sandbox starts here, and without it the
-        // driver's switches leave a browser no GL, so this needs Xrio Browser.
-        const noWebGl =
-          "no WebGL: on Linux, only Xrio Browser's GPU sandbox starts here, and the driver's switches leave a browser without it no GL"
-        assert.isNotNull(headed.surfaces["webgl"], noWebGl)
-        assert.isNotNull(headed.surfaces["webgl2"], noWebGl)
+        assert.isNotNull(headed.surfaces["webgl"], "no WebGL")
+        assert.isNotNull(headed.surfaces["webgl2"], "no WebGL")
         assert.deepStrictEqual(headed.surfaces, headless.surfaces)
         // On X11, Chrome makes a window exactly the size of a screen one
         // pixel smaller, so that window managers do not take it for full

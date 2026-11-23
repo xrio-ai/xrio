@@ -10,6 +10,7 @@ import * as Page from "../src/Page.ts"
 import * as UserDataDir from "../src/UserDataDir.ts"
 import * as Launcher from "./Launcher.ts"
 import { browserScript } from "./StandInBrowser.ts"
+import { isXrioBrowser } from "./XrioBrowser.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -22,6 +23,9 @@ const executablePath = process.env["XRIO_BROWSER_PATH"]
  * asks for a dump ("thread ID 1 not found in process").
  */
 const crashesProcesses = process.env["XRIO_BROWSER_VARIANT"] !== "asan"
+
+/** Whether the browser is Xrio Browser, asked on Linux alone, where the cases of what only it does run. */
+const xrioBrowser = process.platform === "linux" && (await isXrioBrowser())
 
 const options = (path: string): Browser.LaunchOptions => ({
   executablePath: path,
@@ -159,8 +163,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  // Xrio Browser, which these tests run on Linux. Chrome writes dumps.
-  it.effect.skipIf(executablePath === undefined || process.platform !== "linux" || !crashesProcesses)(
+  // In Xrio Browser alone, on Linux: Chrome writes dumps.
+  it.effect.skipIf(!xrioBrowser || !crashesProcesses)(
     "writes no crash dump while a Session is open",
     () =>
       Effect.gen(function*() {
@@ -228,13 +232,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  // On Linux, these tests run Xrio Browser, which this case checks. CI's
+  // In Xrio Browser alone, on Linux: Chrome keeps the limit it inherits. CI's
   // runner containers start every process with an unlimited core size limit,
   // from their Docker daemon, which a crashing process would otherwise use.
   // The limit is 1 byte, not 0, so that a core pattern piping to a collector
   // starts none (`do_coredump`). Launched with a hard limit of 0, the browser
   // keeps 0, and this case fails.
-  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+  it.effect.skipIf(!xrioBrowser)(
     "starts every process with a core size limit of 1 byte",
     () =>
       Effect.gen(function*() {
@@ -277,6 +281,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
+  // In Xrio Browser alone, on Linux: Chrome keeps a BrowserContext's storage
+  // in memory. The two cases after it check, in either browser, that a later
+  // launch removes what a killed one left, which in Xrio Browser includes
+  // the Session's storage this case checks.
+  it.effect.skipIf(!xrioBrowser)(
+    "keeps a Session's storage on disk, in a directory of its own, which outlives its killed browser",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const launched = yield* Launcher.start(executablePath ?? "", process.env)
+        const directory = `${launched.userDataDir}/Xrio Sessions/${launched.browserContextId}`
+        assert.isNotEmpty(yield* fileSystem.readDirectory(directory), "the Session stored data on disk")
+        // The browser alone, while its launcher still holds the directory,
+        // which another file's launch would otherwise remove.
+        yield* Launcher.killBrowser(launched)
+        assert.isNotEmpty(yield* fileSystem.readDirectory(directory), "the killed browser's Session left its storage")
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined)(
     "removes, as it starts, what a browser killed with its launcher left, and leaves a running browser's",
     () =>
@@ -284,17 +307,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const fileSystem = yield* FileSystem.FileSystem
         const killed = yield* Launcher.start(executablePath ?? "", process.env)
         const running = yield* Launcher.start(executablePath ?? "", process.env)
-        // The browser first, so that neither cleans up, and its storage is
-        // checked while the launcher still holds the directory, which
-        // another file's launch would otherwise remove.
-        yield* Launcher.killBrowser(killed)
-        if (process.platform === "linux") {
-          // Xrio Browser, which these tests run on Linux, keeps a
-          // BrowserContext's storage on disk, in a directory of its own.
-          const left = yield* fileSystem.stat(`${killed.userDataDir}/Xrio Sessions/${killed.browserContextId}`)
-          assert.strictEqual(left.type, "Directory", "the killed browser's BrowserContext left its storage")
-        }
-        yield* Launcher.killLauncher(killed)
+        yield* Launcher.kill(killed)
 
         const browser = yield* Browser.launch(options(executablePath ?? ""))
         assert.isFalse(yield* fileSystem.exists(killed.launchDirectory))
@@ -312,12 +325,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // launch removes what this one leaves for its own launch to remove.
         const { environment } = yield* Launcher.temporaryDirectory
         const killed = yield* Launcher.start(executablePath ?? "", environment)
-        if (process.platform === "linux") {
-          const stored = yield* fileSystem.readDirectory(
-            `${killed.userDataDir}/Xrio Sessions/${killed.browserContextId}`
-          )
-          assert.isNotEmpty(stored, "the Session stored data on disk")
-        }
         // As a SIGKILL of the Engine alone does, and a supervisor that starts
         // it again at once: the browser is still closing, which takes seconds
         // when the disk is busy. The launch does not wait for it.

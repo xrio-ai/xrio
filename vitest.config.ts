@@ -33,7 +33,11 @@ const integrationTest = {
 // wrapper that runs Chrome for Testing with --disable-field-trial-config. On
 // Linux, a browser other than Xrio Browser cannot start its GPU sandbox, and
 // the driver's switches then leave it no WebGL, so the headed test, which
-// expects WebGL, needs Xrio Browser there. Tests of browsers with windows run
+// expects WebGL, runs in Xrio Browser alone there; so do the driver's tests
+// of what only Xrio Browser does on Linux: its core size limit, its crash
+// dumps, and a Session's storage on disk, with its downloads in it. Each
+// file asks the browser whether it is Xrio Browser
+// (packages/driver/test/XrioBrowser.ts). Tests of browsers with windows run
 // on Linux with Xvfb on the PATH. Parity tests check Xrio Browser's patches, so
 // they need a build of Xrio Browser in XRIO_BROWSER_PATH: they fail without
 // it, and other browsers fail them. Persona tests check what Xrio Browser

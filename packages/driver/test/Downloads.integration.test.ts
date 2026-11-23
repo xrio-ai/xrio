@@ -9,8 +9,12 @@ import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
 import { makeTestServer } from "./TestServer.ts"
+import { isXrioBrowser } from "./XrioBrowser.ts"
 
 const executablePath = process.env["XRIO_BROWSER_PATH"]
+
+/** Whether the browser is Xrio Browser, asked on Linux alone, where the cases of what only it does run. */
+const xrioBrowser = process.platform === "linux" && (await isXrioBrowser())
 
 /** Waits for the triggered download, ignoring terminal updates from earlier ones. */
 const download = Effect.fn("Downloads.download")(function*(page: Page.Page, trigger: Effect.Effect<unknown, unknown>) {
@@ -182,9 +186,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
   // read-only; as root they could. Where this process's temporary directory
   // is too long for the launch's to take the browser's socket, the browser
   // keeps the inherited one, as `Browser.temporaryEnvironment` says, and the
-  // case has nothing to check.
+  // case has nothing to check. In Xrio Browser alone, which keeps a Session's
+  // storage, and its downloads, in a directory of the Session's own: Chrome
+  // keeps a Session's storage in memory and writes its downloads to the
+  // browser's Downloads directory.
   it.effect.skipIf(
-    executablePath === undefined || process.platform !== "linux" || process.getuid?.() === 0 || !launchTemporaryFits()
+    !xrioBrowser || process.getuid?.() === 0 || !launchTemporaryFits()
   )(
     "keeps a download's first file in the launch's directory when its Session's storage cannot take it",
     () =>
@@ -221,7 +228,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
       })
   )
 
-  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+  // In Xrio Browser alone, which keeps a Session's downloads in its storage.
+  it.effect.skipIf(!xrioBrowser)(
     "removes a completed download with its Session while another Session stays open",
     () =>
       Effect.gen(function*() {
