@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Option, Random } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
+import * as HitTest from "../src/HitTest.ts"
 import * as Input from "../src/Input.ts"
 import * as IsolatedWorld from "../src/IsolatedWorld.ts"
 import * as Page from "../src/Page.ts"
@@ -25,6 +26,10 @@ const openPage = Effect.gen(function*() {
 })
 
 const maxWait = "10 seconds"
+
+/** Whether `lines`, what ten clicks reached as a page logs it, are each a trusted click on one of `reached`. */
+const all = (lines: ReadonlyArray<string>, ...reached: ReadonlyArray<string>) =>
+  lines.length === 10 && lines.every((line) => reached.some((id) => line === `${id} true`))
 
 /** Opens the input page, loaded, with what reads its document. */
 const inputPage = Effect.gen(function*() {
@@ -70,6 +75,9 @@ const scrolledTo = (page: Page.Page) =>
     Effect.map(({ cssVisualViewport: { pageX, pageY } }) => ({ x: pageX, y: pageY }))
   )
 
+/** A hand on `page` that sends its input at once, as a hand does without Humanize. */
+const instant = (page: Page.Page) => Input.makeHand(page, { humanize: false })
+
 /** The document once no navigation the page asked for is still on its way, within `maxWait`. */
 const settled = (snapshot: Page.CurrentDocument) =>
   Effect.gen(function*() {
@@ -99,14 +107,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.click(page, { selector: "#button" })
+        yield* Input.click(yield* instant(page), { selector: "#button" })
         assert.deepStrictEqual((yield* logged(page)).map((line) => line.split(" ").slice(0, 3).join(" ")), [
           "mousedown button true",
           "mouseup button true",
           "click button true"
         ])
         assert.strictEqual((yield* scrolledTo(page)).y, 0)
-        yield* Input.click(page, { selector: "#far" })
+        yield* Input.click(yield* instant(page), { selector: "#far" })
         assert.include(yield* logged(page), "click far true    ")
         assert.isAbove((yield* scrolledTo(page)).y, 2_000)
       })
@@ -117,10 +125,238 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.click(page, { selector: "#button" })
+        yield* Input.click(yield* instant(page), { selector: "#button" })
         assert.deepStrictEqual((yield* pointerLogged(page)).filter((line) => line.startsWith("pointerdown")), [
           "pointerdown 0.5"
         ])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "ends a scroll over an element with the element in view, should the wheel have taken it out of view",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-out-of-view`, { maxWait })
+        // 600 pixels down, which takes the element, 20 below the page's top, out of view above it; it is brought
+        // back, to the page's top.
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(600),
+          notch: Input.WheelNotch.make(120),
+          over: { selector: "#target" }
+        })
+        assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
+        // An element that takes itself out of the document as the wheel turns is left gone, and the scroll succeeds.
+        yield* Page.navigate(page, `${server.origin}/input-out-of-view-gone`, { maxWait })
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(600),
+          notch: Input.WheelNotch.make(120),
+          over: { selector: "#target" }
+        })
+        assert.isAbove((yield* scrolledTo(page)).y, 0)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "lands each Humanized click where a press reaches its target: on what the page shows of a target it clips, anywhere on a target whose center shows a child, off what the page lays on it as the pointer comes, off its scroll bar and off a frame over it, or else at its own point",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        // Ten clicks on the page's target, each with a hand of its own, its landing drawn from a seed of its own: what
+        // each reached, as the page logs it.
+        const clicksOn = (path: string, selector: string, frame?: string) =>
+          Effect.gen(function*() {
+            yield* Page.navigate(page, `${server.origin}${path}`, { maxWait })
+            const world = yield* IsolatedWorld.make(page)
+            for (const seed of Array.from({ length: 10 }, (_, index) => `landing-${index}`)) {
+              // The pointer off the target first, so that what the page shows as it comes shows as each click comes.
+              yield* page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 })
+              yield* Effect.gen(function*() {
+                yield* Input.click(
+                  yield* Input.makeHand(page, { humanize: true, world }),
+                  frame === undefined ? { selector } : { selector, frame }
+                )
+              }).pipe(Random.withSeed(seed))
+            }
+            const html = yield* Page.content(page)
+            return (/<pre id="clicks"[^>]*>([^<]*)<\/pre>/.exec(html)?.[1] ?? "").split("\n").filter((line) =>
+              line !== ""
+            )
+          })
+        const clipped = yield* clicksOn("/input-clipped", "#clipped")
+        const labelled = yield* clicksOn("/input-labelled", "#labelled")
+        const covered = yield* clicksOn("/input-covered-on-hover", "#covered")
+        const second = yield* clicksOn("/input-second-on-hover", ".pick")
+        const scrolling = yield* clicksOn("/input-scroll-box", "#scrolling")
+        const underFrame = yield* clicksOn("/input-frame-over", "#under-frame")
+        const mirrored = yield* clicksOn("/input-mirrored-frame", "#inner", "#mirrored")
+        const inShadow = yield* clicksOn("/input-frame-in-shadow", "#shadow-host")
+        const scaled = yield* clicksOn("/input-scaled-scroll-box", "#scaled")
+        const turned = yield* clicksOn("/input-turned-scroll-box", "#turned")
+        const bordered = yield* clicksOn("/input-bordered-frame", "#bordered")
+        const pathed = yield* clicksOn("/input-pathed-scroll-box", "#pathed")
+        // Each case, reported together, so that one that fails names every other that does.
+        assert.deepStrictEqual({
+          // A button 200 wide below a page's height of room, of which the page shows a strip 10 wide.
+          clipped: all(clipped, "clipped"),
+          // A button whose center shows its label: every click reaches the button, and not every one through the
+          // label.
+          labelled: all(labelled, "labelled", "label") && labelled.includes("labelled true"),
+          // A button whose box lays a cover over its left part once the pointer is over it.
+          covered: all(covered, "covered"),
+          // A button whose selector, once the pointer is over its box, first matches another laid over its left
+          // part: every click reaches the button the click aimed at.
+          second: all(second, "shown"),
+          // A box with its own scroll bar, which takes a press there and gives no click: every click reaches the box
+          // or what it holds.
+          scrolling: all(scrolling, "scrolling", "scrolling-content"),
+          // A button with a frame laid over its left part, where a press goes into the frame.
+          underFrame: all(underFrame, "under-frame"),
+          // A button clipped to a strip, in a frame drawn mirrored, which the world does not read: pressed at its own
+          // point.
+          mirrored: all(mirrored, "inner"),
+          // An element drawn by its open shadow root, which lays a frame over its left part.
+          inShadow: all(inShadow, "shadow-host"),
+          // A box with its own scroll bar, drawn at half its size.
+          scaled: all(scaled, "scaled", "scaled-content"),
+          // A box with its own scroll bar, drawn turned half round, which puts the bar at its top.
+          turned: all(turned, "turned", "turned-content"),
+          // A frame whose own point is on its border, where a press is the frame element's, and not its document's.
+          bordered: all(bordered, "bordered"),
+          // The same turned box, turned by a motion path.
+          pathed: all(pathed, "pathed", "pathed-content")
+        }, {
+          clipped: true,
+          labelled: true,
+          covered: true,
+          second: true,
+          scrolling: true,
+          underFrame: true,
+          mirrored: true,
+          inShadow: true,
+          scaled: true,
+          turned: true,
+          bordered: true,
+          pathed: true
+        })
+      }),
+    // Twelve cases of ten clicks, each at a person's pace.
+    300_000
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "tests a landing against the very node the driver aimed at, whatever else its selector matches",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-picked-twice`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        // The wrapper, first of the class "pick", is 300 to 500 across and 200 to 280 down; the button in it, of the
+        // class too, 300 to 500 and 220 to 260.
+        const { root } = yield* page.send("DOM.getDocument", {})
+        const wrapper = yield* Page.querySelector(page, root.nodeId, "div.pick")
+        const button = yield* Page.querySelector(page, root.nodeId, "button.pick")
+        const test = (nodeId: number, x: number, y: number) =>
+          Effect.scoped(Effect.gen(function*() {
+            return yield* world.callOn(yield* world.holdNode(nodeId), HitTest.landsOn, [x, y])
+          }))
+        assert.deepStrictEqual(yield* test(button, 400, 240), Option.some("on"))
+        // The wrapper's own part, which the selector's first match would take for the target.
+        assert.deepStrictEqual(yield* test(button, 400, 205), Option.some("off"))
+        assert.deepStrictEqual(yield* test(wrapper, 400, 205), Option.some("on"))
+        assert.deepStrictEqual(yield* test(wrapper, 400, 240), Option.some("on"))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "refuses a scroll's reference to its element once the element's document has gone, it has left the document, or it renders no box, as the scroll passes over",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        // The same site, the other, whose page has a renderer of its own, the element taken out of the document, and
+        // the element left in it with no box.
+        const cases = [
+          [server.origin, "Cannot find context with specified id"],
+          [server.origin.replace("127.0.0.1", "localhost"), "Cannot find context with specified id"],
+          [`document.getElementById("target").remove()`, "Node is detached from document"],
+          [`document.getElementById("target").style.display = "none"`, "Node does not have a layout object"]
+        ] as const
+        for (const [change, refusal] of cases) {
+          yield* Page.navigate(page, `${server.origin}/input-out-of-view`, { maxWait })
+          const { root } = yield* page.send("DOM.getDocument", {})
+          const nodeId = yield* Page.querySelector(page, root.nodeId, "#target")
+          const { object } = yield* page.send("DOM.resolveNode", { nodeId })
+          yield* change.startsWith("http")
+            ? Page.navigate(page, `${change}/input-out-of-view`, { maxWait })
+            : page.send("Runtime.evaluate", { expression: change })
+          const refused = yield* Effect.flip(
+            page.send("DOM.scrollIntoViewIfNeeded", { objectId: object.objectId ?? "" })
+          )
+          assert.strictEqual(refused._tag === "CdpProtocolError" ? refused.message : refused._tag, refusal)
+        }
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "moves, types and scrolls at a person's pace with Humanize, each event trusted, in order and on device pixels",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* inputPage
+        const world = yield* IsolatedWorld.make(page)
+        // The hand made, and its input sent, with seeded draws.
+        yield* Effect.gen(function*() {
+          const hand = yield* Input.makeHand(page, { humanize: true, world })
+          yield* Input.click(hand, { selector: "#field" })
+          yield* Input.typeText(hand, "Ab 1!")
+          yield* Input.scroll(hand, world, {
+            x: Input.ScrollDistance.make(0),
+            y: Input.ScrollDistance.make(250),
+            notch: Input.WheelNotch.make(100)
+          })
+        }).pipe(Random.withSeed("pace"))
+        const pointer = yield* pointerLogged(page)
+        const pressedAt = pointer.indexOf("pointerdown 0.5")
+        assert.isAbove(pressedAt, 0)
+        // The pointer travels to the field along a path, not in one jump: how many moves depends on the machine's
+        // pace, which the unit test turns on a clock of its own.
+        const moves = pointer.slice(0, pressedAt).filter((line) => line.startsWith("pointermove"))
+        assert.isAtLeast(moves.length, 2)
+        // Each move on whole device pixels, as a mouse reports its place: one device pixel is a CSS pixel here.
+        for (const move of moves) {
+          const [, x, y] = move.split(" ")
+          assert.isTrue(Number.isInteger(Number(x)) && Number.isInteger(Number(y)), move)
+        }
+        // Every pointer move, press and release, every key's press and release, and every wheel event trusted.
+        const html = yield* Page.content(page)
+        assert.strictEqual(/<pre id="untrusted"[^>]*>([^<]*)<\/pre>/.exec(html)?.[1], "")
+        // The press and its release, then every key's press and release, then every notch: none of one before the
+        // last of the one before it, and every key that went down up again.
+        const lines = yield* logged(page)
+        const kinds = new Set(["mousedown", "mouseup", "keydown", "keyup", "wheel"])
+        const events = lines.map((line) => line.split(" ")[0] ?? "").filter((kind) => kinds.has(kind))
+        assert.match(events.join(" "), /^mousedown mouseup( key(down|up))+( wheel){3}$/)
+        assert.strictEqual(
+          events.filter((kind) => kind === "keyup").length,
+          events.filter((kind) => kind === "keydown").length
+        )
+        assert.isTrue(lines.findLast((line) => line.startsWith("input field"))?.endsWith(" Ab 1!"))
+        // The keys a typist's varying gaps apart, none under the gaps' floor, with room for a busy page.
+        const times = (/<pre id="key-times"[^>]*>([^<]*)<\/pre>/.exec(html)?.[1] ?? "").split("\n").filter((line) =>
+          line !== "" && !line.startsWith("Shift")
+        ).map((line) => Number(line.split(" ")[1]))
+        assert.lengthOf(times, 5)
+        const gaps = times.slice(1).map((at, index) => at - (times[index] ?? 0))
+        for (const gap of gaps) assert.isAtLeast(gap, 40, JSON.stringify(gaps))
+        assert.isAbove(new Set(gaps).size, 1)
+        // 250 pixels is two and a half notches, so three whole ones.
+        assert.strictEqual((yield* scrolledTo(page)).y, 300)
+        assert.lengthOf(pointer.filter((line) => line.startsWith("wheel") && line.includes(" 0 100 0 -120")), 3)
       })
   )
 
@@ -129,7 +365,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
           x: Input.ScrollDistance.make(0),
           y: Input.ScrollDistance.make(300),
           notch: Input.WheelNotch.make(120)
@@ -157,8 +393,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.click(page, { selector: "#thin" })
-        yield* Input.click(page, { selector: "#thin-mirrored" })
+        yield* Input.click(yield* instant(page), { selector: "#thin" })
+        yield* Input.click(yield* instant(page), { selector: "#thin-mirrored" })
         const clicks = (yield* logged(page)).filter((line) => line.startsWith("click ")).map((line) =>
           line.split(" ").slice(0, 2).join(" ")
         )
@@ -171,7 +407,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
           x: Input.ScrollDistance.make(0),
           y: Input.ScrollDistance.make(120),
           notch: Input.WheelNotch.make(120),
@@ -214,7 +450,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           [{ selector: "#inner", frame: "iframe[[" }, "InvalidSelector: iframe[["]
         ]
         for (const [element, expected] of cases) {
-          const error = yield* Effect.flip(Input.click(page, element))
+          const error = yield* Effect.flip(Input.click(yield* instant(page), element))
           const detail = error._tag === "ElementUnavailable"
             ? error.message
             : error._tag === "InvalidSelector"
@@ -250,8 +486,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.click(page, { selector: "#field" })
-        yield* Input.typeText(page, "Ab 1!é")
+        yield* Input.click(yield* instant(page), { selector: "#field" })
+        yield* Input.typeText(yield* instant(page), "Ab 1!é")
         const lines = (yield* logged(page)).filter((line) => !line.startsWith("mouse") && !line.startsWith("click"))
         for (const line of lines) assert.match(line, /^\w+ field true /, line)
         // Each line ends with the field's value as the event found it.
@@ -278,17 +514,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.click(page, { selector: "#field" })
+        yield* Input.click(yield* instant(page), { selector: "#field" })
         // The field's next element that takes the focus is the link.
-        yield* Input.typeText(page, "a\tb")
+        yield* Input.typeText(yield* instant(page), "a\tb")
         const keyDowns = (yield* logged(page)).filter((line) => line.startsWith("keydown "))
         assert.deepStrictEqual(keyDowns, [
           "keydown field true a KeyA 65 ",
           "keydown field true Tab Tab 9 a",
           "keydown link true b KeyB 66 "
         ])
-        yield* Input.click(page, { selector: "#field" })
-        yield* Input.typeText(page, "\r\n\n\r")
+        yield* Input.click(yield* instant(page), { selector: "#field" })
+        yield* Input.typeText(yield* instant(page), "\r\n\n\r")
         const enters = (yield* logged(page)).filter((line) => line.startsWith("keydown field true Enter"))
         assert.strictEqual(enters.length, 3)
       })
@@ -300,8 +536,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
       Effect.gen(function*() {
         const { server, page, snapshot } = yield* inputPage
         const before = yield* snapshot()
-        yield* Input.click(page, { selector: "#search" })
-        yield* Input.typeText(page, "rivers\n")
+        yield* Input.click(yield* instant(page), { selector: "#search" })
+        yield* Input.typeText(yield* instant(page), "rivers\n")
         // The submission starts in a task of its own, so the page may not have committed yet; it is on its way.
         const after = yield* snapshot()
         assert.isTrue(after.navigating || after.loaderId !== before.loaderId)
@@ -320,23 +556,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // read can reach the page before the navigation reaches the browser, as for a link below, so each is waited
         // for until it stops.
         for (const selector of ["#no-content", "#attachment"]) {
-          yield* Input.click(page, { selector })
+          yield* Input.click(yield* instant(page), { selector })
           const after = yield* settled(snapshot)
           assert.strictEqual(after.loaderId, before.loaderId, selector)
         }
         // A link that downloads asks for no document, and an anchor stays within the document.
         for (const selector of ["#download", "#anchor"]) {
-          yield* Input.click(page, { selector })
+          yield* Input.click(yield* instant(page), { selector })
           const after = yield* snapshot()
           assert.deepStrictEqual([after.loaderId, after.navigating], [before.loaderId, false], selector)
         }
         // A link in a frame takes the frame, not the page.
-        yield* Input.click(page, { selector: "#inner-link", frame: "#frame" })
+        yield* Input.click(yield* instant(page), { selector: "#inner-link", frame: "#frame" })
         const afterFrame = yield* snapshot()
         assert.deepStrictEqual([afterFrame.loaderId, afterFrame.navigating], [before.loaderId, false])
         // A link's navigation is asked for before the click is answered. The browser holds a read until it commits
         // once the navigation has reached it, but a read can reach the page first, which then is on its way.
-        yield* Input.click(page, { selector: "#link" })
+        yield* Input.click(yield* instant(page), { selector: "#link" })
         const clicked = yield* snapshot()
         assert.isTrue(clicked.navigating || clicked.loaderId !== before.loaderId)
         const after = yield* arrival(snapshot)
@@ -355,7 +591,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* Page.navigate(page, `${server.origin}/input-next`, { maxWait })
         yield* Page.navigate(page, `${server.origin}/input`, { maxWait })
         const before = yield* snapshot()
-        yield* Input.click(page, { selector: "#back" })
+        yield* Input.click(yield* instant(page), { selector: "#back" })
         // The browser begins going back at once, and holds the read until the page it goes to commits.
         const after = yield* snapshot()
         assert.notStrictEqual(after.loaderId, before.loaderId)
@@ -369,9 +605,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.click(page, { selector: "#inner", frame: "#frame" })
-        yield* Input.click(page, { selector: "#inner-field", frame: "#frame" })
-        yield* Input.typeText(page, "ok")
+        yield* Input.click(yield* instant(page), { selector: "#inner", frame: "#frame" })
+        yield* Input.click(yield* instant(page), { selector: "#inner-field", frame: "#frame" })
+        yield* Input.typeText(yield* instant(page), "ok")
         const lines = (yield* logged(page)).filter((line) => line.startsWith("frame "))
         assert.deepStrictEqual(lines, [
           "frame click inner true  ",
@@ -392,9 +628,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const page = yield* openPage
         yield* Page.navigate(page, `${server.origin}/input-frames`, { maxWait })
         const nested = ["#outer", "#nested"]
-        yield* Input.click(page, { selector: "#inner", frame: nested })
-        yield* Input.click(page, { selector: "#inner-field", frame: nested })
-        yield* Input.typeText(page, "ok")
+        yield* Input.click(yield* instant(page), { selector: "#inner", frame: nested })
+        yield* Input.click(yield* instant(page), { selector: "#inner-field", frame: nested })
+        yield* Input.typeText(yield* instant(page), "ok")
         const lines = (yield* logged(page)).filter((line) => line.startsWith("frame "))
         assert.deepStrictEqual(lines, [
           "frame click inner true  ",
@@ -404,7 +640,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           "frame keydown inner-field true k o",
           "frame input inner-field true  ok"
         ])
-        const error = yield* Effect.flip(Input.click(page, { selector: "#absent", frame: nested }))
+        const error = yield* Effect.flip(Input.click(yield* instant(page), { selector: "#absent", frame: nested }))
         assert.strictEqual(
           error._tag === "ElementUnavailable" ? error.message : error._tag,
           "No element matches #absent in the frame #outer, then #nested"
@@ -420,7 +656,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const page = yield* openPage
         yield* Page.navigate(page, `${server.origin}/input-frames`, { maxWait })
         // The button runs past the frame's bottom, over the page's own button below the frame.
-        yield* Input.click(page, { selector: "#tall", frame: "#short" })
+        yield* Input.click(yield* instant(page), { selector: "#tall", frame: "#short" })
         const lines = yield* logged(page)
         assert.include(lines, "tall frame click tall true")
         assert.notInclude(lines, "click below true")
@@ -434,7 +670,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const server = yield* makeTestServer
         const page = yield* openPage
         yield* Page.navigate(page, `${server.origin}/input-xhtml`, { maxWait })
-        yield* Input.click(page, { selector: "#inner", frame: "#frame" })
+        yield* Input.click(yield* instant(page), { selector: "#inner", frame: "#frame" })
         assert.include(yield* logged(page), "frame click inner true  ")
       })
   )
@@ -444,7 +680,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
           x: Input.ScrollDistance.make(0),
           y: Input.ScrollDistance.make(300),
           notch: Input.WheelNotch.make(100),
@@ -455,13 +691,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           "scrolled box 300"
         )
         assert.strictEqual((yield* scrolledTo(page)).y, 0)
-        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
           x: Input.ScrollDistance.make(0),
           y: Input.ScrollDistance.make(600),
           notch: Input.WheelNotch.make(100)
         })
         assert.strictEqual((yield* scrolledTo(page)).y, 600)
-        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
           x: Input.ScrollDistance.make(0),
           y: Input.ScrollDistance.make(-200),
           notch: Input.WheelNotch.make(100)
@@ -482,8 +718,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const page = yield* openPage
         yield* Page.navigate(page, `${server.origin}/input-scrolling`, { maxWait })
         const world = yield* IsolatedWorld.make(page)
+        const hand = yield* instant(page)
         const scroll = (over: string | undefined, x: number, y: number) =>
-          Input.scroll(page, world, {
+          Input.scroll(hand, world, {
             x: Input.ScrollDistance.make(x),
             y: Input.ScrollDistance.make(y),
             notch: Input.WheelNotch.make(120),
@@ -530,8 +767,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const page = yield* openPage
         yield* Page.navigate(page, `${server.origin}/input-scrolling-more`, { maxWait })
         const world = yield* IsolatedWorld.make(page)
+        const hand = yield* instant(page)
         const scroll = (over: string, x: number, y: number) =>
-          Input.scroll(page, world, {
+          Input.scroll(hand, world, {
             x: Input.ScrollDistance.make(x),
             y: Input.ScrollDistance.make(y),
             notch: Input.WheelNotch.make(120),
@@ -680,7 +918,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     () =>
       Effect.gen(function*() {
         const { page } = yield* inputPage
-        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
           x: Input.ScrollDistance.make(500),
           y: Input.ScrollDistance.make(0),
           notch: Input.WheelNotch.make(100),
@@ -691,7 +929,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           "scrolled wide 500"
         )
         // The box's 2,000 pixels less its own 100.
-        yield* Input.scroll(page, yield* IsolatedWorld.make(page), {
+        yield* Input.scroll(yield* instant(page), yield* IsolatedWorld.make(page), {
           x: Input.ScrollDistance.make(0),
           y: Input.ScrollDistance.make(5_000),
           notch: Input.WheelNotch.make(100),

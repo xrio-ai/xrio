@@ -183,8 +183,9 @@ export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {
 /**
  * One of the request's actions could not be carried out on the page: its
  * element was not there, had no box to aim at, or was in a frame the action
- * cannot reach; a script threw, or returned a value JSON cannot hold or one
- * too large; or the page the request asks for is a PDF, whose text no action
+ * cannot reach; earlier input left the page with a button or a key down
+ * that the browser refused to release; a script threw, or returned a value
+ * JSON cannot hold or one too large; or the page the request asks for is a PDF, whose text no action
  * reaches; or it, or one the page goes to while the actions run, by an action
  * or on its own, is a page whose body was read and that the browser could not
  * be given, as one too long to hand back; the request's `actions` give which

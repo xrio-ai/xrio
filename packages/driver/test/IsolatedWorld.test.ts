@@ -61,7 +61,23 @@ interface Behavior {
   readonly described?: Answer | undefined
   /** Told of each command as the browser receives it, before it answers. */
   readonly received?: (command: SentCommand) => void
+  /** The answer to a node's resolving in a world's context: by default, the node's handle `N<context>`. */
+  readonly resolved?: (contextId: number) => Answer
+  /** The answer to `callOn`'s call on a world's global object, or none: by default, the value `"called"`. */
+  readonly calledOnNode?: (global: string) => Answer | undefined
 }
+
+/** The parameters of `callOn`'s call among `sent`, failing the test without one. */
+const callOnNodeOf = (sent: ReadonlyArray<SentCommand>) => {
+  const call = sent.find(callsOnNode)
+  if (call === undefined) return assert.fail("no call on a node was sent")
+  return paramsOf(call)
+}
+
+/** Whether a command is `callOn`'s call, on a world's global with a node as its first argument. */
+const callsOnNode = (command: SentCommand) =>
+  command.method === "Runtime.callFunctionOn" &&
+  String(paramsOf(command)["functionDeclaration"]).includes(".apply(node")
 
 /**
  * A page opened with `Page.open` on a fake browser that answers as
@@ -92,8 +108,16 @@ const setUp = (behavior: Behavior = {}, options: IsolatedWorld.IsolatedWorldOpti
             ? remote({ type: "object", objectId: `G${contextId}` })
             : behavior.found(contextId)
         }
+        case "DOM.resolveNode": {
+          const contextId = Number(params["executionContextId"])
+          return behavior.resolved?.(contextId) ??
+            { result: { object: { type: "object", subtype: "node", objectId: `N${contextId}` } } }
+        }
         case "Runtime.callFunctionOn": {
           const objectId = String(params["objectId"])
+          if (callsOnNode(command)) {
+            return behavior.calledOnNode === undefined ? valued("called") : behavior.calledOnNode(objectId)
+          }
           if (runsCallersCode(command)) return behavior.ran === undefined ? json(42) : behavior.ran(objectId)
           if (callsWriter(command)) return "described" in behavior ? behavior.described : valued("{}")
           // The world's own setup on its global object: its console, then its writer.
@@ -301,6 +325,179 @@ describe("IsolatedWorld", () => {
       assert.strictEqual(creations(sent), 2)
       assert.strictEqual(sent.filter((command) => command.method === "Runtime.addBinding").length, 4)
       assert.deepStrictEqual(ranOn(sent), ["W1", "W1", "W1", "W2"])
+    }))
+
+  it.effect("holds a node in a group of its own, calls on it through the world's global, and lets go of the group", () =>
+    Effect.gen(function*() {
+      const { world, sent } = yield* setUp()
+      const value = yield* Effect.scoped(Effect.gen(function*() {
+        const held = yield* world.holdNode(5)
+        return yield* world.callOn(held, "function (a) { return a }", [7])
+      }))
+      assert.deepStrictEqual(value, Option.some("called"))
+      const resolve = firstOf(sent, "DOM.resolveNode")
+      assert.deepStrictEqual([resolve["nodeId"], resolve["executionContextId"]], [5, 1])
+      const call = callOnNodeOf(sent)
+      // On the world's own global, so that the browser refuses a node of any other world.
+      assert.strictEqual(call["objectId"], "G1")
+      assert.deepStrictEqual(call["arguments"], [{ objectId: "N1" }, { value: 7 }])
+      // Whatever it returns or throws held in the node's own group, released with it as the holding scope closes.
+      assert.strictEqual(call["objectGroup"], resolve["objectGroup"])
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }))
+      assert.strictEqual(firstOf(sent, "Runtime.releaseObjectGroup")["objectGroup"], resolve["objectGroup"])
+    }))
+
+  it.effect("fails a hold whose world's context has gone with its document, and makes the world again for the next", () =>
+    Effect.gen(function*() {
+      const { world, sent } = yield* setUp({
+        resolved: (contextId) =>
+          contextId === 1 ? contextGone : { result: { object: { type: "object", objectId: `N${contextId}` } } }
+      })
+      yield* world.evaluate("1")
+      // The node the id named went with the document: this hold fails, and resolves nothing in another world.
+      const first = yield* Effect.flip(Effect.scoped(world.holdNode(5)))
+      assert.strictEqual(first._tag, "DocumentLeft")
+      assert.strictEqual(sent.filter((command) => command.method === "DOM.resolveNode").length, 1)
+      // The next hold, of a node of the document now, makes the world again there.
+      const value = yield* Effect.scoped(Effect.gen(function*() {
+        return yield* world.callOn(yield* world.holdNode(6), "function () { return 1 }", [])
+      }))
+      assert.deepStrictEqual(value, Option.some("called"))
+      assert.strictEqual(creations(sent), 2)
+      assert.strictEqual(callOnNodeOf(sent)["objectId"], "G2")
+    }))
+
+  it.effect("lets go of a world whose context a call found gone, so that the next hold makes it again", () =>
+    Effect.gen(function*() {
+      const { world, sent } = yield* setUp({
+        calledOnNode: (global) => global === "G1" ? contextGone : valued("again")
+      })
+      const first = yield* Effect.flip(Effect.scoped(Effect.gen(function*() {
+        return yield* world.callOn(yield* world.holdNode(5), "function () { return 1 }", [])
+      })))
+      assert.strictEqual(first._tag, "DocumentLeft")
+      // The next click's hold, in the document now, makes the world again and calls through its global.
+      const value = yield* Effect.scoped(Effect.gen(function*() {
+        return yield* world.callOn(yield* world.holdNode(6), "function () { return 1 }", [])
+      }))
+      assert.deepStrictEqual(value, Option.some("again"))
+      assert.strictEqual(creations(sent), 2)
+    }))
+
+  it.effect("reports a refusal that came past the call's time as its timeout", () =>
+    Effect.gen(function*() {
+      const turned = yield* Clock.Clock
+      const late: Clock.Clock = {
+        currentTimeMillisUnsafe: () => turned.currentTimeMillisUnsafe(),
+        currentTimeMillis: turned.currentTimeMillis,
+        currentTimeNanosUnsafe: () => turned.currentTimeNanosUnsafe(),
+        currentTimeNanos: turned.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => turned.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: turned.monotonicTimeNanos,
+        sleep: () => Effect.never
+      }
+      const sentCall: { command?: SentCommand } = {}
+      const { world, browser } = yield* setUp({
+        received: (command) => {
+          if (callsOnNode(command)) sentCall.command = command
+        },
+        calledOnNode: () => undefined
+      })
+      const calling = yield* Effect.forkChild(Effect.scoped(Effect.gen(function*() {
+        const held = yield* world.holdNode(5)
+        return yield* world.callOn(held, "function () { return 1 }", [], { timeout: "10 millis" }).pipe(
+          Effect.provideService(Clock.Clock, late)
+        )
+      })))
+      while (sentCall.command === undefined) yield* Effect.yieldNow
+      const call = sentCall.command
+      // The browser's refusal, as for a context gone, comes at 11 ms, the call's timer still asleep.
+      yield* TestClock.adjust("11 millis")
+      yield* browser.reply({
+        id: call.id,
+        error: { code: -32000, message: "Cannot find context with specified id" },
+        sessionId: "S1"
+      })
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }))
+      const ended = calling.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isFailure(ended), String(ended))
+      if (ended !== undefined && Exit.isFailure(ended)) {
+        assert.include(String(ended.cause), "CdpTimeout")
+      }
+    }))
+
+  it.effect("lets go of the node's group when the hold is cut short while the node is resolved", () =>
+    Effect.gen(function*() {
+      const { world, sent } = yield* setUp({ unanswered: new Set(["DOM.resolveNode"]) })
+      const holding = yield* Effect.forkChild(Effect.scoped(world.holdNode(5)))
+      while (!sent.some((command) => command.method === "DOM.resolveNode")) yield* Effect.yieldNow
+      yield* Fiber.interrupt(holding)
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }))
+      assert.strictEqual(
+        firstOf(sent, "Runtime.releaseObjectGroup")["objectGroup"],
+        firstOf(sent, "DOM.resolveNode")["objectGroup"]
+      )
+    }))
+
+  it.effect("holds as long as told to, the world's making included, past the connection's own 30 seconds", () =>
+    Effect.gen(function*() {
+      // Each in a world of its own, so that neither waits on the other's making.
+      const endless = yield* setUp({ unanswered: new Set(["Page.createIsolatedWorld"]) })
+      const minute = yield* setUp({ unanswered: new Set(["Page.createIsolatedWorld"]) })
+      const holdingEndlessly = yield* Effect.forkChild(
+        Effect.scoped(endless.world.holdNode(5, { timeout: Duration.infinity }))
+      )
+      const holdingAMinute = yield* Effect.forkChild(Effect.scoped(minute.world.holdNode(5, { timeout: "60 seconds" })))
+      yield* TestClock.adjust("31 seconds")
+      assert.isUndefined(holdingEndlessly.pollUnsafe())
+      assert.isUndefined(holdingAMinute.pollUnsafe())
+      yield* TestClock.adjust("30 seconds")
+      const ended = holdingAMinute.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isFailure(ended), String(ended))
+      assert.isUndefined(holdingEndlessly.pollUnsafe())
+    }))
+
+  it.effect("takes no answer that comes past a call's timeout, however late its timer, and sends none past it", () =>
+    Effect.gen(function*() {
+      // The test's clock, but for its timers, which never wake, as a timer the scheduler is late with.
+      const turned = yield* Clock.Clock
+      const late: Clock.Clock = {
+        currentTimeMillisUnsafe: () => turned.currentTimeMillisUnsafe(),
+        currentTimeMillis: turned.currentTimeMillis,
+        currentTimeNanosUnsafe: () => turned.currentTimeNanosUnsafe(),
+        currentTimeNanos: turned.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => turned.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: turned.monotonicTimeNanos,
+        sleep: () => Effect.never
+      }
+      const sentCall: { command?: SentCommand } = {}
+      const { world, browser } = yield* setUp({
+        received: (command) => {
+          if (callsOnNode(command)) sentCall.command = command
+        },
+        calledOnNode: () => undefined
+      })
+      const answered = yield* Effect.forkChild(Effect.scoped(Effect.gen(function*() {
+        const held = yield* world.holdNode(5)
+        return yield* world.callOn(held, "function () { return 1 }", [], { timeout: "10 millis" }).pipe(
+          Effect.provideService(Clock.Clock, late)
+        )
+      })))
+      while (sentCall.command === undefined) yield* Effect.yieldNow
+      const call = sentCall.command
+      // The answer comes at 11 ms, the call's timer still asleep.
+      yield* TestClock.adjust("11 millis")
+      yield* browser.reply({ id: call.id, result: { result: { type: "string", value: "late" } }, sessionId: "S1" })
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }))
+      const ended = answered.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isFailure(ended), String(ended))
+      // With no time at all, the call sends nothing.
+      const { world: none, sent } = yield* setUp()
+      const failed = yield* Effect.flip(Effect.scoped(Effect.gen(function*() {
+        return yield* none.callOn(yield* none.holdNode(5), "function () { return 1 }", [], { timeout: 0 })
+      })))
+      assert.strictEqual(failed._tag, "CdpTimeout")
+      assert.isFalse(sent.some(callsOnNode))
     }))
 
   it.effect("takes the world only from a context that has its binding", () =>

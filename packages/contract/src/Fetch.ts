@@ -129,12 +129,12 @@ const defaultDistance = Effect.succeed(0)
 /**
  * One step on the page: input, sent as a person's input, which the page reads
  * as trusted events, with no script in the page's own world for it, though a
- * scroll reads where the page's boxes have scrolled to in a world of the
- * Session's own beside the page's, which the page's script cannot reach,
- * made with the one exception `script` names below; a wait, which sends
- * nothing; or a script of the caller's, run apart from the
- * page's own scripts, whose own events, as an `element.click()` dispatches,
- * the page reads as untrusted:
+ * scroll reads where the page's boxes have scrolled to, and with Humanize a
+ * click tests where it lands, in a world of the Session's own beside the
+ * page's, which the page's script cannot reach, made with the one exception
+ * `script` names below; a wait, which sends nothing; or a script of the
+ * caller's, run apart from the page's own scripts, whose own events, as an
+ * `element.click()` dispatches, the page reads as untrusted:
  *
  * - `click`: a click with the left mouse button on the element, scrolled into
  *   view first if it is not: at its center when its whole box is on screen,
@@ -146,7 +146,12 @@ const defaultDistance = Effect.succeed(0)
  *   a box with neither, as one less than a pixel wide or one drawn turned or
  *   mirrored, the point as it is, between pixels. It lands on whatever
  *   the page shows at that point, as a person's does, an element laid over it
- *   included.
+ *   included. With Humanize, it lands about that point, only where the
+ *   browser's hit test finds a press would reach the element, and otherwise
+ *   at that point. An element in a frame, which the hit test does not read,
+ *   is pressed at that point. What lies inside a closed shadow root over the
+ *   landing is read as the root's host. What the page changes between the
+ *   last test and the press can still take the press elsewhere.
  * - `type`: a click on the element as `click` makes, then `text`, a key on the
  *   US keyboard layout, which every Session presents, for each character it
  *   has one for, Shift included; a line break presses Enter, which can submit
@@ -184,7 +189,10 @@ const defaultDistance = Effect.succeed(0)
  *   so a scroll can end short of the distance asked. A page whose own script
  *   puts a box back, keeps its `scroll` events from other listeners, or
  *   scrolls or restyles a box as a notch comes can steer the wheel, and then
- *   more than one notch can reach another box.
+ *   more than one notch can reach another box. A scroll over an element ends
+ *   with the element in view: should the wheel have taken it out of view, it
+ *   is brought back into view, as for a click, unless it has gone with its
+ *   document, been taken out of the document, or renders no box.
  * - `wait`: until `for` holds, a `WaitCondition` as the request's `waitFor`
  *   takes, checked from the action on; a quiet network counts the page's
  *   requests from before it was asked for.
@@ -215,7 +223,11 @@ const defaultDistance = Effect.succeed(0)
  * An element that is not there when its action comes, has no box to aim at,
  * or is in a frame the action cannot reach, of another site or sandboxed,
  * fails the Fetch with `ActionFailed`: an action does not wait for its
- * element, so a `wait` for it goes before it.
+ * element, so a `wait` for it goes before it. So does a click, typing or a
+ * scroll once input, cut short or failed, left the page with a button or a
+ * key down that the browser refused to release, twice, as the page would
+ * not read what the action sends as it says: the action sends no press,
+ * move, wheel or text after that.
  *
  * A script that throws, or whose promise rejects, fails the Fetch with
  * `ActionFailed`, whose `scriptError` has what it threw, with its stack when

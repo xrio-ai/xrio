@@ -279,6 +279,8 @@ export const prepare: (
   // the world the page's scripts share, which their code could reach. Made in the page's scope, so that it closes
   // with the page, not within an action's time, and sends nothing as it does.
   const scrollWorld = yield* IsolatedWorld.make(page, { closesWithPage: true })
+  // The hand that sends the page's input, which keeps where it left the pointer from one action to the next.
+  const hand = yield* Input.makeHand(page, { humanize: false })
   const steps: Array<Step> = []
   // The world the page's scripts share, made with the first, and what they return.
   let world: IsolatedWorld.IsolatedWorld | undefined
@@ -294,7 +296,7 @@ export const prepare: (
       description: string,
       send: (
         dispatching: Effect.Effect<void>
-      ) => Effect.Effect<void, Input.ElementUnavailable | WaitCondition.CheckError>
+      ) => Effect.Effect<void, Input.ElementUnavailable | Input.InputStuck | WaitCondition.CheckError>
     ): Step => ({
       description,
       input: true,
@@ -304,7 +306,7 @@ export const prepare: (
         const before = read.value
         const sent = yield* send(Effect.sync(() => reached("sent"))).pipe(
           Effect.catchTag(
-            "ElementUnavailable",
+            ["ElementUnavailable", "InputStuck"],
             (error) => Effect.fail(new ActionFailed({ message: `${description}: ${error.message}`, index }))
           ),
           Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
@@ -318,7 +320,7 @@ export const prepare: (
         steps.push(
           inputStep(
             `${name}, a click on ${Input.describe(action)}`,
-            (dispatching) => Input.click(page, action, dispatching)
+            (dispatching) => Input.click(hand, action, dispatching)
           )
         )
         break
@@ -329,7 +331,7 @@ export const prepare: (
           `${name}, typing into ${Input.describe(action)}`,
           // Sent once the text starts to go, not while the click that focuses the element does.
           (dispatching) =>
-            Input.click(page, action).pipe(Effect.andThen(Input.typeText(page, action.text, dispatching)))
+            Input.click(hand, action).pipe(Effect.andThen(Input.typeText(hand, action.text, dispatching)))
         ))
         break
       }
@@ -344,7 +346,7 @@ export const prepare: (
         steps.push(inputStep(
           `${name}, a scroll${over === undefined ? "" : ` over ${Input.describe(over)}`}`,
           (dispatching) =>
-            Input.scroll(page, scrollWorld, {
+            Input.scroll(hand, scrollWorld, {
               x: Input.ScrollDistance.make(x),
               y: Input.ScrollDistance.make(y),
               notch: wheelNotch[os],

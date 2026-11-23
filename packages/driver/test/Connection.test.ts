@@ -51,6 +51,22 @@ describe("Connection", () => {
       assert.strictEqual(version.product, "Chrome/156.0.8078.80")
     }))
 
+  it.effect("sends a command only when its sendIf answers true as the transport takes it", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) => ({ result: { product: String(command.id) } }))
+      const connection = yield* Connection.make(browser.transport)
+      const refused = yield* Effect.flip(connection.send("Browser.getVersion", {}, { sendIf: () => false }))
+      assert.deepStrictEqual(timeoutOf(refused), {
+        _tag: "CdpTimeout",
+        method: "Browser.getVersion",
+        timeoutMs: 0,
+        sent: false
+      })
+      const sent = yield* connection.send("Browser.getVersion", {}, { sendIf: () => true })
+      // Only the second went: the first never reached the browser.
+      assert.strictEqual((yield* browser.nextSent).id, Number(sent.product))
+    }))
+
   it.effect("routes a command to an attached target and matches answers by id", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser()

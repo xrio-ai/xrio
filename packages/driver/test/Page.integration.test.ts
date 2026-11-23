@@ -17,7 +17,7 @@ import { makeTestServer, unusedPort } from "./TestServer.ts"
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 /** Launches a browser and opens a page in a new BrowserContext. */
-const openPage = (options: BrowserContext.BrowserContextOptions = {}) =>
+const openPage = (options: BrowserContext.BrowserContextOptions = {}, pageOptions: Page.OpenOptions = {}) =>
   Effect.gen(function*() {
     const { connection } = yield* Browser.launch({
       executablePath: executablePath ?? "",
@@ -26,7 +26,7 @@ const openPage = (options: BrowserContext.BrowserContextOptions = {}) =>
       webRtcPolicy: "default",
       environment: Browser.environmentFrom(process.env)
     })
-    return yield* Page.open(yield* BrowserContext.make(connection, options))
+    return yield* Page.open(yield* BrowserContext.make(connection, options), pageOptions)
   })
 
 const maxWait = "10 seconds"
@@ -668,6 +668,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           Effect.timeout(maxWait)
         )
         assert.include(answered, "<p id=\"answers\">page false frame false</p>")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "answers each dialog once it has waited as long as its wait gives",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        // How long the page's alert held it, as the page measured it.
+        const held = (page: Page.Page) =>
+          Effect.gen(function*() {
+            yield* Page.navigate(page, `${server.origin}/timed-alert`, { maxWait })
+            const html = yield* Page.content(page)
+            return Number(/<p id="held">([^<]*)<\/p>/.exec(html)?.[1])
+          })
+        const waits: Array<number> = []
+        const waited = yield* held(
+          yield* openPage({}, { dialogWait: Effect.sync(() => (waits.push(400), 400)) })
+        )
+        assert.deepStrictEqual(waits, [400])
+        assert.isAtLeast(waited, 390)
+        // At once without a wait, which the unit test checks on a clock of its own: the page is answered.
+        assert.isAtLeast(yield* held(yield* openPage()), 0)
       })
   )
 

@@ -56,6 +56,15 @@ export interface SendOptions {
    */
   readonly onSent?: Effect.Effect<void>
   /**
+   * Checked in the step the command goes to the transport in, right before
+   * the transport takes it: when it answers false, the command is not sent,
+   * and the send fails as one past its deadline does, with `CdpTimeout` and
+   * `sent: false`. For a command whose reason to go can end while it waits
+   * to be sent, as an answer to a dialog that has closed. It must not wait
+   * on anything.
+   */
+  readonly sendIf?: () => boolean
+  /**
    * When the command must have been answered by, in milliseconds since the
    * epoch, by the effect's clock. Read once the message is made: past it,
    * nothing is sent, and the command fails with a `CdpTimeout` whose `sent`
@@ -565,6 +574,7 @@ export const make = Effect.fn("Connection.make")(function*(
       })
       const deadline = options?.deadline
       const onSent = options?.onSent
+      const sendIf = options?.sendIf
       return Effect.flatMap(Clock.currentTimeMillis, (now) => {
         // Read once the message is made, right before it goes to the transport. A deadline that is no number,
         // `NaN`, has passed.
@@ -575,24 +585,32 @@ export const make = Effect.fn("Connection.make")(function*(
         const wait = deadline === undefined
           ? Duration.fromInputUnsafe(timeout)
           : Duration.min(Duration.fromInputUnsafe(timeout), Duration.millis(deadline - now))
-        const sent = transport.send(message, deadline)
-        return (onSent === undefined ? sent : Effect.uninterruptible(Effect.andThen(sent, onSent))).pipe(
-          Effect.andThen(Deferred.await(deferred)),
-          Effect.timeoutOrElse({
-            duration: wait,
-            orElse: () => Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
-          }),
-          // An answer read past the deadline, a result or the browser's refusal, a target's session not found
-          // among them, is late, though it beat the timer, as it can when the thread was busy. A target's detach,
-          // which is no answer, is reported as it is.
-          Effect.exit,
-          Effect.flatMap((outcome) => {
-            const readAt = answeredAt.get(entry)
-            return deadline === undefined || readAt === undefined || readAt <= deadline
-              ? outcome
-              : Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
-          })
-        )
+        const taken = transport.send(message, deadline)
+        // Checked in the step the transport takes the command in, should the caller give a reason for it to go.
+        const sent: Effect.Effect<void, CdpConnectionClosed | CdpTimeout> = sendIf === undefined ?
+          taken :
+          Effect.suspend((): Effect.Effect<void, CdpConnectionClosed | CdpTimeout> =>
+            sendIf() ? taken : Effect.fail(new CdpTimeout({ method, timeoutMs: 0, sent: false }))
+          )
+        return (onSent === undefined && sendIf === undefined
+          ? sent
+          : Effect.uninterruptible(onSent === undefined ? sent : Effect.andThen(sent, onSent))).pipe(
+            Effect.andThen(Deferred.await(deferred)),
+            Effect.timeoutOrElse({
+              duration: wait,
+              orElse: () => Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
+            }),
+            // An answer read past the deadline, a result or the browser's refusal, a target's session not found
+            // among them, is late, though it beat the timer, as it can when the thread was busy. A target's detach,
+            // which is no answer, is reported as it is.
+            Effect.exit,
+            Effect.flatMap((outcome) => {
+              const readAt = answeredAt.get(entry)
+              return deadline === undefined || readAt === undefined || readAt <= deadline
+                ? outcome
+                : Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
+            })
+          )
       }).pipe(
         Effect.ensuring(Effect.sync(() => {
           pending.delete(id)

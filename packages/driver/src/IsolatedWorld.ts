@@ -17,7 +17,7 @@ import { Buffer } from "node:buffer"
 import { randomBytes } from "node:crypto"
 import type { EventParams, SendOptions } from "./Connection.ts"
 import { type CdpError, CdpTimeout } from "./Errors.ts"
-import type { Page as PageDomain, Runtime } from "./generated/protocol.ts"
+import type { DOM, Page as PageDomain, Runtime } from "./generated/protocol.ts"
 import type { Page } from "./Page.ts"
 
 /**
@@ -65,6 +65,46 @@ export interface IsolatedWorld {
     EvaluationError | ValueTooLarge | DocumentLeft | WorldUnavailable | CdpError
   >
   /**
+   * Holds the node `nodeId` names in the frame's current document in the
+   * world, until the calling scope closes: its handle in the world's own
+   * context, made first should the world not be, in a group of its own,
+   * which is let go of as the scope closes, apart from the caller, with
+   * whatever `callOn` returned or threw on it. The handle names that very
+   * node for as long as the world's context lives, so that `callOn` reads no
+   * other the node's id, or a selector, would name by then, and names
+   * nothing once the context has gone with its document. Each command waits
+   * as `options` say. Fails with `DocumentLeft` when the world's context has
+   * gone with its document, the world then made again by the next call;
+   * with `WorldUnavailable` as `evaluate` does; and with another `CdpError`
+   * when the browser refuses a command, as for a node that has gone.
+   */
+  readonly holdNode: (
+    nodeId: DOM.NodeId,
+    options?: SendOptions
+  ) => Effect.Effect<HeldNode, DocumentLeft | WorldUnavailable | CdpError, Scope.Scope>
+  /**
+   * Calls `functionDeclaration` in the world, with `this` the node `held`
+   * holds and `args` its arguments, and returns what it returns, by value:
+   * `None` for `undefined`. The call goes through the world's own global,
+   * with the node as its argument, so that the browser refuses a node of any
+   * other world, and in the node's group, so that whatever it returns or
+   * throws is let go of with the node. A `timeout` bounds the call: on the
+   * monotonic clock, checked before the command goes and once its answer
+   * has come, so that no command goes, and no answer is taken, past it.
+   *
+   * Fails with `EvaluationError` when the function throws; with
+   * `DocumentLeft` when the world's context has gone with its document, the
+   * world then made again by the next hold; with `CdpTimeout` past
+   * `timeout`, whatever the answer was; and with another `CdpError` when the
+   * browser refuses the command.
+   */
+  readonly callOn: (
+    held: HeldNode,
+    functionDeclaration: string,
+    args: ReadonlyArray<Schema.Json>,
+    options?: { readonly timeout?: Duration.Input }
+  ) => Effect.Effect<Option.Option<unknown>, EvaluationError | DocumentLeft | CdpError>
+  /**
    * Stops the JavaScript running in the page, and lets no more run there:
    * code that never ends, as a loop, the world's own or one a timer of its
    * starts again and again, keeps the renderer from answering any command
@@ -94,6 +134,16 @@ export interface IsolatedWorld {
    * stream ends when the subscription's scope closes or the connection ends.
    */
   readonly listen: Effect.Effect<Stream.Stream<WorldEvent>, never, Scope.Scope>
+}
+
+/** A node held in a world, as `IsolatedWorld.holdNode` holds it. */
+export interface HeldNode {
+  /** The node's handle in the world's context. */
+  readonly objectId: Runtime.RemoteObjectId
+  /** The world's global object in that context, which calls on the node go through. */
+  readonly global: Runtime.RemoteObjectId
+  /** The node's own group, let go of as the holding scope closes. */
+  readonly objectGroup: string
 }
 
 /** How to prepare an isolated world. */
@@ -332,13 +382,13 @@ const outOfTime = (method: string, deadline: NonNullable<Deadline>, sent?: false
   new CdpTimeout({ method, timeoutMs: Math.round(deadline.timeoutMs), ...(sent === undefined ? {} : { sent }) })
 
 /**
- * What a command of an evaluation waits: the evaluation's time left, or the
- * connection's own without one. With no time left, the command is not sent,
+ * What a command of an evaluation waits: the evaluation's time left, or as
+ * `otherwise` says without one, the connection's own unless it says. With no time left, the command is not sent,
  * and the evaluation fails with `CdpTimeout` for it.
  */
-const optionsBy = (deadline: Deadline, method: string) =>
+const optionsBy = (deadline: Deadline, method: string, otherwise: SendOptions = {}) =>
   deadline === undefined
-    ? Effect.succeed<SendOptions>({})
+    ? Effect.succeed<SendOptions>(otherwise)
     : Effect.flatMap(Clock.currentTimeMillis, (now) =>
       now >= deadline.at
         ? Effect.fail(outOfTime(method, deadline, false))
@@ -593,7 +643,11 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
   const bindings = [consoleBinding, ...callersBindings]
   // The world's global object, and its runner (`makeRunner`), which code runs through.
   const handles = yield* Ref.make(
-    Option.none<{ readonly global: Runtime.RemoteObjectId; readonly runner: Runtime.RemoteObjectId }>()
+    Option.none<{
+      readonly global: Runtime.RemoteObjectId
+      readonly runner: Runtime.RemoteObjectId
+      readonly contextId: Runtime.ExecutionContextId
+    }>()
   )
   const creating = yield* Semaphore.make(1)
 
@@ -612,7 +666,8 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
 
   /**
    * Creates the world in the frame's current document, or finds it there,
-   * and returns the handle on its global object. Bindings added by the
+   * and returns the handle on its global object. Each command waits as
+   * `deadline` leaves it, or as `otherwise` says without one. Bindings added by the
    * world's name go only to worlds of that name, in whichever process holds
    * the frame. The handle is taken only from a context that has the world's
    * own binding, by the one command that names the context by its number,
@@ -625,23 +680,23 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
    * command's answer, however many bindings the caller asks for: theirs come
    * after. Each command waits as long as `options` gives the evaluation.
    */
-  const create = Effect.fn("IsolatedWorld.create")(function*(deadline: Deadline) {
+  const create = Effect.fn("IsolatedWorld.create")(function*(deadline: Deadline, otherwise: SendOptions) {
     for (let attempt = 0; attempt < creationAttempts; attempt++) {
       const { executionContextId } = yield* page.send(
         "Page.createIsolatedWorld",
         { frameId, worldName },
-        yield* optionsBy(deadline, "Page.createIsolatedWorld")
+        yield* optionsBy(deadline, "Page.createIsolatedWorld", otherwise)
       )
       yield* page.send(
         "Runtime.addBinding",
         { name: consoleBinding, executionContextName: worldName },
-        yield* optionsBy(deadline, "Runtime.addBinding")
+        yield* optionsBy(deadline, "Runtime.addBinding", otherwise)
       )
       const found = yield* noneIfGone(page.send("Runtime.evaluate", {
         ...worldCheck(consoleBinding),
         contextId: executionContextId,
         objectGroup: worldName
-      }, yield* optionsBy(deadline, "Runtime.evaluate")))
+      }, yield* optionsBy(deadline, "Runtime.evaluate", otherwise)))
       // A check that threw, as one the side-effect check stopped does, holds
       // the handle of what it threw, not of a world.
       const global = Option.flatMapNullishOr(
@@ -654,14 +709,14 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
         functionDeclaration: routeConsole,
         arguments: [{ value: consoleBinding }, { value: plainConsoleMethods }],
         silent: true
-      }, yield* optionsBy(deadline, "Runtime.callFunctionOn")))
+      }, yield* optionsBy(deadline, "Runtime.callFunctionOn", otherwise)))
       if (Option.isNone(routed) || routed.value.exceptionDetails !== undefined) continue
       const made = yield* noneIfGone(page.send("Runtime.callFunctionOn", {
         objectId: global.value,
         functionDeclaration: makeRunner,
         objectGroup: worldName,
         silent: true
-      }, yield* optionsBy(deadline, "Runtime.callFunctionOn")))
+      }, yield* optionsBy(deadline, "Runtime.callFunctionOn", otherwise)))
       const runner = Option.flatMapNullishOr(
         made,
         (madeAnswer) => madeAnswer.exceptionDetails === undefined ? madeAnswer.result.objectId : undefined
@@ -671,10 +726,10 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
         yield* page.send(
           "Runtime.addBinding",
           { name, executionContextName: worldName },
-          yield* optionsBy(deadline, "Runtime.addBinding")
+          yield* optionsBy(deadline, "Runtime.addBinding", otherwise)
         )
       }
-      const created = { global: global.value, runner: runner.value }
+      const created = { global: global.value, runner: runner.value, contextId: executionContextId }
       yield* Ref.set(handles, Option.some(created))
       return created
     }
@@ -682,9 +737,12 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
   })
 
   // Waiting for another evaluation's creation of the world counts against the deadline too.
-  const ensure = (deadline: Deadline) => {
+  const ensure = (deadline: Deadline, otherwise: SendOptions = {}) => {
     const ensured = creating.withPermits(1)(
-      Effect.flatMap(Ref.get(handles), Option.match({ onNone: () => create(deadline), onSome: Effect.succeed }))
+      Effect.flatMap(
+        Ref.get(handles),
+        Option.match({ onNone: () => create(deadline, otherwise), onSome: Effect.succeed })
+      )
     )
     return deadline === undefined ? ensured : Effect.flatMap(Clock.currentTimeMillis, (now) =>
       ensured.pipe(
@@ -802,6 +860,82 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
     return value
   })
 
+  const holdNode = Effect.fn("IsolatedWorld.holdNode")(function*(nodeId: DOM.NodeId, holdOptions: SendOptions = {}) {
+    // The node's own group, let go of as the holding scope closes, however it closes.
+    const objectGroup = `${worldName}-${randomBytes(8).toString("hex")}`
+    yield* Effect.addFinalizer(() =>
+      Effect.forkDetach(
+        Effect.ignore(page.send("Runtime.releaseObjectGroup", { objectGroup }, { timeout: closingTimeout }))
+      )
+    )
+    const made = yield* ensure(undefined, holdOptions)
+    const { object } = yield* page.send(
+      "DOM.resolveNode",
+      { nodeId, executionContextId: made.contextId, objectGroup },
+      holdOptions
+    ).pipe(
+      // The world's context gone with its document: the world is let go of, so that the next call makes it again in
+      // the document then, and this one fails, as the node the id named went with that document.
+      Effect.catchIf(
+        (error) => error._tag === "CdpProtocolError" && (isContextGone(error) || isDocumentGone(error)),
+        () =>
+          Ref.update(handles, (handle) => Option.contains(handle, made) ? Option.none() : handle).pipe(
+            Effect.andThen(Effect.fail(new DocumentLeft({ frameId })))
+          )
+      )
+    )
+    if (object.objectId === undefined) return yield* new DocumentLeft({ frameId })
+    const held: HeldNode = { objectId: object.objectId, global: made.global, objectGroup }
+    return held
+  })
+
+  const callOn = Effect.fn("IsolatedWorld.callOn")(function*(
+    held: HeldNode,
+    functionDeclaration: string,
+    args: ReadonlyArray<Schema.Json>,
+    callOptions: { readonly timeout?: Duration.Input } = {}
+  ) {
+    const timeout = callOptions.timeout === undefined ? undefined : Duration.fromInputUnsafe(callOptions.timeout)
+    const timeoutMs = timeout === undefined ? Infinity : Duration.toMillis(timeout)
+    const startedAt = yield* Clock.monotonicTimeNanos
+    // Past the timeout, on the monotonic clock, which a step of the system's clock does not move.
+    const pastTimeout = Effect.map(
+      Clock.monotonicTimeNanos,
+      (now) => Number(now - startedAt) / 1_000_000 >= timeoutMs
+    )
+    const outOfCallTime = () =>
+      Effect.fail(outOfTime("Runtime.callFunctionOn", { at: 0, timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : 0 }))
+    if (yield* pastTimeout) return yield* outOfCallTime()
+    const answer = yield* page.send("Runtime.callFunctionOn", {
+      objectId: held.global,
+      functionDeclaration: `function (node, ...args) { return (${functionDeclaration}).apply(node, args) }`,
+      arguments: [{ objectId: held.objectId }, ...args.map((value) => ({ value }))],
+      returnByValue: true,
+      objectGroup: held.objectGroup,
+      silent: true
+    }, timeout === undefined ? {} : { timeout: Number.isFinite(timeoutMs) ? timeout : Duration.infinity }).pipe(
+      // An answer that came past the timeout, a refusal included, however soon the timer that bounds the command
+      // woke, is not taken.
+      Effect.tapError(() => Effect.flatMap(pastTimeout, (past) => past ? outOfCallTime() : Effect.void)),
+      Effect.catchIf(
+        (error) => error._tag === "CdpProtocolError" && (isContextGone(error) || isDocumentGone(error)),
+        () =>
+          // The world's context gone with its document: the world is let go of, so that the next hold makes it again
+          // in the document then.
+          Ref.update(handles, (handle) =>
+            Option.isSome(handle) && handle.value.global === held.global ? Option.none() : handle).pipe(
+              Effect.andThen(Effect.fail(new DocumentLeft({ frameId })))
+            )
+      )
+    )
+    if (yield* pastTimeout) return yield* outOfCallTime()
+    if (answer.exceptionDetails !== undefined) {
+      return yield* evaluationError("threw", thrown(answer.exceptionDetails))
+    }
+    const value: unknown = answer.result.value
+    return value === undefined ? Option.none<unknown>() : Option.some(value)
+  })
+
   const toEvent = (event: EventParams<"Runtime.bindingCalled">) => {
     if (event.name === consoleBinding) {
       return Option.match(decodeConsolePayload(event.payload), {
@@ -825,6 +959,8 @@ export const make = Effect.fn("IsolatedWorld.make")(function*(page: Page, option
   const world: IsolatedWorld = {
     frameId,
     evaluate,
+    holdNode,
+    callOn,
     // Scripts off first, so that no timer's code starts again once the code running is stopped.
     // Both at once, so that one the browser does not answer leaves the other sent; scripts off is sent first.
     stop: (timeout = stopTimeout, deadline?: number) => {

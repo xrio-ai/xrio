@@ -307,6 +307,8 @@ const input =
   `<style>body { margin: 0 } button, input, a { display: block; margin: 4px } iframe { height: 60px }</style>
 <pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; height: 300px; overflow: hidden; margin: 0"></pre>
 <pre id="pointer" style="display: none"></pre>
+<pre id="key-times" style="display: none"></pre>
+<pre id="untrusted" style="display: none"></pre>
 <div id="thin" style="position: absolute; left: 600px; top: 10px; width: 1px; height: 40px"></div>
 <div id="thin-mirrored" style="position: absolute; left: 620px; top: 10px; width: 1px; height: 40px; transform: scaleX(-1)"></div>
 <div id="box" style="width: 200px; height: 100px; overflow: auto"><div style="height: 2000px">Box</div></div>
@@ -333,6 +335,16 @@ for (const type of ["mousedown", "mouseup", "click", "keydown", "keypress", "inp
 window.logPointer = (line) => { document.getElementById("pointer").textContent += line + "\\n" }
 const place = (event) => [event.clientX, event.clientY, event.screenX - event.clientX, event.screenY - event.clientY]
 addEventListener("pointerdown", (event) => logPointer(["pointerdown", event.pressure].join(" ")), true)
+// Each pointer, press, release, key or wheel event the page reads as untrusted, by its type.
+for (const type of ["pointermove", "pointerdown", "pointerup", "mousedown", "mouseup", "keydown", "keyup", "wheel"]) {
+  addEventListener(type, (event) => {
+    if (!event.isTrusted) document.getElementById("untrusted").textContent += type + "\\n"
+  }, true)
+}
+// Each key's press with when it came, in whole milliseconds of the page's clock.
+addEventListener("keydown", (event) => {
+  document.getElementById("key-times").textContent += [event.code, Math.round(event.timeStamp)].join(" ") + "\\n"
+}, true)
 addEventListener("pointermove", (event) => logPointer(["pointermove", ...place(event)].join(" ")), true)
 addEventListener("wheel", (event) => logPointer(["wheel", ...place(event), event.deltaX, event.deltaY, event.wheelDeltaX, event.wheelDeltaY].join(" ")), true)
 const box = document.getElementById("box")
@@ -799,6 +811,137 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       // As it is, with no doctype, so that it is in quirks mode.
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
       return response.end(inputQuirksZoomed)
+    case "/input-out-of-view-gone":
+      // The same, its element taking itself out of the document at the first turn of the wheel.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><p id="target" style="margin: 20px 0 0; height: 16px">Target</p><div style="height: 5000px"></div><script>addEventListener("wheel", () => document.getElementById("target").remove(), { once: true })</script>`
+      )
+    case "/input-clipped":
+      // A button 200 by 40, below a page's height of room, clipped to the strip 10 wide in its middle, which logs
+      // what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><div style="height: 1500px"></div><button id="clipped" style="display: block; margin-left: 300px; width: 200px; height: 40px; clip-path: inset(0 95px)">Clipped</button><div style="height: 1500px"></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-labelled":
+      // A button 200 by 40 whose center shows its label, 60 by 16, which logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><button id="labelled" style="display: flex; align-items: center; justify-content: center; margin: 200px 0 0 300px; width: 200px; height: 40px; padding: 0"><span id="label" style="display: block; width: 60px; height: 16px">Label</span></button><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-covered-on-hover":
+      // A button 200 by 40 in a box that, once the pointer is over it, lays a cover over the button's left 80 pixels,
+      // short of its center; which logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 } #wrap { position: relative; margin: 200px 0 0 300px; width: 200px; height: 40px } #cover { display: none; position: absolute; left: 0; top: 0; width: 80px; height: 40px; background: gray } #wrap:hover #cover { display: block }</style><div id="wrap"><button id="covered" style="width: 200px; height: 40px">Covered</button><div id="cover"></div></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-second-on-hover":
+      // A button of the class "pick" in a box. Once the pointer is in the box, another button shows over the first's
+      // left 80 pixels and takes the class, which makes it the first in the document's order that the class matches.
+      // Logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 } #wrap { position: relative; margin: 200px 0 0 300px; width: 200px; height: 40px } #shown-on-hover { display: none; position: absolute; left: 0; top: 0; width: 80px; height: 40px }</style><div id="wrap"><button id="shown-on-hover">Over</button><button class="pick" id="shown" style="width: 200px; height: 40px">Shown</button></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)
+const over = document.getElementById("shown-on-hover")
+document.getElementById("wrap").addEventListener("mouseenter", () => { over.style.display = "block"; over.classList.add("pick") })
+document.getElementById("wrap").addEventListener("mouseleave", () => { over.style.display = "none"; over.classList.remove("pick") })</script>`
+      )
+    case "/input-scroll-box":
+      // A box 60 by 100 that scrolls, with a scroll bar 20 wide, drawn as the page styles it so that it is drawn even
+      // where the platform's would lie over the content, holding text taller than it; which logs what each click
+      // reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 } #scrolling::-webkit-scrollbar { width: 20px } #scrolling::-webkit-scrollbar-thumb { background: gray }</style><div id="scrolling" style="margin: 200px 0 0 300px; width: 60px; height: 100px; overflow-y: scroll"><div id="scrolling-content" style="height: 400px">Scrolling</div></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-mirrored-frame":
+      // A frame of the same site 300 wide, drawn mirrored, holding a button from 20 to 220 across, off the frame's
+      // middle, clipped to the strip 40 wide in its own middle: a point the mirror does not map lands 60 off it.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><iframe id="mirrored" src="/input-mirrored-inner" style="display: block; transform: scaleX(-1); margin: 200px 0 0 300px; width: 300px; height: 100px; border: 0"></iframe><pre id="clicks"></pre>`
+      )
+    case "/input-mirrored-inner":
+      // The mirrored frame's page, which logs what each click reaches in its parent's log.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><button id="inner" style="display: block; margin-left: 20px; width: 200px; height: 40px; clip-path: inset(0 80px)">Inner</button><script>addEventListener("click", (event) => { parent.document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-picked-twice":
+      // Two elements of the class "pick": a box 200 by 80, first in the document's order, and a button 200 by 40 in
+      // it, 20 below its top.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><div class="pick" style="margin: 200px 0 0 300px; width: 200px; height: 80px; padding-top: 20px; box-sizing: border-box"><button class="pick" style="display: block; width: 200px; height: 40px">Picked</button></div>`
+      )
+    case "/input-frame-in-shadow":
+      // An element 200 by 40 whose open shadow root draws it, with a frame of the same site laid over its left 80
+      // pixels inside the root; which logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><div id="shadow-host" style="position: relative; margin: 200px 0 0 300px; width: 200px; height: 40px"></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)
+const root = document.getElementById("shadow-host").attachShadow({ mode: "open" })
+root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></div><iframe src="/input-frame" style="position: absolute; left: 0; top: 0; width: 80px; height: 40px; border: 0"></iframe>'</script>`
+      )
+    case "/input-scaled-scroll-box":
+      // A box 100 by 200 that scrolls, with a scroll bar 40 wide, drawn at half its size, holding text taller than
+      // it; which logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 } #scaled::-webkit-scrollbar { width: 40px } #scaled::-webkit-scrollbar-thumb { background: gray }</style><div id="scaled" style="margin: 200px 0 0 300px; width: 100px; height: 200px; overflow-y: scroll; transform: scale(0.5); transform-origin: 0 0"><div id="scaled-content" style="height: 800px">Scaled</div></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-turned-scroll-box":
+      // A box 200 by 60 that scrolls across, with a scroll bar 20 tall, drawn turned half round, so that its bar is
+      // at its top; which logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 } #turned::-webkit-scrollbar { height: 20px } #turned::-webkit-scrollbar-thumb { background: gray }</style><div id="turned" style="margin: 200px 0 0 300px; width: 200px; height: 60px; overflow-x: scroll; transform: rotate(180deg)"><div id="turned-content" style="width: 800px; height: 30px">Turned</div></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-pathed-scroll-box":
+      // The same box, turned half round by a motion path rather than a transform, its center at 400 by 230; which
+      // logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 } #pathed::-webkit-scrollbar { height: 20px } #pathed::-webkit-scrollbar-thumb { background: gray }</style><div id="pathed" style="position: absolute; left: 0; top: 0; width: 200px; height: 60px; overflow-x: scroll; offset-path: path('M 400 230 L 401 230'); offset-rotate: 180deg"><div id="pathed-content" style="width: 800px; height: 30px">Pathed</div></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-bordered-frame":
+      // A frame of the same site, 80 wide inside a left border 120 wide, so that its center is on the border, where a
+      // press is the frame element's own; which logs what each click reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><iframe id="bordered" src="/input-frame" style="display: block; margin: 200px 0 0 300px; width: 80px; height: 40px; border: 0; border-left: 120px solid gray"></iframe><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-frame-over":
+      // A button 200 by 40 with a frame of the same site laid over its left 80 pixels, which logs what each click
+      // reaches.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><div style="position: relative; margin: 200px 0 0 300px; width: 200px; height: 40px"><button id="under-frame" style="width: 200px; height: 40px">Under</button><iframe src="/input-frame" style="position: absolute; left: 0; top: 0; width: 80px; height: 40px; border: 0"></iframe></div><pre id="clicks"></pre><script>addEventListener("click", (event) => { document.getElementById("clicks").textContent += event.target.id + " " + event.isTrusted + "\\n" }, true)</script>`
+      )
+    case "/input-out-of-view":
+      // An element 16 pixels tall, 20 below the top of a page 5,000 tall.
+      return send(
+        response,
+        200,
+        `<style>body { margin: 0 }</style><p id="target" style="margin: 20px 0 0; height: 16px">Target</p><div style="height: 5000px"></div>`
+      )
     case "/input-refreshing":
       return send(response, 200, inputRefreshing)
     case "/input-refreshed":
@@ -1027,6 +1170,13 @@ const frame = document.createElement("iframe")
 frame.src = otherSite + "/dialogs-frame"
 document.body.append(frame)
 </script>`
+      )
+    case "/timed-alert":
+      // How long its alert holds it, in milliseconds, as it reads its clock around it.
+      return send(
+        response,
+        200,
+        `<p id="held"></p><script>const start = performance.now(); alert("Wait"); document.getElementById("held").textContent = String(Math.round(performance.now() - start))</script>`
       )
     case "/dialogs-frame":
       return send(response, 200, `<script>parent.postMessage(String(confirm("Go on?")), "*")</script>`)

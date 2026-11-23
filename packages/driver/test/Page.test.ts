@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Cause, Clock, Duration, Effect, Exit, Fiber, Option, Scheduler, Schema, Scope, Stream } from "effect"
+import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Scheduler, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
 import { CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
 import * as Page from "../src/Page.ts"
+import * as Targets from "../src/Targets.ts"
 import { type Answer, makeFakeBrowser, type SentCommand } from "./FakeBrowser.ts"
 import { persona } from "./Persona.ts"
 import { hour, steppableWallClock } from "./SteppableClock.ts"
@@ -295,6 +296,315 @@ const requestSentReportedBefore = (nth: number) =>
     const error = yield* Fiber.join(fiber)
     return error._tag === "NavigationError" ? error.requestSent : undefined
   })
+
+describe("Page.open's dialogs", () => {
+  it.effect("answers each dialog after its own wait, drawn as it opens, so that one's wait holds no other's answer", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answers({ navigate: { frameId: "F1", loaderId: "L1" } }))
+      const connection = yield* Connection.make(browser.transport)
+      // The waits the dialogs get, in the order they open.
+      const waits = [400, 400, 0]
+      yield* Page.open(yield* BrowserContext.make(connection), {
+        dialogWait: Effect.sync(() => waits.shift() ?? 0)
+      })
+      for (const message of ["one", "two", "three"]) {
+        yield* browser.emit("Page.javascriptDialogOpening", {
+          url: "http://example.com/",
+          frameId: "F1",
+          message,
+          type: "alert",
+          hasBrowserHandler: false,
+          defaultPrompt: ""
+        }, "S1")
+      }
+      const answered = yield* browser.waitFor("Page.handleJavaScriptDialog").pipe(Effect.forkScoped)
+      // The third, which waits nothing, is answered before either wait of 400 ms has passed.
+      yield* TestClock.adjust("1 millis")
+      // The fibers that read the events and answer them, given their turns, with the clock still.
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 20 }))
+      assert.isDefined(answered.pollUnsafe())
+      assert.deepStrictEqual(waits, [])
+    }))
+})
+
+/** An alert's or a confirm's opening, as the browser reports it. */
+const opening = (type: "alert" | "confirm") => ({
+  url: "http://example.com/",
+  frameId: "F1",
+  message: type,
+  type,
+  hasBrowserHandler: false,
+  defaultPrompt: ""
+})
+
+/** Lets every fiber that can run take its turns, as the module's do once an event arrives. */
+const drain = Effect.yieldNow.pipe(Effect.repeat({ times: 50 }))
+
+describe("Page's dialogs, further", () => {
+  it.effect("answers a dialog only once its whole wait has passed, should the timer wake early", () =>
+    Effect.gen(function*() {
+      // The test's clock, but for the first sleep once armed, which wakes at once.
+      const turned = yield* Clock.Clock
+      let armed = false
+      const early: Clock.Clock = {
+        currentTimeMillisUnsafe: () => turned.currentTimeMillisUnsafe(),
+        currentTimeMillis: turned.currentTimeMillis,
+        currentTimeNanosUnsafe: () => turned.currentTimeNanosUnsafe(),
+        currentTimeNanos: turned.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => turned.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: turned.monotonicTimeNanos,
+        sleep: (duration) => {
+          if (!armed) return turned.sleep(duration)
+          armed = false
+          return Effect.void
+        }
+      }
+      let answered = 0
+      const script = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "Page.handleJavaScriptDialog") answered += 1
+        return script(command)
+      })
+      const connection = yield* Connection.make(browser.transport)
+      yield* Page.open(yield* BrowserContext.make(connection), { dialogWait: Effect.succeed(100) }).pipe(
+        Effect.provideService(Clock.Clock, early)
+      )
+      armed = true
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S1")
+      yield* drain
+      yield* TestClock.adjust("99 millis")
+      yield* drain
+      // The timer woke at once, and slept again for the rest.
+      assert.strictEqual(answered, 0)
+      yield* TestClock.adjust("1 millis")
+      yield* drain
+      assert.strictEqual(answered, 1)
+    }))
+
+  it.effect("sends no answer whose dialog closed while the answer waited to go to the transport", () =>
+    Effect.gen(function*() {
+      // The test's clock, but for its next read of the time once armed, which waits on `go`: the connection's read
+      // right before it hands a command to the transport, so that the alert's answer is held there.
+      const turned = yield* Clock.Clock
+      const go = yield* Deferred.make<void>()
+      const hold = { armed: false, holding: false }
+      const gated: Clock.Clock = {
+        currentTimeMillisUnsafe: () => turned.currentTimeMillisUnsafe(),
+        currentTimeMillis: Effect.suspend(() => {
+          if (!hold.armed) return turned.currentTimeMillis
+          hold.armed = false
+          hold.holding = true
+          return Effect.andThen(Deferred.await(go), turned.currentTimeMillis)
+        }),
+        currentTimeNanosUnsafe: () => turned.currentTimeNanosUnsafe(),
+        currentTimeNanos: turned.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => turned.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: turned.monotonicTimeNanos,
+        sleep: (duration) => turned.sleep(duration)
+      }
+      const answered: Array<unknown> = []
+      const script = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "Page.handleJavaScriptDialog") answered.push(command.params)
+        return script(command)
+      })
+      const connection = yield* Connection.make(browser.transport)
+      yield* Page.open(yield* BrowserContext.make(connection), { dialogWait: Effect.succeed(100) }).pipe(
+        Effect.provideService(Clock.Clock, gated)
+      )
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S1")
+      yield* drain
+      // The alert's wait ends, and its answer is held right before the transport.
+      hold.armed = true
+      yield* TestClock.adjust("100 millis")
+      while (!hold.holding) yield* Effect.yieldNow
+      // The alert closes, and a confirm opens, while its answer waits there; then the answer goes on.
+      yield* browser.emit("Page.javascriptDialogClosed", { frameId: "F1", result: true, userInput: "" }, "S1")
+      yield* browser.emit("Page.javascriptDialogOpening", opening("confirm"), "S1")
+      yield* drain
+      yield* Deferred.succeed(go, undefined)
+      yield* drain
+      // The alert's answer, which would accept the confirm, is not sent.
+      assert.deepStrictEqual(answered, [])
+    }))
+
+  it.effect("leaves unanswered a dialog that closed before its wait ended, and answers the next its own way", () =>
+    Effect.gen(function*() {
+      const accepts: Array<unknown> = []
+      const script = answers({ navigate: { frameId: "F1", loaderId: "L1" } })
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "Page.handleJavaScriptDialog") {
+          const params: unknown = command.params
+          accepts.push(typeof params === "object" && params !== null && "accept" in params ? params.accept : undefined)
+        }
+        return script(command)
+      })
+      const connection = yield* Connection.make(browser.transport)
+      yield* Page.open(yield* BrowserContext.make(connection), { dialogWait: Effect.succeed(400) })
+      // An alert, which the browser closes before its wait ends, as when the page goes on, and then a confirm.
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S1")
+      yield* browser.emit("Page.javascriptDialogClosed", { frameId: "F1", result: true, userInput: "" }, "S1")
+      yield* browser.emit("Page.javascriptDialogOpening", opening("confirm"), "S1")
+      yield* drain
+      yield* TestClock.adjust("400 millis")
+      yield* drain
+      // The alert's answer, which would accept, is not sent to the confirm; the confirm's own dismisses it.
+      assert.deepStrictEqual(accepts, [false])
+    }))
+
+  it.effect("leaves a dialog unanswered that closed while the answers' stream was still on another's wait", () =>
+    Effect.gen(function*() {
+      const sentAnswers: Array<readonly [string, unknown]> = []
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "Page.handleJavaScriptDialog") {
+          const params: unknown = command.params
+          sentAnswers.push([
+            command.sessionId ?? "",
+            typeof params === "object" && params !== null && "accept" in params ? params.accept : undefined
+          ])
+        }
+        return command.method === "Target.createBrowserContext"
+          ? { result: { browserContextId: "C1" } }
+          : { result: {} }
+      })
+      const connection = yield* Connection.make(browser.transport)
+      // S1's alert waits 100 ms; S2's wait takes 1 s to draw, which holds the answers' stream meanwhile.
+      let drawn = 0
+      const wait = Effect.suspend(() => {
+        drawn += 1
+        return drawn === 1
+          ? Effect.succeed(100)
+          : drawn === 2
+          ? Effect.as(Effect.sleep("1 second"), 0)
+          : Effect.succeed(0)
+      })
+      const dialogs = yield* Page.answerPopUpDialogs(
+        yield* Targets.make(connection),
+        yield* BrowserContext.make(connection),
+        wait
+      )
+      yield* dialogs.add("S1")
+      yield* dialogs.add("S2")
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S1")
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S2")
+      // S1's alert closes, and a confirm opens, while S2's wait is still being drawn.
+      yield* browser.emit("Page.javascriptDialogClosed", { frameId: "F1", result: true, userInput: "" }, "S1")
+      yield* browser.emit("Page.javascriptDialogOpening", opening("confirm"), "S1")
+      yield* drain
+      yield* TestClock.adjust("100 millis")
+      yield* drain
+      // The alert's answer, which would accept, is not sent: the confirm is open now.
+      assert.deepStrictEqual(sentAnswers, [])
+      yield* TestClock.adjust("1 second")
+      yield* drain
+      assert.deepStrictEqual(sentAnswers.toSorted(([first], [second]) => first.localeCompare(second)), [["S1", false], [
+        "S2",
+        true
+      ]])
+    }))
+
+  it.effect("stops answering a page's dialogs once the page has closed", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser((command) =>
+        command.method === "Target.createBrowserContext"
+          ? { result: { browserContextId: "C1" } }
+          : command.method === "Target.createTarget"
+          ? { result: { targetId: "F1" } }
+          : command.method === "Target.attachToTarget"
+          ? { result: { sessionId: "S1" } }
+          : { result: {} }
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const browserContext = yield* BrowserContext.make(connection)
+      let drawn = 0
+      const dialogs = yield* Page.answerPopUpDialogs(
+        yield* Targets.make(connection),
+        browserContext,
+        Effect.sync(() => {
+          drawn += 1
+          return 0
+        })
+      )
+      const pageScope = yield* Scope.make()
+      yield* Scope.provide(Page.open(browserContext, { dialogs }), pageScope)
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S1")
+      yield* drain
+      assert.strictEqual(drawn, 1)
+      yield* Scope.close(pageScope, Exit.void)
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S1")
+      yield* drain
+      // The closed page's dialog takes no wait of the Session's.
+      assert.strictEqual(drawn, 1)
+    }))
+
+  it.effect("sends no answer still waiting once its page has closed, to the dialog then open or any other", () =>
+    Effect.gen(function*() {
+      const sentAnswers: Array<unknown> = []
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "Page.handleJavaScriptDialog") sentAnswers.push(command.params)
+        return command.method === "Target.createBrowserContext"
+          ? { result: { browserContextId: "C1" } }
+          : command.method === "Target.createTarget"
+          ? { result: { targetId: "F1" } }
+          : command.method === "Target.attachToTarget"
+          ? { result: { sessionId: "S1" } }
+          : { result: {} }
+      })
+      const connection = yield* Connection.make(browser.transport)
+      const browserContext = yield* BrowserContext.make(connection)
+      const dialogs = yield* Page.answerPopUpDialogs(
+        yield* Targets.make(connection),
+        browserContext,
+        Effect.succeed(100)
+      )
+      const pageScope = yield* Scope.make()
+      yield* Scope.provide(Page.open(browserContext, { dialogs }), pageScope)
+      yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), "S1")
+      yield* drain
+      // The page closes while its alert waits; the alert then closes, and a confirm opens, as the page goes.
+      yield* Scope.close(pageScope, Exit.void)
+      yield* browser.emit("Page.javascriptDialogClosed", { frameId: "F1", result: true, userInput: "" }, "S1")
+      yield* browser.emit("Page.javascriptDialogOpening", opening("confirm"), "S1")
+      yield* drain
+      yield* TestClock.adjust("100 millis")
+      yield* drain
+      // The alert's answer, which would accept the confirm, is not sent.
+      assert.deepStrictEqual(sentAnswers, [])
+    }))
+
+  it.effect("takes the dialogs' waits in the order the browser opened them, whichever target opened each", () =>
+    Effect.gen(function*() {
+      for (const [first, second] of [["S1", "S2"], ["S2", "S1"]] as const) {
+        const answered: Array<string> = []
+        const browser = yield* makeFakeBrowser((command) => {
+          if (command.method === "Page.handleJavaScriptDialog") answered.push(command.sessionId ?? "")
+          return command.method === "Target.createBrowserContext"
+            ? { result: { browserContextId: "C1" } }
+            : { result: {} }
+        })
+        const connection = yield* Connection.make(browser.transport)
+        const targets = yield* Targets.make(connection)
+        const waits = [50, 0]
+        const dialogs = yield* Page.answerPopUpDialogs(
+          targets,
+          yield* BrowserContext.make(connection),
+          Effect.sync(() => waits.shift() ?? 0)
+        )
+        yield* dialogs.add("S1")
+        yield* dialogs.add("S2")
+        yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), first)
+        yield* browser.emit("Page.javascriptDialogOpening", opening("alert"), second)
+        yield* drain
+        yield* TestClock.adjust("1 millis")
+        yield* drain
+        // The first to open takes the first wait, of 50 ms; the second, which waits nothing, is answered first.
+        assert.deepStrictEqual(answered, [second], first)
+        yield* TestClock.adjust("50 millis")
+        yield* drain
+        assert.deepStrictEqual(answered, [second, first], first)
+      }
+    }))
+})
 
 describe("Page.navigate", () => {
   it.effect("waits for the document to load and the network to go quiet", () =>

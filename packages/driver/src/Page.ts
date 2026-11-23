@@ -21,6 +21,7 @@ import { acquireMade, defaultTimeout, MessageBytes } from "./Connection.ts"
 import { CdpConnectionClosed, type CdpError, type CdpMessageTooLarge, type CdpTargetGone } from "./Errors.ts"
 import { checkedFrom } from "./Framing.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
+import { nowMs, sleepUntil } from "./HandClock.ts"
 import * as Png from "./Png.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 import type { Targets } from "./Targets.ts"
@@ -183,60 +184,211 @@ const acceptsDialog: { readonly [Type in PageDomain.DialogType]: boolean } = {
 }
 
 /**
- * Answers each dialog the page opens, at once, as `acceptsDialog` says,
+ * How long the next dialog waits before its answer, in milliseconds, each
+ * time it runs; a dialog that waits 0 is answered at once.
+ */
+export type DialogWait = Effect.Effect<number>
+
+/**
+ * A target's dialogs so far, as the connection reads their events: how many
+ * it has opened, how many of those have closed, the number of each opening
+ * its answer has not yet taken, and whether the count has ended, as it does
+ * when the target is no longer answered.
+ */
+interface Dialogs {
+  opened: number
+  closed: number
+  readonly waiting: Array<number>
+  ended: boolean
+}
+
+/** A target's dialogs before the first. */
+const noDialogs = (): Dialogs => ({ opened: 0, closed: 0, waiting: [], ended: false })
+
+/** Ends `dialogs`' count, so that no answer still waiting on it is sent. */
+const endDialogs = Effect.fn("Page.endDialogs")(function*(dialogs: Dialogs) {
+  yield* Effect.sync(() => {
+    dialogs.ended = true
+  })
+})
+
+/** The events of a dialog's opening and closing. */
+const dialogEvents = ["Page.javascriptDialogOpening", "Page.javascriptDialogClosed"] as const
+
+/**
+ * Counts `channel`'s dialogs in `dialogs` as the connection reads their
+ * events, before it reads any message after them, until the calling scope
+ * closes: so that whether a dialog is still the one open is known at once,
+ * however far behind the answers' own stream falls. The count then ends, so
+ * that no answer still waiting is sent, as it would be on counts that have
+ * stopped.
+ */
+const countDialogs = Effect.fn("Page.countDialogs")(function*(channel: Channel, dialogs: Dialogs) {
+  yield* Effect.addFinalizer(() => endDialogs(dialogs))
+  yield* channel.observe(dialogEvents, (event) => {
+    if (event.method === "Page.javascriptDialogClosed") {
+      dialogs.closed = dialogs.opened
+      return
+    }
+    dialogs.opened += 1
+    dialogs.waiting.push(dialogs.opened)
+  })
+})
+
+/**
+ * Answers a dialog that opened on a target `dialogs` counts, as
+ * `acceptsDialog` says for its type, with `answerFor`, once it has waited as
+ * long as `wait` gives it, which is read in the order dialogs open, so that
+ * they take their turns of `wait`'s budget in that order. The wait and the
+ * answer go in a fiber of their own, so that one dialog's wait holds no
+ * other's answer. A dialog that has closed by then, or been followed by
+ * another, as when the page goes to another document, is left unanswered: the
+ * browser answers whatever dialog is open, which is no longer this one. So
+ * is a dialog whose count has ended, as its page's has once the page is no
+ * longer answered, closing or not. That is checked as the wait ends, and
+ * again in the step the transport takes the answer in, `answerFor`'s
+ * `sendIf`, so that an answer whose dialog closed as it waited to be sent
+ * is not sent. One the transport had taken when its dialog closes can still
+ * reach the one after it, as nothing withdraws a command on its way.
+ */
+const answerDialog = Effect.fn("Page.answerDialog")(function*(
+  type: PageDomain.DialogType,
+  dialogs: Dialogs,
+  wait: DialogWait,
+  answerFor: (accept: boolean, sendIf: () => boolean) => Effect.Effect<unknown, unknown>
+) {
+  const mine = dialogs.waiting.shift()
+  if (mine === undefined) return
+  const ms = yield* wait
+  yield* Effect.forkScoped(answerAfter(ms, mine, type, dialogs, answerFor))
+})
+
+/**
+ * Answers the dialog that opened `mine`th on a target `dialogs` counts, as
+ * `answerDialog` says, once `ms` milliseconds have passed, if it is still
+ * the one open; a timer that wakes early is slept again.
+ */
+const answerAfter = Effect.fn("Page.answerAfter")(function*(
+  ms: number,
+  mine: number,
+  type: PageDomain.DialogType,
+  dialogs: Dialogs,
+  answerFor: (accept: boolean, sendIf: () => boolean) => Effect.Effect<unknown, unknown>
+) {
+  if (ms > 0) yield* sleepUntil((yield* nowMs) + ms)
+  // Still the dialog open: checked now, and again in the step the transport takes the answer in, so that an answer
+  // whose dialog closed as it waited to be sent is not sent.
+  const stillOpen = () => !dialogs.ended && dialogs.opened === mine && dialogs.closed < mine
+  if (stillOpen()) yield* Effect.ignore(answerFor(acceptsDialog[type], stillOpen))
+})
+
+/**
+ * Answers each dialog the page opens, after `wait`, as `answerDialog` says,
  * until the calling scope closes. With the Page domain enabled, the browser
  * leaves a page's dialogs to its DevTools client and holds the page until
  * the client answers, so a page that opened one would wait for good. A
  * dialog that has gone by the time its answer arrives is left as it is.
  */
-const answerDialogs = Effect.fn("Page.answerDialogs")(function*(page: Channel) {
-  const dialogs = yield* page.listen("Page.javascriptDialogOpening")
-  yield* dialogs.pipe(
-    Stream.runForEach((dialog) =>
-      Effect.ignore(page.send("Page.handleJavaScriptDialog", { accept: acceptsDialog[dialog.type] }))
+const answerDialogs = Effect.fn("Page.answerDialogs")(function*(page: Channel, wait: DialogWait) {
+  const dialogs = noDialogs()
+  yield* countDialogs(page, dialogs)
+  const openings = yield* page.listen("Page.javascriptDialogOpening")
+  yield* openings.pipe(
+    Stream.runForEach((opening) =>
+      answerDialog(
+        opening.type,
+        dialogs,
+        wait,
+        (accept, sendIf) => page.send("Page.handleJavaScriptDialog", { accept }, { sendIf })
+      )
     ),
     Effect.forkScoped
   )
 })
 
+/** A dialog's wait before its answer by default: none. */
+const atOnce: DialogWait = Effect.succeed(0)
+
 /**
- * Answers each dialog of every pop-up of `browserContext` at once, as
- * `open` answers its page's, until the calling scope closes. A pop-up that
- * can reach its opener may share the opener's renderer process, and a dialog
- * holds that process's pages, the opener's included, until it is answered.
- * `targets` follows the pop-up, and the browser holds it until its Page
- * domain is enabled, so that none of its dialogs goes unanswered. Follow
- * before the BrowserContext's first page opens.
+ * What answers the dialogs of a BrowserContext's pages and pop-ups, from one
+ * stream of the connection's events, so that its wait's budget is taken in
+ * the order the browser opened them, whichever target opened each. Made by
+ * `answerPopUpDialogs`.
+ */
+export interface DialogAnswerer {
+  /**
+   * Answers the dialogs of the page attached as `cdpSessionId` from now on,
+   * until the calling scope closes; before its Page domain is enabled, so
+   * that none goes unanswered.
+   */
+  readonly add: (cdpSessionId: CdpSessionId) => Effect.Effect<void, never, Scope.Scope>
+}
+
+/**
+ * Answers each dialog of every pop-up of `browserContext` as `open` answers
+ * its page's, after `wait`, at once unless given, until the calling scope
+ * closes, and those of each page given to the answerer it returns, which
+ * `open` takes as `dialogs`: all from one stream, as `DialogAnswerer` says.
+ * A pop-up that can reach its opener may share the opener's renderer
+ * process, and a dialog holds that process's pages, the opener's included,
+ * until it is answered. `targets` follows the pop-up, and the browser holds
+ * it until its Page domain is enabled, so that none of its dialogs goes
+ * unanswered. Follow before the BrowserContext's first page opens.
  */
 export const answerPopUpDialogs = Effect.fn("Page.answerPopUpDialogs")(
-  function*(targets: Targets, browserContext: BrowserContext) {
+  function*(targets: Targets, browserContext: BrowserContext, wait: DialogWait = atOnce) {
     const { connection } = browserContext
-    // The channels of the pop-ups set up, whose dialogs are this follower's to answer.
-    const popUps = new Set<CdpSessionId>()
-    const dialogs = yield* connection.listenEverywhere(["Page.javascriptDialogOpening"])
-    yield* dialogs.pipe(
-      Stream.runForEach(({ cdpSessionId, params }) =>
-        cdpSessionId !== undefined && popUps.has(cdpSessionId)
-          ? Effect.ignore(
-            connection.attached(cdpSessionId).send("Page.handleJavaScriptDialog", {
-              accept: acceptsDialog[params.type]
-            })
+    // The dialogs of each target this answerer answers: the pop-ups set up, and the pages added.
+    const answered = new Map<CdpSessionId, Dialogs>()
+    const openings = yield* connection.listenEverywhere(["Page.javascriptDialogOpening"])
+    yield* openings.pipe(
+      Stream.runForEach(({ cdpSessionId, params }) => {
+        const dialogs = cdpSessionId === undefined ? undefined : answered.get(cdpSessionId)
+        return cdpSessionId === undefined || dialogs === undefined
+          ? Effect.void
+          : answerDialog(
+            params.type,
+            dialogs,
+            wait,
+            (accept, sendIf) =>
+              connection.attached(cdpSessionId).send("Page.handleJavaScriptDialog", { accept }, { sendIf })
           )
-          : Effect.void
-      ),
+      }),
       Effect.forkScoped
     )
+    const answerer: DialogAnswerer = {
+      add: Effect.fn("Page.addToDialogAnswerer")(function*(cdpSessionId) {
+        const dialogs = noDialogs()
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            answered.set(cdpSessionId, dialogs)
+          }),
+          () =>
+            Effect.sync(() => {
+              answered.delete(cdpSessionId)
+            })
+        )
+        yield* countDialogs(connection.attached(cdpSessionId), dialogs)
+      })
+    }
+    // Each pop-up's registration, in a scope of its own, closed as it detaches.
+    const popUps = new Map<CdpSessionId, Scope.Closeable>()
+    const answererScope = yield* Effect.scope
     yield* targets.follow(browserContext, {
       setUp: Effect.fn("Page.setUpPopUp")(function*(target) {
         if (target.type !== "page" || target.openerId === undefined) return
-        popUps.add(target.cdpSessionId)
+        const popUpScope = yield* Scope.fork(answererScope)
+        popUps.set(target.cdpSessionId, popUpScope)
+        yield* Scope.provide(answerer.add(target.cdpSessionId), popUpScope)
         yield* target.send("Page.enable")
       }),
-      detached: (target) =>
-        Effect.sync(() => {
-          popUps.delete(target.cdpSessionId)
-        })
+      detached: Effect.fn("Page.removePopUp")(function*(target) {
+        const popUpScope = popUps.get(target.cdpSessionId)
+        popUps.delete(target.cdpSessionId)
+        if (popUpScope !== undefined) yield* Scope.close(popUpScope, Exit.void)
+      })
     })
+    return answerer
   }
 )
 
@@ -248,6 +400,14 @@ export interface OpenOptions {
    * given a timezone through DevTools. Not for a page whose opening failed.
    */
   readonly beforeClose?: (page: Page) => Effect.Effect<void>
+  /** How long each dialog waits before its answer; none unless given. Not with `dialogs`. */
+  readonly dialogWait?: DialogWait
+  /**
+   * What answers the page's dialogs, with those of the BrowserContext's
+   * other pages and pop-ups, as `answerPopUpDialogs` returns it, its own wait
+   * and all; without it, the page answers its own, after `dialogWait`.
+   */
+  readonly dialogs?: DialogAnswerer
 }
 
 /**
@@ -260,8 +420,10 @@ export interface OpenOptions {
  * that is closed as soon as its answer comes, however late, while the
  * connection lasts. The caller waits for it as long as for any command's
  * answer, and fails with a `CdpTimeout` past that. Each dialog the page or its
- * frames open is answered at once: an alert and the question before leaving
- * a page are accepted, and a confirm and a prompt are dismissed.
+ * frames open is answered: by `options.dialogs`, after its own wait, when
+ * given; otherwise by the page itself, after `options.dialogWait`, or at once
+ * without one. An alert and the question before leaving a page are accepted,
+ * and a confirm and a prompt are dismissed.
  *
  * Only the Page, Network and Inspector domains are enabled, to follow
  * navigations, notice crashes and answer the page's dialogs. None of them
@@ -286,7 +448,9 @@ export const open = Effect.fn("Page.open")(function*(browserContext: BrowserCont
     const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
     const page: Page = { type: "page", targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }
     // Before the Page domain is enabled, so that no dialog goes unanswered.
-    yield* answerDialogs(page)
+    yield* options.dialogs === undefined
+      ? answerDialogs(page, options.dialogWait ?? atOnce)
+      : options.dialogs.add(sessionId)
     yield* page.send("Page.enable")
     yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
     // Response bodies are never read through the Network domain, so the browser keeps none in memory.
