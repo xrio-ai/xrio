@@ -26,6 +26,43 @@ const nested = (depth: number) => {
   return document
 }
 
+describe("signalsOf, on long text with no sentence end", () => {
+  it("reads whether the site took its visitor for a bot in time that grows with the text's length", () => {
+    // Each case is `repeated` again and again after `opening`: words that
+    // begin the phrase, with no end; the whole phrase inside a quotation,
+    // which it is not read in; and a run of end marks, which a sentence split
+    // that took them together tried from each one. The last opens with the
+    // phrase, in a quotation, since a page whose text holds no phrase is
+    // never split into sentences.
+    const cases = [["we think ", ""], ["we think you are a bot ", "\u201c"], [
+      ".",
+      "\u201cwe think you are a bot "
+    ]] as const
+    for (const [repeated, opening] of cases) {
+      const pages = {
+        short: parsed(`<body><p>${opening}${repeated.repeat(2_000)}</p></body>`, { scripting: true }),
+        long: parsed(`<body><p>${opening}${repeated.repeat(16_000)}</p></body>`, { scripting: true })
+      }
+      const fastest = { short: Number.POSITIVE_INFINITY, long: Number.POSITIVE_INFINITY }
+      for (let round = 0; round < 3; round++) {
+        for (const length of ["short", "long"] as const) {
+          const before = process.cpuUsage()
+          const signals = signalsOf(pages[length])
+          const spent = process.cpuUsage(before)
+          fastest[length] = Math.min(fastest[length], spent.user + spent.system)
+          assert.isFalse(signals.suspectsABot, repeated)
+        }
+      }
+      // Eight times as long: 6.2 to 8.9 times the time on an Apple M4 Pro at a
+      // load of about 20, when each sentence is read in one pass; 59.7 times
+      // when each place looked back to its sentence's start, and 65.5 for the
+      // run of end marks when the split took them together. The bound is
+      // about three times the first and under half the second.
+      assert.isBelow(fastest.long / fastest.short, 26, `${repeated} ${JSON.stringify(fastest)}`)
+    }
+  }, 120_000)
+})
+
 describe("signalsOf, on deep pages", () => {
   it("measures a page nested 50,000 elements deep, each with a class, in time that grows with its depth", () => {
     // Built once, outside the measure, which is of the signals alone.

@@ -51,6 +51,33 @@ const refusalExplanation = "<p>We could not show you the page you asked for. Our
   "with the number below, which names this request and nothing else.</p>" +
   "<p>Request number 8f2c41a9</p><p><a href=\"/\">Go to the home page</a></p>"
 
+/**
+ * A refusal served in place of a site's page that says the site took its
+ * visitor for a bot, and explains why past what a thin page holds, with no
+ * link. Written for these tests, in words of their own.
+ */
+export const botSuspicionPage = page(
+  "<h1>The shop is closed to you for now</h1><p>Our systems think you are a bot.</p>" +
+    "<p>We look at how each visit to the shop arrives and how quickly it asks for pages. Yours looked " +
+    "like the work of a program rather than of a person at a keyboard. Many people share one network " +
+    "address at work, at school or on a phone, so a visit can be taken for something it is not. Nothing " +
+    "about you has been kept, and no order you placed has changed. Come back in an hour, from the same " +
+    "device, and the shop will most likely open as it always does. If it still does not, write down the " +
+    "time of your visit and tell us about it.</p>",
+  "<title>Closed for now</title>"
+)
+
+/**
+ * A check served in place of a site's page, as it shows while it waits:
+ * an empty hidden element where such a check puts its content, and words
+ * that say only that a service powers and protects it, with one link, to
+ * the service's privacy page. It never passes.
+ */
+export const protectedCheckPage = page(
+  "<div id=\"check\" style=\"display: none\"><div></div></div>" +
+    "<p>Powered and protected by <a href=\"/privacy\">Example Shield</a></p>"
+)
+
 // A site's own page: an article, and a menu that leads on into the site.
 const sitesOwnPage = (more: string) => page(`${siteMenu}${rivers}${more}`, "<title>Rivers</title>")
 
@@ -201,6 +228,19 @@ export const blockPages: ReadonlyArray<BlockPage> = [
         200,
         page("<h1>Security verification</h1><p>Complete the verification to continue.</p><button>Start</button>")
       )
+  },
+  {
+    path: "/served-bot-suspicion",
+    about:
+      "a refusal served with 200 that says the site took its visitor for a bot, explains why at length, and leads nowhere",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 200, botSuspicionPage)
+  },
+  {
+    path: "/served-protected-check",
+    about: "a check served with 200 that never passes, which says only that it is powered and protected by a service",
+    expected: { _tag: "Blocked", verdict: "challenge" },
+    answer: (response) => send(response, 200, protectedCheckPage)
   },
   {
     path: "/served-check-passed",

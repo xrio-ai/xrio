@@ -72,6 +72,12 @@ export const drawnCaptchaAtLeast: Page.DrawnSize = { width: 200, height: 90 }
 
 type Loaded = Extract<Attempt, { readonly _tag: "Loaded" }>
 
+/** Whether the page has too few words to be a site's own page about a refusal. */
+const isThin = (signals: Content.PageSignals): boolean => signals.words < thinPage
+
+/** Whether the page leads nowhere in its site: a page served in place of a site's offers a link or two. */
+const leadsNowhereIn = (signals: Content.PageSignals): boolean => signals.links < fewLinks
+
 /** Whether the page draws a CAPTCHA a person must solve before using it. */
 export const drawsACaptcha = (captchasDrawn: ReadonlyArray<Page.DrawnSize>): boolean =>
   captchasDrawn.some(({ height, width }) => width >= drawnCaptchaAtLeast.width && height >= drawnCaptchaAtLeast.height)
@@ -83,25 +89,35 @@ const asksOnlyForCredentials = (attempt: Loaded): boolean =>
   attempt.status === 401 && (attempt.asksForAuthentication || attempt.signals.passwordField)
 
 /**
- * Whether the page stands in place of the site's own, in either of the two
+ * Whether the page stands in place of the site's own, in any of the three
  * ways `judge` describes.
  */
 const standsInForTheSite = (attempt: Loaded): boolean => {
   const { signals, status } = attempt
-  const thin = signals.words < thinPage
-  const leadsNowhere = signals.links < fewLinks
+  const thin = isThin(signals)
+  const leadsNowhere = leadsNowhereIn(signals)
   const saysSo = signals.namesACheck || signals.namesARefusal
   if (asksOnlyForCredentials(attempt)) return false
   if (refusals.has(status) && thin) return true
   if (!leadsNowhere || signals.passwordField) return false
-  return refusals.has(status) ? saysSo || signals.captcha : thin && saysSo
+  if (signals.suspectsABot) return true
+  return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
 
+/**
+ * Whether a block reads as a check of its visitor: it says so in so many
+ * words, or, thin and leading nowhere, says only that a service powers and
+ * protects it.
+ */
+const readsAsACheck = ({ signals }: Loaded): boolean =>
+  signals.namesACheck || (signals.namesAProtection && isThin(signals) && leadsNowhereIn(signals))
+
 /** Which block a page served in place of the site's is, by the signs on it. */
-const blockOf = ({ refreshHeaderAfter, signals }: Loaded): Verdict => {
+const blockOf = (attempt: Loaded): Verdict => {
+  const { refreshHeaderAfter, signals } = attempt
   if (signals.captcha) return "captcha"
   const delays = [signals.refreshAfter, refreshHeaderAfter].filter((delay) => delay !== undefined)
-  if (signals.namesACheck || delays.some((delay) => delay <= challengeRefresh)) return "challenge"
+  if (readsAsACheck(attempt) || delays.some((delay) => delay <= challengeRefresh)) return "challenge"
   return "blocked"
 }
 
@@ -121,7 +137,7 @@ const blockOf = ({ refreshHeaderAfter, signals }: Loaded): Verdict => {
  * root.
  *
  * A page is a block when it stands in place of the site's own, which it shows
- * in one of two ways:
+ * in one of three ways:
  *
  * - The site refused it (401, 403, 405 or 429) or answered it with 202, as
  *   sites hold a page back while a check in the browser runs, and the page is
@@ -129,19 +145,30 @@ const blockOf = ({ refreshHeaderAfter, signals }: Loaded): Verdict => {
  *   CAPTCHA or says it is a check of its visitor or a refusal of access. A
  *   site's own long page about a refusal does neither.
  * - With any other status, the page is thin, leads nowhere, and says it is a
- *   check of its visitor or a refusal of access.
+ *   check of its visitor or a refusal of access, or only that a service
+ *   powers and protects it, as such a check says of itself while it runs.
+ * - With any status and at any length, the page leads nowhere and the site
+ *   says, in text no element with the `hidden` attribute holds, that it took
+ *   its visitor for a bot: a site says that of its reader only in place of
+ *   the page asked for, and such a page may explain at length why, as a long
+ *   refusal does. The rule reads sentences, not what they mean: a site's own
+ *   page that leads nowhere and says this of its reader, with no conditional
+ *   before it in its sentence and no quotation open there, such as a help
+ *   page in `http` Mode whose menu a script builds, is read as a block.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
  * password field a block: that is a sign-in page, which may say access is
  * restricted.
  *
- * Either way, a 401 that asks for HTTP authentication, or whose page has a
+ * In every case, a 401 that asks for HTTP authentication, or whose page has a
  * password field, as a sign-in page has, only asks for credentials, and is no
  * block, whatever it says.
  *
  * Signs on the page then tell which kind: a CAPTCHA, a check that says so or
- * sends itself elsewhere soon, or a plain refusal. The signs alone decide
- * nothing, since ordinary pages have them too: a sign-in page with an
+ * sends itself elsewhere soon, or a plain refusal. Saying only that a service
+ * powers and protects it makes a page a check only when it is thin and leads
+ * nowhere, since a site's own page may say so in its footer. The signs alone
+ * decide nothing, since ordinary pages have them too: a sign-in page with an
  * invisible CAPTCHA, a "redirecting" notice, a site's own short 503, an
  * article about blocked traffic. Every other page with content is `ok`, its
  * status returned with it.

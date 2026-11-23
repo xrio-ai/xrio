@@ -37,6 +37,31 @@ export const PageSignals = Schema.Struct({
    */
   namesACheck: Schema.Boolean,
   /**
+   * Whether the page's title or text says it is powered and protected by a
+   * service, as a check in the browser that shows nothing else says of
+   * itself while it runs. A site's own page may say so of a service in its
+   * footer, so the Verdict reads it only on a page that is thin and leads
+   * nowhere.
+   */
+  namesAProtection: Schema.Boolean,
+  /**
+   * Whether the page's title, or text it does not hide with the `hidden`
+   * attribute, says the site took its visitor for a bot: that the site, as
+   * "we", "made us" or "our system", "site" or "website", thinks the visitor
+   * is one. It is not read in a sentence in which "if", "when", "whenever",
+   * "unless" or "whether" comes before it; nor after a quotation mark earlier
+   * in its sentence, in the same text node, that no mark has closed before
+   * it, "’" closing a single one, and a straight single one opening one only
+   * at the sentence's start or after white space, so not after a bracket, as
+   * in "('…')"; nor across two text nodes, as a title and the text after it.
+   * A quotation that opened in an earlier sentence or another element, as
+   * HTML's `<q>`, is read as any other text. A sentence ends at ".", "!" or
+   * "?" and white space before a capital letter. A site says that of its
+   * reader only on a page that stands in place of the one asked for; a
+   * message it keeps hidden until it is needed is not shown.
+   */
+  suspectsABot: Schema.Boolean,
+  /**
    * Whether the page's title or text says its visitor's access was refused:
    * denied, blocked, restricted or forbidden, or held back for unusual or
    * automated traffic.
@@ -102,6 +127,91 @@ const checkPhrases = new RegExp(
     "enable javascript and cookies"
   ].join("|") + ")\\b"
 )
+const protectionPhrase = /\bpowered and protected by\b/
+// The site saying it took its visitor for a bot, in its own voice: "made us
+// think", "we think", "our system thinks". A page served in place of the
+// site's says it at whatever length it explains why, so that the Verdict reads
+// such a page that leads nowhere as a block, however many words it has
+// (`suspectsABotIn` says where it is not read).
+const botSuspicionPhrase =
+  /\b(?:made us|we|our (?:systems?|site|website)) (?:think|thinks|thought)(?: that)? you(?: are| were|'re) a (?:ro)?bot\b/g
+// The same, for one test of a whole text, which keeps no place between calls.
+const botSuspicionAnywhere = new RegExp(botSuspicionPhrase.source)
+
+// A word that makes a sentence speak of what a site might think or would do.
+const conditional = /\b(?:if|when|whenever|unless|whether)\b/
+
+// Where a sentence ends: at ".", "!" or "?" and white space before a capital
+// letter, so that an abbreviation such as "e.g." inside one ends none. One
+// mark at a time, so that a run of them is tried once each: "?!" ends its
+// sentence at its last.
+const sentenceEnd = /[.!?]\s+(?=\p{Lu})/u
+
+/**
+ * A reader of the quotation marks of one sentence, which reads `text` one
+ * character at a time from `from` to `to`, each call going on from where
+ * the last one stopped, and answers whether a quotation is open at `to`: a
+ * curly quotation mark opened and not closed, an odd count of straight
+ * double ones, or a straight single one at the sentence's start or after
+ * white space that no later straight single one has closed, one followed
+ * by white space, ",", ".", ";", ":", "!" or "?", or ending the sentence. A
+ * curly apostrophe, "’", closes a curly single quotation as its closing
+ * mark does, since the two are one character.
+ */
+const quotationReader = () => {
+  let curly = false
+  let curlySingle = false
+  let straight = false
+  let straightSingle = false
+  return (text: string, from: number, to: number): boolean => {
+    for (let at = from; at < to; at++) {
+      const character = text[at]
+      if (character === "\u201c") curly = true
+      else if (character === "\u201d") curly = false
+      else if (character === "\u2018") curlySingle = true
+      else if (character === "\u2019") curlySingle = false
+      else if (character === "\"") straight = !straight
+      else if (character === "'") {
+        if (at === 0 || text[at - 1] === " ") straightSingle = true
+        else if (at + 1 === text.length || /[\s,.;:!?]/.test(text[at + 1] ?? "")) straightSingle = false
+      }
+    }
+    return curly || curlySingle || straight || straightSingle
+  }
+}
+
+/**
+ * Whether one of `texts`, the text nodes a page shows outside elements with
+ * the `hidden` attribute, says the site took its visitor for a bot. Each node
+ * is read apart, so that a title does not run on into the text after it, and
+ * sentence by sentence. The phrase is not read after a conditional earlier in
+ * its sentence, which speaks of what a site might think or would do, as "if,
+ * for example, we think you are a bot"; nor after a quotation mark earlier in
+ * its sentence, in the same text node, that no mark has closed before it, as
+ * a page quoting such a notice; nor in "we don't think". A quotation that
+ * opened in an earlier sentence or another element, as HTML's `<q>`, is read
+ * as any other text. Each sentence is read in one pass, so the time grows
+ * with the text's length; `signalsOf` reads the nodes only when the page's
+ * whole text holds the phrase somewhere.
+ */
+const suspectsABotIn = (texts: ReadonlyArray<Text>): boolean =>
+  texts.some((node) =>
+    node.data.normalize("NFKC").split(sentenceEnd).some((sentence) => {
+      const lower = sentence.toLowerCase().replaceAll(/\s+/g, " ")
+      const firstConditional = lower.search(conditional)
+      const quoted = quotationReader()
+      let from = 0
+      // The phrase is matched in a copy whose curly apostrophes are ASCII,
+      // one character for one, so that its places are `lower`'s too.
+      for (const match of lower.replaceAll(/[\u2018\u2019]/g, "'").matchAll(botSuspicionPhrase)) {
+        const inQuotation = quoted(lower, from, match.index)
+        from = match.index
+        if (!inQuotation && (firstConditional === -1 || firstConditional > match.index)) return true
+      }
+      return false
+    })
+  )
+
 const refusalPhrases = new RegExp(
   "\\b(?:" + [
     "access (?:to (?:this|the) (?:page|site|website) )?(?:is |was |has been )?denied",
@@ -114,6 +224,15 @@ const refusalPhrases = new RegExp(
     "forbidden"
   ].join("|") + ")\\b"
 )
+
+/**
+ * The text nodes under `root` that a page shows and does not hide with the
+ * `hidden` attribute, in one walk as `shownUnder` makes, skipping a hidden
+ * element with all under it.
+ */
+const unhiddenTextsUnder = (root: Node): Array<Text> =>
+  descendantsOf(root, (node) => isElement(node) && (unshown.has(node.localName) || node.hasAttribute("hidden")))
+    .filter(isText)
 
 /**
  * The text of `texts`, the text nodes a page shows, its title included, as
@@ -190,6 +309,11 @@ export const signalsOf = (document: Document): PageSignals => {
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
     namesACheck: checkPhrases.test(text),
+    namesAProtection: protectionPhrase.test(text),
+    // The page's text holds every node's, joined with spaces, so a page
+    // whose text holds no phrase has no node that does, and its nodes need
+    // not be read.
+    suspectsABot: botSuspicionAnywhere.test(text) && suspectsABotIn(unhiddenTextsUnder(document)),
     namesARefusal: refusalPhrases.test(text)
   }
 }

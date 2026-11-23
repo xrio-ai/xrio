@@ -29,6 +29,8 @@ describe("Content.inspect", () => {
         passwordField: false,
         links: 0,
         namesACheck: false,
+        namesAProtection: false,
+        suspectsABot: false,
         namesARefusal: false
       })
     }))
@@ -254,6 +256,54 @@ describe("Content.inspect", () => {
         const signals = yield* inspect(page)
         assert.isTrue(signals.namesARefusal, page)
         assert.isFalse(signals.namesACheck, page)
+      }
+    }))
+
+  it.effect("notices a page that says a service powers and protects it, which is no check in so many words", () =>
+    Effect.gen(function*() {
+      const signals = yield* inspect(`<body><div hidden></div><p>Powered and protected by Example Shield</p></body>`)
+      assert.deepInclude(signals, { namesAProtection: true, namesACheck: false, namesARefusal: false })
+      assert.isFalse((yield* inspect(`<body><p>Protected by a powered lock.</p></body>`)).namesAProtection)
+    }))
+
+  it.effect("notices a page that says the site took its visitor for a bot, in its title or its text", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<body><p>Something about your browser made us think you were a bot.</p></body>`,
+          `<head><title>We think you're a robot</title></head><body><p>Sorry.</p></body>`,
+          `<body><p>Our system thinks that you are a bot.</p></body>`,
+          // A conditional in a sentence before it does not reach it, nor one in the title.
+          `<body><p>If you see this page often, tell us. Something made us think you were a bot.</p></body>`,
+          `<head><title>When you visit our store</title></head><body><h1>We think you are a bot</h1></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.suspectsABot, page)
+        assert.isFalse(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
+      }
+      // Not what a site might think or would do if it did, a denial, text the page hides, or what it does not show.
+      for (
+        const page of [
+          `<body><p>You are not a bot, we think.</p></body>`,
+          `<body><p>Some think you were a botanist.</p></body>`,
+          `<body><p>If the site thinks you are a bot, contact support.</p></body>`,
+          `<body><p>If we think you are a bot, we may ask you to sign in again.</p></body>`,
+          `<body><p>When our system thinks you're a robot, it shows a check.</p></body>`,
+          `<body><p>If, for example, we think you are a bot, we may ask you to sign in again.</p></body>`,
+          `<body><p>If your browser made us think you were a bot, clear its cookies.</p></body>`,
+          `<body><p>What does the message \u201cWe think you are a bot\u201d mean?</p></body>`,
+          `<body><p>What does the message 'We think you are a bot' mean?</p></body>`,
+          `<body><p>What does the message \u201cSomething about your browser made us think you were a bot\u201d mean?</p></body>`,
+          `<body><p>If, e.g., we think you are a bot, we may ask you to sign in again.</p></body>`,
+          `<body><p>We don't think you're a bot.</p></body>`,
+          `<body><p>Your orders</p><p hidden>Our system thinks you are a bot.</p></body>`,
+          `<body><div hidden><section><p>We think you are a bot.</p></section></div></body>`,
+          `<body><p>Welcome.</p><script>var text = "made us think you were a bot"</script></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).suspectsABot, page)
       }
     }))
 

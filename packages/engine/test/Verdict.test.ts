@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import type { Content } from "@xrio/content"
+import { Content } from "@xrio/content"
 import type { Page } from "@xrio/driver"
+import { Effect } from "effect"
 import { judge } from "../src/Verdict.ts"
+import { botSuspicionPage, protectedCheckPage } from "./BlockSite.ts"
 
 const thin = 30
 const full = 800
@@ -27,6 +29,8 @@ const loaded = (
       passwordField: false,
       links: many,
       namesACheck: false,
+      namesAProtection: false,
+      suspectsABot: false,
       namesARefusal: false,
       ...signals
     },
@@ -176,9 +180,49 @@ describe("judge", () => {
     assert.strictEqual(loaded(200, { words: thin, links: 1 }), "ok")
   })
 
+  it("calls a thin page that leads nowhere and says only that a service powers and protects it a challenge, and no other page", () => {
+    assert.strictEqual(loaded(200, { words: 5, links: 1, namesAProtection: true }), "challenge")
+    // A refusal that is thin and leads nowhere is a check by it too; one that leads on is a plain refusal.
+    assert.strictEqual(loaded(403, { words: thin, links: few, namesAProtection: true }), "challenge")
+    assert.strictEqual(loaded(403, { words: thin, links: 10, namesAProtection: true }), "blocked")
+    // A site's own page that credits a service in its footer: past thin, or leading on into the site.
+    assert.strictEqual(loaded(403, { words: 132, links: 0, namesAProtection: true }), "ok")
+    assert.strictEqual(loaded(200, { words: 132, links: 0, namesAProtection: true }), "ok")
+    assert.strictEqual(loaded(200, { words: thin, links: many, namesAProtection: true }), "ok")
+  })
+
+  it("calls a page that leads nowhere and says the site took its visitor for a bot a block, at any length and with any status", () => {
+    // Explaining at length why, as such a page does, past thin.
+    assert.strictEqual(loaded(200, { words: 105, links: 0, suspectsABot: true }), "blocked")
+    assert.strictEqual(loaded(200, { words: full, links: few, suspectsABot: true }), "blocked")
+    assert.strictEqual(loaded(404, { words: thin, links: 0, suspectsABot: true }), "blocked")
+    // Its kind is read as any block's.
+    assert.strictEqual(loaded(200, { words: 105, links: 0, suspectsABot: true, captcha: true }), "captcha")
+    assert.strictEqual(loaded(200, { words: 105, links: 0, suspectsABot: true, namesACheck: true }), "challenge")
+    // An article about bots leads on into its site; a sign-in page is the site's own.
+    assert.strictEqual(loaded(200, { links: many, suspectsABot: true }), "ok")
+    assert.strictEqual(loaded(200, { words: 105, links: 0, suspectsABot: true, passwordField: true }), "ok")
+    assert.strictEqual(loaded(401, { words: thin, links: 0, suspectsABot: true }, undefined, true), "ok")
+  })
+
   it("calls a page that shows no words empty, unless the site refused it", () => {
     assert.strictEqual(loaded(200, { words: 0 }), "empty")
     assert.strictEqual(loaded(404, { words: 0 }), "empty")
     assert.strictEqual(loaded(403, { words: 0 }), "blocked")
   })
+
+  it.effect("reads a refusal that says it took its visitor for a bot, and a check powered and protected by a service, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      const signalsOf = (html: string) =>
+        Effect.scoped(content.inspect({ html, url: "https://shop.example/" }, { mode: "http" })).pipe(
+          Effect.map(({ signals }) => signals)
+        )
+      // Past thin, with no link: a page served with 200 at this length was the site's own before.
+      const suspicion = yield* signalsOf(botSuspicionPage)
+      assert.isAtLeast(suspicion.words, 100)
+      assert.strictEqual(suspicion.links, 0)
+      assert.strictEqual(loaded(200, suspicion), "blocked")
+      assert.strictEqual(loaded(200, yield* signalsOf(protectedCheckPage)), "challenge")
+    }).pipe(Effect.provide(Content.layer)))
 })
