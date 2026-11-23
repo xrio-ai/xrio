@@ -19,11 +19,11 @@ page cache cannot be freed that way.
 from pathlib import Path
 import sys
 
-# Three quarters of a runner's 16 GiB, above what the Persona suite holds at
-# its file concurrency (the persona project's comment in vitest.config.ts
-# gives the measurements). Past it, the binaries' pages, which the processes
-# run from and which count against the limit too, and peaks shorter than the
-# record's sampling leave too little room.
+# Three quarters of a runner's 16 GiB, above what the Persona and
+# integration suites hold at their file concurrency (each project's comment
+# in vitest.config.ts gives the measurements). Past it, the binaries' pages,
+# which the processes run from and which count against the limit too, and
+# peaks shorter than the record's sampling leave too little room.
 CEILING_MIB = 12 * 1024
 
 

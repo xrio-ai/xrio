@@ -106,9 +106,12 @@ jobs:
         run: pnpm --filter @xrio/driver generate:persona --check
       # exec makes the wrapper the runner's signal target. It stops the test
       # command's group, then its browser processes before cancellation ends.
+      # Its memory is checked, as the Persona step's is: its files run six at
+      # a time (vitest.config.ts), and a suite grown too heavy fails here.
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:integration
         env:
           XRIO_LOCATION_DATABASE: /opt/xrio/dbip-city-lite.mmdb
+          XRIO_MEMORY_CHECK: integration
       - run: exec bash infra/ci-runner/run-browser-tests.sh pnpm test:parity
       # The parity harness, in a network namespace with loopback alone, so
       # that no browser reaches outside the host. Its report is kept either way.

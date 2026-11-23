@@ -14,7 +14,21 @@ const integrationTest = {
   include: ["{apps,packages}/*/test/**/*.integration.test.ts"],
   passWithNoTests: true,
   testTimeout: 120_000,
-  hookTimeout: 120_000
+  hookTimeout: 120_000,
+  // Six files at once, so that the suite's peak stays about 3 GiB under the
+  // 12,288 MiB that CI's memory check allows, as the Persona project's does.
+  // Without the results of an earlier run, Vitest starts the largest files
+  // first, and most of those are the Fetcher's, each with a browser of its own.
+  // Measured on 2026-11-21 and 23 in containers of CI's runner image with a
+  // runner's limits, against a release build, as the check counts it, less page
+  // cache: every file at once, Vitest's default on a CI runner's 96 threads,
+  // held 12,635 and 12,787 MiB and took 151 s on a quiet machine; eight at once
+  // held 9,133 to 10,120 MiB in 198 to 201 s in four runs; seven, 8,356 to 9,477
+  // MiB in 219 to 223 s in twenty; six, 8,513 to 8,952 MiB in 252 to 271 s in
+  // four. A worker count of its own needs a group of its own: Vitest refuses
+  // projects with different worker counts in one group.
+  maxWorkers: 6,
+  sequence: { groupOrder: 4 }
 } satisfies ProjectConfig & Pick<InlineConfig, "passWithNoTests">
 
 // Unit tests run anywhere. Integration tests use what the machine has: a real
@@ -82,11 +96,12 @@ export default defineConfig({
           // Tests that bound a ratio of two processor times, each guarding a
           // fix whose code was several times slower. They run after the unit
           // tests, in a group of their own after the parity and Persona
-          // projects' groups, one file at a time, so that nothing of the suite
-          // runs beside them; Vitest still takes the reference and leak
-          // projects, whose files run one at a time, after it. In the suite,
-          // the cache's look once took about five times its usual processor
-          // time, where alone, quiet or beside a busy machine, it never did.
+          // projects' groups and before the integration project's, one file at
+          // a time, so that nothing of the suite runs beside them; Vitest still
+          // takes the reference and leak projects, whose files run one at a
+          // time, after every group. In the suite, the cache's look once took
+          // about five times its usual processor time, where alone, quiet or
+          // beside a busy machine, it never did.
           // The group is its own, since Vitest refuses projects with different
           // worker counts in one group.
           name: "ratios",
@@ -118,9 +133,9 @@ export default defineConfig({
           // More workers without a CPU limit are unmeasured.
           // Vitest runs projects with different worker counts in separate
           // groups, so a run of several projects takes this one after the
-          // unit and integration projects, then Persona's group and the ratios
-          // project's, each of its own, and last the reference and leak
-          // projects, whose files run one at a time.
+          // unit project, then Persona's group, the ratios project's and the
+          // integration project's, each of its own, and last the reference and
+          // leak projects, whose files run one at a time.
           maxWorkers: 12,
           sequence: { groupOrder: 1 },
           testTimeout: 120_000,
