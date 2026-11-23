@@ -3401,6 +3401,29 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // Long enough for the wait before a click on a loaded machine, and for the half second it takes to close a
             // page whose renderer a handler holds, within the tenth kept; shorter than the hold.
             const shortTimeoutMs = 15_000 * timeScale
+            // A long task of 28 seconds, within a command's 30 seconds wherever the wait's first check lands in it, so
+            // that the browser answers the check it holds as the task ends, having held it about 26 seconds. The wait
+            // ends about 11.5 seconds after the task, 11.2 under ASan, less the time the page took to load, since the
+            // request's last tenth is kept for reading the page: past the element the page adds 2 seconds after the
+            // task, and before a check that came as long after the task as the hold.
+            const withinMs = 28_000
+            const withinTimeoutMs = lateMs + withinMs + 16_000
+            // A wait for the element the page adds 2 seconds after a long task of `lengthMs`: its first check is
+            // held, answers no, and the next comes soon after the task, not as long after as the hold.
+            const afterTask = (lengthMs: number, timeoutMs: number, label: string) =>
+              Effect.gen(function*() {
+                const { meta } = yield* fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/acting?longtask=${lengthMs}&case=${label}`,
+                    timeoutMs,
+                    actions: [
+                      { type: "wait", for: { type: "time", ms: lateMs + 1_000 } },
+                      { type: "wait", for: { type: "selector", selector: "#after-task" } }
+                    ]
+                  })
+                )
+                assert.strictEqual(meta.verdict, "ok")
+              })
             yield* Effect.all([
               // A click whose handler holds the page past 30 seconds, and one whose navigation answers after them.
               Effect.gen(function*() {
@@ -3495,21 +3518,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                   `${origin}/acting: actions[1], the wait for the element #button did not end within the page's time`
                 ])
               }),
-              // A wait for an element that comes after the long task: its first check is held, answers no, and the next comes
-              // soon after, not as long after as the hold.
-              Effect.gen(function*() {
-                const { meta } = yield* fetcher.fetch(
-                  yield* request({
-                    url: `${origin}/acting?longtask=${longMs}&case=after-task`,
-                    timeoutMs: longTimeoutMs,
-                    actions: [
-                      { type: "wait", for: { type: "time", ms: lateMs + 1_000 } },
-                      { type: "wait", for: { type: "selector", selector: "#after-task" } }
-                    ]
-                  })
-                )
-                assert.strictEqual(meta.verdict, "ok")
-              }),
+              // A long task past a command's limit, which holds the first check past it or answers it as it ends,
+              // as the check comes; and one within the limit, which always answers it, its time counting the hold.
+              afterTask(longMs, longTimeoutMs, "after-task"),
+              afterTask(withinMs, withinTimeoutMs, "after-task-within"),
               // A handler that holds the page past its time ends with a timeout that names its action.
               Effect.gen(function*() {
                 const startedAt = yield* Clock.currentTimeMillis

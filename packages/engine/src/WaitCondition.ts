@@ -7,8 +7,9 @@ import * as HeldRead from "./HeldRead.ts"
 
 /**
  * The least time between two checks of a condition read from the page's
- * document. A check that took longer waits as long again, so that a page slow
- * to read, whose every check reads and parses all of it, is read less often.
+ * document. When the last two checks each took longer, the next waits as long
+ * as the quicker of them took, so that a page slow to read, whose every check
+ * reads and parses all of it, is read less often.
  */
 const checkInterval = 100
 
@@ -47,15 +48,20 @@ const describe = (condition: WaitCondition): string => {
 
 /**
  * A condition that holds once `check` is true, checked until it is, each
- * check within the time left, `checkInterval` apart or as long as the last
- * check took, if longer. A check still waiting for the browser at the
- * deadline is given up, and one that ends after it does not count.
+ * check within the time left, `checkInterval` apart or, when the last two
+ * checks each took longer, as long apart as the quicker of them took. A check
+ * still waiting for the browser at the deadline is given up, and one that
+ * ends after it does not count.
  *
  * The browser holds a check's read of the page while the page runs a long
  * task, or while a navigation is under way, possibly past a command's usual
  * 30 seconds: a check it holds that long is made again at once, so that only
- * the deadline ends the wait, and the pause after it is as long as the
- * check that answered took, not the hold.
+ * the deadline ends the wait. A check it holds for less is answered as the
+ * task ends, its time counting the hold. When the check before it was quick,
+ * or it is the first, the hold does not set the pause after it, and the next
+ * check comes soon after the task, not as long after as the hold. Two checks
+ * in a row that each took long, held or slow to read, are read as a page slow
+ * to read, and the pause after the second is the shorter of their times.
  */
 const polled = (description: string, check: Effect.Effect<boolean, CheckError>): Watched => ({
   description,
@@ -66,6 +72,8 @@ const polled = (description: string, check: Effect.Effect<boolean, CheckError>):
       const held = yield* check
       return { held, tookMs: (yield* Clock.currentTimeMillis) - startedAt }
     })
+    // The first check has none before it, so the pause after it is the least.
+    let previousTookMs = checkInterval
     while (true) {
       const checked = yield* HeldRead.by(timed, deadline)
       if (Option.isNone(checked)) return false
@@ -74,7 +82,8 @@ const polled = (description: string, check: Effect.Effect<boolean, CheckError>):
       // text is read by work no timeout can cut short, so a check may still
       // end past the deadline: it counts only by then.
       if (checked.value.held) return now <= deadline
-      const pause = Math.min(Math.max(checkInterval, checked.value.tookMs), deadline - now)
+      const pause = Math.min(Math.max(checkInterval, Math.min(checked.value.tookMs, previousTookMs)), deadline - now)
+      previousTookMs = checked.value.tookMs
       if (pause <= 0) return false
       yield* Effect.sleep(Duration.millis(pause))
     }
