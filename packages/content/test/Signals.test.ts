@@ -24,6 +24,7 @@ describe("Content.inspect", () => {
       // Hidden content counts: it is on the page, and may be opened.
       assert.deepStrictEqual(yield* inspect(page), {
         words: 4,
+        characters: 18,
         captcha: false,
         refreshAfter: undefined,
         passwordField: false,
@@ -104,6 +105,158 @@ describe("Content.inspect", () => {
       // `<noscript>` with it, and stay in the body.
       const page = `<body><p>Read on.<noscript><div>Please turn on JavaScript.</div></noscript></p></body>`
       assert.strictEqual((yield* inspect(page)).words, 2)
+    }))
+
+  it.effect("counts the characters of the text a page shows, its title included, each run of white space as one", () =>
+    Effect.gen(function*() {
+      // Not its scripts, no-script fallback or other text in its head; text in blocks side by side is not run together.
+      const page = `<head><title> Rivers </title><noframes>${"Fallback ".repeat(65)}</noframes></head>
+<body>
+  <h1>  Rivers </h1><p>run&nbsp;to\tthe sea.</p><script>var more = "text"</script><noscript>Turn it on</noscript>
+</body>`
+      assert.strictEqual((yield* inspect(page)).characters, "Rivers Rivers run to the sea.".length)
+      assert.strictEqual((yield* inspect(`<body> \n </body>`)).characters, 0)
+      // A title alone, and a title in the body, which is counted once, with the body.
+      assert.strictEqual((yield* inspect(`<head><title>Rivers</title></head><body></body>`)).characters, 6)
+      assert.strictEqual((yield* inspect(`<body><title>Rivers</title><p>run</p></body>`)).characters, 10)
+      // Not the fallback no browser that has them draws, nor what names a drawing.
+      const fallback = "Fallback ".repeat(65)
+      for (
+        const element of [
+          `<iframe src="about:blank">${fallback}</iframe>`,
+          `<embed src="/a"><noembed>${fallback}</noembed>`,
+          `<video src="/a.mp4">${fallback}</video>`,
+          `<audio src="/a.mp3">${fallback}</audio>`,
+          `<svg><title>${fallback}</title><desc>${fallback}</desc><metadata>${fallback}</metadata></svg>`
+        ]
+      ) {
+        assert.strictEqual((yield* inspect(`<body><p>Loading</p>${element}</body>`)).characters, 7, element)
+      }
+      // A second title, which a browser hides; the first is the page's, counted once.
+      assert.strictEqual(
+        (yield* inspect(`<head><title>Loading</title></head><body><p>Loading</p><title>${fallback}</title></body>`))
+          .characters,
+        15
+      )
+      // The page's title is the first in the document, wherever it is, as a browser takes it.
+      assert.strictEqual(
+        (yield* inspect(`<body><div><title>Loading</title></div><p>Loading</p><title>${fallback}</title></body>`))
+          .characters,
+        15
+      )
+      // Not a title a browser that runs scripts does not have, in a template or a `<noscript>`, nor a formula's annotations.
+      for (const holder of ["template", "noscript"]) {
+        assert.strictEqual(
+          (yield* inspect(
+            `<body><${holder}><title>${fallback}</title></${holder}><p>Loading</p><title>Loading</title></body>`
+          ))
+            .characters,
+          15,
+          holder
+        )
+      }
+      for (const element of ["title", "desc", "metadata"]) {
+        const formula =
+          `<math><semantics><mi>x</mi><annotation-xml encoding="application/xml"><${element}>${fallback}</${element}></annotation-xml><annotation>${fallback}</annotation></semantics></math>`
+        assert.strictEqual((yield* inspect(`<body><p>Loading</p>${formula}</body>`)).characters, 9, element)
+      }
+      // Nor a formula's title, which is not the page's, wherever it sits in the formula.
+      assert.strictEqual(
+        (yield* inspect(
+          `<body><math><mphantom><title>${fallback}</title></mphantom></math><p>Loading</p><title>Loading</title></body>`
+        )).characters,
+        15
+      )
+      // The page's title is found where its text is not drawn, as a browser takes the first HTML one anywhere.
+      for (const holder of ["video", "audio"]) {
+        assert.strictEqual(
+          (yield* inspect(
+            `<body><${holder}><title>Loading</title></${holder}><p>Loading</p><title>${fallback}</title></body>`
+          )).characters,
+          15,
+          holder
+        )
+      }
+      // And in a drawing's or a formula's undrawn part, where an HTML `<title>` can still sit.
+      for (
+        const [part, expected] of [
+          [`<svg><desc><title>Loading</title></desc></svg>`, 15],
+          [
+            `<math><semantics><mi>x</mi><annotation-xml encoding="text/html"><title>Loading</title></annotation-xml></semantics></math>`,
+            17
+          ]
+        ] as const
+      ) {
+        assert.strictEqual(
+          (yield* inspect(`<body>${part}<p>Loading</p><title>${fallback}</title></body>`)).characters,
+          expected,
+          part
+        )
+      }
+      // A drawing's definitions, drawn only where they are used.
+      assert.strictEqual(
+        (yield* inspect(
+          `<head><title>Loading</title></head><body><p>Loading</p><svg><defs><text>${fallback}</text></defs></svg></body>`
+        ))
+          .characters,
+        15
+      )
+      // A formula's own description and metadata are not drawn.
+      assert.strictEqual(
+        (yield* inspect(
+          `<body><p>Loading</p><math><mi>x</mi><desc>${fallback}</desc><metadata>${fallback}</metadata></math></body>`
+        )).characters,
+        9
+      )
+      // Inside a formula's text, elements are HTML's again: their fallback is not drawn, and a `<title>` there is
+      // the page's, as a browser takes the first HTML one.
+      for (
+        const element of [
+          `<iframe src="about:blank">${fallback}</iframe>`,
+          `<embed src="/a"><noembed>${fallback}</noembed>`,
+          `<video src="/a.mp4">${fallback}</video>`,
+          `<audio src="/a.mp3">${fallback}</audio>`
+        ]
+      ) {
+        assert.strictEqual(
+          (yield* inspect(
+            `<head><title>Loading</title></head><body><p>Loading</p><math><mi>${element}</mi></math></body>`
+          ))
+            .characters,
+          15,
+          element
+        )
+      }
+      for (const holder of ["mi", "mtext"]) {
+        assert.strictEqual(
+          (yield* inspect(
+            `<body><math><${holder}><title>Loading</title></${holder}></math><p>Loading</p><title>${fallback}</title></body>`
+          )).characters,
+          15,
+          holder
+        )
+      }
+      // An annotation outside a formula is an element HTML does not know, whose text a browser shows.
+      for (const element of ["annotation", "annotation-xml"]) {
+        assert.strictEqual(
+          (yield* inspect(
+            `<head><title>Loading</title></head><body><p>Loading</p><${element}>Shown</${element}></body>`
+          ))
+            .characters,
+          21,
+          element
+        )
+      }
+      // A `<desc>` outside a drawing is an element HTML does not know, whose text a browser shows.
+      assert.strictEqual((yield* inspect(`<body><desc>Loading</desc></body>`)).characters, 7)
+      // What a page of frames holds for a browser without them.
+      assert.strictEqual(
+        (yield* inspect(`<head><noframes>${fallback}</noframes></head><frameset><frame src="/a"></frameset>`))
+          .characters,
+        0
+      )
+      // Code points: a character outside the Basic Multilingual Plane is one.
+      assert.strictEqual((yield* inspect(`<body><p>Loading ${"\u{1F600}".repeat(3)}</p></body>`)).characters, 11)
     }))
 
   it.effect("counts words in languages that put no spaces between them", () =>

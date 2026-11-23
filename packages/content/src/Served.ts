@@ -48,6 +48,13 @@ export type Served =
      * since its escapes can make it several times the text's length.
      */
     readonly html: string | undefined
+    /**
+     * Whether a browser shows it as its text, in a `<pre>` of its own, as
+     * `html` holds it: plain text and JSON. XML that a browser does not render
+     * as a page is in a `<pre>` too, but a browser shows it in a tree viewer
+     * of its own or, with a stylesheet, renders it.
+     */
+    readonly shownAsText: boolean
   }
   | { readonly _tag: "Pdf" }
   | { readonly _tag: "Download"; readonly mediaType: string }
@@ -190,7 +197,7 @@ const shownTextTypes: ReadonlySet<string> = new Set([
  * downloads, JSON, script, and the XML types, which Chrome shows in its tree
  * viewer or renders.
  */
-const isShownAsText = (essence: string) =>
+const isShownByChrome = (essence: string) =>
   (essence.startsWith("text/") && !downloadedTextTypes.has(essence)) || shownTextTypes.has(essence) ||
   (essence.startsWith("application/") && essence.endsWith("+json"))
 
@@ -682,7 +689,7 @@ export const readServed = (response: ServedResponse): Served => {
   if (isAttachment(valuesOf(headers, "content-disposition").at(-1))) return { _tag: "Download", mediaType: essence }
   const isMarkup = htmlTypes.has(essence) || essence === svgType
   if (!isMarkup && isShownInAViewer(essence)) return { _tag: "NotAPage", mediaType: essence }
-  if (!isMarkup && !isShownAsText(essence)) return { _tag: "Download", mediaType: essence }
+  if (!isMarkup && !isShownByChrome(essence)) return { _tag: "Download", mediaType: essence }
   const charset = extracted?.type.parameters.get("charset")
   // XHTML and SVG are XML, and decoded as XML is: Chrome reads a `<meta>` for HTML alone.
   const kind = essence === "text/html"
@@ -701,7 +708,8 @@ export const readServed = (response: ServedResponse): Served => {
       ? text
       : !preDocumentFits(text, maxFormatsLength)
       ? undefined
-      : `${preStart}${escapeHtml(text)}${preEnd}`
+      : `${preStart}${escapeHtml(text)}${preEnd}`,
+    shownAsText: kind === "json" || kind === "text"
   }
 }
 

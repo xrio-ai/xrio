@@ -163,6 +163,15 @@ export const site = makeTextSite({
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('/gone-without-body'), 3000)</script>")
   ),
   "/blank": html(200, page("")),
+  // A page whose script builds its content, sent as a shell that shows a word.
+  "/shell": html(
+    200,
+    page(
+      `<main id="app">Loading</main><script>document.getElementById("app").innerHTML = ${
+        JSON.stringify(`<h1>Rivers of Europe</h1><p>${paragraph}</p><p>${paragraph}</p>`)
+      }</script>`
+    )
+  ),
   // More unclosed elements than the 4,096 Xrio parses open at once, with
   // `<html>` and `<body>` beneath them. Chrome places elements past 512
   // levels beside their parent, so the page it shows nests no deeper.

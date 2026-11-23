@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import { notContentNames } from "./Cleaning.ts"
-import { descendantsOf, isElement, isText } from "./Parsing.ts"
+import {
+  childrenOf,
+  collapseWhiteSpace,
+  descendantsOf,
+  isElement,
+  isHtmlIn,
+  isText,
+  type Place,
+  placeWithin
+} from "./Parsing.ts"
 
 /**
  * What a page shows, measured for judging its Verdict. Each measure is general:
@@ -10,6 +19,42 @@ import { descendantsOf, isElement, isText } from "./Parsing.ts"
 export const PageSignals = Schema.Struct({
   /** The words of text the whole page shows, in any language. */
   words: Schema.Int,
+  /**
+   * The characters of text the page shows, as Unicode code points, each run
+   * of white space as one and none at either end: its title, the first HTML
+   * `<title>` in the document a browser that runs scripts builds, wherever it
+   * sits, which a browser shows as the page's name; and its body's text
+   * outside scripts, styles, templates and `<noscript>`. Unlike `words`, it
+   * leaves out the fallback HTML's frames, pages of frames, plugins, videos
+   * and sounds hold for a browser without them; every other HTML `<title>`,
+   * which a browser hides; and what a drawing or a formula holds and does not
+   * draw, its `<title>`, `<desc>`, `<metadata>`, `<defs>`, `<annotation>` and
+   * `<annotation-xml>`. The title is looked for in those too, but not in
+   * templates or `<noscript>`. Each element is read as the parser placed it,
+   * HTML's or a drawing's or a formula's, as the page's DOM does not tell, so
+   * a `<desc>` or an `<annotation>` among HTML's elements, one HTML does not
+   * know, is drawn and counts.
+   *
+   * It reads the page's markup, not what a browser draws, so text a page
+   * hides in a way this does not know, as a style does, counts. The known
+   * limits, each stated with the way it errs:
+   *
+   * - Text nodes are joined with a space, so that text in blocks side by side
+   *   is not run together, and inline elements side by side with no space
+   *   between them count one more each: long.
+   * - The page is read once its shadow roots are in place, so a `<title>` in
+   *   a host's light tree is found only where a slot shows it, and in the
+   *   order the slots show it: either way.
+   * - A drawing's and a formula's elements are read where they sit: a
+   *   definition in a `<defs>` drawn where something refers to it, a `<use>`
+   *   or a fill, a stroke, a marker, a clip or a mask, is not counted, short;
+   *   a `<symbol>`, `<pattern>`, `<marker>`, `<clipPath>` or `<mask>` outside
+   *   a `<defs>`, which a browser draws only where something refers to it,
+   *   and a formula's `<mphantom>` are, long.
+   * - In XML a browser renders, such as a feed, an entry's `<title>` is read
+   *   as an HTML one and not counted: short.
+   */
+  characters: Schema.Int,
   /**
    * Whether an element is named for a CAPTCHA, as `captchaSelector` names
    * one: an id, class or name, or the address of a frame or of an element
@@ -99,6 +144,72 @@ const wordsIn = (root: Node): number => {
     }
   }
   return words
+}
+
+/** How many Unicode code points `text` holds: a character outside the Basic Multilingual Plane is one. */
+const codePointsIn = (text: string): number => {
+  let count = 0
+  for (const _ of text) count += 1
+  return count
+}
+
+// The fallback a frame, a page of frames, a plugin, a video or a sound holds
+// for a browser without them, which Chrome has and does not draw.
+const fallbackNames: ReadonlySet<string> = new Set(["iframe", "noframes", "noembed", "video", "audio"])
+
+// What a drawing or a formula holds and a browser does not draw where it
+// sits: names and descriptions, metadata, a drawing's definitions, which it
+// draws only where something refers to them, a `<use>` or a fill, a stroke,
+// a marker, a clip or a mask, none of which this reads, and a formula's
+// annotations, which it keeps beside what it draws. An HTML element of the
+// same name is one HTML does not know, whose text a browser shows, but for
+// `<title>`, which it hides.
+const notDrawnNames: ReadonlySet<string> = new Set([
+  "title",
+  "desc",
+  "metadata",
+  "defs",
+  "annotation",
+  "annotation-xml"
+])
+
+/**
+ * The characters of the text a page shows, as `PageSignals.characters`
+ * counts them: its title's, and its body's, from `root`. One walk over the
+ * document looks at each node once and knows each element's place, as a
+ * parser placed it, so that it tells an HTML element from a drawing's or a
+ * formula's of the same name, as the page's DOM does not.
+ */
+const charactersOf = (document: Document, root: Node): number => {
+  let title: Element | undefined
+  const texts: Array<string> = []
+  // `counted`: whether the node's text is the body's that a browser draws. What it does not draw is still
+  // searched for the page's title, which a browser takes from anywhere in its document.
+  const pending: Array<{ readonly node: Node; readonly place: Place; readonly counted: boolean }> = childrenOf(document)
+    .toReversed().map((node) => ({ node, place: "html", counted: false }))
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const { node, place } = entry
+    const counted = entry.counted || node === root
+    if (isText(node)) {
+      if (counted) texts.push(node.data)
+      continue
+    }
+    // A template's content and a `<noscript>`'s are not in the document a browser that runs scripts builds.
+    if (!isElement(node) || unshown.has(node.localName)) continue
+    const html = isHtmlIn(node, place)
+    if (html && node.localName === "title") {
+      // The page's name, the first HTML `<title>` a browser that runs scripts has, wherever it sits; any other
+      // HTML `<title>` it hides.
+      title ??= node
+      continue
+    }
+    const childrenDrawn = !(html ? fallbackNames.has(node.localName) : notDrawnNames.has(node.localName))
+    const within = placeWithin(node, html)
+    for (const child of childrenOf(node).toReversed()) {
+      pending.push({ node: child, place: within, counted: counted && childrenDrawn })
+    }
+  }
+  return codePointsIn(collapseWhiteSpace([title?.textContent ?? "", ...texts].join(" ")))
 }
 
 /**
@@ -282,8 +393,9 @@ const refreshAfterOf = (elements: ReadonlyArray<Element>): number | undefined =>
 
 /**
  * The signals of a parsed page, left as it is: what is inside its scripts,
- * styles, templates and `<noscript>` does not count, so that the same
- * document can then be cleaned for the Formats without being parsed again.
+ * styles, templates and `<noscript>` does not count, nor, for `characters`,
+ * what else it leaves out, so that the same document can then be cleaned for
+ * the Formats without being parsed again.
  * Its URLs are as the page wrote them, so the page's own address cannot name
  * a CAPTCHA.
  */
@@ -294,9 +406,11 @@ export const signalsOf = (document: Document): PageSignals => {
   // The selector is compiled once, for the whole document: linkedom's
   // `matches` would compile it again for every element.
   const named = new Set(document.querySelectorAll(captchaSelector))
+  // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
+  const body = document.querySelector("body") ?? document.documentElement
   return {
-    // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
-    words: wordsIn(document.querySelector("body") ?? document.documentElement),
+    words: wordsIn(body),
+    characters: charactersOf(document, body),
     captcha: elements.some((element) => named.has(element)),
     refreshAfter: refreshAfterOf(elements),
     // An input's type is matched in any case, but with nothing around it: a

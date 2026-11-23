@@ -113,6 +113,25 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         assert.deepStrictEqual(playbook.modes, { http: { attempts: 6, succeeded: 1, successRate: 1 / 6 } })
       }))
 
+    it.effect("counts a page in http that shows almost nothing as no success there, though its Verdict is ok, and in headless by its Verdict", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const local = Site.Site.make("127.0.0.1")
+        yield* playbooks.reset(local)
+        const shell = yield* fetchPath("/shell", { mode: "http", formats: ["text"] })
+        assert.strictEqual(shell.meta.verdict, "ok")
+        assert.strictEqual(shell.data.text, "Loading")
+        // The article shows more than 500 characters, and JSON, which every Mode shows as its text, counts by its Verdict.
+        assert.strictEqual((yield* fetchPath("/article", { mode: "http" })).meta.verdict, "ok")
+        assert.strictEqual((yield* fetchPath("/held-json", { mode: "http" })).meta.verdict, "ok")
+        // In a browser its script builds its content, and a page as short as the shell would count there too.
+        assert.strictEqual((yield* fetchPath("/shell", { mode: "headless" })).meta.verdict, "ok")
+        assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+          http: { attempts: 3, succeeded: 2, successRate: 2 / 3 },
+          headless: { attempts: 1, succeeded: 1, successRate: 1 }
+        })
+      }))
+
     it.effect("teaches the Site's Playbook how each attempt ended, and how long a check took to clear", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks

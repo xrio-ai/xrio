@@ -24,6 +24,7 @@ const loaded = (
     status,
     signals: {
       words: full,
+      characters: full * 6,
       captcha: false,
       refreshAfter: undefined,
       passwordField: false,

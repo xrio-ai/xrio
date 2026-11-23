@@ -408,6 +408,64 @@ describe("Playbooks", () => {
       assert.strictEqual(yield* service.startingMode(news), "headless")
     }).pipe(Effect.scoped))
 
+  it.effect("counts an http page that shows fewer than 500 characters as no success, and such a page in a browser Mode by its Verdict", () =>
+    Effect.gen(function*() {
+      const service = yield* playbooks({ probeShare: 0 })
+      const record = (mode: ResolvedMode, shownCharacters: number) =>
+        service.record({ site: acme, mode, verdict: "ok", shownCharacters })
+      yield* Effect.forEach(Array.from({ length: 18 }), () => record("http", 499), { discard: true })
+      yield* Effect.forEach(Array.from({ length: 3 }), () => record("headless", 12), { discard: true })
+      // Its Verdict `ok` teaches nothing of http, which would return the same near-empty page.
+      assert.deepStrictEqual((yield* service.show(acme)).modes, {
+        http: { attempts: 18, succeeded: 0, successRate: 0 },
+        headless: { attempts: 3, succeeded: 3, successRate: 1 }
+      })
+      assert.strictEqual(yield* service.startingMode(acme), "headless")
+      // From 500 on, and for an attempt with no count, as a PDF's, the Verdict counts.
+      yield* Effect.forEach(Array.from({ length: 17 }), () => record("http", 500), { discard: true })
+      yield* recordAll(service, acme, "http", ["ok"])
+      assert.deepStrictEqual((yield* service.show(acme)).modes.http, {
+        attempts: 20,
+        succeeded: 18,
+        successRate: 0.9
+      })
+      assert.strictEqual(yield* service.startingMode(acme), "http")
+      // Two more near-empty pages push out the two oldest, which were near-empty too; a third pushes out a success.
+      yield* record("http", 0)
+      assert.strictEqual(yield* service.startingMode(acme), "http")
+      yield* record("http", 0)
+      assert.strictEqual(yield* service.startingMode(acme), "http")
+      yield* record("http", 0)
+      assert.strictEqual(yield* service.startingMode(acme), "headless")
+    }).pipe(Effect.scoped))
+
+  it.effect("counts an attempt kept before its page's characters were, by its Verdict alone", () =>
+    Effect.gen(function*() {
+      // A database at the version before the step that keeps what each attempt's page showed.
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 9))
+      yield* Effect.forEach(
+        Array.from({ length: 18 }),
+        () => storage.sql`INSERT INTO playbook_attempts (site, mode, verdict) VALUES ('acme.example', 'http', 'ok')`,
+        {
+          discard: true
+        }
+      )
+      yield* Storage.migrate(Storage.migrations).pipe(Effect.provideService(SqlClient.SqlClient, storage.sql))
+      const service = yield* openPlaybooks(storage, { probeShare: 0 })
+      assert.deepStrictEqual((yield* service.show(acme)).modes.http, { attempts: 18, succeeded: 18, successRate: 1 })
+      assert.strictEqual(yield* service.startingMode(acme), "http")
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses a count of characters that is not a whole number from 0", () =>
+    Effect.gen(function*() {
+      const service = yield* playbooks()
+      for (const shownCharacters of [-1, 2.5]) {
+        const error = yield* Effect.flip(service.record({ site: acme, mode: "http", verdict: "ok", shownCharacters }))
+        assert.instanceOf(error, Playbook.PlaybookFailed, String(shownCharacters))
+      }
+      assert.deepStrictEqual((yield* service.show(acme)).modes, {})
+    }).pipe(Effect.scoped))
+
   it.effect("probes the Mode just cheaper than the one a Site is expected to succeed in, by its share of requests", () =>
     Effect.gen(function*() {
       const always = yield* playbooks({ probeShare: 1 })

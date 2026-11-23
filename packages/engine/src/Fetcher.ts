@@ -1292,6 +1292,12 @@ interface Fetched {
   /** Whether the page is a PDF, whose Formats are made of all of its text. */
   readonly pdf: boolean
   /**
+   * A response read in `http` that a browser shows as its text, plain text
+   * or JSON (`Content.Served`): every Mode shows it alike, so how much it
+   * shows tells nothing of which Mode works (`Learned`).
+   */
+  readonly shownAsText?: true
+  /**
    * A refusal whose response is no page, such as an image, judged as a page
    * that shows nothing: there is no page of it to carry.
    */
@@ -1837,12 +1843,17 @@ export const diagnosticError = (error: DiagnosisFailure): NonNullable<Diagnostic
 /**
  * What `learn` is given of an attempt's page: its Verdict; whether it is a
  * PDF, since a PDF with no text teaches the Playbook nothing (`verdictOf`);
- * and how long a block took to clear.
+ * how long a block took to clear; and what it shows, since a page in `http`
+ * that shows almost nothing is no success there
+ * (`Playbook.fewestCharactersInHttp`), but for a page every Mode shows alike,
+ * a PDF or one shown as text.
  */
 interface Learned {
   readonly verdict: VerdictName
   readonly pdf: boolean
+  readonly shownAsText?: true
   readonly clearedAfterMs?: number | undefined
+  readonly inspected?: { readonly signals: { readonly characters: number } }
 }
 
 /** How a page an attempt judged ended it, or how the attempt failed. */
@@ -3091,7 +3102,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
         deadline,
         plan.inputBegins.pipe(
           Effect.andThen(
-            beforeInput({ verdict, pdf: page.pdf, ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }) })
+            beforeInput({
+              verdict,
+              pdf: page.pdf,
+              inspected: page.inspected,
+              ...(clearedAfterMs === undefined ? {} : { clearedAfterMs })
+            })
           )
         )
       )
@@ -3162,11 +3178,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const site = Site.of(request.url)
     yield* Telemetry.recordAttempt({ site, mode, verdict })
     const clearedAfterMs = Exit.isSuccess(exit) ? exit.value.clearedAfterMs : undefined
+    // Every Mode shows a PDF or a text alike, so how much it shows tells nothing of which Mode works.
+    const shownCharacters = Exit.isSuccess(exit) && !exit.value.pdf && exit.value.shownAsText === undefined
+      ? exit.value.inspected?.signals.characters
+      : undefined
     yield* playbooks.record({
       site,
       mode,
       verdict,
-      ...(clearedAfterMs === undefined ? {} : { clearedAfterMs })
+      ...(clearedAfterMs === undefined ? {} : { clearedAfterMs }),
+      ...(shownCharacters === undefined ? {} : { shownCharacters })
     }).pipe(
       Effect.catchTag(
         "PlaybookFailed",
@@ -3383,7 +3404,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const refusal: Fetched = { url, status, verdict, inspected, pdf: false, noPage: true }
         return refusal
       }
-      const fetched: Fetched = { url, status, verdict, inspected, pdf: served._tag === "Pdf" }
+      const fetched: Fetched = {
+        url,
+        status,
+        verdict,
+        inspected,
+        pdf: served._tag === "Pdf",
+        ...(served._tag === "Page" && served.shownAsText ? { shownAsText: true as const } : {})
+      }
       return fetched
     }
   )

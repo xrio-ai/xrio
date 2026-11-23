@@ -47,6 +47,12 @@ const shownAsText = (text: string) =>
     return !(code <= 0x08 || code === 0x0b || (code >= 0x0e && code <= 0x1a) || (code >= 0x1c && code <= 0x1f))
   }).join("")
 
+/** Whether a browser shows `body`, sent as `type`, as its text. */
+const browserShowsAsText = (body: string, type: string) => {
+  const read = readServed(served(body, type))
+  return read._tag === "Page" && read.shownAsText
+}
+
 /** The page `readServed` makes of a response, with its HTML, failing the test for anything else. */
 const pageOf = (response: ServedResponse) => {
   const read = readServed(response)
@@ -92,6 +98,18 @@ describe("readServed", () => {
         html: "<html><head></head><body><pre>{\"a\":\"&lt;b&gt;&amp;&lt;/b&gt;\"}</pre></body></html>"
       })
     }
+  })
+
+  it("says a browser shows plain text and JSON as their text, and neither XML it does not render nor a page", () => {
+    for (const type of ["application/json", "text/plain", "application/ld+json", "text/markdown"]) {
+      assert.isTrue(browserShowsAsText("{\"a\":1}", type), type)
+    }
+    // A browser shows XML in its tree viewer, or renders it with a stylesheet.
+    assert.isFalse(
+      browserShowsAsText("<?xml-stylesheet type=\"text/xsl\" href=\"/feed.xsl\"?><rss/>", "application/rss+xml")
+    )
+    assert.isFalse(browserShowsAsText("<root><item>One</item></root>", "application/xml"))
+    assert.isFalse(browserShowsAsText("<p>Page</p>", "text/html"))
   })
 
   it("reads a response a browser saves as a file as a download, whatever its type", () => {
@@ -499,7 +517,7 @@ describe("readServed", () => {
       const html = last === "text/plain"
         ? "<html><head></head><body><pre>&lt;p&gt;Page&lt;/p&gt;</pre></body></html>"
         : "<p>Page</p>"
-      assert.deepStrictEqual(read, { _tag: "Page", text: "<p>Page</p>", html })
+      assert.deepStrictEqual(read, { _tag: "Page", text: "<p>Page</p>", html, shownAsText: last === "text/plain" })
     }
   )
 

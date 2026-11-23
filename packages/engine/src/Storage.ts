@@ -204,6 +204,14 @@ export const migrations: ReadonlyArray<Migration> = [
       ), 0)
       FROM job_items WHERE job_id = jobs.id
     )`
+  }),
+  // 10. How many characters each attempt's page showed (`Playbook`), for
+  // the Playbook to count a near-empty page in `http` as no success. An
+  // attempt kept before this step has none, and counts by its Verdict alone,
+  // as it did when it was learned.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE playbook_attempts ADD COLUMN shown_characters INTEGER CHECK (shown_characters >= 0)`
   })
 ]
 

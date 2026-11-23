@@ -21,6 +21,21 @@ export const attemptsKept = 20
 export const succeededToStartInHttp = Math.ceil(attemptsKept * 0.9)
 
 /**
+ * The fewest characters of text a page read in `http` Mode must show for its
+ * attempt to count as a success there. A page whose content its scripts build
+ * is often sent as a shell that shows a line or two, a title, a notice to
+ * turn JavaScript on, or nothing, and its Verdict is `ok` once it shows a
+ * word and is read as no block; counted as a success, it would start the
+ * Site's requests in `http`, where they would return that shell. A site's own
+ * page in `http` that a browser shows the same, an article, a listing or a
+ * search's results, shows more. A page this short in a browser Mode is what
+ * the browser shows, so it counts there as its Verdict says, and so does a
+ * page every Mode shows alike: a PDF, read from its bytes, and plain text or
+ * JSON, which a browser shows as its text.
+ */
+export const fewestCharactersInHttp = 500
+
+/**
  * The Modes `auto` runs in, cheapest first: a request starts in one, and the
  * Retry Rules' `escalate` moves it to the next. The Fetcher leaves `headed`
  * out where a headed browser's windows would open on the user's screen.
@@ -29,6 +44,8 @@ export const autoModes = ["http", "headless", "headed"] as const satisfies Reado
 
 const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
+const Characters = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
 /** One attempt at a page, as its Site's Playbook learns from it. */
 export const Attempt = Schema.Struct({
   site: Site.Site,
@@ -36,6 +53,19 @@ export const Attempt = Schema.Struct({
   mode: ResolvedMode,
   /** How the attempt ended. */
   verdict: Verdict,
+  /**
+   * How many characters of text the attempt's page shows, as Content counts
+   * them (`PageSignals.characters`): an attempt in `http` whose page shows
+   * fewer than `fewestCharactersInHttp` is no success. Without it the Verdict
+   * alone counts, as for a page every Mode shows alike, a PDF, plain text or
+   * JSON read as `http` reads a body; for an attempt that ended in a failure
+   * rather than with a page, recorded `error` or `timeout`, whatever it
+   * inspected before, since the count is taken only from an attempt's page;
+   * and for an attempt kept before Playbooks kept the count. A refusal served as something that
+   * is no page, as an image, is inspected as a page that shows nothing, and
+   * counts 0, as a block it is no success either way.
+   */
+  shownCharacters: Schema.optionalKey(Characters),
   /**
    * When the attempt's page was first a block and then replaced itself with
    * a page that was not, as a check in the browser does once it passes: how
@@ -49,7 +79,12 @@ export type Attempt = typeof Attempt.Type
 export interface ModeRecord {
   /** How many attempts there were, up to `attemptsKept`. */
   readonly attempts: number
-  /** How many of them succeeded, their Verdict `ok`. */
+  /**
+   * How many of them succeeded: their Verdict `ok`, and in `http`, a page
+   * that shows at least `fewestCharactersInHttp` characters, or one kept
+   * without a count (`Attempt.shownCharacters`), which its Verdict alone
+   * decides.
+   */
   readonly succeeded: number
   /** `succeeded` as a share of `attempts`, from 0 to 1. */
   readonly successRate: number
@@ -154,8 +189,8 @@ export class InvalidPlaybookSettings extends Schema.TaggedError<InvalidPlaybookS
 /**
  * The Mode a Site's Playbook expects to succeed: its pinned Mode, if it has
  * one, and otherwise `http` when at least `succeededToStartInHttp` of its
- * latest attempts there succeeded, their Verdict `ok`, and `headless` when
- * not. It never learns to expect `headed`, which `auto` reaches only by
+ * latest attempts there succeeded (`ModeRecord.succeeded`), and `headless`
+ * when not. It never learns to expect `headed`, which `auto` reaches only by
  * escalating, or by a pin, so a Site that needs it takes its attempts in
  * `headless` first: no measurement yet tells which Sites need it often
  * enough to start there.
@@ -221,8 +256,14 @@ export class Playbooks extends Context.Service<Playbooks, {
 const Rows = Schema.Array(Schema.Struct({
   mode: ResolvedMode,
   verdict: Verdict,
-  cleared_after_ms: Schema.NullOr(Milliseconds)
+  cleared_after_ms: Schema.NullOr(Milliseconds),
+  shown_characters: Schema.NullOr(Characters)
 }))
+
+/** Whether a kept attempt succeeded, as `ModeRecord.succeeded` counts it. */
+const countsAsSuccess = (row: typeof Rows.Type[number]): boolean =>
+  row.verdict === "ok"
+  && (row.mode !== "http" || row.shown_characters === null || row.shown_characters >= fewestCharactersInHttp)
 
 const Sites = Schema.Array(Schema.Struct({ site: Schema.String }))
 
@@ -261,7 +302,7 @@ const playbookOf = (site: Site.Site, pinnedMode: ResolvedMode | undefined, rows:
   for (const mode of ResolvedMode.literals) {
     const inMode = rows.filter((row) => row.mode === mode)
     if (inMode.length === 0) continue
-    const succeeded = inMode.filter((row) => row.verdict === "ok").length
+    const succeeded = inMode.filter(countsAsSuccess).length
     modes[mode] = { attempts: inMode.length, succeeded, successRate: succeeded / inMode.length }
   }
   const cleared = rows.flatMap((row) => row.cleared_after_ms === null ? [] : [row.cleared_after_ms])
@@ -307,11 +348,11 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   const { sql } = yield* Storage
 
   const record = Effect.fn("Playbooks.record")(function*(attempt: Attempt) {
-    const { clearedAfterMs, mode, site, verdict } = yield* Schema.decodeEffect(Attempt)(attempt)
+    const { clearedAfterMs, mode, shownCharacters, site, verdict } = yield* Schema.decodeEffect(Attempt)(attempt)
     const now = yield* Clock.currentTimeMillis
     yield* sql.withTransaction(Effect.gen(function*() {
-      yield* sql`INSERT INTO playbook_attempts (site, mode, verdict, cleared_after_ms)
-        VALUES (${site}, ${mode}, ${verdict}, ${clearedAfterMs ?? null})`
+      yield* sql`INSERT INTO playbook_attempts (site, mode, verdict, cleared_after_ms, shown_characters)
+        VALUES (${site}, ${mode}, ${verdict}, ${clearedAfterMs ?? null}, ${shownCharacters ?? null})`
       // Another Engine's clock may be a little ahead: a Site's latest
       // attempt never moves back.
       yield* sql`INSERT INTO playbook_sites (site, last_attempt_at) VALUES (${site}, ${now})
@@ -327,7 +368,7 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     Object.hasOwn(pinned, site) ? pinned[site] : undefined
 
   const show = Effect.fn("Playbooks.show")(function*(site: Site.Site) {
-    const rows = yield* sql`SELECT mode, verdict, cleared_after_ms FROM playbook_attempts
+    const rows = yield* sql`SELECT mode, verdict, cleared_after_ms, shown_characters FROM playbook_attempts
       WHERE site = ${site} ORDER BY sequence`.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Rows)),
       Effect.mapError(failed)
