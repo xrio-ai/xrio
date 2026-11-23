@@ -6,12 +6,21 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode, type PersonaOs } from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
-import { Effect, FileSystem, Layer, Logger, Path, References, Schema } from "effect"
+import { Deferred, Duration, Effect, Fiber, FileSystem, Layer, Logger, Option, Path, References, Schema } from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import type { Refusal } from "./StandIn.ts"
+import {
+  type Answer,
+  type Command,
+  echoing,
+  makeStandInBrowser,
+  type StandInBrowser,
+  unreachable
+} from "./StandInBrowser.ts"
 
 const countryCode = Schema.decodeSync(CountryCode)
 const proxy = "http://user-country-us-session-abc123:secret@proxy.example:8000"
@@ -290,3 +299,189 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool.make", (it
       assert.include(stderr, "--webrtc-ip-handling-policy=disable_non_proxied_udp")
     }).pipe(Effect.scoped))
 })
+
+/** An answer that holds the answers to the first `times` commands `matches` picks, until `release` runs. */
+const holding = (matches: (command: Command) => boolean, times = 1) =>
+  Effect.map(Deferred.make<void>(), (released) => {
+    let left = times
+    const answer: Answer = (command) => {
+      if (left === 0 || !matches(command)) return Effect.succeed(undefined)
+      left -= 1
+      return Effect.as(Deferred.await(released), undefined)
+    }
+    return { answer, release: Deferred.succeed(released, undefined) }
+  })
+
+/** The first answer of `answers` that gives one, or else the stand-in's own. */
+const firstOf = (...answers: ReadonlyArray<Answer>): Answer => (command, browser) =>
+  Effect.reduce(
+    answers,
+    (): object | Refusal | undefined => undefined,
+    (given, answer) => given === undefined ? answer(command, browser) : Effect.succeed(given)
+  )
+
+/**
+ * A pool on a stand-in browser that answers as `answer` does, its Sessions
+ * Direct or through `proxySource`, which leads nowhere: the stand-in's pages
+ * reach no network. The check's endpoint is an address, which no name lookup
+ * precedes.
+ */
+const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource) =>
+  Effect.gen(function*() {
+    const browser = yield* makeStandInBrowser(answer)
+    // Built in the test's scope, so that they outlive the pool's making.
+    const provided = yield* Layer.build(yield* services)
+    const pool = yield* SessionPool.make({
+      browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1, height: 1 }, environment: {} },
+      launch: browser.launch,
+      echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
+      // Never checked while a test runs, so that the stand-in's health is no part of it.
+      browserLimits: { checkIntervalMs: 3_600_000 },
+      ...(proxySource === undefined ? {} : { proxySource })
+    }).pipe(Effect.provide(provided))
+    return { browser, pool }
+  })
+
+/** The commands of `method` received so far. */
+const receivedOf = (browser: StandInBrowser, method: string) =>
+  browser.received().filter((command) => command.method === method)
+
+/**
+ * How long each Session's check may take: long enough for an exit's whole
+ * check against the stand-in on a busy machine, so that only an answer held
+ * makes it run out.
+ */
+const checkMaxWait = Duration.seconds(2)
+
+/**
+ * A Session from `pool`, once its scope has closed; a defect if that has not
+ * happened within half a second of its check's time, as when the Session
+ * waited for an answer still held. Its preparing is not waited for to stop
+ * then, which the answer held would hold too.
+ */
+const freshClosed = (pool: SessionPool.SessionPool["Service"], options: SessionPool.FreshOptions = {}) =>
+  Effect.gen(function*() {
+    const preparing = yield* Effect.forkDetach(pool.fresh({ checkMaxWait, ...options }).pipe(Effect.scoped))
+    const ended = yield* Fiber.await(preparing).pipe(
+      Effect.timeoutOption(Duration.sum(checkMaxWait, Duration.millis(500)))
+    )
+    if (Option.isNone(ended)) return yield* Effect.die(new Error("the Session waited past its check's time"))
+    return yield* ended.value
+  })
+
+/** The BrowserContexts disposed of so far. */
+const disposed = (browser: StandInBrowser) =>
+  new Set(receivedOf(browser, "Target.disposeBrowserContext").map((command) => command.params["browserContextId"]))
+
+/** Waits for a BrowserContext to be disposed of that `before` does not hold. */
+const anotherDisposed = (browser: StandInBrowser, before: ReadonlySet<unknown>) =>
+  browser.waitFor((command) =>
+    command.method === "Target.disposeBrowserContext" && !before.has(command.params["browserContextId"])
+  )
+
+/** The proxy the BrowserContext of `command`, a `Target.createBrowserContext`, was made with. */
+const proxyOf = (command: Command) => command.params["proxyServer"]
+
+/** A Proxy Source whose exits are all on a closed port, which the stand-in's pages never use. */
+const nowhereSource = { url: "http://user-country-us-session-abc123:secret@127.0.0.1:9" }
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, when the browser answers its check late",
+  (it) => {
+    it.effect(
+      "hands out a Session by its check's time though the check's BrowserContext is not made yet, and disposes of that once it is",
+      () =>
+        Effect.gen(function*() {
+          const hold = yield* holding((command) => command.method === "Target.createBrowserContext")
+          const { browser, pool } = yield* poolOn(hold.answer)
+          const session = yield* freshClosed(pool)
+          assert.isUndefined(session.exitIp)
+          // The Session's own BrowserContext, made after the check's was given up on, and disposed of with it.
+          assert.strictEqual(receivedOf(browser, "Target.createBrowserContext").length, 2)
+          assert.isTrue(disposed(browser).has(session.browserContext.id))
+          const before = disposed(browser)
+          yield* hold.release
+          yield* anotherDisposed(browser, before)
+        }).pipe(Effect.scoped)
+    )
+
+    it.effect(
+      "hands out a Session by its check's time though the check's page is not open yet, and closes that once it is",
+      () =>
+        Effect.gen(function*() {
+          const hold = yield* holding((command) => command.method === "Target.createTarget")
+          const { browser, pool } = yield* poolOn(hold.answer)
+          const session = yield* freshClosed(pool)
+          assert.isUndefined(session.exitIp)
+          assert.lengthOf(receivedOf(browser, "Target.closeTarget"), 0)
+          yield* hold.release
+          yield* browser.waitFor((command) => command.method === "Target.closeTarget")
+        }).pipe(Effect.scoped)
+    )
+
+    it.effect(
+      "hands out the Exit IP its check learned, and closes, though the browser answers the close of every page and BrowserContext late",
+      () =>
+        Effect.gen(function*() {
+          const closing = yield* holding(
+            (command) => command.method === "Target.closeTarget" || command.method === "Target.disposeBrowserContext",
+            Infinity
+          )
+          const { browser, pool } = yield* poolOn(firstOf(closing.answer, echoing("ip=1.1.1.1")))
+          const session = yield* freshClosed(pool)
+          assert.deepStrictEqual(session.exitIp, { address: "1.1.1.1", country: undefined })
+          // All three asked for, the check's page and BrowserContext and the Session's BrowserContext,
+          // and none answered yet.
+          assert.lengthOf(receivedOf(browser, "Target.closeTarget"), 1)
+          assert.strictEqual(disposed(browser).size, 2)
+          yield* closing.release
+        }).pipe(Effect.scoped)
+    )
+
+    it.effect(
+      "moves on from an exit that cannot reach the echo endpoint though the next exit's check runs out of time",
+      () =>
+        Effect.gen(function*() {
+          // The second BrowserContext is the second exit's check's.
+          let contexts = 0
+          const hold = yield* holding((command) => command.method === "Target.createBrowserContext" && ++contexts === 2)
+          const { browser, pool } = yield* poolOn(firstOf(hold.answer, unreachable), nowhereSource)
+          const session = yield* freshClosed(pool)
+          // The two exits' checks', and the Session's own.
+          const [first, second, ...others] = receivedOf(browser, "Target.createBrowserContext")
+          assert.lengthOf(others, 1)
+          assert.isDefined(first)
+          assert.isDefined(second)
+          assert.notStrictEqual(proxyOf(first), proxyOf(second))
+          // The Session leaves from the newer exit, as when its check ends in time and learns nothing.
+          assert.strictEqual(browser.madeWith(session.browserContext.id)?.["proxyServer"], proxyOf(second))
+          const before = disposed(browser)
+          yield* hold.release
+          yield* anotherDisposed(browser, before)
+        }).pipe(Effect.scoped)
+    )
+
+    it.effect(
+      "keeps a working exit in another country though the next exit's check runs out of time",
+      () =>
+        Effect.gen(function*() {
+          let contexts = 0
+          const hold = yield* holding((command) => command.method === "Target.createBrowserContext" && ++contexts === 2)
+          const { browser, pool } = yield* poolOn(firstOf(hold.answer, echoing("ip=1.1.1.1\nloc=DE")), nowhereSource)
+          const session = yield* freshClosed(pool, { country: countryCode("US") })
+          assert.deepStrictEqual(session.exitIp, { address: "1.1.1.1", country: countryCode("DE") })
+          assert.strictEqual(session.exitCountry, "DE")
+          const [first, second, ...others] = receivedOf(browser, "Target.createBrowserContext")
+          assert.lengthOf(others, 1)
+          assert.isDefined(first)
+          assert.isDefined(second)
+          assert.notStrictEqual(proxyOf(first), proxyOf(second))
+          // The Session leaves from the exit whose check learned its Exit IP.
+          assert.strictEqual(browser.madeWith(session.browserContext.id)?.["proxyServer"], proxyOf(first))
+          const before = disposed(browser)
+          yield* hold.release
+          yield* anotherDisposed(browser, before)
+        }).pipe(Effect.scoped)
+    )
+  }
+)

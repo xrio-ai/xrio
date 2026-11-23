@@ -17,7 +17,7 @@ import {
 } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connection.ts"
-import { defaultTimeout } from "./Connection.ts"
+import { acquireMade, defaultTimeout } from "./Connection.ts"
 import { CdpConnectionClosed, type CdpTargetGone } from "./Errors.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import * as Png from "./Png.ts"
@@ -254,9 +254,13 @@ export interface OpenOptions {
  * asks the browser to close the page, after `options.beforeClose`, as does
  * an opening that fails, before the error returns; neither waits for the
  * browser's answer, and the BrowserContext's own close ends the page in any
- * case. Each dialog the page or its frames open is
- * answered at once: an alert and the question before leaving a page are
- * accepted, and a confirm and a prompt are dismissed.
+ * case. Nor does a caller that stops waiting for the page, as when its time
+ * runs out, wait for the browser to open it: a page the browser opens after
+ * that is closed as soon as its answer comes, however late, while the
+ * connection lasts. The caller waits for it as long as for any command's
+ * answer, and fails with a `CdpTimeout` past that. Each dialog the page or its
+ * frames open is answered at once: an alert and the question before leaving
+ * a page are accepted, and a confirm and a prompt are dismissed.
  *
  * Only the Page, Network and Inspector domains are enabled, to follow
  * navigations, notice crashes and answer the page's dialogs. None of them
@@ -266,17 +270,17 @@ export interface OpenOptions {
 export const open = Effect.fn("Page.open")(function*(browserContext: BrowserContext, options: OpenOptions = {}) {
   return yield* releaseOnFailure(Effect.gen(function*() {
     const { connection } = browserContext
-    const { targetId } = yield* Effect.acquireRelease(
-      connection.send("Target.createTarget", { url: "about:blank", browserContextId: browserContext.id }),
-      // Asked on a fiber of its own, so that what the page found is the
-      // answer at once, however late the browser answers the close; the
-      // BrowserContext's own close ends the page in any case.
-      (created) =>
-        Effect.asVoid(
-          Effect.forkDetach(Effect.ignore(connection.send("Target.closeTarget", { targetId: created.targetId })), {
-            startImmediately: true
-          })
-        )
+    // Neither waited for past the caller's own wait, so that what the page
+    // found is the answer at once, however late the browser answers either.
+    // The opening's answer is waited for as long as any command's, but read
+    // for as long as the connection lasts, so that a page the browser opens
+    // after its caller gave up is closed then; the BrowserContext's own
+    // close ends the page in any case.
+    const { targetId } = yield* acquireMade(
+      "Target.createTarget",
+      (method, sendOptions) =>
+        connection.send(method, { url: "about:blank", browserContextId: browserContext.id }, sendOptions),
+      (created) => Effect.ignore(connection.send("Target.closeTarget", { targetId: created.targetId }))
     )
     const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
     const page: Page = { type: "page", targetId, cdpSessionId: sessionId, ...connection.attached(sessionId) }

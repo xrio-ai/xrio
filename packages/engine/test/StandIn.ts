@@ -20,11 +20,16 @@ export interface Received {
 /** Sends an event as the stand-in browser, on the page's channel. */
 export type Emit = (method: string, params: object) => Effect.Effect<void>
 
-/** An answer the stand-in browser gives as a refusal of the command, with the browser's message. */
+/**
+ * An answer a stand-in browser gives as a refusal of the command, with the
+ * browser's message and its code: the code of most refusals unless given.
+ */
 export class Refusal {
   readonly message: string
-  constructor(message: string) {
+  readonly code: number
+  constructor(message: string, code = -32000) {
     this.message = message
+    this.code = code
   }
 }
 
@@ -51,7 +56,9 @@ export const makeStandIn = (answer: (command: Received, emit: Emit) => Effect.Ef
           const { id, method, params, sessionId } = decodeCommand(message)
           const result = yield* answer({ method, params, ...(deadline === undefined ? {} : { deadline }) }, emit)
           if (result === undefined) return
-          const reply = result instanceof Refusal ? { error: { code: -32000, message: result.message } } : { result }
+          const reply = result instanceof Refusal
+            ? { error: { code: result.code, message: result.message } }
+            : { result }
           yield* Queue.offer(
             incoming,
             JSON.stringify({ id, ...reply, ...(sessionId === undefined ? {} : { sessionId }) })

@@ -60,6 +60,12 @@ export interface SessionPoolOptions {
    * `BrowserHealth.BrowserLimits` gives it.
    */
   readonly browserLimits?: BrowserHealth.BrowserLimitsSettings
+  /**
+   * How each browser starts: `Browser.launch` if not given. Another is for
+   * tests that run the pool on a stand-in browser, whose answers they
+   * control, as a real browser's cannot be.
+   */
+  readonly launch?: typeof Browser.launch
 }
 
 /** What a Fresh Session must be. */
@@ -78,7 +84,9 @@ export interface FreshOptions {
   /**
    * How long checking its Exit IP may take, on all the exits it tries
    * together; 20 seconds if not given. Past it, the Session goes on with the
-   * exit it keeps, and that exit's Exit IP if its check learned one.
+   * exit it keeps, and that exit's Exit IP if its check learned one, without
+   * waiting for the browser to make or close what a check given up on asked
+   * for (see `BrowserContext.make` and `Page.open`).
    */
   readonly checkMaxWait?: Duration.Input
   /**
@@ -596,7 +604,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     // Set after the caller's options, which a value of a wider type than this
     // one's can carry, so that every launch of the Engine's has this WebRTC
     // policy and the display of its kind.
-    const { connection, version } = yield* Browser.launch({
+    const { connection, version } = yield* (options.launch ?? Browser.launch)({
       ...options.browser,
       headless: !headed,
       webRtcPolicy: "disable_non_proxied_udp"

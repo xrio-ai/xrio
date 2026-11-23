@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Fiber, Scope } from "effect"
 
 /**
  * Runs an acquisition in a child of the current scope, and closes that child
@@ -18,5 +18,45 @@ export const releaseOnFailure = <A, E, R>(
       return yield* restore(acquisition.pipe(Scope.provide(scope))).pipe(
         Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
       )
+    })
+  )
+
+// Runs `effect` on a fiber of its own, which no scope holds, started at once.
+const inBackground = (effect: Effect.Effect<void>) =>
+  Effect.asVoid(Effect.forkDetach(effect, { startImmediately: true }))
+
+/**
+ * Acquires what lives as long as the current scope, as `Effect.acquireRelease`
+ * does, but without ever waiting on its acquisition or its release past the
+ * moment the caller stops waiting: for what a browser makes and disposes of,
+ * whose answer can come late.
+ *
+ * The acquisition runs on a fiber of its own. A caller interrupted while it
+ * runs, as when its time runs out, stops waiting at once; the acquisition
+ * goes on, and what it acquires is released as soon as it has it. Closing the
+ * scope starts the release on a fiber of its own too, so that the scope's
+ * close is not held by it.
+ *
+ * Neither fiber belongs to a scope: each ends with its own steps, so they
+ * must end by themselves. A browser command does once answered, past its
+ * timeout if it has one, or at once when its connection closes.
+ */
+export const acquireReleaseDetached = <A, E, R>(
+  acquire: Effect.Effect<A, E, R>,
+  release: (acquired: A) => Effect.Effect<void>
+): Effect.Effect<A, E, R | Scope.Scope> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function*() {
+      const scope = yield* Scope.Scope
+      const acquiring = yield* Effect.forkDetach(acquire, { startImmediately: true })
+      const acquired = yield* restore(Fiber.join(acquiring)).pipe(
+        Effect.onInterrupt(() =>
+          inBackground(
+            Effect.flatMap(Fiber.await(acquiring), (exit) => Exit.isSuccess(exit) ? release(exit.value) : Effect.void)
+          )
+        )
+      )
+      yield* Scope.addFinalizer(scope, inBackground(release(acquired)))
+      return acquired
     })
   )

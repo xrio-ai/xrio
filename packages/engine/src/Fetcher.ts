@@ -2581,11 +2581,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // as with a browser that never finishes launching or does not answer
         // the creation of a BrowserContext, leaves the attempt before it as
         // the last rather than the Fetch's own timeout. In a fiber of its
-        // own, waited for only until then: a part of it that cannot be cut
-        // short, as a BrowserContext's creation, would otherwise hold the
-        // attempt until the browser answers. One given up is interrupted and
-        // left to end on its own; what it makes after the Session's scope
-        // has closed is closed as soon as it is made.
+        // own, waited for only until then, so that nothing of it that is
+        // slow to stop holds the attempt. One given up is interrupted and
+        // left to end on its own; what the browser makes for it afterwards
+        // is disposed of, or closed, as soon as it is made.
         const prepare = kept === undefined
           ? Effect.gen(function*() {
             const preparing = yield* Effect.forkDetach(

@@ -6040,13 +6040,12 @@ return { title: document.title, heading: document.querySelector("h1").textConten
               .end(page("<h1>Request refused</h1>"))
           })
           const refusal = `http://127.0.0.1:${yield* listen(refusing, new Set())}/refused`
-          // The first creation of a BrowserContext once the refusal was served is dropped, so that the browser never
-          // answers it.
+          // The second creation of a BrowserContext once the refusal was served is dropped, so that the browser never
+          // answers it: the next Session's own, after its Exit IP check's, which would give up at the check's time.
           const wrapper = yield* browserReadingThrough(directory, [
-            "my $dropped = 0;",
+            "my $creations = 0;",
             "while (my $message = <STDIN>) {",
-            `  if (!$dropped && -e $ARGV[0] && $message =~ ${creatingAContext}) {`,
-            "    $dropped = 1;",
+            `  if (-e $ARGV[0] && $message =~ ${creatingAContext} && ++$creations == 2) {`,
             "    next;",
             "  }",
             "  print $message;",
@@ -6061,7 +6060,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
             )
           )
           // The refusal, within the request's time, though the browser holds the creation that the next Session
-          // waits for, which no timeout cuts short.
+          // waits for, as long as any command's answer.
           assert.deepStrictEqual(
             [error._tag, error._tag === "Blocked" ? error.attempts : error.message],
             ["Blocked", 1]
@@ -6167,7 +6166,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
     )
 
     it.effect(
-      "ends a Fetch with the attempt before when the browser holds the next Session's check, and disposes of what the check made after",
+      "goes on to the next attempts when the browser holds the next Session's check, which it gives up on at its time, disposing of what the check made",
       () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
@@ -6181,9 +6180,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           })
           const refusal = `http://127.0.0.1:${yield* listen(refusing, new Set())}/refused`
           // Once the refusal was served, the next Session's Exit IP check creates its BrowserContext, whose first page
-          // is then dropped, which the browser never answers: the preparation waits on it, and its BrowserContext is
-          // disposed of only once that command has failed. The filter marks when it holds the page and when the
-          // disposal comes after it, which it passes on.
+          // is then dropped, which the browser never answers. The filter marks when it holds the page and when the
+          // disposal of a BrowserContext comes after it, which it passes on.
           const wrapper = yield* browserReadingThrough(directory, [
             "my $created = 0;",
             "my $held = 0;",
@@ -6206,16 +6204,16 @@ return { title: document.title, heading: document.querySelector("h1").textConten
               yield* request({ url: refusal, timeoutMs, retryRules: { blocked: ["new-session"] } })
             )
           )
+          // Every attempt the request allows, each refused: the check given up on held none of them.
           assert.deepStrictEqual(
             [error._tag, error._tag === "Blocked" ? error.attempts : error.message],
-            ["Blocked", 1]
+            ["Blocked", 4]
           )
           assert.isBelow((yield* Clock.currentTimeMillis) - started, timeoutMs)
-          // The next Session's preparation reached the page that the browser holds, and the Fetch ended without
-          // waiting for the BrowserContext's disposal, which comes once the held command fails, at its 30 s limit.
+          // The next Session's check reached the page that the browser holds, and its BrowserContext was disposed of
+          // as the check gave up, before the Fetch ended, without waiting for the held command.
           assert.isTrue(existsSync(`${refused}.held`))
-          assert.isFalse(existsSync(`${refused}.disposed`))
-          yield* eventually(() => existsSync(`${refused}.disposed`), Duration.seconds(45))
+          assert.isTrue(existsSync(`${refused}.disposed`))
         })
     )
 

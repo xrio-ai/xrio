@@ -12,6 +12,7 @@ import {
 import * as Frames from "./Frames.ts"
 import { checkedFrom, last, type LimitOf, type Received, type TooLong } from "./Framing.ts"
 import type { Commands, Events } from "./generated/protocol.ts"
+import { acquireReleaseDetached } from "./Scopes.ts"
 
 /** The name of a protocol command, such as `"Page.navigate"`. */
 export type CommandName = keyof Commands
@@ -203,6 +204,30 @@ export interface Connection extends Channel<CdpBrowserError> {
 
 /** How long a command waits for the browser's answer unless it says otherwise. */
 export const defaultTimeout = Duration.seconds(30)
+
+/**
+ * Asks the browser to make what the calling scope holds and `release` undoes,
+ * as `acquireReleaseDetached` holds it: `send` sends the command `method`
+ * with the options it is given. The caller waits for the answer as long as
+ * for any command's, and fails past it with a `CdpTimeout`, as such a command
+ * does. The answer is read for as long as the connection lasts, though, so
+ * that what the browser makes however late is still released.
+ *
+ * `send` must pass on the options it is given, which the types cannot
+ * require: without them, the command keeps a timeout of its own, and what
+ * the browser makes after it is never released.
+ */
+export const acquireMade = <M extends CommandName, A, E>(
+  method: M,
+  send: (method: M, options: SendOptions) => Effect.Effect<A, E>,
+  release: (made: A) => Effect.Effect<void>
+): Effect.Effect<A, E | CdpTimeout, Scope.Scope> =>
+  acquireReleaseDetached(send(method, { timeout: Duration.infinity }), release).pipe(
+    Effect.timeoutOrElse({
+      duration: defaultTimeout,
+      orElse: () => Effect.fail(new CdpTimeout({ method, timeoutMs: Duration.toMillis(defaultTimeout) }))
+    })
+  )
 
 /**
  * The longest message the connection reads from the browser, unless told a

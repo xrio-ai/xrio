@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, Effect, Exit, Fiber, Option, Scheduler, Schema, Scope, Stream } from "effect"
+import { Cause, Clock, Duration, Effect, Exit, Fiber, Option, Scheduler, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
-import { CdpTargetGone } from "../src/Errors.ts"
+import { CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
 import * as Page from "../src/Page.ts"
 import { type Answer, makeFakeBrowser, type SentCommand } from "./FakeBrowser.ts"
+import { persona } from "./Persona.ts"
 import { hour, steppableWallClock } from "./SteppableClock.ts"
 
 interface Script {
@@ -1326,6 +1327,103 @@ describe("Page.navigate and Page.open, when the browser does not answer their cl
       yield* browser.waitFor("Target.closeTarget")
       yield* settle(() => closing.pollUnsafe() !== undefined)
       assert.isDefined(closing.pollUnsafe())
+    }).pipe(Effect.scoped))
+})
+
+/**
+ * Makes what `make` makes, given up after 100 ms, and gives the browser's
+ * answer to `method` only `lateBy` after that.
+ */
+const givenUp = <A>(
+  method: string,
+  make: (connection: Connection.Connection) => Effect.Effect<A, unknown, Scope.Scope>,
+  late: object,
+  lateBy: Duration.Input = 0
+) =>
+  Effect.gen(function*() {
+    const browser = yield* makeFakeBrowser(answers({ unanswered: [method] }))
+    const connection = yield* Connection.make(browser.transport)
+    const making = yield* Effect.forkChild(make(connection).pipe(Effect.timeoutOption("100 millis"), Effect.scoped))
+    const asked = yield* browser.waitFor(method)
+    yield* TestClock.adjust("150 millis")
+    yield* settle(() => making.pollUnsafe() !== undefined)
+    assert.deepStrictEqual(making.pollUnsafe(), Exit.succeed(Option.none()))
+    yield* TestClock.adjust(lateBy)
+    yield* browser.reply({ id: asked.id, result: late })
+    return browser
+  })
+
+describe("BrowserContext.make and Page.open, when the browser answers their making late", () => {
+  it.effect("stops waiting for a BrowserContext the browser has not made, and disposes of it once it has", () =>
+    Effect.gen(function*() {
+      const browser = yield* givenUp("Target.createBrowserContext", BrowserContext.make, { browserContextId: "C9" })
+      const disposed = yield* browser.waitFor("Target.disposeBrowserContext")
+      assert.deepStrictEqual(disposed.params, { browserContextId: "C9" })
+    }).pipe(Effect.scoped))
+
+  it.effect("stops waiting for a page the browser has not opened, and closes it once it has", () =>
+    Effect.gen(function*() {
+      const browser = yield* givenUp(
+        "Target.createTarget",
+        (connection) => Effect.flatMap(BrowserContext.make(connection), Page.open),
+        { targetId: "F9" }
+      )
+      const closed = yield* browser.waitFor("Target.closeTarget")
+      assert.deepStrictEqual(closed.params, { targetId: "F9" })
+    }).pipe(Effect.scoped))
+
+  it.effect("disposes of a BrowserContext, a Session's included, and closes a page, the browser makes past a command's timeout", () =>
+    Effect.gen(function*() {
+      const context = yield* givenUp(
+        "Target.createBrowserContext",
+        BrowserContext.make,
+        { browserContextId: "C9" },
+        "1 minute"
+      )
+      assert.deepStrictEqual((yield* context.waitFor("Target.disposeBrowserContext")).params, {
+        browserContextId: "C9"
+      })
+      const page = yield* givenUp(
+        "Target.createTarget",
+        (connection) => Effect.flatMap(BrowserContext.make(connection), Page.open),
+        { targetId: "F9" },
+        "1 minute"
+      )
+      assert.deepStrictEqual((yield* page.waitFor("Target.closeTarget")).params, { targetId: "F9" })
+      // A Session's BrowserContext, which Xrio Browser makes with its Persona.
+      const session = yield* givenUp(
+        "Xrio.createSessionContext",
+        (connection) => BrowserContext.make(connection, { session: { persona } }),
+        { browserContextId: "C9" },
+        "1 minute"
+      )
+      assert.deepStrictEqual((yield* session.waitFor("Target.disposeBrowserContext")).params, {
+        browserContextId: "C9"
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a caller that waits for a BrowserContext, a Session's included, or a page past a command's timeout, as any command", () =>
+    Effect.gen(function*() {
+      const makers: ReadonlyArray<
+        readonly [string, (connection: Connection.Connection) => Effect.Effect<unknown, unknown, Scope.Scope>]
+      > = [
+        ["Target.createBrowserContext", BrowserContext.make],
+        ["Xrio.createSessionContext", (connection) => BrowserContext.make(connection, { session: { persona } })],
+        ["Target.createTarget", (connection) => Effect.flatMap(BrowserContext.make(connection), Page.open)]
+      ]
+      for (const [method, make] of makers) {
+        const browser = yield* makeFakeBrowser(answers({ unanswered: [method] }))
+        const connection = yield* Connection.make(browser.transport)
+        const making = yield* Effect.forkChild(Effect.scoped(make(connection)))
+        yield* browser.waitFor(method)
+        yield* TestClock.adjust(Connection.defaultTimeout)
+        yield* settle(() => making.pollUnsafe() !== undefined)
+        const ended = making.pollUnsafe()
+        assert.deepStrictEqual(
+          ended !== undefined && Exit.isFailure(ended) ? Cause.squash(ended.cause) : ended,
+          new CdpTimeout({ method, timeoutMs: 30_000 })
+        )
+      }
     }).pipe(Effect.scoped))
 })
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Persona } from "@xrio/contract"
 import { Effect } from "effect"
-import type { Connection } from "./Connection.ts"
+import { acquireMade, type Connection } from "./Connection.ts"
 import type { Browser } from "./generated/protocol.ts"
 
 /**
@@ -55,7 +55,11 @@ export interface SessionSettings {
 /**
  * Creates a BrowserContext. Closing the scope asks the browser to dispose of
  * it, with its pages and everything they stored, without waiting for the
- * browser's answer.
+ * browser's answer. Nor does a caller that stops waiting for it, as when its
+ * time runs out, wait for the browser to make it: a BrowserContext the
+ * browser makes after that is disposed of as soon as its answer comes,
+ * however late, while the connection lasts. The caller waits for it as long
+ * as for any command's answer, and fails with a `CdpTimeout` past that.
  *
  * With a proxy, every request goes through it, including requests to loopback
  * and link-local addresses (among them the cloud metadata address
@@ -71,27 +75,29 @@ export const make = Effect.fn("BrowserContext.make")(function*(
     ? {}
     : { proxyServer: options.proxyServer, proxyBypassList: "<-loopback>" }
   const session = options.session
-  const created = yield* Effect.acquireRelease(
-    session === undefined
-      ? connection.send("Target.createBrowserContext", proxy)
-      : connection.send("Xrio.createSessionContext", {
-        persona: session.persona,
-        ...proxy,
-        ...(session.timezone === undefined ? {} : { timezone: session.timezone }),
-        ...(session.languages === undefined ? {} : { languages: session.languages }),
-        ...(session.proxyCarriesUdp === undefined ? {} : { proxyCarriesUdp: session.proxyCarriesUdp })
-      }),
-    // Asked on a fiber of its own, started at once so that it goes before
-    // what follows, without waiting for the browser's answer: so that what
-    // the Session found is the answer at once, however late the browser
-    // answers its disposal.
-    ({ browserContextId }) =>
-      Effect.asVoid(
-        Effect.forkDetach(Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId })), {
-          startImmediately: true
-        })
-      )
-  )
+  // Neither waited for past the caller's own wait, so that what the caller
+  // found is its answer at once, however late the browser answers either;
+  // the browser's close disposes of every BrowserContext in any case.
+  const dispose = ({ browserContextId }: { readonly browserContextId: Browser.BrowserContextID }) =>
+    Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId }))
+  const created = yield* session === undefined
+    ? acquireMade(
+      "Target.createBrowserContext",
+      (method, sendOptions) => connection.send(method, proxy, sendOptions),
+      dispose
+    )
+    : acquireMade(
+      "Xrio.createSessionContext",
+      (method, sendOptions) =>
+        connection.send(method, {
+          persona: session.persona,
+          ...proxy,
+          ...(session.timezone === undefined ? {} : { timezone: session.timezone }),
+          ...(session.languages === undefined ? {} : { languages: session.languages }),
+          ...(session.proxyCarriesUdp === undefined ? {} : { proxyCarriesUdp: session.proxyCarriesUdp })
+        }, sendOptions),
+      dispose
+    )
   const browserContext: BrowserContext = { id: created.browserContextId, connection }
   return browserContext
 })
