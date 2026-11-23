@@ -116,6 +116,9 @@ const tallPage = (height: number) =>
       + "[innerWidth, innerHeight, document.documentElement.clientWidth, devicePixelRatio].join(' ')</script>",
     "<title>Tall</title><style>body { margin: 0 } p { position: absolute; top: 0; margin: 0 }</style>"
   )
+// How long the text is that `/builds` and `/grows` build: 34 Mi characters, past `maxFormatsLength`.
+const builtLength = 34 * 1024 * 1024
+
 // A report as a word processor saves one as a PDF.
 const reportBlocks: ReadonlyArray<Block> = [
   { heading: 1, text: "Rivers of Europe" },
@@ -337,6 +340,23 @@ const site = makeTextSite({
     )
   ),
   "/screenshot-tall": html(200, tallPage(3_000)),
+  // Small pages whose script builds, in an element not shown, so that nothing is laid out, more text than Xrio
+  // parses: 35,651,584 characters of `中`, written as an escape so that they are the same whatever the page's
+  // charset is read as, each six bytes as the browser's answer writes it, past the longest answer the Engine reads
+  // for a page's HTML. `/builds` as it loads, and `/grows` 4 s after its script runs, so that its first read is
+  // small.
+  "/builds": html(200, page(`<p id=b hidden></p><script>b.textContent = '\\u4e2d'.repeat(${builtLength})</script>`)),
+  "/grows": html(
+    200,
+    page(
+      `<p id=b hidden></p><script>setTimeout(() => { b.textContent = '\\u4e2d'.repeat(${builtLength}) }, 4000)</script>`
+    )
+  ),
+  // A thin refusal that goes on to `/builds` at the `resize` event a whole-page capture fires.
+  "/refusal-grows": html(
+    403,
+    page("<h1>Access denied</h1><script>addEventListener('resize', () => location.replace('/builds'))</script>")
+  ),
   "/screenshot-very-tall": html(200, tallPage(40_000)),
   // A page 3,000 CSS pixels tall that goes on to one 2,000 tall at the
   // `resize` event a whole-page capture fires, so during the capture.
@@ -2494,6 +2514,72 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual(data.metadata, { title: "Rivers", description: "About rivers" })
           assert.deepStrictEqual(Object.keys(data).toSorted(), ["links", "metadata", "url"])
         }))
+
+      it.effect(
+        "fails a page whose HTML, as the browser built it, is longer than Xrio parses, and reads the next",
+        () =>
+          Effect.gen(function*() {
+            const { origin } = yield* LocalSite
+            const refusal = (path: string) =>
+              `The HTML of ${origin}${path}, as the browser built it, is longer than Xrio parses (33,554,432 characters), so no Format of it can be made`
+            // Past the bound when first read, for its Verdict and Formats.
+            const built = yield* Effect.flip(fetchPath("/builds", { mode: "headless", timeoutMs: 60_000 * timeScale }))
+            assert.deepStrictEqual([built._tag, built.message], ["InvalidRequest", refusal("/builds")])
+            // Within it when first read, and past it at a later check of a wait for text it never shows: read whole,
+            // the check would be refused by Content instead, with Content's own message.
+            const waited = yield* Effect.flip(fetchPath("/grows", {
+              mode: "headless",
+              timeoutMs: 60_000 * timeScale,
+              waitFor: { type: "text", text: "never shown" }
+            }))
+            assert.deepStrictEqual([waited._tag, waited.message], ["InvalidRequest", refusal("/grows")])
+            const next = yield* fetchPath("/screenshot-tall", { mode: "headless", formats: ["text"] })
+            assert.strictEqual(next.meta.verdict, "ok")
+          }),
+        { timeout: 300_000 }
+      )
+
+      it.effect(
+        "records a diagnosis's assertion of text on a page longer than Xrio parses as an invalid request, at the check",
+        () =>
+          Effect.gen(function*() {
+            // The page grows after its first capture, during the wait for its assertion's text, which it never
+            // shows: read whole, the check would be refused by Content, with Content's own message. The browser takes
+            // seconds to write so long an answer, so the assertion has 30 s.
+            const { origin } = yield* LocalSite
+            const result = yield* fetcherDiagnose(
+              `${origin}/grows`,
+              { text: "never shown", assertionTimeoutMs: 30_000 * timeScale },
+              { timeoutMs: 90_000 * timeScale }
+            )
+            assert.deepStrictEqual(result.error, {
+              type: "InvalidRequest",
+              message:
+                "The page's HTML, as the browser built it, is longer than Xrio parses (33,554,432 characters), so no Format of it can be made"
+            })
+            assert.notInclude(result.notes, "assertion did not appear within the wait")
+          }),
+        { timeout: 300_000 }
+      )
+
+      it.effect(
+        "leaves a refusal asked for Blocked, without its Screenshot, when it goes on as drawn to a page longer than Xrio parses",
+        () =>
+          Effect.gen(function*() {
+            const refused = yield* Effect.flip(fetchPath("/refusal-grows", {
+              mode: "headless",
+              blockedPage: true,
+              screenshot: { area: "page" },
+              retryRules: { blocked: [] },
+              timeoutMs: 60_000 * timeScale
+            }))
+            assert.strictEqual(refused._tag, "Blocked", refused.message)
+            const refusedPage = refused._tag === "Blocked" ? refused.page : undefined
+            assert.include(refusedPage?.markdown ?? "", "Access denied")
+            assert.notProperty(refusedPage, "screenshot")
+          }),
+        { timeout: 300_000 }
+      )
 
       it.effect("returns a PNG of the viewport, the Session's window's size, or of the whole page, its height, as asked", () =>
         Effect.gen(function*() {

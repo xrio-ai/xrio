@@ -14,7 +14,7 @@ import * as HeldRead from "./HeldRead.ts"
 const checkInterval = 100
 
 /** How checking a condition can fail. */
-export type CheckError = CdpError | Page.InvalidSelector | Content.ReadFailure
+export type CheckError = CdpError | Page.InvalidSelector | Page.HtmlTooLarge | Content.ReadFailure
 
 /** A condition watched on a page, from before its navigation on. */
 export interface Watched {
@@ -95,14 +95,17 @@ const polled = (description: string, check: Effect.Effect<boolean, CheckError>):
  * Start before navigating the page, so that the network is watched from its
  * first request on; a selector the browser cannot read then fails at once,
  * with `InvalidSelector`, before the page is asked for. `content` reads the
- * page's text, as at `url`. No script runs in the page: its document is read
+ * page's text, as at `url`, from its HTML read up to `maxHtmlBytes`, past
+ * which a check fails with `HtmlTooLarge`, on whichever document the page
+ * holds as it is read. No script runs in the page: its document is read
  * through the DOM domain, and its requests through the Network domain.
  */
 export const watch = Effect.fn("WaitCondition.watch")(function*(
   page: Page.Page,
   condition: WaitCondition,
   url: string,
-  content: Content.Content["Service"]
+  content: Content.Content["Service"],
+  maxHtmlBytes: Page.BodyBytes
 ) {
   const description = describe(condition)
   switch (condition.type) {
@@ -118,7 +121,7 @@ export const watch = Effect.fn("WaitCondition.watch")(function*(
       return polled(
         description,
         Effect.gen(function*() {
-          const { text } = yield* content.render({ html: yield* Page.content(page), url }, {
+          const { text } = yield* content.render({ html: yield* Page.contentWithin(page, maxHtmlBytes), url }, {
             formats: ["text"],
             fullPage: true,
             mode: "headless"

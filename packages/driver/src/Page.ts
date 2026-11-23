@@ -17,8 +17,9 @@ import {
 } from "effect"
 import type { BrowserContext } from "./BrowserContext.ts"
 import type { CdpSessionId, Channel, EventMessage, SendOptions } from "./Connection.ts"
-import { acquireMade, defaultTimeout } from "./Connection.ts"
-import { CdpConnectionClosed, type CdpTargetGone } from "./Errors.ts"
+import { acquireMade, defaultTimeout, MessageBytes } from "./Connection.ts"
+import { CdpConnectionClosed, type CdpError, type CdpMessageTooLarge, type CdpTargetGone } from "./Errors.ts"
+import { checkedFrom } from "./Framing.ts"
 import type { DOM, Fetch, IO, Network, Page as PageDomain, Target } from "./generated/protocol.ts"
 import * as Png from "./Png.ts"
 import { releaseOnFailure } from "./Scopes.ts"
@@ -1400,8 +1401,20 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
 })
 
 /**
+ * The page's HTML, as the browser gave it, was longer than its reader takes,
+ * `maxBytes`: the browser's answer was longer, the HTML as Chrome writes it
+ * in JSON, every UTF-16 code unit outside ASCII as a six-byte `\uXXXX`
+ * escape and a quote or a backslash as two bytes, so none of it was kept.
+ */
+export class HtmlTooLarge extends Schema.TaggedError<HtmlTooLarge>()("HtmlTooLarge", {
+  /** The bound it passed, in bytes. */
+  maxBytes: Schema.Number
+}) {}
+
+/**
  * The page's current HTML, as the browser has built it. Read through the DOM
- * domain, so no script runs in the page.
+ * domain, so no script runs in the page. Bounded only by the connection's
+ * own bound on a message; `contentWithin` reads it up to a bound of its own.
  *
  * The content of every shadow root the page created, open or closed, is
  * included as a `<template shadowrootmode>` element inside its host, the
@@ -1410,15 +1423,49 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
  * controls, are never included.
  */
 export const content = Effect.fn("Page.content")(function*(page: Page) {
-  const read = Effect.gen(function*() {
-    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-    const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId, includeShadowDOM: true })
-    return outerHTML
-  })
+  return yield* readContent(page, (nodeId) => outerHtmlOf(page, nodeId, undefined))
+})
+
+/**
+ * The page's current HTML, as `content` reads it, up to `maxBytes`, the
+ * longest the browser's answer may be: the HTML as Chrome writes it in JSON,
+ * every UTF-16 code unit outside ASCII as a six-byte escape, and at least
+ * 64 KiB, as the connection reads no answer by less. Past it, the read fails
+ * with `HtmlTooLarge` once the answer has ended, none of it kept past the
+ * bound; an answer the browser stops partway ends as an answer that never
+ * comes does, at the command's time. An answer past a lower bound of the
+ * connection's own (`ConnectionOptions.maxMessageBytes`) fails as any
+ * command's does, with `CdpMessageTooLarge`.
+ */
+export const contentWithin = Effect.fn("Page.contentWithin")(function*(page: Page, maxBytes: BodyBytes) {
+  return yield* readContent(page, (nodeId) =>
+    outerHtmlOf(page, nodeId, { maxBytes: MessageBytes.make(maxBytes) }).pipe(
+      // Past this read's own bound, not the connection's lower one.
+      Effect.catchTag("CdpMessageTooLarge", (error): Effect.Effect<never, CdpMessageTooLarge | HtmlTooLarge> =>
+        error.maxBytes >= Math.max(maxBytes, checkedFrom)
+          ? Effect.fail(new HtmlTooLarge({ maxBytes: error.maxBytes }))
+          : Effect.fail(error))
+    ))
+})
+
+// The HTML of the document `nodeId` is the root of, its answer read as `options` bound it.
+const outerHtmlOf = (page: Page, nodeId: DOM.NodeId, options: SendOptions | undefined) =>
+  Effect.map(
+    page.send("DOM.getOuterHTML", { nodeId, includeShadowDOM: true }, options),
+    ({ outerHTML }) => outerHTML
+  )
+
+// The page's HTML, its document's root read and then its HTML by `outer`.
+const readContent = <E extends { readonly _tag: string }>(
+  page: Page,
+  outer: (nodeId: DOM.NodeId) => Effect.Effect<string, E>
+) =>
   // A navigation between the two commands invalidates the node; reading
   // again gets the new document.
-  return yield* onCurrentDocument(read)
-})
+  onCurrentDocument(Effect.gen(function*() {
+    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+    return yield* outer(root.nodeId)
+  }))
 
 /**
  * Watches the main document until the calling scope closes. Its snapshot
@@ -1657,6 +1704,8 @@ export interface ReadDocumentOptions {
   readonly drawnSelector?: string
   /** The minimum size to read, as `drawnSizes`' `atLeast`; only with `drawnSelector`. */
   readonly drawnAtLeast?: DrawnSize
+  /** The longest HTML to read, as `contentWithin` reads it: past it, the read fails with `HtmlTooLarge`. */
+  readonly maxHtmlBytes?: BodyBytes
 }
 
 /**
@@ -1672,16 +1721,38 @@ export interface ReadDocumentOptions {
  * for an HTTP error without a body, or its PDF viewer, whose page holds none
  * of the PDF's text, its HTML is empty and nothing is drawn: nothing of it is
  * the site's. Fails with `InvalidSelector` for a `drawnSelector` the browser
- * cannot read.
+ * cannot read, and with `HtmlTooLarge` for an HTML longer than `maxHtmlBytes`
+ * when the page is still on that document; one it went on from meanwhile is
+ * read again.
  */
 export const readDocument = Effect.fn("Page.readDocument")(
-  function*(page: Page, current: CurrentDocument, { drawnAtLeast, drawnSelector }: ReadDocumentOptions = {}) {
+  function*(
+    page: Page,
+    current: CurrentDocument,
+    { drawnAtLeast, drawnSelector, maxHtmlBytes }: ReadDocumentOptions = {}
+  ) {
     for (let read = 0; read < documentReads; read++) {
       const before = yield* current()
       const sitesOwn = !before.errorPage && !showsPdf(before)
       // Raced with the crash, which these reads would otherwise wait out for
       // a command's whole limit.
-      const html = sitesOwn ? yield* Effect.raceFirst(content(page), current.crashed) : ""
+      const html = sitesOwn
+        ? yield* Effect.raceFirst(
+          Effect.suspend((): Effect.Effect<string, CdpError | HtmlTooLarge> =>
+            maxHtmlBytes === undefined ? content(page) : contentWithin(page, maxHtmlBytes)
+          ),
+          current.crashed
+        ).pipe(
+          // An HTML too long is this document's only when the page is still on it: one it went on from is read
+          // again, as any document that changed while it was read is.
+          Effect.catchTag("HtmlTooLarge", (tooLarge) =>
+            Effect.flatMap(
+              current(),
+              (now) => now.loaderId === before.loaderId ? Effect.fail(tooLarge) : Effect.succeed(undefined)
+            ))
+        )
+        : ""
+      if (html === undefined) continue
       const sizes = sitesOwn && drawnSelector !== undefined
         ? yield* Effect.raceFirst(drawnSizes(page, drawnSelector, drawnAtLeast), current.crashed)
         : []

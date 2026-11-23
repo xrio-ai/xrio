@@ -229,24 +229,24 @@ const scriptFailed = (
  * `InvalidSelector`, before the page is asked for; and each `wait` starts
  * watching its condition, so that a quiet network counts the page's requests
  * from its first on. `content` reads the page's text, as at `url`, for a
- * `wait` for text. Each script's code is parsed, never run, in the isolated
- * world its scripts share, on the blank document, so that code the browser
- * cannot read fails at once, with `InvalidScript`. It watches for the
- * renderer's crash from then on. No script of the Engine's runs in the page's
- * own world: input goes through the Input domain, the page is read through
- * the DOM domain, scripts run only in their isolated world, and a scroll
- * reads where the box it scrolls has gone in the driver's own world, apart
- * from the scripts'. The one exception is each world's making, whose check
- * reads a single global of a random name, changing nothing, and can land in
- * the page's own world only if the page goes to another site at that
- * moment. Once a script
- * has begun, whatever runs in the renderer is stopped, once, as the scope
- * closes, which closes the page, the close waiting for its commands' answers
- * only until `closeBy`, when the Fetch ends, read once their sends have
- * started, and with none left, for neither: a script can leave code behind,
- * such as a timer's, that holds the renderer, and every command to the page
- * with it, those that close it included. With nothing running, the stop changes
- * nothing.
+ * `wait` for text, from its HTML read up to `maxHtmlBytes`, past which a
+ * check fails with `HtmlTooLarge`. Each script's code is parsed, never run,
+ * in the isolated world its scripts share, on the blank document, so that
+ * code the browser cannot read fails at once, with `InvalidScript`. It
+ * watches for the renderer's crash from then on. No script of the Engine's
+ * runs in the page's own world: input goes through the Input domain, the page
+ * is read through the DOM domain, scripts run only in their isolated world,
+ * and a scroll reads where the box it scrolls has gone in the driver's own
+ * world, apart from the scripts'. The one exception is each world's making,
+ * whose check reads a single global of a random name, changing nothing, and
+ * can land in the page's own world only if the page goes to another site at
+ * that moment. Once a script has begun, whatever runs in the renderer is
+ * stopped, once, as the scope closes, which closes the page, the close
+ * waiting for its commands' answers only until `closeBy`, when the Fetch
+ * ends, read once their sends have started, and with none left, for neither:
+ * a script can leave code behind, such as a timer's, that holds the renderer,
+ * and every command to the page with it, those that close it included. With
+ * nothing running, the stop changes nothing.
  */
 // Annotated, since the type TypeScript infers for it names a protocol type of
 // the driver's that no package exports.
@@ -257,7 +257,8 @@ export const prepare: (
   os: PersonaOs,
   url: string,
   content: Content.Content["Service"],
-  closeBy: number
+  closeBy: number,
+  maxHtmlBytes: Page.BodyBytes
 ) => Effect.Effect<Prepared, WaitCondition.CheckError | InvalidScript | ActionFailed, Scope.Scope> = Effect.fn(
   "Action.prepare"
 )(function*(
@@ -267,7 +268,8 @@ export const prepare: (
   os: PersonaOs,
   url: string,
   content: Content.Content["Service"],
-  closeBy: number
+  closeBy: number,
+  maxHtmlBytes: Page.BodyBytes
 ) {
   // A crashed renderer answers no command passed to it, so an action waiting
   // for one, an input's or a read's, ends with the crash rather than at the
@@ -367,7 +369,7 @@ export const prepare: (
         break
       }
       case "wait": {
-        const watched = yield* WaitCondition.watch(page, action.for, url, content)
+        const watched = yield* WaitCondition.watch(page, action.for, url, content, maxHtmlBytes)
         steps.push({
           description: `${name}, the wait for ${watched.description}`,
           input: false,

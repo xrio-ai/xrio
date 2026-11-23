@@ -831,6 +831,13 @@ describe("Page.observeDocumentResponses", () => {
     }))
 })
 
+// A page of `browser` on a connection that reads a message up to `maxMessageBytes`.
+const pageWithin = (browser: Effect.Success<ReturnType<typeof makeFakeBrowser>>, maxMessageBytes: number) =>
+  Effect.flatMap(
+    Connection.make(browser.transport, { maxMessageBytes: Connection.MessageBytes.make(maxMessageBytes) }),
+    (connection) => Effect.flatMap(BrowserContext.make(connection), Page.open)
+  )
+
 describe("Page", () => {
   it.effect("reads the page's HTML without running script in it", () =>
     Effect.gen(function*() {
@@ -839,10 +846,80 @@ describe("Page", () => {
       assert.notInclude((yield* sentUntil(browser, "DOM.getOuterHTML")).join(" "), "Runtime.")
     }))
 
+  it.effect("reads a page's HTML within a bound, and leaves a lower bound of the connection's its own failure", () =>
+    Effect.gen(function*() {
+      const long = `<p>${"a".repeat(70 * 1024)}</p>`
+      // What the browser answers: a document whose root, or whose HTML, is long, as `kind` says.
+      const browserGiving = (kind: "html" | "root") =>
+        makeFakeBrowser((command) =>
+          command.method === "DOM.getDocument"
+            ? { result: { root: { nodeId: 1, ...(kind === "root" ? { nodeValue: long } : {}) } } }
+            : command.method === "DOM.getOuterHTML"
+            ? { result: { outerHTML: kind === "html" ? long : "<p>Short</p>" } }
+            : answers({})(command)
+        )
+      // Past the read's own bound: too long an HTML.
+      const own = yield* pageWithin(yield* browserGiving("html"), 1024 * 1024)
+      assert.deepStrictEqual(
+        yield* Effect.flip(Page.contentWithin(own, Page.BodyBytes.make(64 * 1024))),
+        new Page.HtmlTooLarge({ maxBytes: 64 * 1024 })
+      )
+      // Past the connection's own bound, lower than the read's: the connection's failure, not the HTML's.
+      const lower = yield* pageWithin(yield* browserGiving("html"), 64 * 1024)
+      assert.deepInclude(yield* Effect.flip(Page.contentWithin(lower, Page.BodyBytes.make(1024 * 1024))), {
+        _tag: "CdpMessageTooLarge",
+        method: "DOM.getOuterHTML",
+        maxBytes: 64 * 1024
+      })
+      // A document's root past the connection's bound is that command's failure too.
+      const root = yield* pageWithin(yield* browserGiving("root"), 64 * 1024)
+      assert.deepInclude(yield* Effect.flip(Page.contentWithin(root, Page.BodyBytes.make(64 * 1024))), {
+        _tag: "CdpMessageTooLarge",
+        method: "DOM.getDocument",
+        maxBytes: 64 * 1024
+      })
+    }).pipe(Effect.scoped))
+
   it.effect("reads the HTML again when a navigation replaced the document meanwhile", () =>
     Effect.gen(function*() {
       const { page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 1 })
       assert.strictEqual(yield* Page.content(page), "<!DOCTYPE html><html><body>Hello</body></html>")
+    }))
+
+  // Live, as a snapshot gives the browser's report of a new document's response a moment to arrive.
+  it.live("reads a document again when the page went on from one whose HTML was too long while it was read", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/first" }
+      const { browser, page, committed, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const read = yield* Effect.forkChild(
+        Page.readDocument(page, snapshot, { maxHtmlBytes: Page.BodyBytes.make(64 * 1024) })
+      )
+      // The second document commits while the first one's HTML, too long, is read.
+      const first = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* committed("https://a.test/second", "L2")
+      yield* responded("https://a.test/second", 200, "L2")
+      Object.assign(document, { loaderId: "L2", url: "https://a.test/second" })
+      yield* browser.reply({ id: first.id, result: { outerHTML: `<p>${"a".repeat(70 * 1024)}</p>` }, sessionId: "S1" })
+      const second = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: second.id, result: { outerHTML: "<p>Second</p>" }, sessionId: "S1" })
+      const { html, navigation } = yield* Fiber.join(read)
+      assert.deepStrictEqual([navigation.loaderId, html], ["L2", "<p>Second</p>"])
+    }))
+
+  it.live("fails with HtmlTooLarge for a document whose HTML is too long while the page stays on it", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/first" }
+      const { browser, page, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const read = yield* Effect.forkChild(
+        Effect.flip(Page.readDocument(page, snapshot, { maxHtmlBytes: Page.BodyBytes.make(64 * 1024) }))
+      )
+      const first = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: first.id, result: { outerHTML: `<p>${"a".repeat(70 * 1024)}</p>` }, sessionId: "S1" })
+      assert.deepStrictEqual(yield* Fiber.join(read), new Page.HtmlTooLarge({ maxBytes: 64 * 1024 }))
     }))
 
   // Live, as a snapshot gives the browser's report of a new document's response a moment to arrive.

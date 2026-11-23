@@ -632,7 +632,12 @@ export const maxPageDepth = 4096
  * an HTML page longer than 33,554,432 characters meets this bound when its
  * body is within the body's bound, and the body's bound when it is not. In a
  * browser Mode, the document the browser built is held to this bound before
- * it is parsed.
+ * it is parsed, and before it is read whole: the browser's answer that gives
+ * it is kept no further than the longest that can hold this many
+ * characters, as `InvalidRequest` says, so a page whose answer is longer is
+ * refused once its answer has ended, none of it kept past that, and one
+ * whose answer is within it, and whose HTML is still longer than this
+ * bound, once it is read.
  */
 export const maxFormatsLength = 33_554_432
 

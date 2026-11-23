@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
+import { Page } from "@xrio/driver"
 import { Clock, Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import * as WaitCondition from "../src/WaitCondition.ts"
@@ -49,7 +50,8 @@ const waitForLate = (takesMs: (check: number) => number, deadlineMs: number, app
       page,
       { type: "selector", selector: "#late", visible: false },
       "https://a.test/",
-      content
+      content,
+      Page.BodyBytes.make(100 * 1024 * 1024)
     )
     startedAt = yield* Clock.currentTimeMillis
     const waiting = yield* watched.until(startedAt + deadlineMs).pipe(Effect.forkChild)
@@ -79,10 +81,34 @@ describe("WaitCondition", () => {
       // Large enough that reading its text takes far longer than the time given.
       const html = `<!DOCTYPE html><html><body>${"<p>The river runs to the sea.</p>".repeat(20_000)}</body></html>`
       const page = yield* pageServing(html)
-      const watched = yield* WaitCondition.watch(page, { type: "text", text: "river" }, "https://a.test/", content)
+      const watched = yield* WaitCondition.watch(
+        page,
+        { type: "text", text: "river" },
+        "https://a.test/",
+        content,
+        Page.BodyBytes.make(100 * 1024 * 1024)
+      )
       const startedAt = yield* Clock.currentTimeMillis
       assert.isFalse(yield* watched.until(startedAt + 5))
       // The same text, given the time to read it, holds.
       assert.isTrue(yield* watched.until((yield* Clock.currentTimeMillis) + 60_000))
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("fails a check of text on a page whose HTML is longer than it reads", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      // 128 KiB of HTML, past a bound of 64 KiB.
+      const page = yield* pageServing(
+        `<!DOCTYPE html><html><body><p>${"river ".repeat(128 * 1024 / 6)}</p></body></html>`
+      )
+      const watched = yield* WaitCondition.watch(
+        page,
+        { type: "text", text: "river" },
+        "https://a.test/",
+        content,
+        Page.BodyBytes.make(64 * 1024)
+      )
+      const error = yield* Effect.flip(watched.until((yield* Clock.currentTimeMillis) + 60_000))
+      assert.deepStrictEqual(error, new Page.HtmlTooLarge({ maxBytes: 64 * 1024 }))
     }).pipe(Effect.provide(Content.layer)))
 })

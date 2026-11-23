@@ -164,7 +164,16 @@ const crashingPage = (at: CrashAt) =>
 const prepared = (page: Page.Page, actions: ReadonlyArray<ActionRequest>, closeBy = Number.MAX_SAFE_INTEGER) =>
   Effect.gen(function*() {
     const snapshot = yield* Page.observeDocument(page)
-    return yield* Action.prepare(page, snapshot, actions, "windows", first.url, yield* Content.Content, closeBy)
+    return yield* Action.prepare(
+      page,
+      snapshot,
+      actions,
+      "windows",
+      first.url,
+      yield* Content.Content,
+      closeBy,
+      Page.BodyBytes.make(100 * 1024 * 1024)
+    )
   })
 
 const click: ActionRequest = { type: "click", selector: "a" }

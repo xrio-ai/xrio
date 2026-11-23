@@ -68,6 +68,23 @@ const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
  * for when). A PDF the browser would save is never given to it, and stays a
  * browser Mode's. A wait condition that cannot be checked on such a page
  * is this error too, as the request's `waitFor` says.
+ *
+ * In a browser Mode, the page's own HTML, as the browser built it, which the
+ * Engine reads whole for its Verdict, its Formats and a wait for its text,
+ * comes in one answer of the browser's, the HTML written as JSON, where
+ * every UTF-16 code unit outside ASCII takes six bytes, as Chrome for
+ * Testing 156 measured. That answer is read up to the longest that can hold
+ * an HTML Xrio parses (`maxFormatsLength`), six bytes a code unit, about 192
+ * MiB: one longer is longer than Xrio parses, so its Fetch ends with this
+ * error, as for such a page, none of it kept past that. The refusal comes
+ * once the answer has ended and, for the read of the Verdict and Formats,
+ * the browser has answered that the page is still on that document; a
+ * browser that stops partway through the answer, or does not answer that
+ * check, holds the read to its time, as for an answer that never comes. A
+ * document that replaces a refused page asked for
+ * (`FetchRequest.blockedPage`) while its Screenshot is drawn, and is longer
+ * than that, leaves that refusal `Blocked` without its Screenshot, as any
+ * failure of such a document does (see `Blocked.page`).
  */
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
   message: Schema.String,
@@ -124,7 +141,9 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
    * one and one was drawn: not when the response showed no page, nor when the
    * browser failed to draw it, or did not in the time the request keeps for
    * drawing, nor when the page went on to another document during each of
-   * its three captures (see `FetchRequest.screenshot`), which the Engine logs. It is left out when the response, in
+   * its three captures (see `FetchRequest.screenshot`), or to one that could
+   * not be read, as one whose HTML is longer than Xrio parses (see
+   * `InvalidRequest`), which the Engine logs. It is left out when the response, in
    * `http` Mode, was no page, such as an image, and when the page could not be
    * read into its Formats in the time the request keeps for that, or at all,
    * as one whose Formats nest past `maxPageDepth` or pass `maxFormatsLength`, which the Engine logs: the error then still gives the page's status and Verdict.

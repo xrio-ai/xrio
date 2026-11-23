@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type CdpConnectionClosed, Connection, type Page } from "@xrio/driver"
+import { type CdpConnectionClosed, Connection, Framing, type Page } from "@xrio/driver"
 import { type Cause, Effect, Queue, Schema, Stream } from "effect"
 
 const Command = Schema.fromJsonString(Schema.Struct({
@@ -49,8 +49,12 @@ export const makeStandIn = (answer: (command: Received, emit: Emit) => Effect.Ef
     const emit: Emit = (method, params) =>
       Effect.asVoid(Queue.offer(incoming, JSON.stringify({ method, params, sessionId: pageChannel })))
     const transport: Connection.Transport = {
-      // Whole messages, each short, so no limit applies.
-      incoming: () => Stream.fromQueue(incoming),
+      // Through the connection's framing, as a browser's pipe, so that the connection's limits apply.
+      incoming: (limitOf, heard, recheckWith) =>
+        Stream.fromQueue(incoming).pipe(
+          Stream.map(Framing.encodeMessage),
+          Framing.decodeMessages(limitOf, heard, recheckWith)
+        ),
       send: (message, deadline) =>
         Effect.gen(function*() {
           const { id, method, params, sessionId } = decodeCommand(message)

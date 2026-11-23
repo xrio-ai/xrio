@@ -289,7 +289,13 @@ export class Fetcher extends Context.Service<Fetcher, {
    * encoding; one longer, or whose `Content-Length` says so, is failed
    * without the page getting it, and is the error `InvalidRequest`, its
    * message naming the bound, whatever the Retry Rules say; nothing of it is
-   * kept. The request's `actions` give the cases.
+   * kept. The request's `actions` give the cases. In a browser Mode, the
+   * page's own HTML, as the browser built it, read whole for its Verdict, its
+   * Formats and a wait for its text, is kept no further than the longest
+   * answer that can hold an HTML Xrio parses (`maxHtmlAnswerBytes`,
+   * `Page.contentWithin`): a longer one is `InvalidRequest`, as a page
+   * longer than Xrio parses is, once the answer has ended, and none of it
+   * is kept past that bound.
    *
    * Each attempt is one of its Site's requests, under the politeness limits
    * (`Politeness`): it waits for its turn, though one the browser fails
@@ -532,6 +538,27 @@ export const bodyRefused = (error: Page.BodyTooLarge) => {
     message: `${withoutQuery(error.url)} sent a body larger than ${most}, the most the Engine reads of one response`
   })
 }
+
+/**
+ * The longest answer of the browser's the Engine reads for a page's HTML,
+ * as the browser built it (`Page.contentWithin`): the longest that can hold
+ * an HTML Content parses, `maxFormatsLength` UTF-16 code units, at six bytes
+ * each, as Chrome writes one outside ASCII in JSON, with the answer's own
+ * fields, about 192 MiB. One longer holds more than Content parses, so it
+ * is refused as such a page is, once the answer has ended, none of it kept
+ * past the bound.
+ */
+export const maxHtmlAnswerBytes: Page.BodyBytes = Page.BodyBytes.make(6 * maxFormatsLength + 1024)
+
+/**
+ * The message of the `InvalidRequest` for a page whose HTML, as the browser
+ * built it, is longer than its answer may be (`maxHtmlAnswerBytes`), which
+ * `html` names: longer than Content parses, as Content refuses a page.
+ */
+const htmlRefusal = (html: string) =>
+  `${html}, as the browser built it, is longer than Xrio parses (${
+    maxFormatsLength.toLocaleString("en-US")
+  } characters), so no Format of it can be made`
 
 /**
  * The error for a page that went on to another document during each of its
@@ -1592,10 +1619,11 @@ const pdfReading = (response: Pick<Page.HeldResponse, "headers">): Page.BodyRead
  * draws the elements named for a CAPTCHA outside its forms, of those drawn at
  * least as large as the Verdict reads.
  */
-const readJudged = (page: Page.Page, snapshot: Page.CurrentDocument) =>
+const readJudged = (page: Page.Page, snapshot: Page.CurrentDocument, maxHtmlBytes: Page.BodyBytes) =>
   Page.readDocument(page, snapshot, {
     drawnSelector: Verdict.drawnCaptchaSelector,
-    drawnAtLeast: Verdict.drawnCaptchaAtLeast
+    drawnAtLeast: Verdict.drawnCaptchaAtLeast,
+    maxHtmlBytes
   })
 
 /** A page a `headless` attempt opened: what follows its document, and what reads its PDFs' bodies. */
@@ -1650,18 +1678,25 @@ export type DiagnosisFailure =
   | Content.PageTooDeep
   | Content.PageTooManyElements
   | Page.InvalidSelector
+  | Page.HtmlTooLarge
 
 /**
  * The errors of a diagnosis that it, and a Fetch, report as `Internal`: all
  * but a crashed renderer, which is `NavigationFailed`, and a selector the
  * browser cannot read, the caller's mistake, a page that nests deeper, or
  * makes more elements, than Xrio parses, and a page whose Formats are longer
- * than one result holds, whose text cannot be read for its Verdict, or that
- * takes more memory to read than a Content worker has, each `InvalidRequest`.
+ * than one result holds, whose text cannot be read for its Verdict, that
+ * takes more memory to read than a Content worker has, or whose HTML, as the
+ * browser built it, is longer than Xrio parses, each `InvalidRequest`.
  */
 type InternalFailure = Exclude<
   DiagnosisFailure,
-  Page.PageCrashed | Page.InvalidSelector | Content.PageRefused | Content.FormatsTooLong | Content.PageTooLarge
+  | Page.PageCrashed
+  | Page.InvalidSelector
+  | Content.PageRefused
+  | Content.FormatsTooLong
+  | Content.PageTooLarge
+  | Page.HtmlTooLarge
 >
 
 /**
@@ -1779,9 +1814,10 @@ const parseRefusal = (page: string, error: Content.PageRefused) =>
  * renderer is `NavigationFailed` with `PAGE_CRASHED`, a selector the browser
  * cannot read, a page that nests deeper, or makes more elements, than Xrio
  * parses, and a page whose Formats are longer than one result holds, whose
- * text cannot be read for its Verdict, or that takes more memory to read
- * than a Content worker has are `InvalidRequest`, as in a Fetch, and every
- * other error is `Internal`, with the message a Fetch's `Internal` gives it.
+ * text cannot be read for its Verdict, that takes more memory to read than a
+ * Content worker has, or whose HTML, as the browser built it, is longer than
+ * Xrio parses are `InvalidRequest`, as in a Fetch, and every other
+ * error is `Internal`, with the message a Fetch's `Internal` gives it.
  */
 export const diagnosticError = (error: DiagnosisFailure): NonNullable<DiagnosticResult["error"]> =>
   error._tag === "PageCrashed"
@@ -1794,6 +1830,8 @@ export const diagnosticError = (error: DiagnosisFailure): NonNullable<Diagnostic
     ? { type: "InvalidRequest", message: formatsRefusedMessage(error) }
     : error._tag === "PageTooLarge"
     ? { type: "InvalidRequest", message: pageTooLargeMessage }
+    : error._tag === "HtmlTooLarge"
+    ? { type: "InvalidRequest", message: htmlRefusal("The page's HTML") }
     : { type: "Internal", message: internalMessage(error) }
 
 /**
@@ -2080,7 +2118,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    */
   const judged = Effect.fn("Fetcher.judged")(
     function*(request: FetchRequest, { bodies, page, snapshot }: OpenedPage, keep: KeepRead) {
-      const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(readJudged(page, snapshot))
+      const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
+        readJudged(page, snapshot, maxHtmlAnswerBytes)
+      )
       const { networkError, response } = navigation
       if (networkError !== undefined) {
         return yield* new NavigationFailed({
@@ -2939,7 +2979,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           })
           const ready = request.waitFor === undefined
             ? undefined
-            : yield* WaitCondition.watch(page, request.waitFor, request.url, content)
+            : yield* WaitCondition.watch(page, request.waitFor, request.url, content, maxHtmlAnswerBytes)
           const actions = request.actions === undefined
             ? undefined
             : yield* Action.prepare(
@@ -2949,7 +2989,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
               session.os,
               request.url,
               content,
-              fetchEndOf(request, deadline)
+              fetchEndOf(request, deadline),
+              maxHtmlAnswerBytes
             )
           yield* startTurn(turn, browserLost(session, page, snapshot))
           // The time left read now, once the page is open and the request has
@@ -3782,6 +3823,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.catchTag("PageTooLarge", () => Effect.fail(new InvalidRequest({ message: pageTooLargeMessage }))),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTag("BodyTooLarge", (error) => Effect.fail(bodyRefused(error))),
+      Effect.catchTag(
+        "HtmlTooLarge",
+        () => Effect.fail(new InvalidRequest({ message: htmlRefusal(`The HTML of ${withoutQuery(url)}`) }))
+      ),
       Effect.catchTags(failures()),
       // A page with no turn ends its Fetch only when no attempt began, so it has nothing to report.
       Effect.catch((error): Effect.Effect<never, FetchError | NoTurnInTime> =>
@@ -3955,7 +4000,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // Retain an initial document before optional waits. Later failures can
       // then return that evidence with an error and an explicit stale note.
       const capture = Effect.fn("Fetcher.captureDiagnostic")(function*() {
-        return yield* readJudged(page, snapshot).pipe(
+        return yield* readJudged(page, snapshot, maxHtmlAnswerBytes).pipe(
           Effect.map((read) => {
             retained = read
             return true
@@ -4054,7 +4099,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
               while (true) {
                 const attached = options.selector
                   ? yield* Page.hasSelector(page, options.selector)
-                  : (yield* content.render({ html: yield* Page.content(page), url: request.url }, {
+                  : (yield* content.render({
+                    html: yield* Page.contentWithin(page, maxHtmlAnswerBytes),
+                    url: request.url
+                  }, {
                     formats: ["text"],
                     fullPage: true,
                     mode: "headless"

@@ -318,7 +318,8 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   PageTooManyElements: new Content.PageTooManyElements({ characters: 1022, maxElements: 517 }),
   FormatsTooLong: new Content.FormatsTooLong({ passed: "html", maxLength: 33_554_432 }),
   PageTooLarge: new Content.PageTooLarge(),
-  InvalidSelector: new Page.InvalidSelector({ selector: "p[[" })
+  InvalidSelector: new Page.InvalidSelector({ selector: "p[[" }),
+  HtmlTooLarge: new Page.HtmlTooLarge({ maxBytes: 100 * 1024 * 1024 })
 }
 
 describe("diagnosticError", () => {
@@ -370,7 +371,12 @@ describe("diagnosticError", () => {
           type: "InvalidRequest",
           message: "The page takes more memory to read than a Content worker has, so no Format of it can be made"
         },
-        InvalidSelector: { type: "InvalidRequest", message: "The browser cannot read the selector p[[" }
+        InvalidSelector: { type: "InvalidRequest", message: "The browser cannot read the selector p[[" },
+        HtmlTooLarge: {
+          type: "InvalidRequest",
+          message:
+            "The page's HTML, as the browser built it, is longer than Xrio parses (33,554,432 characters), so no Format of it can be made"
+        }
       }
     )
   })
