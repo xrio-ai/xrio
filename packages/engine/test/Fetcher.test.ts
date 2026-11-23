@@ -292,9 +292,12 @@ describe("rendererCrashed", () => {
   })
 })
 
+/** A request of the local site with these `fields`. */
+const localRequest = (fields: Readonly<Record<string, unknown>>) =>
+  Schema.decodeUnknownSync(FetchRequest)({ url: "http://127.0.0.1/", ...fields })
+
 /** A request in `mode` with a wait condition. */
-const waitingIn = (mode: string) =>
-  Schema.decodeUnknownSync(FetchRequest)({ url: "http://127.0.0.1/", mode, waitFor: { type: "time", ms: 1_000 } })
+const waitingIn = (mode: string) => localRequest({ mode, waitFor: { type: "time", ms: 1_000 } })
 
 /**
  * One error of each kind a diagnosis records with `diagnosticError`. A kind
@@ -849,6 +852,21 @@ describe("checkRequest", () => {
         "A wait condition needs a Mode that renders the page, and http renders nothing: use auto, headless or headed"
       ])
       for (const mode of ["auto", "headless", "headed"]) yield* checkRequest(waitingIn(mode), guard)
+    }))
+
+  it.effect("refuses httpInAuto with a Mode other than auto, which alone chooses a Mode", () =>
+    Effect.gen(function*() {
+      const guard = yield* Guard.make({ allow: ["127.0.0.1"] })
+      for (const mode of ["http", "headless", "headed"]) {
+        const error = yield* Effect.flip(checkRequest(localRequest({ mode, httpInAuto: true }), guard))
+        assert.deepStrictEqual([error._tag, error.message], [
+          "InvalidRequest",
+          `httpInAuto lets auto read a page in http, and the request names ${mode}: leave it out, or use auto`
+        ])
+        yield* checkRequest(localRequest({ mode, httpInAuto: false }), guard)
+      }
+      yield* checkRequest(localRequest({ httpInAuto: true }), guard)
+      assert.isFalse(localRequest({}).httpInAuto)
     }))
 })
 

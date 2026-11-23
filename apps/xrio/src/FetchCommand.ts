@@ -75,7 +75,13 @@ const fetchFlags = {
   mode: Flag.Literals("mode", Mode.literals).pipe(
     Flag.withDefault("auto"),
     Flag.withDescription(
-      "How to fetch: http for the page as the server sent it, without running it; headless to load it; headed to load it in a browser with windows, which on Linux open out of sight on Xvfb; auto, the default, to start in the Mode the Site's Playbook expects to succeed and move on to headless, and on Linux with Xvfb to headed, when a Mode falls short"
+      "How to fetch: http for the page as the server sent it, without running it; headless to load it; headed to load it in a browser with windows, which on Linux open out of sight on Xvfb; auto, the default, to load it in headless and move on to headed, on Linux with Xvfb, when headless falls short"
+    )
+  ),
+  httpInAuto: Flag.Boolean("http-in-auto").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription(
+      "With auto, also read the page in http where the Site's Playbook expects it to succeed, and probe http on a share of the Site's requests: faster and lighter where it works, but an http page can be judged ok and not be the page a browser shows, so auto leaves it out by default"
     )
   ),
   screenshot: Flag.String("screenshot").pipe(
@@ -235,6 +241,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
   const pageOptions = {
     ...(input.format.length === 0 ? {} : { formats: input.format }),
     mode: input.mode,
+    httpInAuto: input.httpInAuto,
     fullPage: input.fullPage,
     timeoutMs: input.timeout * 1000,
     blockedPage: input.blockedPage,

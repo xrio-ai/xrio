@@ -260,7 +260,8 @@ export interface EngineOptions {
   /**
    * How the Playbooks learn and forget: the Mode each pinned Site's attempts
    * are to start in, how long a Site is kept after its latest attempt, and
-   * the share of requests in `auto` that probe a cheaper Mode.
+   * the share of requests in `auto` with `httpInAuto` that probe a cheaper
+   * Mode.
    * Each setting left out takes its default, as `Playbook.PlaybookSettings`
    * gives it.
    */
@@ -377,14 +378,17 @@ const pageVariable = (name: string) =>
  * The Engine's settings that change what a Fetch returns, which keep its
  * cached results apart from those of other settings: the browser and its
  * screen, which decide the Persona, what a page lays out and the referer a
- * request gets by default; the variables of its
- * environment that set its locale, time zone and fonts, `LANG`, `LANGUAGE`,
- * `TZ`, `LC_*` and `FONTCONFIG_*`; the location database, which gives a
- * Session its timezone and languages; how Sessions leave, Direct or through
- * which Proxy Source, without its password; the private destinations the
- * Guard lets through, so that a page it no longer allows is never returned
- * from the cache; and the longest body a Fetch reads, its default
- * included, so that no result kept before there was a bound is returned.
+ * request gets by default; the variables of its environment that set its
+ * locale, time zone and fonts, `LANG`, `LANGUAGE`, `TZ`, `LC_*` and
+ * `FONTCONFIG_*`; the location database, which gives a Session its timezone
+ * and languages; how Sessions leave, Direct or through which Proxy Source,
+ * without its password; the private destinations the Guard lets through, so
+ * that a page it no longer allows is never returned from the cache; the
+ * longest body a Fetch reads, its default included, so that no result kept
+ * before there was a bound is returned; and the Sites pinned to `http`, so
+ * that a page read there under a pin is never returned to a request in `auto`
+ * without `httpInAuto` once the pin is gone. A change to any of them keeps
+ * apart the results of every Site.
  *
  * Runs whose home or XDG folders differ share their results, so a run that
  * changes the user's own fonts should use a state directory of its own.
@@ -414,7 +418,14 @@ export const cachePartition = (options: EngineOptions): string => {
     // The longest body read, which decides whether a page is a result at
     // all, and which Mode reads it: its default included, so that a result
     // kept before there was a bound, under a key without one, is not found.
-    maxBodyMiB: options.maxBodyMiB ?? Fetcher.defaultMaxBodyMiB
+    maxBodyMiB: options.maxBodyMiB ?? Fetcher.defaultMaxBodyMiB,
+    // The Sites pinned to `http`, whose requests in `auto` read their page
+    // there without `httpInAuto`: a page read so is never returned to such a
+    // request once its pin is gone. A pin to another Mode reads the page in a
+    // browser, as such a request does without it.
+    pinnedToHttp: Object.entries(options.playbooks?.pinnedModes ?? {})
+      .flatMap(([site, mode]) => mode === "http" ? [site] : [])
+      .toSorted()
   })
 }
 

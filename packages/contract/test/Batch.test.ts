@@ -24,6 +24,7 @@ describe("decodeBatchRequest", () => {
         "country",
         "formats",
         "fullPage",
+        "httpInAuto",
         "maxAgeMs",
         "mode",
         "persona",
@@ -46,7 +47,8 @@ describe("decodeBatchRequest", () => {
       const batch = yield* decodeBatchRequest({
         urls: [url, "https://example.org/"],
         formats: ["markdown", "links"],
-        mode: "headless",
+        mode: "auto",
+        httpInAuto: true,
         country: "DE",
         persona: { os: "windows" },
         referer: null,
@@ -59,6 +61,7 @@ describe("decodeBatchRequest", () => {
         blockedPage: true
       })
       assert.strictEqual(batch.blockedPage, true)
+      assert.strictEqual(batch.httpInAuto, true)
       assert.deepStrictEqual(batch.waitFor, { type: "selector", selector: "main", visible: true })
       assert.strictEqual(batch.actions?.length, 2)
     }))

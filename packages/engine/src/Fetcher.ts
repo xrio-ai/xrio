@@ -213,11 +213,15 @@ export class Fetcher extends Context.Service<Fetcher, {
    * starts in `headless`.
    *
    * A request that names its Mode runs every attempt in it, and is never
-   * escalated. In `auto`, the first attempt runs in the Mode the Site's
-   * Playbook starts it in (`Playbooks.startingMode`): `http` once enough of
-   * the Site's latest attempts there succeeded, `headless` until then, a
-   * pinned Mode, and now and then the Mode just cheaper, so that the
-   * Playbook keeps learning how it does; `escalate` moves later attempts on
+   * escalated. In `auto`, the first attempt runs in `headless`, or in the
+   * Site's pinned Mode, unless the request lets `auto` read the page in
+   * `http` (`httpInAuto`), since a page read in `http` can be judged `ok`
+   * and still not be the page a browser shows. With it, the first attempt
+   * runs in the Mode the Site's Playbook starts it in
+   * (`Playbooks.startingMode`): `http` once enough of the Site's latest
+   * attempts there succeeded, `headless` until then, a pinned Mode, and now
+   * and then the Mode just cheaper, so that the Playbook keeps learning how
+   * it does. Either way, `escalate` moves later attempts on
    * from there (see {@link autoModesFrom}), up to `headed` where a headed
    * Session's windows stay out of sight (`SessionPool.headedOutOfSight`),
    * and up to `headless` elsewhere: on macOS and Windows, where they would
@@ -409,10 +413,17 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
  * Refuses what every page of a request shares and the Fetcher cannot carry
  * out: in `http` Mode, which renders nothing, a wait condition or actions,
  * which would have nothing to wait for or act on, or a Screenshot, which
- * would have nothing to show.
+ * would have nothing to show; and `httpInAuto` in a Mode other than `auto`,
+ * which alone chooses a Mode.
  */
 export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
-  function*(request: Pick<FetchRequest, "mode" | "waitFor" | "actions" | "screenshot">) {
+  function*(request: Pick<FetchRequest, "mode" | "httpInAuto" | "waitFor" | "actions" | "screenshot">) {
+    if (request.mode !== "auto" && request.httpInAuto) {
+      return yield* new InvalidRequest({
+        message:
+          `httpInAuto lets auto read a page in http, and the request names ${request.mode}: leave it out, or use auto`
+      })
+    }
     if (request.mode === "http" && request.waitFor !== undefined) {
       return yield* new InvalidRequest({
         message:
@@ -3512,31 +3523,38 @@ export const make = Effect.fn("Fetcher.make")(function*(
     | Effect.Error<ReturnType<ReturnType<typeof heldPage>>>
 
   /**
-   * The Modes a Fetch's attempts may run in: the Mode the request names
-   * alone, so that it is never escalated; or, in `auto`, from the Mode its
-   * Site's Playbook starts it in (`Playbooks.startingMode`) up through the
-   * Modes `auto` escalates through ({@link autoModesFrom}). A request with a
-   * wait condition, actions or a Screenshot that the Playbook would start in
-   * `http` starts in `headless` instead, since only a browser Mode renders
-   * the page it waits on, acts on or draws; a pin to `headed` holds for it. A Playbook that
-   * cannot be read is logged, and the Fetch starts in `headless`, as it
-   * would with no Playbook, but for a Site pinned to `headed`, which starts
-   * there, as the refusal before the cache reads its pin.
+   * The Modes a Fetch's attempts may run in: the Mode the request names alone,
+   * so that it is never escalated; or, in `auto`, from `headless`, or the
+   * Site's pinned Mode, or, for a request that lets `auto` read the page in
+   * `http` (`httpInAuto`), from the Mode its Site's Playbook starts it in
+   * (`Playbooks.startingMode`), up through the Modes `auto` escalates through
+   * ({@link autoModesFrom}). A request with a wait condition, actions or a
+   * Screenshot that would start in `http` starts in `headless` instead, since
+   * only a browser Mode renders the page it waits on, acts on or draws; a pin
+   * to `headed` holds for it. A Playbook that cannot be read is logged, and the
+   * Fetch starts in `headless`, as it would with no Playbook, but for a Site
+   * pinned to `headed`, which starts there, as the refusal before the cache
+   * reads its pin.
    */
   const modesOf = Effect.fn("Fetcher.modesOf")(function*(request: FetchRequest): Effect.fn.Return<ModeLadder> {
     if (request.mode !== "auto") return [request.mode]
     const site = Site.of(request.url)
-    const read = yield* Effect.result(playbooks.startingMode(site))
+    const pinned = playbooks.pinnedMode(site)
+    // Without the caller's leave, the Site's attempts are not read and nothing
+    // probes: only a pin, the Engine operator's own choice, starts in http.
+    const read = request.httpInAuto ? yield* Effect.result(playbooks.startingMode(site)) : undefined
     // A pin comes from the settings, not the database, so it is known when the attempts cannot be read: a pin
     // to `headed` holds then, as the refusal before the cache reads it, and any other starts in `headless`.
-    const expected = Result.isSuccess(read)
+    const expected = read === undefined
+      ? pinned ?? "headless"
+      : Result.isSuccess(read)
       ? read.success
-      : playbooks.pinnedMode(site) === "headed"
+      : pinned === "headed"
       ? "headed"
       : "headless"
     const rendered = request.waitFor !== undefined || request.actions !== undefined || request.screenshot !== undefined
     const start = expected === "http" && rendered ? "headless" : expected
-    if (Result.isFailure(read)) {
+    if (read !== undefined && Result.isFailure(read)) {
       yield* Effect.logWarning(`The Site's Playbook could not be read, so the Fetch starts in ${start}`).pipe(
         Effect.annotateLogs({ reason: read.failure.reason })
       )

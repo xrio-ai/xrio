@@ -7,6 +7,7 @@ import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import type * as Playbook from "../src/Playbook.ts"
 import * as CacheKeyProcess from "./CacheKeyProcess.ts"
 
 /**
@@ -265,6 +266,20 @@ describe("cachePartition", () => {
       assert.notStrictEqual(english.order, estonian.order)
       assert.strictEqual(english.key, estonian.key)
     }).pipe(Effect.provide(NodeServices.layer)), 30_000)
+
+  it("parts the results of each set of Sites pinned to http, which auto reads there without httpInAuto, and of no other pin", () => {
+    const pinned = (pinnedModes: Playbook.PinnedModesSettings) =>
+      Engine.cachePartition(options({ playbooks: { pinnedModes } }))
+    const base = Engine.cachePartition(options())
+    assert.notStrictEqual(pinned({ "example.com": "http" }), base)
+    assert.notStrictEqual(pinned({ "example.com": "http" }), pinned({ "example.org": "http" }))
+    // In any order, and whatever the other pins.
+    assert.strictEqual(
+      pinned({ "example.org": "http", "example.com": "http", "example.net": "headed" }),
+      pinned({ "example.com": "http", "example.org": "http" })
+    )
+    assert.strictEqual(pinned({ "example.com": "headless", "example.net": "headed" }), base)
+  })
 
   it("differs by browser, by route and by the private destinations allowed, in any order", () => {
     const base = Engine.cachePartition(options())

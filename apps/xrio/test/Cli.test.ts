@@ -111,6 +111,11 @@ describe("xrio fetch, refusing what it can before the browser starts", () => {
         // A Mode the Fetcher carries out gets as far as starting the Engine; headed, on Linux, only with Xvfb.
         [["https://example.com/", "--mode", "http"], engineUnavailable],
         [["https://example.com/", "--mode", "headed"], headedStarts ? engineUnavailable : exitCodes.invalid_request],
+        // Letting auto read a page in http gets as far as starting the Engine; with a named Mode, it does not.
+        [["https://example.com/", "--http-in-auto"], engineUnavailable],
+        [["https://example.com/", "--http-in-auto", "--mode", "auto"], engineUnavailable],
+        [["https://example.com/", "--http-in-auto", "--mode", "headless"], exitCodes.invalid_request],
+        [["https://example.com/", "--http-in-auto", "--mode", "http"], exitCodes.invalid_request],
         [["https://example.com/", "--country", "de"], exitCodes.invalid_request],
         [["https://example.com/", "--os", "android"], usageError],
         // Elsewhere than on Linux, only the machine's own; on Linux, it depends on the browser.

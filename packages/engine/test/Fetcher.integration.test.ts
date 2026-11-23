@@ -468,16 +468,18 @@ const site = makeTextSite({
   // A page whose script writes its content, which http Mode, running no
   // script, reads as empty; its response sets a cookie, which the Session
   // keeps. One for each test that reads its requests.
-  ...Object.fromEntries(["/written-by-script", "/written-by-script-diagnosed"].map((path) => [
-    path,
-    html(
-      200,
-      page(
-        `<script>document.body.innerHTML = "<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>"</script>`
-      ),
-      { "set-cookie": "visited=1" }
-    )
-  ])),
+  ...Object.fromEntries(
+    ["/written-by-script", "/written-by-script-diagnosed", "/written-by-script-unprobed"].map((path) => [
+      path,
+      html(
+        200,
+        page(
+          `<script>document.body.innerHTML = "<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>"</script>`
+        ),
+        { "set-cookie": "visited=1" }
+      )
+    ])
+  ),
   // Read only by the test of the cache, which counts its requests.
   "/cached": html(200, page(`<article><h1>Kept</h1><p>${paragraph}</p></article>`)),
   // A refusal without a body, which the Fetch does not wait on.
@@ -1064,6 +1066,10 @@ const fetchPath = (path: string, fields: Readonly<Record<string, unknown>> = {})
     const { origin } = yield* LocalSite
     return yield* fetcher.fetch(yield* request({ url: `${origin}${path}`, ...fields }))
   })
+
+/** The Mode, Verdict and attempts of a Fetch of the local site's article, with these `fields`. */
+const articleModeOf = (fields: Readonly<Record<string, unknown>>) =>
+  Effect.map(fetchPath("/article", fields), ({ meta }) => [meta.mode, meta.verdict, meta.attempts])
 
 /**
  * Runs a diagnostic attempt on `url` with the tests' budgets, changed by
@@ -4965,19 +4971,22 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         }
       }))
 
-    it.effect("starts a request in auto in headless until 18 of its Site's latest 20 http attempts succeeded, then in http", () =>
+    it.effect("starts a request in auto with httpInAuto in headless until 18 of its Site's latest 20 http attempts succeeded, then in http, and one without it in headless", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
         const local = Site.Site.make("127.0.0.1")
         yield* playbooks.reset(local)
-        const modeOf = Effect.map(fetchPath("/article"), ({ meta }) => [meta.mode, meta.verdict, meta.attempts])
-        assert.deepStrictEqual(yield* modeOf, ["headless", "ok", 1])
+        const optedIn = { httpInAuto: true }
+        assert.deepStrictEqual(yield* articleModeOf(optedIn), ["headless", "ok", 1])
         for (let attempt = 0; attempt < 17; attempt++) {
           yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
         }
-        assert.deepStrictEqual(yield* modeOf, ["headless", "ok", 1])
+        assert.deepStrictEqual(yield* articleModeOf(optedIn), ["headless", "ok", 1])
         yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
-        assert.deepStrictEqual(yield* modeOf, ["http", "ok", 1])
+        assert.deepStrictEqual(yield* articleModeOf(optedIn), ["http", "ok", 1])
+        // Without it, whatever the Site's Playbook learned of http.
+        assert.deepStrictEqual(yield* articleModeOf({}), ["headless", "ok", 1])
+        assert.deepStrictEqual(yield* articleModeOf({ httpInAuto: false }), ["headless", "ok", 1])
         yield* playbooks.reset(local)
       }))
 
@@ -4989,8 +4998,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         for (let attempt = 0; attempt < 20; attempt++) {
           yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
         }
-        assert.strictEqual((yield* fetchPath("/screenshot-tall")).meta.mode, "http")
-        const fetched = yield* fetchPath("/screenshot-tall", { screenshot: {} })
+        assert.strictEqual((yield* fetchPath("/screenshot-tall", { httpInAuto: true })).meta.mode, "http")
+        const fetched = yield* fetchPath("/screenshot-tall", { httpInAuto: true, screenshot: {} })
         assert.deepStrictEqual([fetched.meta.mode, fetched.meta.verdict, fetched.meta.attempts], ["headless", "ok", 1])
         assert.strictEqual(fetched.data.screenshot?.mediaType, "image/png")
         yield* playbooks.reset(local)
@@ -5030,7 +5039,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const sentFor = (path: string) =>
           Effect.gen(function*() {
             const before = received.length
-            yield* fetchPath(path)
+            // Letting auto read the page in http, so that the Playbook is read to choose where it starts.
+            yield* fetchPath(path, { httpInAuto: true })
             return received.slice(before)
           })
         yield* playbooks.reset(local)
@@ -5053,14 +5063,40 @@ return { title: document.title, heading: document.querySelector("h1").textConten
 
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { playbooks: { probeShare: 1 } }), {
     excludeTestServices: true
-  })("and a probe of http in every request in auto", (it) => {
+  })("and a probe of http in every request in auto that lets it", (it) => {
+    it.effect("probes no http in a request in auto without httpInAuto, on a new Site and on one whose Playbook learned http", () =>
+      Effect.gen(function*() {
+        const playbooks = yield* Playbooks
+        const { received } = yield* LocalSite
+        const local = Site.Site.make("127.0.0.1")
+        const sent = () => received.filter(({ line }) => line.startsWith("GET /written-by-script-unprobed ")).length
+        yield* playbooks.reset(local)
+        for (const learned of [false, true]) {
+          if (learned) {
+            for (let attempt = 0; attempt < 20; attempt++) {
+              yield* playbooks.record({ site: local, mode: "http", verdict: "ok" })
+            }
+          }
+          const before = sent()
+          // A page http reads as empty: a probe of http would escalate it, in two attempts.
+          const { meta } = yield* fetchPath("/written-by-script-unprobed")
+          assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts, sent() - before], ["headless", "ok", 1, 1])
+        }
+        // It taught the Playbook nothing of http.
+        assert.deepStrictEqual((yield* playbooks.show(local)).modes, {
+          http: { attempts: 20, succeeded: 20, successRate: 1 },
+          headless: { attempts: 2, succeeded: 2, successRate: 1 }
+        })
+        yield* playbooks.reset(local)
+      }))
+
     it.effect("escalates a page http reads as empty to headless in the same Session, and says it came from headless", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
         const { received } = yield* LocalSite
         const local = Site.Site.make("127.0.0.1")
         yield* playbooks.reset(local)
-        const { data, meta } = yield* fetchPath("/written-by-script")
+        const { data, meta } = yield* fetchPath("/written-by-script", { httpInAuto: true })
         assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts], ["headless", "ok", 2])
         assert.include(data.markdown ?? "", "old stone bridges")
         // The headless attempt carried the cookie the http attempt's response set.
@@ -5077,7 +5113,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const escalating = yield* refusingFirst()
         const fetcher = yield* Fetcher.Fetcher
         const { meta } = yield* fetcher.fetch(
-          yield* request({ url: `${escalating.origin}/`, retryRules: { blocked: ["escalate"] } })
+          yield* request({ url: `${escalating.origin}/`, httpInAuto: true, retryRules: { blocked: ["escalate"] } })
         )
         assert.deepStrictEqual(
           [meta.mode, meta.verdict, meta.attempts, escalating.statuses, escalating.cookies],
@@ -5085,7 +5121,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         )
         // The default rule takes a new Session first, in which http loads the page.
         const byDefault = yield* refusingFirst()
-        const loaded = yield* fetcher.fetch(yield* request({ url: `${byDefault.origin}/` }))
+        const loaded = yield* fetcher.fetch(yield* request({ url: `${byDefault.origin}/`, httpInAuto: true }))
         assert.deepStrictEqual(
           [loaded.meta.mode, loaded.meta.attempts, byDefault.statuses, byDefault.cookies],
           ["http", 2, [403, 200], [undefined, undefined]]
@@ -5112,7 +5148,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
               const name = `${why} ${JSON.stringify(fields)}`
               assert.strictEqual(yield* playbooks.startingMode(local), "http", name)
               const before = sent()
-              const { meta } = yield* fetchPath("/article", fields)
+              const { meta } = yield* fetchPath("/article", { httpInAuto: true, ...fields })
               assert.deepStrictEqual(
                 [meta.mode, meta.verdict, meta.attempts, sent() - before],
                 ["headless", "ok", 1, 1],
@@ -5134,7 +5170,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const before = sent()
         // A 403 whose script lets the page through in a browser, which http,
         // running no script, reads as a refusal every time.
-        const { data, meta } = yield* fetchPath("/checked-twice", { timeoutMs: 30_000 * timeScale })
+        const { data, meta } = yield* fetchPath("/checked-twice", { httpInAuto: true, timeoutMs: 30_000 * timeScale })
         assert.deepStrictEqual([meta.mode, meta.verdict, meta.attempts, sent() - before], ["headless", "ok", 3, 3])
         assert.include(data.markdown ?? "", "Visible destination content")
       }))
@@ -5144,7 +5180,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const { received } = yield* LocalSite
         const before = received.filter(({ line }) => line.startsWith("GET /held-image ")).length
         const headless = yield* ended(fetchPath("/held-image", { mode: "headless" }))
-        const auto = yield* ended(fetchPath("/held-image"))
+        const auto = yield* ended(fetchPath("/held-image", { httpInAuto: true }))
         // In http Mode alone, it is an error that names its type.
         const named = yield* Effect.flip(fetchPath("/held-image", { mode: "http" }))
         assert.deepStrictEqual([auto, named._tag], [headless, "InvalidRequest"])
@@ -5158,7 +5194,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const fetcher = yield* Fetcher.Fetcher
         const refusing = yield* refusingFirst(onePixel, "image/png")
         const { meta } = yield* fetcher.fetch(
-          yield* request({ url: `${refusing.origin}/`, retryRules: { blocked: ["escalate"] } })
+          yield* request({ url: `${refusing.origin}/`, httpInAuto: true, retryRules: { blocked: ["escalate"] } })
         )
         assert.deepStrictEqual(
           [meta.mode, meta.verdict, meta.attempts, refusing.statuses, refusing.cookies],
@@ -5177,7 +5213,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         const { received } = yield* LocalSite
         const sent = () => received.filter(({ line }) => line.startsWith("GET /scan-probed.pdf ")).length
         // In auto, probed in http, where the default rule would escalate an empty page.
-        const probed = yield* fetchPath("/scan-probed.pdf")
+        const probed = yield* fetchPath("/scan-probed.pdf", { httpInAuto: true })
         assert.deepInclude(probed.meta, { verdict: "empty", mode: "http", attempts: 1 })
         // And where a request's own rule would load it again in a new Session.
         const own = yield* fetchPath("/scan-probed.pdf", { mode: "headless", retryRules: { empty: ["new-session"] } })
@@ -5188,8 +5224,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
     it.effect("loads a diagnostic attempt in headless, neither probing http nor escalating", () =>
       Effect.gen(function*() {
         const { origin, received } = yield* LocalSite
-        const { data, meta } = yield* fetchPath("/article")
-        // A Fetch in this Engine starts in http.
+        const { data, meta } = yield* fetchPath("/article", { httpInAuto: true })
+        // A Fetch in this Engine that lets auto read the page in http starts there.
         assert.deepStrictEqual([meta.mode, data.markdown?.includes("old stone bridges")], ["http", true])
         // The page's script wrote its content, so the browser loaded it, once.
         const written = yield* fetcherDiagnose(`${origin}/written-by-script-diagnosed`)
@@ -5914,7 +5950,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
   )
 
   layer(NodeServices.layer, { excludeTestServices: true })("and a Playbook it cannot write, or a crash", (it) => {
-    it.effect("logs a Playbook it cannot read or write, and returns the page, in headless or in a pin to headed", () =>
+    it.effect("logs a Playbook it cannot read or write, and returns the page, in headless or in a pin to headed, and reads none for a pin to http without httpInAuto", () =>
       Effect.gen(function*() {
         const { origin } = yield* site
         const stateDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
@@ -5930,14 +5966,20 @@ return { title: document.title, heading: document.querySelector("h1").textConten
         yield* other.sql`DROP TABLE playbook_attempts`
         const fetcher = Context.get(engine, Fetcher.Fetcher)
         const { value: { meta }, messages } = yield* logging(
-          fetcher.fetch(yield* request({ url: `${origin}/article` }))
+          fetcher.fetch(yield* request({ url: `${origin}/article`, httpInAuto: true }))
         )
         assert.deepStrictEqual([meta.verdict, meta.mode], ["ok", "headless"])
         assert.include(messages, "The Site's Playbook could not be read, so the Fetch starts in headless")
         assert.include(messages, "The Site's Playbook could not learn from the attempt")
+        // Without httpInAuto the attempts are not read: the pin to http, the Engine operator's choice, starts there.
+        const pinned = yield* logging(fetcher.fetch(yield* request({ url: `${origin}/article` })))
+        assert.deepStrictEqual([pinned.value.meta.verdict, pinned.value.meta.mode], ["ok", "http"])
+        assert.notInclude(pinned.messages, "The Site's Playbook could not be read, so the Fetch starts in headless")
         if (!headedOutOfSight) return
         const headed = yield* logging(
-          fetcher.fetch(yield* request({ url: `${origin.replace("127.0.0.1", "localhost")}/article` }))
+          fetcher.fetch(
+            yield* request({ url: `${origin.replace("127.0.0.1", "localhost")}/article`, httpInAuto: true })
+          )
         )
         assert.deepStrictEqual([headed.value.meta.verdict, headed.value.meta.mode], ["ok", "headed"])
         assert.include(headed.messages, "The Site's Playbook could not be read, so the Fetch starts in headed")
@@ -7344,7 +7386,12 @@ return { title: document.title, heading: document.querySelector("h1").textConten
               const from = hinting.events.length
               const checksBefore = checks()
               const { meta } = yield* Effect.flatMap(
-                request({ url: `${hinting.origin}/hinted-${name}`, mode, formats: ["text"] }),
+                request({
+                  url: `${hinting.origin}/hinted-${name}`,
+                  mode,
+                  ...(mode === "auto" ? { httpInAuto: true } : {}),
+                  formats: ["text"]
+                }),
                 fetcher.fetch
               )
               yield* Effect.sleep("1 second")

@@ -36,16 +36,20 @@ export type Format = typeof Format.Type
  * display of Xrio's own, out of sight, where Xvfb is installed, and on
  * macOS and Windows on the user's screen; on Linux without Xvfb, a request
  * in `headed` is refused as `invalid_request`.
- * `auto`, the default, lets Xrio choose: it starts in `http` for a Site
- * where enough of its latest requests in `http` succeeded, and otherwise in
- * `headless`, now and then trying `http` to learn whether it does; and the
+ * `auto`, the default, lets Xrio choose: it starts in `headless`, and
+ * starts no attempt in `http` unless the request says so (`httpInAuto`), since
+ * an `http` page can be judged `ok` and still not be the page a browser
+ * shows. A request that says so starts in `http` for a Site where enough of
+ * its latest requests in `http` succeeded, and otherwise in `headless`, now
+ * and then trying `http` to learn whether it does. The
  * Retry Rules' `escalate` moves it from `http` to `headless`, and from
  * `headless` to `headed` where its windows stay out of sight, but for a page
  * with no content, which it moves to `headless` alone. A request in `auto`
  * that needs the page rendered, for a wait condition, actions or a
  * Screenshot, never starts in `http`. A request that names another Mode
- * runs in it alone, and a Site pinned to `headed` starts there, as a request
- * in `headed` would.
+ * runs in it alone. A Site the Engine's settings pin to a Mode starts there,
+ * `http` included, as the Engine operator's own choice, and `headed` as a
+ * request in `headed` would.
  */
 export const Mode = Schema.Literals(["auto", "http", "headless", "headed"])
 export type Mode = typeof Mode.Type

@@ -12,6 +12,7 @@ import { ScreenshotRequest } from "./Screenshot.ts"
 const defaultFormats = Effect.succeed<readonly [Format, ...Array<Format>]>(["markdown"])
 const defaultMode = Effect.succeed<Mode>("auto")
 const defaultFullPage = Effect.succeed(false)
+const defaultHttpInAuto = Effect.succeed(false)
 const defaultTimeoutMs = Effect.succeed(60_000)
 // The Retry Rules' defaults, as a request leaves them out and as code makes them.
 const defaultRetryRulesEncoded = Effect.succeed({})
@@ -295,6 +296,31 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
     Schema.makeFilter((formats) => new Set(formats).size === formats.length ? undefined : "Expected each Format once")
   ).pipe(Schema.withDecodingDefault(defaultFormats), Schema.withConstructorDefault(defaultFormats)),
   mode: Mode.pipe(Schema.withDecodingDefault(defaultMode), Schema.withConstructorDefault(defaultMode)),
+  /**
+   * Lets `auto` read the page in `http` Mode, as the server sent it, without
+   * running it: the request starts there when the Site's Playbook expects
+   * `http` to succeed, a share of the Site's requests start there to learn
+   * whether it does, and the Retry Rules move on to a browser Mode when it
+   * falls short. Where it works, a page is read several times faster, with a
+   * small part of the traffic.
+   *
+   * Off by default, because a page read in `http` can be judged `ok` and
+   * still not be the page a browser shows: a site may send a page whose
+   * content its scripts build, or that differs from the one it serves a
+   * browser, and the Verdict cannot always tell. Without it, `auto` starts in
+   * `headless`, starts no attempt in `http`, and moves on to `headed` as its
+   * Retry Rules say, but for a Site the Engine's settings pin to `http` (see
+   * the Playbooks' `pinnedModes`), the Engine operator's own choice. A
+   * browser Mode still reads some responses as `http` Mode reads one (see
+   * `Meta.mode`).
+   *
+   * Only `auto` takes it: a request that names another Mode and sets it
+   * fails with `InvalidRequest`.
+   */
+  httpInAuto: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(defaultHttpInAuto),
+    Schema.withConstructorDefault(defaultHttpInAuto)
+  ),
   /** Where the Exit IP should be. Timezone and language follow it. */
   country: Schema.optionalKey(CountryCode),
   persona: Schema.optionalKey(PersonaRequest),
@@ -481,19 +507,21 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * page live and caches the result in its place, if its Verdict is `ok`:
    * never a block, an error or an empty page.
    *
-   * Two requests are the same for the cache when they have the same `url`,
-   * as the URL Standard parses it, so that `HTTP://Example.com` and
+   * Two requests are the same for the cache when they have the same `url`, as
+   * the URL Standard parses it, so that `HTTP://Example.com` and
    * `http://example.com/` are one; the same `formats`, in any order; and the
-   * same `fullPage`, `mode`, `waitFor`, `actions`, in their order, `country`,
-   * `persona` and `referer`, where leaving `referer` out, which arrives from
-   * the default page, and `null`, which arrives from none, differ, and a
-   * named one counts as the URL Standard parses it; and the same Screenshot
-   * `area`, or no Screenshot. `timeoutMs`, `maxAgeMs`, `retryRules` and
-   * `blockedPage` do not count. Results are also kept apart by the Engine's
-   * own settings that change them: its browser and screen, where Sessions
-   * learn their location, how they leave, and the private destinations it
-   * lets through, so that a page it no longer lets through is never
-   * returned.
+   * same `fullPage`, `mode`, `httpInAuto`, `waitFor`, `actions`, in their
+   * order, `country`, `persona` and `referer`, where leaving `referer` out,
+   * which arrives from the default page, and `null`, which arrives from none,
+   * differ, and a named one counts as the URL Standard parses it; and the
+   * same Screenshot `area`, or no Screenshot. `timeoutMs`, `maxAgeMs`,
+   * `retryRules` and `blockedPage` do not count. Results are also kept apart
+   * by the Engine's own settings that change them: its browser and screen;
+   * where Sessions learn their location; how they leave; the private
+   * destinations it lets through, so that a page it no longer lets through is
+   * never returned; and the Sites it pins to `http`, so that a page read
+   * there under a pin is never returned to a request without `httpInAuto`
+   * once the pin is gone.
    *
    * The Engine keeps a cached result for a time of its own, 7 days unless
    * its settings say otherwise (`defaultCacheRetentionMs`), and returns it

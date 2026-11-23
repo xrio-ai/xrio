@@ -13,9 +13,10 @@ export const attemptsKept = 20
 
 /**
  * How many of a Site's latest `attemptsKept` attempts in `http` Mode must
- * have succeeded for `auto` to start its requests there: 90% of them. Until
- * a Site has that many, `auto` starts in `headless`, where a page that needs
- * its scripts to show its content still has it.
+ * have succeeded for `auto` to start its requests there, those that let it
+ * (`FetchRequest.httpInAuto`): 90% of them. Until a Site has that many,
+ * `auto` starts in `headless`, where a page that needs its scripts to show
+ * its content still has it.
  */
 export const succeededToStartInHttp = Math.ceil(attemptsKept * 0.9)
 
@@ -87,10 +88,13 @@ export class PlaybookFailed extends Schema.TaggedError<PlaybookFailed>()("Playbo
  * The Mode each pinned Site's attempts are to start in, by Site, such as
  * `{ "example.com": "headless" }`: a request in `auto` starts there, whatever
  * the Site's attempts taught, and is never sent to a cheaper Mode to probe
- * it. A pin to `headed` starts there on every operating system, as a
- * request in `headed` does: on macOS and Windows its windows open on the
- * user's screen, and on Linux without Xvfb its request is refused, though
- * `auto` itself escalates to `headed` only on Linux with Xvfb.
+ * it. A pin to `http` is the Engine operator's own choice of `http` for the
+ * Site, so it holds for a request that does not let `auto` read a page in
+ * `http` (`FetchRequest.httpInAuto`) too. A pin to `headed` starts there on
+ * every operating system, as a request in `headed` does: on macOS and Windows
+ * its windows open on the user's screen, and on Linux without Xvfb its
+ * request is refused, though `auto` itself escalates to `headed` only on
+ * Linux with Xvfb.
  */
 export const PinnedModes = Schema.Record(Site.Site, ResolvedMode)
 export type PinnedModes = typeof PinnedModes.Type
@@ -125,9 +129,11 @@ export const PlaybookSettings = Schema.Struct({
    */
   forgetAfterMs: Schema.Natural.pipe(Schema.withDecodingDefault(Effect.succeed(defaultForgetAfterMs))),
   /**
-   * The share of a Site's requests in `auto`, from 0 to 1, that start in the
+   * The share of a Site's requests in `auto` that let it read the page in
+   * `http` (`FetchRequest.httpInAuto`), from 0 to 1, that start in the
    * Mode just cheaper than the one its Playbook expects to succeed, so that
    * the Playbook keeps learning how that Mode does there: 1 in 20 by default.
+   * A request in `auto` that does not let it never probes.
    * A Site that comes to serve `http` is learned that way, and a request
    * whose probe fails escalates as its Retry Rules say. With 0, no request
    * probes; with 1, every one does. A pinned Site is never probed.
@@ -190,9 +196,10 @@ export class Playbooks extends Context.Service<Playbooks, {
   /** A Site's Playbook; one that has no attempts yet has no Modes. */
   readonly show: (site: Site.Site) => Effect.Effect<Playbook, PlaybookFailed>
   /**
-   * The Mode a request in `auto` for a page of the Site starts in (see
-   * {@link startingMode}): a random `probeShare` of its requests probe the
-   * Mode just cheaper than the one its Playbook expects to succeed.
+   * The Mode a request in `auto` for a page of the Site starts in when it
+   * lets `auto` read the page in `http` (see {@link startingMode}): a random
+   * `probeShare` of its requests probe the Mode just cheaper than the one its
+   * Playbook expects to succeed.
    */
   readonly startingMode: (site: Site.Site) => Effect.Effect<ResolvedMode, PlaybookFailed>
   /**

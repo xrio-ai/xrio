@@ -844,6 +844,8 @@ describe("Cache", () => {
         { formats: ["links", "markdown"] },
         { timeoutMs: 5_000 },
         { maxAgeMs: 2 * minute },
+        // Left out, auto reads no page in http, as with false.
+        { httpInAuto: false },
         { referer: "https://www.google.com" },
         { referer: "HTTPS://WWW.GOOGLE.COM/" }
       ]
@@ -870,6 +872,7 @@ describe("Cache", () => {
         { formats: ["markdown", "links"] },
         { fullPage: true },
         { mode: "headless" },
+        { httpInAuto: true },
         { waitFor: { type: "selector", selector: "#price" } },
         { waitFor: { type: "selector", selector: "#price", visible: true } },
         { waitFor: { type: "networkQuiet" } },

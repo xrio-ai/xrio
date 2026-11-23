@@ -16,12 +16,12 @@ export const maxBatchUrls = 10_000
  * page's own time, which its wait for a turn counts against.
  *
  * Besides its `urls`, a Batch takes these fields of a `FetchRequest`, with
- * their defaults, for each of its pages: `formats`, `mode`, `country`,
- * `persona`, `referer`, `fullPage`, `timeoutMs`, `waitFor`, `actions`,
- * `maxAgeMs`, `retryRules` and `blockedPage`, whose refused page it keeps
- * with its other results. It takes no `screenshot` for now: its results
- * are kept in the Engine's database until the Batch expires, which is no
- * place for images, and keeping a job's Screenshots as files is still to
+ * their defaults, for each of its pages: `formats`, `mode`, `httpInAuto`,
+ * `country`, `persona`, `referer`, `fullPage`, `timeoutMs`, `waitFor`,
+ * `actions`, `maxAgeMs`, `retryRules` and `blockedPage`, whose refused page
+ * it keeps with its other results. It takes no `screenshot` for now: its
+ * results are kept in the Engine's database until the Batch expires, which is
+ * no place for images, and keeping a job's Screenshots as files is still to
  * come. A request that names one is refused, however it is decoded.
  *
  * A Batch keeps its pages' requests and results until it expires, and at
@@ -38,6 +38,11 @@ export const maxBatchUrls = 10_000
  * gave, not the short errors written in their place, nor those Xrio writes
  * when it gives up on a page. One page's result larger than the most one
  * may take ends its page with `InvalidRequest` too.
+ *
+ * A Batch whose options every page would refuse, as `httpInAuto` with a Mode
+ * other than `auto`, or a wait condition or actions in `http` Mode, is
+ * refused with `InvalidRequest` as it is submitted, and nothing of it is
+ * queued.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeBatchRequest`, which refuses it.

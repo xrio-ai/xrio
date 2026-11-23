@@ -23,7 +23,7 @@ import {
 } from "@xrio/contract"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { randomUUID } from "node:crypto"
-import { Fetcher } from "./Fetcher.ts"
+import { checkPageOptions, Fetcher } from "./Fetcher.ts"
 import * as JobQueue from "./JobQueue.ts"
 import * as Site from "./Site.ts"
 
@@ -148,8 +148,9 @@ export const kind = JobQueue.makeKind(
 export class Batcher extends Context.Service<Batcher, {
   /**
    * Queues a Batch, one page for each of its URLs, and gives its id at once.
-   * A Batch whose pages' requests alone take more than the bytes a Batch
-   * keeps at most fails with `InvalidRequest`, and is not queued.
+   * A Batch whose options every page would refuse (`checkPageOptions`), or
+   * whose pages' requests alone take more than the bytes a Batch keeps at
+   * most, fails with `InvalidRequest`, and is not queued.
    */
   readonly submit: (request: BatchRequest) => Effect.Effect<JobId, InvalidRequest | Internal>
   /** A Batch, and how many of its pages are where. */
@@ -249,6 +250,9 @@ export const make = Effect.fn("Batcher.make")(function*() {
 
   const submit = Effect.fn("Batcher.submit")(function*(request: BatchRequest) {
     const { urls, ...options } = request
+    // What every page would fail with is refused before anything is queued:
+    // no caller waits on a Batch, so its pages' errors would be the first it heard.
+    yield* checkPageOptions(options)
     const batch = yield* queue.submit(kind, urls.map((url) => new FetchRequest({ ...options, url }))).pipe(
       Effect.mapError((error) =>
         error._tag === "JobOverBound"

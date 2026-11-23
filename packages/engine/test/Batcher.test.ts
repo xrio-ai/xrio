@@ -8,13 +8,17 @@ import * as Batcher from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Storage from "../src/Storage.ts"
 
+/** A Batcher on a job queue on `storage` that fetches no page, so that each stays queued. */
+const idleBatcherOn = <E>(storage: Layer.Layer<Storage.Storage, E>) =>
+  Batcher.layer.pipe(
+    Layer.provide(JobQueue.layer({ handlers: [], concurrency: 0 })),
+    Layer.provide(storage),
+    Layer.build,
+    Effect.map(Context.get(Batcher.Batcher))
+  )
+
 /** A Batcher on a job queue in memory that fetches no page, so that each stays queued. */
-const idleBatcher = Batcher.layer.pipe(
-  Layer.provide(JobQueue.layer({ handlers: [], concurrency: 0 })),
-  Layer.provide(Storage.layerMemory),
-  Layer.build,
-  Effect.map(Context.get(Batcher.Batcher))
-)
+const idleBatcher = idleBatcherOn(Storage.layerMemory)
 
 /** A page's result of `characters` of Markdown, 100,000 unless given, as a Fetch that loaded it returns it. */
 const loaded = (url: string, characters = 100_000): FetchResponse => ({
@@ -58,6 +62,32 @@ const loadingBatcher = (maxStoredBytes: number, characters?: number) =>
   )
 
 const urls = (count: number) => Array.from({ length: count }, (_, index) => `https://site${index}.example/`)
+
+describe("Batcher.submit", () => {
+  it.effect("refuses what every page would refuse before anything is queued", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const batcher = yield* idleBatcherOn(Layer.succeed(Storage.Storage, storage))
+      const jobs = Effect.map(
+        storage.sql<{ readonly jobs: number }>`SELECT COUNT(*) AS jobs FROM jobs`,
+        ([counted]) => counted?.jobs
+      )
+      const cases = [
+        [{ mode: "headless", httpInAuto: true }, "httpInAuto lets auto read a page in http"],
+        [{ mode: "http", waitFor: { type: "time", ms: 100 } }, "A wait condition needs a Mode that renders the page"]
+      ] as const
+      for (const [fields, message] of cases) {
+        const error = yield* Effect.flip(
+          batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(2), ...fields }))
+        )
+        assert.deepStrictEqual([error._tag, error.message.startsWith(message)], ["InvalidRequest", true], message)
+      }
+      assert.strictEqual(yield* jobs, 0)
+      // The same options in auto are queued, and counted so.
+      yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(2), httpInAuto: true }))
+      assert.strictEqual(yield* jobs, 1)
+    }).pipe(Effect.scoped))
+})
 
 describe("Batcher.pages", () => {
   it.live("reads a Batch's pages a part at a time, each of at most the pages one Fetch takes, in URL order", () =>
