@@ -1460,8 +1460,15 @@ document.getElementById("look").addEventListener("click", () => {
   return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
 })
 
-/** A script that returns arrays `depth` deep, one within another. */
-const nestedScript = (depth: number) => `return ${"[".repeat(depth)}${"]".repeat(depth)}`
+/**
+ * A script that returns arrays `depth` deep, one within another. It builds
+ * them as it runs: written out as one literal, the parser recurses through
+ * each level, and how many levels its stack holds depends on how the browser
+ * was built, well under 1,001 in some: Chrome for Testing 156 on Linux ran
+ * out of stack at 898 when a page's own script parsed it.
+ */
+const nestedScript = (depth: number) =>
+  `let value = []; for (let level = 1; level < ${depth}; level++) value = [value]; return value`
 
 /** A script that returns a string of `count` million characters. */
 const megabytes = (count: number) => `return "x".repeat(${count * 1_000_000})`
@@ -4037,7 +4044,7 @@ return { title: document.title, heading: document.querySelector("h1").textConten
             }), { concurrency: "unbounded" })
         }))
 
-      it.effect("refuses a script's code that is no function body before asking for the page", () =>
+      it.effect("refuses a script's code that is no function body, or nested past the parser, before asking for the page", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
           const { origin, received } = yield* makeScriptingSite
@@ -4080,6 +4087,23 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           const scriptError = refused._tag === "InvalidRequest" ? refused.scriptError ?? "" : ""
           assert.match(scriptError, /^SyntaxError: Identifier 'a+\n\[cut: [\d,]+ more characters left out\]$/)
           assert.strictEqual(scriptError.split("\n")[0]?.length, maxScriptErrorLength)
+          // Code nested deeper than any build's parser can hold, far past the 3,101 levels the deepest measured took.
+          const deep = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/scripting`,
+                actions: [{ type: "script", code: `return ${"[".repeat(100_000)}${"]".repeat(100_000)}` }]
+              })
+            )
+          )
+          assert.deepStrictEqual(
+            [deep._tag, deep.message],
+            ["InvalidRequest", "The browser cannot read the code of actions[0], the script; scriptError says why"]
+          )
+          assert.match(
+            deep._tag === "InvalidRequest" ? deep.scriptError ?? "" : "",
+            /^RangeError: Maximum call stack size exceeded/
+          )
           assert.deepStrictEqual(received, [])
         }))
 

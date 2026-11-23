@@ -219,12 +219,15 @@ const defaultDistance = Effect.succeed(0)
  * A script that throws, or whose promise rejects, fails the Fetch with
  * `ActionFailed`, whose `scriptError` has what it threw, with its stack when
  * it has one, whose line numbers are those of `code`; so does one whose value
- * JSON cannot hold, a cycle, a BigInt, or arrays and objects nested more than
- * 1,000 deep, and one whose value takes more than the bytes a page's scripts
- * may return (`maxScriptBytes`). Code that is no function body, as
- * one with a syntax error, fails the request with `InvalidRequest` before
- * the page is asked for, whose `scriptError` has the browser's
- * `SyntaxError`. `ActionFailed.scriptError` and `InvalidRequest.scriptError`
+ * JSON cannot hold, a cycle or a BigInt, one nested more than 1,000 arrays
+ * and objects deep, which JSON can hold and the Engine refuses, and one whose
+ * value takes more than the bytes a page's scripts may return
+ * (`maxScriptBytes`). Code that is no function body, as one with a syntax
+ * error, fails the request with `InvalidRequest` before the page is asked
+ * for, whose `scriptError` has the browser's `SyntaxError`. Code nested
+ * deeper than the browser's parser can hold, a depth that depends on how the
+ * browser was built, fails the same way, with the browser's `RangeError` in
+ * `scriptError`. `ActionFailed.scriptError` and `InvalidRequest.scriptError`
  * each hold at most `maxScriptErrorLength` characters of their text; one cut
  * there ends with a line that says how many more were left out.
  * A script can send input of its own, such as a

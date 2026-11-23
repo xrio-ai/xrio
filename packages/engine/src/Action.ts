@@ -38,14 +38,18 @@ const wheelNotch: { readonly [Os in PersonaOs]: Input.WheelNotch } = {
 }
 
 /**
- * A script's code is no function body, as one with a syntax error: the
- * caller's mistake, found on the page's blank document before the page is
- * asked for, as a selector the browser cannot read is.
+ * The browser cannot read a script's code: it is no function body, as one
+ * with a syntax error, or it is nested deeper than the browser's parser can
+ * hold. The caller's mistake, found on the page's blank document before the
+ * page is asked for, as a selector the browser cannot read is.
  */
 export class InvalidScript extends Schema.TaggedError<InvalidScript>()("InvalidScript", {
   /** The action, as a message names it, such as `actions[1], the script`. */
   action: Schema.String,
-  /** Why the browser cannot read it, as its `SyntaxError` says. */
+  /**
+   * Why the browser cannot read it, as its `SyntaxError` says, or its
+   * `RangeError` for code nested deeper than its parser's stack holds.
+   */
   reason: Schema.String
 }) {}
 

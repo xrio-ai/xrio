@@ -72,7 +72,8 @@ const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
 export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
   message: Schema.String,
   /**
-   * For a script's code the browser cannot read, the browser's `SyntaxError`;
+   * For a script's code the browser cannot read, the browser's `SyntaxError`,
+   * or its `RangeError` for code nested deeper than its parser's stack holds;
    * one longer than `maxScriptErrorLength` characters is cut there, with a
    * line after it that says how many were left out. It is kept out of `message`,
    * which an Engine's traces record, since it can quote the code, and the
@@ -170,7 +171,7 @@ export class Timeout extends Schema.TaggedError<Timeout>()("Timeout", {
  * be given, as one too long to hand back; the request's `actions` give which
  * action fails. A PDF an action leads to that Chrome shows fails no action:
  * the actions after it act on Chrome's viewer. A selector the browser cannot
- * read, and a script's code that is no function body, are `InvalidRequest`
+ * read, and a script's code it cannot read, are `InvalidRequest`
  * instead, and an action that runs out of time is `Timeout`.
  */
 export class ActionFailed extends Schema.TaggedError<ActionFailed>()("ActionFailed", {
