@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {
-  Clock,
-  Context,
-  Duration,
-  Effect,
-  FiberSet,
-  identity,
-  Layer,
-  type LogLevel,
-  Result,
-  Schema,
-  type Scope
-} from "effect"
+import { Context, Duration, Effect, FiberSet, identity, Layer, type LogLevel, Result, Schema, type Scope } from "effect"
 import * as Arr from "effect/Array"
 import { lookup } from "node:dns/promises"
 import {
@@ -29,6 +17,7 @@ import type { Endpoint } from "./Address.ts"
 import * as ConnectUdp from "./ConnectUdp.ts"
 import * as DnsOverHttps from "./DnsOverHttps.ts"
 import { ForbiddenDestination, Guard } from "./Guard.ts"
+import * as Monotonic from "./Monotonic.ts"
 import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
 import * as Telemetry from "./Telemetry.ts"
@@ -608,7 +597,10 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   // log by connecting again and again. There are three kinds: each user, of
   // which a machine has few; each reason a connection's user cannot be read,
   // a table that cannot be read or a connection the tables do not list; and
-  // connections closed before their check.
+  // connections closed before their check. The interval is counted in
+  // milliseconds on the monotonic clock, so that a step of the wall clock,
+  // as from a time sync, neither holds the next line back nor lets it come
+  // early.
   const refusals = new Map<string, { nextLog: number; refused: number }>()
   const logRefusal = Effect.fn("Relay.logRefusal")(
     function*(
@@ -617,7 +609,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
       message: string,
       annotations: Readonly<Record<string, unknown>>
     ) {
-      const now = yield* Clock.currentTimeMillis
+      const now = yield* Monotonic.now
       const counted = refusals.get(kind) ?? { nextLog: now, refused: 0 }
       refusals.set(kind, counted)
       counted.refused += 1

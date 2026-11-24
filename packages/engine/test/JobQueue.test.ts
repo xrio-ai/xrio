@@ -39,6 +39,7 @@ import * as Politeness from "../src/Politeness.ts"
 import { maxSiteBytes, Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import { capRoomAt, floorFor, roomUnderCap, setRoom } from "./SmallDisk.ts"
+import { hour, steppedBy } from "./WallClock.ts"
 
 /** `count` positions from `first` on. */
 const positionsFrom = (first: number, count: number) => Array.from({ length: count }, (_, index) => first + index)
@@ -1333,6 +1334,30 @@ describe("JobQueue", () => {
       ])
     }).pipe(Effect.scoped))
 
+  it.live("tries again an item of a job that reached its bound whose end was refused, though the wall clock stepped back meanwhile", () =>
+    Effect.gen(function*() {
+      // The live clock, but for its wall time, which steps an hour back once the refusal has come.
+      const wall = steppedBy(yield* Clock.Clock, -hour)
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 })
+      const stuck = yield* waiting.submit(Bounded, ["a"])
+      const other = yield* waiting.submit(Bounded, ["b"])
+      yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
+      yield* storage.sql`CREATE TRIGGER refuse_a BEFORE UPDATE OF status ON job_items
+        WHEN (SELECT q.input FROM job_item_inputs q WHERE q.job_id = NEW.job_id AND q.position = NEW.position) = '"a"' AND NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      const queue = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 1 }).pipe(
+        Effect.provideService(Clock.Clock, wall.clock)
+      )
+      // `a` comes first, so it has been refused once `b` has ended.
+      yield* Stream.runDrain(queue.events(Bounded, other)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, Bounded, stuck)).map(({ status }) => status), ["queued"])
+      wall.step()
+      yield* storage.sql`DROP TRIGGER refuse_a`
+      // Tried again a second after its refusal, not an hour and a second.
+      yield* Stream.runDrain(queue.events(Bounded, stuck)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, Bounded, stuck)).map(({ status }) => status), ["failed"])
+    }).pipe(Effect.scoped))
+
   it.effect("ends an item of a job that reached its bound after more refused ones than one claim tries, before trying them again, however long each refusal takes", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
@@ -2041,6 +2066,24 @@ describe("JobQueue", () => {
       }).pipe(Effect.scoped),
     15_000
   )
+
+  it.live("reads the room again a second after it could not, though the wall clock stepped back meanwhile", () =>
+    Effect.gen(function*() {
+      // The live clock, but for its wall time, which steps an hour back as a
+      // claim reads the room, after it has read both clocks. With no item
+      // queued, a room that cannot be read is the queue's one reason to look
+      // again.
+      const wall = steppedBy(yield* Clock.Clock, -hour)
+      const storage = yield* memoryStorage
+      const { room, reads } = yield* setRoom(storage, "unreadable")
+      yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        floor: yield* floorFor(1_024, Effect.tapError(room, () => Effect.sync(() => wall.step())))
+      }).pipe(Effect.provideService(Clock.Clock, wall.clock))
+      // A second after the first read, not an hour and a second.
+      yield* waitUntil(reads, (count) => count >= 2)
+    }).pipe(Effect.scoped))
 
   it.live("keeps its jobs waiting while it cannot read the room", () =>
     Effect.gen(function*() {
@@ -4263,6 +4306,66 @@ describe("JobQueue with its Sites' politeness limits", () => {
         "shop/1": 30_000,
         "shop/2": 60_000
       })
+    }).pipe(Effect.scoped))
+
+  it.live("claims a Site's next item at its interval though the wall clock stepped back meanwhile", () =>
+    Effect.gen(function*() {
+      // The live clock, but for its wall time, which steps an hour back as
+      // the claim after the first visit reads the Sites' holds: after that
+      // claim has read both clocks, and before its idle loop reads them. The
+      // test clock's sleeps would move with its wall time, which a timer's do
+      // not.
+      const wall = steppedBy(yield* Clock.Clock, -hour)
+      // The queue's own interval alone, with no limits in the handler, which
+      // notes the first visit and is told of the second.
+      let started = false
+      const second = yield* Deferred.make<void>()
+      const handler = JobQueue.handle(Visit, ({ page }) =>
+        Effect.sync(() => {
+          started = true
+        }).pipe(Effect.andThen(page === "2" ? Deferred.succeed(second, undefined) : Effect.void), Effect.as(page)))
+      const holds = Effect.sync(() => {
+        if (started) wall.step()
+        return new Map<Site, number>()
+      })
+      const queue = yield* openQueue(yield* memoryStorage, {
+        handlers: [handler],
+        concurrency: 1,
+        sites: { maxInFlight: 1, intervalMs: 500, holds }
+      }).pipe(Effect.provideService(Clock.Clock, wall.clock))
+      yield* queue.submit(Visit, ["shop/1", "shop/2"].map(visitTo))
+      // Half a second after the first, not an hour and half a second.
+      yield* Deferred.await(second).pipe(Effect.timeout("4 seconds"))
+    }).pipe(Effect.scoped))
+
+  it.live("starts an item whose lease ran out though the wall clock stepped past it after the claim looked", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const waiting = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Visit, (visit) => Effect.succeed(visit.page))],
+        concurrency: 0
+      })
+      const job = yield* waiting.submit(Visit, [visitTo("shop/1")])
+      // As an Engine that stopped while it ran the visit leaves it, its lease an hour from now.
+      yield* storage.sql`UPDATE job_items
+        SET status = 'running', lease = 'gone', lease_expires_at = ${Date.now() + hour}, attempts = 1, started = 1`
+      // The live clock, but for its wall time, which steps an hour and a
+      // second forward as the first claim reads the Sites' holds: that
+      // claim, which read the wall clock before, leaves the visit to its
+      // lease, which has run out once the idle loop reads the clock.
+      const wall = steppedBy(yield* Clock.Clock, hour + 1_000)
+      const holds = Effect.sync(() => {
+        wall.step()
+        return new Map<Site, number>()
+      })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Visit, (visit) => Effect.succeed(visit.page))],
+        concurrency: 1,
+        sites: { maxInFlight: 1, intervalMs: 0, holds }
+      }).pipe(Effect.provideService(Clock.Clock, wall.clock))
+      // At once, not once the hour has passed on the timer.
+      yield* Stream.runDrain(queue.events(Visit, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* statusesOf(queue, job), ["succeeded"])
     }).pipe(Effect.scoped))
 
   it.effect("keeps a held Site's items in the queue until its hold ends, starting others' meanwhile", () =>

@@ -49,6 +49,7 @@ import {
   tunnelThrough
 } from "./Servers.ts"
 import { tableOf } from "./SocketTables.ts"
+import { stepWallClockBack } from "./WallClock.ts"
 
 const username = "user-country-us-session-1"
 // The characters a URL must encode in a password.
@@ -1441,6 +1442,21 @@ describe.runIf(process.platform === "linux")("Relay users", () => {
         yield* refusedRequest(port)
       }))
       assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 4])
+    }))
+
+  it.effect("warns of refused connections again a minute later though the wall clock stepped back meanwhile", () =>
+    Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy()
+      const user = process.getuid?.() ?? 0
+      const relay = yield* makeRelay([], {}, { browserUser: user + 1 })
+      const { logged } = yield* withLogs(Effect.gen(function*() {
+        const { port } = yield* relay.open(proxySource(proxy.port))
+        yield* refusedRequest(port)
+        yield* stepWallClockBack
+        yield* TestClock.adjust("1 minute")
+        yield* refusedRequest(port)
+      }))
+      assert.deepStrictEqual(logged.map((entry) => entry.annotations["refused"]), [1, 1])
     }))
 })
 

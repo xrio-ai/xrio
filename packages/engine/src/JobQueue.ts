@@ -20,6 +20,7 @@ import { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
 import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
+import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes, Site } from "./Site.ts"
 import {
   type Floor,
@@ -960,17 +961,34 @@ interface Claim {
 }
 
 /**
- * What a claim gave: an item, or, when it took none, when it looked and the
- * Sites it kept back, each with when it may start one, so that the idle
- * loop wakes for what this claim refused, however long it took.
+ * When a Site kept back may start an item again: once both have passed, its
+ * hold or its places, `until`, a moment on the wall clock, which is Infinity
+ * while all its places here are taken, until one ends; and the queue's own
+ * interval after its last claim of one, `intervalEnds`, in milliseconds on
+ * the monotonic clock (`Monotonic`). Either is left out when it does not
+ * keep the Site.
+ */
+interface SiteWait {
+  readonly until?: number
+  readonly intervalEnds?: number
+}
+
+/**
+ * What a claim gave: an item, or, when it took none, when it looked, on the
+ * wall clock, and the Sites it kept back, each with when it may start one,
+ * so that the idle loop wakes for what this claim refused, however long it
+ * took.
  */
 type ClaimResult =
   | { readonly _tag: "Claimed"; readonly claim: Claim }
   | {
     readonly _tag: "NoneReady"
     readonly at: number
-    readonly kept: ReadonlyMap<Site, number>
-    /** When to look again: at the room, while items wait for it, or for an item whose end was refused. */
+    readonly kept: ReadonlyMap<Site, SiteWait>
+    /**
+     * When to look again, on the monotonic clock: at the room, while items
+     * wait for it, or for an item whose end was refused.
+     */
     readonly recheckAt?: number
   }
 
@@ -1125,6 +1143,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       let lowOnRoom: "fileSystem" | "floor" | "margin" | undefined
       let marksRefused = false
       let removalHeld = false
+      // When this Engine last claimed an item of each Site, on the monotonic
+      // clock, as this Engine's own moments are, so that a step of the wall
+      // clock, as from a time sync, neither holds back nor brings early the
+      // Site's next item.
       const lastClaimOfSite = new Map<Site, number>()
       const claiming = yield* Semaphore.make(1)
       // Told that the database changed, by this Engine after each commit, or
@@ -1581,19 +1603,20 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
 
       // The Sites whose items wait in the queue for now, each with when it
       // may start one, if that is known: those the limits hold, those with
-      // an item claimed here less than the interval ago, and those with as
-      // many items running here as they allow, until one ends.
-      const keptBack = Effect.fn("JobQueue.keptBack")(function*(now: number) {
-        const kept = new Map<Site, number>()
+      // an item claimed here less than the interval ago, as of
+      // `nowMonotonic`, and those with as many items running here as they
+      // allow, until one ends.
+      const keptBack = Effect.fn("JobQueue.keptBack")(function*(nowMonotonic: number) {
+        const kept = new Map<Site, SiteWait>()
         if (sites === undefined) return kept
-        for (const [site, until] of yield* sites.holds) kept.set(site, until)
+        for (const [site, until] of yield* sites.holds) kept.set(site, { until })
         for (const [site, claimedAt] of lastClaimOfSite) {
-          const next = claimedAt + sites.intervalMs
-          if (next <= now) lastClaimOfSite.delete(site)
-          else kept.set(site, Math.max(next, kept.get(site) ?? 0))
+          const intervalEnds = claimedAt + sites.intervalMs
+          if (intervalEnds <= nowMonotonic) lastClaimOfSite.delete(site)
+          else kept.set(site, { ...kept.get(site), intervalEnds })
         }
         for (const [site, running] of runningOfSite) {
-          if (running >= sites.maxInFlight) kept.set(site, Infinity)
+          if (running >= sites.maxInFlight) kept.set(site, { ...kept.get(site), until: Infinity })
         }
         return kept
       })
@@ -1636,7 +1659,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // tried again one job at a time, so that the events that fit are
       // written; a job refused alone is left for the next claim. Gives
       // whether it marked any.
-      const markWaiting = Effect.fn("JobQueue.markWaiting")(function*(guard: Floor, now: number) {
+      const markWaiting = Effect.fn("JobQueue.markWaiting")(function*(guard: Floor, now: number, nowMonotonic: number) {
         // A job that may be marked: running, of a kind run here, not at its
         // bound, not waiting yet, with an item left to start that has an
         // attempt left. Checked in the transaction that marks it too, so that
@@ -1654,7 +1677,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // the room is read is counted.
         const markGroup = (jobs: ReadonlyArray<{ readonly id: JobId }>) =>
           transaction(Effect.gen(function*() {
-            const read = yield* readRoom(guard, now, Effect.map(keptBack(now), (held) => [...held.keys()]))
+            const read = yield* readRoom(guard, now, Effect.map(keptBack(nowMonotonic), (held) => [...held.keys()]))
             if (read.room === undefined || holdsOne(guard, read, read.room)) return "stop" as const
             // One held only by the margin of those that wait already is not
             // marked: it waits without an event, as one held for the items
@@ -1845,6 +1868,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // Items of jobs that keep no more whose end the database refused, each
       // with when it was last refused, so that the next calls end others
       // first, and try a refused one again only a while after its refusal.
+      // The moment is this Engine's own, on the monotonic clock (`Monotonic`).
       const refusedEnds = new Map<string, number>()
 
       // Ends up to `endsPerCall` items waiting in the queue of jobs that keep
@@ -1856,70 +1880,73 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // has passed since their refusal, as a disk too full refuses them, so
       // that each item waiting gets its turn however long the refusals take.
       // Gives whether it ended any, and, while any item waits refused, when
-      // the idle loop should look again.
-      const endWaitingOfBounded = Effect.fn("JobQueue.endWaitingOfBounded")(function*(now: number) {
-        const limit = endsPerCall + refusedEnds.size
-        const candidates = yield* sql`SELECT i.job_id, i.position, i.started, j.kind, j.max_stored_bytes
+      // the idle loop should look again, on the monotonic clock. `now` and
+      // `nowMonotonic` are the claim's readings of the two clocks.
+      const endWaitingOfBounded = Effect.fn("JobQueue.endWaitingOfBounded")(
+        function*(now: number, nowMonotonic: number) {
+          const limit = endsPerCall + refusedEnds.size
+          const candidates = yield* sql`SELECT i.job_id, i.position, i.started, j.kind, j.max_stored_bytes
           FROM jobs j JOIN job_items i ON i.job_id = j.id
           WHERE j.status = 'running' AND j.bounded = 1 AND ${sql.in("j.kind", kinds)}
             AND i.status IN ('queued', 'running') AND (i.status = 'queued' OR i.lease_expires_at <= ${now})
           ORDER BY j.sequence, i.position LIMIT ${limit}`.pipe(
-          Effect.mapError(storageFailed),
-          Effect.flatMap(decode(WaitingRows))
-        )
-        // All of them were read, so a refused item not among them, as one
-        // whose job was cancelled, waits no more.
-        if (candidates.length < limit) {
-          const read = new Set(candidates.map(keyOf))
-          for (const key of refusedEnds.keys()) if (!read.has(key)) refusedEnds.delete(key)
-        }
-        const recheck = Duration.toMillis(recheckRefusedEndEvery)
-        const refusedAt = (item: typeof candidates[number]) => refusedEnds.get(keyOf(item)) ?? 0
-        const waiting = [
-          ...candidates.filter((item) => !refusedEnds.has(keyOf(item))),
-          ...candidates.filter((item) => refusedEnds.has(keyOf(item)) && refusedAt(item) + recheck <= now)
-            .toSorted((a, b) => refusedAt(a) - refusedAt(b))
-        ].slice(0, endsPerCall)
-        let endedAny = false
-        let refusedNow = 0
-        let refusal: JobQueueFailed | undefined
-        for (const item of waiting) {
-          const handler = handlers.get(item.kind)
-          // Never: the query takes only kinds handled here, and a job that
-          // keeps no more has its bound kept with it.
-          if (handler === undefined || item.max_stored_bytes === null) continue
-          const ended = yield* handler.waiting(item.max_stored_bytes, item.started === 1)
-          const result = yield* transaction(Effect.gen(function*() {
-            const [still] = yield* sql`SELECT lease FROM job_items
+            Effect.mapError(storageFailed),
+            Effect.flatMap(decode(WaitingRows))
+          )
+          // All of them were read, so a refused item not among them, as one
+          // whose job was cancelled, waits no more.
+          if (candidates.length < limit) {
+            const read = new Set(candidates.map(keyOf))
+            for (const key of refusedEnds.keys()) if (!read.has(key)) refusedEnds.delete(key)
+          }
+          const recheck = Duration.toMillis(recheckRefusedEndEvery)
+          const refusedAt = (item: typeof candidates[number]) => refusedEnds.get(keyOf(item)) ?? 0
+          const waiting = [
+            ...candidates.filter((item) => !refusedEnds.has(keyOf(item))),
+            ...candidates.filter((item) => refusedEnds.has(keyOf(item)) && refusedAt(item) + recheck <= nowMonotonic)
+              .toSorted((a, b) => refusedAt(a) - refusedAt(b))
+          ].slice(0, endsPerCall)
+          let endedAny = false
+          let refusedNow = 0
+          let refusal: JobQueueFailed | undefined
+          for (const item of waiting) {
+            const handler = handlers.get(item.kind)
+            // Never: the query takes only kinds handled here, and a job that
+            // keeps no more has its bound kept with it.
+            if (handler === undefined || item.max_stored_bytes === null) continue
+            const ended = yield* handler.waiting(item.max_stored_bytes, item.started === 1)
+            const result = yield* transaction(Effect.gen(function*() {
+              const [still] = yield* sql`SELECT lease FROM job_items
               WHERE job_id = ${item.job_id} AND position = ${item.position}
                 AND status IN ('queued', 'running') AND (status = 'queued' OR lease_expires_at <= ${now})`.pipe(
-              Effect.flatMap(decode(LeaseRows))
-            )
-            return still === undefined
-              ? "lost" as const
-              : yield* endItem(item.job_id, item.position, still.lease, ended, now)
-          })).pipe(Effect.result)
-          if (Result.isSuccess(result)) {
-            refusedEnds.delete(keyOf(item))
-            if (result.success === "recorded") endedAny = true
-            continue
+                Effect.flatMap(decode(LeaseRows))
+              )
+              return still === undefined
+                ? "lost" as const
+                : yield* endItem(item.job_id, item.position, still.lease, ended, now)
+            })).pipe(Effect.result)
+            if (Result.isSuccess(result)) {
+              refusedEnds.delete(keyOf(item))
+              if (result.success === "recorded") endedAny = true
+              continue
+            }
+            refusedEnds.set(keyOf(item), yield* Monotonic.now)
+            refusedNow += 1
+            refusal = result.failure
           }
-          refusedEnds.set(keyOf(item), yield* Clock.currentTimeMillis)
-          refusedNow += 1
-          refusal = result.failure
+          if (refusal !== undefined) {
+            yield* logWarning("The job queue could not end items of jobs that keep no more, for now", refusal)
+              .pipe(
+                Effect.annotateLogs({ refused: refusedNow, waitingRefused: refusedEnds.size })
+              )
+          }
+          // The oldest refusal, read one at a time: a call of `Math.min` with
+          // every one as an argument would fail for very many.
+          let oldest = Infinity
+          for (const at of refusedEnds.values()) if (at < oldest) oldest = at
+          return { endedAny, ...(oldest === Infinity ? {} : { recheckAt: oldest + recheck }) }
         }
-        if (refusal !== undefined) {
-          yield* logWarning("The job queue could not end items of jobs that keep no more, for now", refusal)
-            .pipe(
-              Effect.annotateLogs({ refused: refusedNow, waitingRefused: refusedEnds.size })
-            )
-        }
-        // The oldest refusal, read one at a time: a call of `Math.min` with
-        // every one as an argument would fail for very many.
-        let oldest = Infinity
-        for (const at of refusedEnds.values()) if (at < oldest) oldest = at
-        return { endedAny, ...(oldest === Infinity ? {} : { recheckAt: oldest + recheck }) }
-      })
+      )
 
       // Takes the next item a handler here can run, oldest job first, whose
       // Site is not kept back: a queued one, or one whose lease ran out. An
@@ -1932,8 +1959,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // One time for all it reads, so that what it refuses is what the
         // idle loop then waits for.
         const now = yield* Clock.currentTimeMillis
-        const keptSites = yield* keptBack(now)
-        const bounded = yield* endWaitingOfBounded(now)
+        const nowMonotonic = yield* Monotonic.now
+        const keptSites = yield* keptBack(nowMonotonic)
+        const bounded = yield* endWaitingOfBounded(now, nowMonotonic)
         if (bounded.endedAny) yield* notify
         const kept = [...keptSites.keys()]
         let roomMarked = false
@@ -2067,13 +2095,15 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           yield* roomReturned(floor, lastRead.room, now)
         }
         if (sitesLeft) yield* notify
-        if (noRoom === "wait" && floor !== undefined && (yield* markWaiting(floor, now))) roomMarked = true
+        if (noRoom === "wait" && floor !== undefined && (yield* markWaiting(floor, now, nowMonotonic))) {
+          roomMarked = true
+        }
         if (abandonedAny || roomMarked) yield* notify
         if (Option.isNone(claimed)) {
           // Items held for room look again as an item ends, which tells the
           // loops, or a second later, for room freed elsewhere.
           const recheckAt = noRoom !== undefined || watchRoom
-            ? Math.min(now + Duration.toMillis(recheckRoomEvery), bounded.recheckAt ?? Infinity)
+            ? Math.min(nowMonotonic + Duration.toMillis(recheckRoomEvery), bounded.recheckAt ?? Infinity)
             : bounded.recheckAt
           return {
             _tag: "NoneReady",
@@ -2085,7 +2115,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         const { site } = claimed.value
         if (site !== undefined) {
           runningOfSite.set(site, (runningOfSite.get(site) ?? 0) + 1)
-          lastClaimOfSite.set(site, now)
+          lastClaimOfSite.set(site, nowMonotonic)
         }
         return { _tag: "Claimed", claim: claimed.value } satisfies ClaimResult
       }, (claim) => claiming.withPermit(claim))
@@ -2270,10 +2300,26 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           Effect.mapError(storageFailed),
           Effect.flatMap(decode(NextExpiryRows))
         )
-        const wakeAt = Math.min(next ?? Infinity, refused.recheckAt ?? Infinity, ...refused.kept.values())
-        const wake = wakeAt === Infinity
-          ? Effect.never
-          : Effect.flatMap(Clock.currentTimeMillis, (at) => Effect.sleep(Duration.millis(Math.max(0, wakeAt - at))))
+        // How long until the first of them, each against its own clock, both
+        // read now in one step. A lease is a moment on the wall clock, which
+        // other Engines set and read, so a step of that clock moves what it
+        // means for every Engine; a hold is measured so too, because the
+        // politeness limits give their holds as moments on the wall clock.
+        // The queue's own times are on the monotonic clock, which no step
+        // moves. Once begun, the sleep is a timer, which no step moves either.
+        const waitMs = yield* Clock.clockWith((clock) =>
+          Effect.sync(() => {
+            const wallNow = clock.currentTimeMillisUnsafe()
+            const monotonicNow = Monotonic.nowOf(clock)
+            let wait = Math.min((next ?? Infinity) - wallNow, (refused.recheckAt ?? Infinity) - monotonicNow)
+            for (const { until, intervalEnds } of refused.kept.values()) {
+              const siteWait = Math.max((until ?? -Infinity) - wallNow, (intervalEnds ?? -Infinity) - monotonicNow)
+              if (siteWait < wait) wait = siteWait
+            }
+            return wait
+          })
+        )
+        const wake = waitMs === Infinity ? Effect.never : Effect.sleep(Duration.millis(Math.max(0, waitMs)))
         yield* Effect.raceFirst(PubSub.takeAll(changed), wake)
       })
 
