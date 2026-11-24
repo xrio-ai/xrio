@@ -27,11 +27,12 @@ export const maxBatchPageRequestBytes = 16 * 2 ** 20
  * Besides its `urls`, a Batch takes these fields of a `FetchRequest`, with
  * their defaults, for each of its pages: `formats`, `mode`, `httpInAuto`,
  * `country`, `persona`, `referer`, `fullPage`, `timeoutMs`, `waitFor`,
- * `actions`, `maxAgeMs`, `retryRules` and `blockedPage`, whose refused page
- * it keeps with its other results. It takes no `screenshot` for now: its
- * results are kept in the Engine's database until the Batch expires, which is
- * no place for images, and keeping a job's Screenshots as files is still to
- * come. A request that names one is refused, however it is decoded.
+ * `actions`, `humanize`, `maxAgeMs`, `retryRules` and `blockedPage`, whose
+ * refused page it keeps with its other results. It takes no `screenshot` for
+ * now: its results are kept in the Engine's database until the Batch
+ * expires, which is no place for images, and keeping a job's Screenshots as
+ * files is still to come. A request that names one is refused, however it
+ * is decoded.
  *
  * A Batch keeps its pages' requests and results until it expires, and at
  * most the bytes the Engine's settings give, `defaultJobMaxStoredBytes`

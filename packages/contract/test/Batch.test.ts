@@ -25,6 +25,7 @@ describe("decodeBatchRequest", () => {
         "formats",
         "fullPage",
         "httpInAuto",
+        "humanize",
         "maxAgeMs",
         "mode",
         "persona",
@@ -56,6 +57,7 @@ describe("decodeBatchRequest", () => {
         timeoutMs: 30_000,
         waitFor: { type: "selector", selector: "main", visible: true },
         actions: [{ type: "click", selector: "#more" }, { type: "wait", for: { type: "networkQuiet" } }],
+        humanize: false,
         maxAgeMs: 0,
         retryRules: {},
         blockedPage: true
@@ -64,6 +66,7 @@ describe("decodeBatchRequest", () => {
       assert.strictEqual(batch.httpInAuto, true)
       assert.deepStrictEqual(batch.waitFor, { type: "selector", selector: "main", visible: true })
       assert.strictEqual(batch.actions?.length, 2)
+      assert.isFalse(batch.humanize)
     }))
 
   it.effect("refuses a Screenshot, which a Batch does not take, with invalid_request naming it", () =>

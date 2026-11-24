@@ -12,6 +12,7 @@ import { ScreenshotRequest } from "./Screenshot.ts"
 const defaultFormats = Effect.succeed<readonly [Format, ...Array<Format>]>(["markdown"])
 const defaultMode = Effect.succeed<Mode>("auto")
 const defaultFullPage = Effect.succeed(false)
+const defaultHumanize = Effect.succeed(true)
 const defaultHttpInAuto = Effect.succeed(false)
 const defaultTimeoutMs = Effect.succeed(60_000)
 // The Retry Rules' defaults, as a request leaves them out and as code makes them.
@@ -129,29 +130,31 @@ const defaultDistance = Effect.succeed(0)
 /**
  * One step on the page: input, sent as a person's input, which the page reads
  * as trusted events, with no script in the page's own world for it, though a
- * scroll reads where the page's boxes have scrolled to, and with Humanize a
+ * scroll reads where the page's boxes have scrolled to, and with `humanize` a
  * click tests where it lands, in a world of the Session's own beside the
  * page's, which the page's script cannot reach, made with the one exception
  * `script` names below; a wait, which sends nothing; or a script of the
  * caller's, run apart from the page's own scripts, whose own events, as an
- * `element.click()` dispatches, the page reads as untrusted:
+ * `element.click()` dispatches, the page reads as untrusted. How fast input
+ * goes, and the path the pointer takes, depend on the request's `humanize`,
+ * once the Engine reads it (see `humanize`):
  *
  * - `click`: a click with the left mouse button on the element, scrolled into
- *   view first if it is not: at its center when its whole box is on screen,
- *   and otherwise inside the part that is, of the first of its boxes with one,
- *   as for a link that wraps across lines; each to the nearest pixel of the
- *   screen inside the box, as a mouse reports its place, within 64 of it; on
- *   a box with none inside it, as one a pixel wide, the nearest on its left or
- *   top edge, which the box takes as its own, when it is drawn upright; and on
- *   a box with neither, as one less than a pixel wide or one drawn turned or
- *   mirrored, the point as it is, between pixels. It lands on whatever
- *   the page shows at that point, as a person's does, an element laid over it
- *   included. With Humanize, it lands about that point, only where the
- *   browser's hit test finds a press would reach the element, and otherwise
- *   at that point. An element in a frame, which the hit test does not read,
- *   is pressed at that point. What lies inside a closed shadow root over the
- *   landing is read as the root's host. What the page changes between the
- *   last test and the press can still take the press elsewhere.
+ *   view first if it is not: at its center when its whole box is on screen, or
+ *   near it with `humanize`, and otherwise inside the part that is, of the
+ *   first of its boxes with one, as for a link that wraps across lines; each to
+ *   the nearest pixel of the screen inside the box, as a mouse reports its
+ *   place, within 64 of it; on a box with none inside it, as one a pixel wide,
+ *   the nearest on its left or top edge, which the box takes as its own, when
+ *   it is drawn upright; and on a box with neither, as one less than a pixel
+ *   wide or one drawn turned or mirrored, the point as it is, between pixels.
+ *   It lands on whatever the page shows at that point, as a person's does, an
+ *   element laid over it included. With `humanize`, it lands only where the
+ *   browser's hit test finds a press would reach the element, and otherwise at
+ *   that center or point. An element in a frame, which the hit test does not
+ *   read, is pressed at that center or point. What lies inside a closed shadow
+ *   root over the landing is read as the root's host. What the page changes
+ *   between the last test and the press can still take the press elsewhere.
  * - `type`: a click on the element as `click` makes, then `text`, a key on the
  *   US keyboard layout, which every Session presents, for each character it
  *   has one for, Shift included; a line break presses Enter, which can submit
@@ -160,39 +163,42 @@ const defaultDistance = Effect.succeed(0)
  *   commits text, with no key's events.
  * - `scroll`: the mouse wheel, turned `x` pixels right and then `y` down,
  *   negative for left and up, with the pointer over the element `selector`
- *   names, or over the viewport's center without one. It turns in notches,
- *   each of what a wheel's notch scrolls on the operating system the Session
- *   presents: 100 pixels on Windows, 120 on Linux and 40 on macOS, the last
- *   cut short, so that the page scrolls the distance asked. As a device's
- *   wheel does, it keeps to the box its first notch scrolls, the first under
- *   the pointer that can scroll that way, the page's included, and stops at
- *   that box's end. A page in quirks mode whose root and body both scroll,
- *   whose viewport's end the browser does not give, takes one notch that
- *   way. One notch can reach another box before it stops: one the
- *   page puts under the pointer, or the box around one whose end cannot be
- *   seen. Frames here are `iframe`, `frame` and `object` elements holding a
- *   document. A box in a frame whose document the page cannot read, as one
- *   of another origin or one sandboxed without `allow-same-origin`, in an
- *   `embed`'s document, or in a closed shadow root, cannot be seen at all,
- *   so there the wheel turns as asked until a box around it moves. Inside a
- *   frame the page can read, every box of the frame counts, so a box there
- *   that scrolls itself as the wheel turns, beside the one under the
- *   pointer, can stop it early, and a first notch there that moves no box
- *   ends the turns that way, before the other axis's. Elsewhere, where no
- *   box moves, the wheel turns all the same, for a page that scrolls on it
- *   itself, while the boxes under the pointer stay the same. A page that
- *   draws no frame within half a second of a notch, as a hidden one, ends
- *   the scroll there, both ways, since where it went cannot be seen, and so
- *   do 30 seconds between two of the wheel's reads of the page, as after a
- *   notch the page takes that long to answer. Where
- *   the wheel cannot tell where a notch went, it stops rather than turn on,
- *   so a scroll can end short of the distance asked. A page whose own script
- *   puts a box back, keeps its `scroll` events from other listeners, or
- *   scrolls or restyles a box as a notch comes can steer the wheel, and then
- *   more than one notch can reach another box. A scroll over an element ends
- *   with the element in view: should the wheel have taken it out of view, it
- *   is brought back into view, as for a click, unless it has gone with its
- *   document, been taken out of the document, or renders no box.
+ *   names, scrolled into view first, as for a click, or over the viewport's
+ *   center without one. It turns in notches, each of what a wheel's notch
+ *   scrolls on the operating system the Session presents: 100 pixels on
+ *   Windows, 120 on Linux and 40 on macOS. With `humanize`, it turns whole
+ *   notches, so the wheel turns up to half a notch more or less than asked, and
+ *   at least one notch, so a scroll shorter than half a notch turns a whole
+ *   one; without it, the last notch is cut short, so that the wheel turns the
+ *   distance asked. How far each notch moves a box is the browser's and the
+ *   page's, and the wheel can stop early, as below. As a device's wheel does,
+ *   it keeps to the box its first notch scrolls, the first under the pointer
+ *   that can scroll that way, the page's included, and stops at that box's end.
+ *   A page in quirks mode whose root and body both scroll, whose viewport's end
+ *   the browser does not give, takes one notch that way. One notch can reach
+ *   another box before it stops: one the page puts under the pointer, or the
+ *   box around one whose end cannot be seen. Frames here are `iframe`, `frame`
+ *   and `object` elements holding a document. A box in a frame whose document
+ *   the page cannot read, as one of another origin or one sandboxed without
+ *   `allow-same-origin`, in an `embed`'s document, or in a closed shadow root,
+ *   cannot be seen at all, so there the wheel turns as asked until a box around
+ *   it moves. Inside a frame the page can read, every box of the frame counts,
+ *   so a box there that scrolls itself as the wheel turns, beside the one under
+ *   the pointer, can stop it early, and a first notch there that moves no box
+ *   ends the turns that way, before the other axis's. Elsewhere, where no box
+ *   moves, the wheel turns all the same, for a page that scrolls on it itself,
+ *   while the boxes under the pointer stay the same. A page that draws no frame
+ *   within half a second of a notch, as a hidden one, ends the scroll there,
+ *   both ways, since where it went cannot be seen, and so do 30 seconds between
+ *   two of the wheel's reads of the page, as after a notch the page takes that
+ *   long to answer. Where the wheel cannot tell where a notch went, it stops
+ *   rather than turn on, so a scroll can end short of the distance asked. A
+ *   page whose own script puts a box back, keeps its `scroll` events from other
+ *   listeners, or scrolls or restyles a box as a notch comes can steer the
+ *   wheel, and then more than one notch can reach another box. A scroll over
+ *   an element ends with the element in view: should the wheel have taken it
+ *   out of view, it is brought back into view, as for a click, unless it has
+ *   gone with its document, been taken out of the document, or renders no box.
  * - `wait`: until `for` holds, a `WaitCondition` as the request's `waitFor`
  *   takes, checked from the action on; a quiet network counts the page's
  *   requests from before it was asked for.
@@ -297,10 +303,11 @@ export const maxActions = 50
  * says which.
  *
  * In a browser Mode, each dialog the page or one of its frames opens is
- * answered at once: an `alert` with OK, and the question before leaving a
- * page with Leave, so that the page goes on; a `confirm` and a `prompt` with
- * Cancel, so that nothing the page asks is agreed to, and the page reads
- * `false` and `null`. No request answers them otherwise.
+ * answered: an `alert` with OK, and the question before leaving a page with
+ * Leave, so that the page goes on; a `confirm` and a `prompt` with Cancel,
+ * so that nothing the page asks is agreed to, and the page reads `false` and
+ * `null`. No request answers them otherwise. Each is answered after a pause
+ * with `humanize`, and at once without it (see `humanize`).
  */
 export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   url: HttpUrl,
@@ -527,6 +534,58 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
     )
   ),
   /**
+   * Whether input goes at a person's pace (Humanize), as it does unless this
+   * is `false`. The Engine does not read it yet: until it does, input and
+   * dialogs go as they do with `false`, and the field counts only in the
+   * cache's key and in the bytes of a Batch's stored requests, where each
+   * page's request names it, so that a Batch at the edge of the queue's limit
+   * can pass it. Each time below is drawn anew within a range. Most ranges are
+   * taken from published measurements and models of how people point and
+   * type; the pace of a scroll's notches, and how long Shift is held around
+   * its key, which none of them measures, are estimates:
+   *
+   * - Before each `click`, `type` and `scroll`, a pause of about a second, as
+   *   a person takes before acting.
+   * - The pointer travels from where it is to its point along a slightly
+   *   curved path, quick in the middle and slow at each end, in the time a
+   *   person's hand takes for that distance and that size of target. A
+   *   click lands near the point `click` names, where the browser's hit
+   *   test finds a press there would reach the element, and otherwise at
+   *   that point, as for an element in a frame. Its button is held about a
+   *   tenth of a second.
+   * - Typing starts once the hand would have reached the keyboard, about 0.4
+   *   seconds after the click, and presses each key a typist's varying gap
+   *   after the last, about 0.2 seconds, holding it about as long as a person
+   *   does, so that one key can go down before the last is up.
+   * - A scroll turns the wheel in whole notches, in short bursts.
+   * - A `wait` and a `script` send no input of Humanize's, and are the same
+   *   either way: Humanize gives no pace to a script's code, nor to the
+   *   events it dispatches.
+   *
+   * It costs time within what the request gives the page: about 1.7 seconds
+   * a click; for typing, a click's time, about 0.4 seconds more, and then 0.2
+   * seconds a character; and about 3 seconds for 1,000 pixels of scrolling.
+   * A request with many actions needs a longer `timeoutMs`, or
+   * `humanize: false`.
+   *
+   * It also covers a page's dialogs, in a browser Mode, with or without
+   * actions, so that every request's dialogs are answered alike: each is
+   * answered after a pause of about a second and a half, as a person reads
+   * one. In each Session, only the first 3 dialogs wait, for 5 seconds at
+   * most in all, and the rest are answered at once, so that a page that
+   * opens dialog after dialog cannot spend more than 5 seconds of a
+   * Session's time on them.
+   *
+   * With `false`, input and dialogs' answers go at once, as fast as the page
+   * takes them, the pointer jumps to the point a `click` names, and a scroll
+   * turns the wheel the distance asked, its last notch cut short, though it
+   * can still stop early, as `scroll` says.
+   */
+  humanize: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(defaultHumanize),
+    Schema.withConstructorDefault(defaultHumanize)
+  ),
+  /**
    * The oldest cached result the request takes, in milliseconds, instead of
    * fetching the page live. Without one, the Engine's own setting, which is 0
    * unless changed: every page is fetched live, and nothing is cached. A
@@ -541,13 +600,13 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * the URL Standard parses it, so that `HTTP://Example.com` and
    * `http://example.com/` are one; the same `formats`, in any order; and the
    * same `fullPage`, `mode`, `httpInAuto`, `waitFor`, `actions`, in their
-   * order, `country`, `persona` and `referer`, where leaving `referer` out,
-   * which arrives from the default page, and `null`, which arrives from none,
-   * differ, and a named one counts as the URL Standard parses it; and the
-   * same Screenshot `area`, or no Screenshot. `timeoutMs`, `maxAgeMs`,
-   * `retryRules` and `blockedPage` do not count. Results are also kept apart
-   * by the Engine's own settings that change them: its browser and screen;
-   * where Sessions learn their location; how they leave; the private
+   * order, `humanize`, `country`, `persona` and `referer`, where leaving
+   * `referer` out, which arrives from the default page, and `null`, which
+   * arrives from none, differ, and a named one counts as the URL Standard
+   * parses it; and the same Screenshot `area`, or no Screenshot. `timeoutMs`,
+   * `maxAgeMs`, `retryRules` and `blockedPage` do not count. Results are also
+   * kept apart by the Engine's own settings that change them: its browser and
+   * screen; where Sessions learn their location; how they leave; the private
    * destinations it lets through, so that a page it no longer lets through is
    * never returned; and the Sites it pins to `http`, so that a page read
    * there under a pin is never returned to a request without `httpInAuto`

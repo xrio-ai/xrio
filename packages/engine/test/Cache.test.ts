@@ -1217,6 +1217,7 @@ describe("Cache", () => {
         { actions: [{ type: "click", selector: "#more" }, { type: "scroll", y: 600 }] },
         // The same actions in another order.
         { actions: [{ type: "scroll", y: 600 }, { type: "click", selector: "#more" }] },
+        { humanize: false },
         { country: "US" },
         { persona: { os: "linux" } },
         { referer: null },

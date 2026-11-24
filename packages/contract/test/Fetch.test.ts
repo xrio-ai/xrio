@@ -24,6 +24,7 @@ describe("FetchRequest", () => {
       assert.strictEqual(request.mode, "auto")
       assert.strictEqual(request.fullPage, false)
       assert.strictEqual(request.timeoutMs, 60_000)
+      assert.isTrue(request.humanize)
       assert.isUndefined(request.country)
       assert.isUndefined(request.persona)
       assert.isUndefined(request.referer)
@@ -35,6 +36,7 @@ describe("FetchRequest", () => {
         readonly mode: Mode
         readonly fullPage: boolean
         readonly timeoutMs: number
+        readonly humanize: boolean
         readonly blockedPage: boolean
       } = request
       assert.strictEqual(filled.timeoutMs, 60_000)
@@ -43,8 +45,8 @@ describe("FetchRequest", () => {
   it("fills in the same defaults when constructed in code", () => {
     const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/") })
     assert.deepStrictEqual(
-      [request.formats, request.mode, request.fullPage, request.timeoutMs, request.blockedPage],
-      [["markdown"], "auto", false, 60_000, false]
+      [request.formats, request.mode, request.fullPage, request.timeoutMs, request.humanize, request.blockedPage],
+      [["markdown"], "auto", false, 60_000, true, false]
     )
   })
 
@@ -59,6 +61,7 @@ describe("FetchRequest", () => {
         referer: "https://www.example.org/search?q=a",
         fullPage: true,
         timeoutMs: 5_000,
+        humanize: false,
         blockedPage: true
       })
       assert.deepStrictEqual(request.formats, ["html", "links"])
@@ -66,6 +69,7 @@ describe("FetchRequest", () => {
       assert.deepStrictEqual(request.persona, { os: "macos" })
       assert.strictEqual(request.referer, "https://www.example.org/search?q=a")
       assert.strictEqual(request.timeoutMs, 5_000)
+      assert.isFalse(request.humanize)
       assert.strictEqual(request.blockedPage, true)
     }))
 
@@ -214,7 +218,8 @@ describe("FetchRequest", () => {
       actions: Array.from({ length: 51 }, () => ({ type: "click", selector: "#more" }))
     }],
     ["an empty list of actions", { url: "https://example.com/", actions: [] }],
-    ["actions that are no list", { url: "https://example.com/", actions: { type: "click", selector: "#more" } }]
+    ["actions that are no list", { url: "https://example.com/", actions: { type: "click", selector: "#more" } }],
+    ["humanize that is no boolean", { url: "https://example.com/", humanize: "no" }]
   ])("rejects %s", ([, input]) =>
     Effect.gen(function*() {
       const exit = yield* Effect.exit(decode(input))
