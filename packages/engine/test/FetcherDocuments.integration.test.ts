@@ -11,7 +11,7 @@ import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks } from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import { makeBlockSite, page } from "./BlockSite.ts"
-import { isXrioBrowserAt } from "./Browsers.ts"
+import { countingBodyReads, isXrioBrowserAt } from "./Browsers.ts"
 import {
   assertSameHops,
   engineLayer,
@@ -416,93 +416,121 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
-      it.effect("stops reading a file to download in http Mode at its first bytes, at once, however long or slow", () =>
-        Effect.gen(function*() {
-          // A zip of 64 MiB, within the body's bound, written as fast as the connection takes it, with and without
-          // its Content-Length, and without a type, so that its first kilobyte tells what it is; a typed one
-          // whose first 500 bytes come at once and the rest after the page's time; a typed one whose headers
-          // come and then nothing; and an SVG attachment whose headers come and then nothing. Its type alone
-          // tells each of the two typed zips, and its disposition the SVG.
-          const size = 64 * 1024 * 1024
-          const written = new Map<string, number>()
-          const server = createServer((incoming, response) => {
-            const path = incoming.url ?? ""
-            if (path === "/headers-only.zip" || path === "/attached.svg") {
-              // Its headers, and then nothing: its type, or its disposition, alone tells.
-              response.writeHead(
-                200,
-                path === "/attached.svg"
-                  ? { "content-type": "image/svg+xml", "content-disposition": "attachment; filename=a.svg" }
-                  : { "content-type": "application/zip" }
-              )
-              response.flushHeaders()
-              return
-            }
-            if (path === "/slow.zip") {
-              response.writeHead(200, { "content-type": "application/zip" })
-              response.write(zipStart.subarray(0, 500))
-              setTimeout(() => response.end(Buffer.alloc(1024)), 60_000)
-              return
-            }
-            if (path !== "/long.zip" && path !== "/long-sized.zip" && path !== "/long-untyped.zip") {
-              response.writeHead(404).end()
-              return
-            }
-            response.writeHead(200, {
-              ...(path === "/long-untyped.zip" ? {} : { "content-type": "application/zip" }),
-              ...(path === "/long-sized.zip" ? { "content-length": size } : {})
-            })
-            const socket = incoming.socket
-            response.on("close", () => written.set(path, socket.bytesWritten))
-            const piece = Buffer.alloc(64 * 1024)
-            let sent = 0
-            const more = (): void => {
-              while (sent < size && !response.destroyed) {
-                sent += piece.length
-                const chunk = sent === piece.length ? Buffer.concat([zipStart, piece.subarray(zipStart.length)]) : piece
-                if (sent >= size) {
-                  response.end(chunk)
-                  return
-                }
-                if (!response.write(chunk)) {
-                  response.once("drain", more)
-                  return
+      // The relay that counts what the Engine reads is a POSIX script, which Windows does not run.
+      it.effect.skipIf(process.platform === "win32")(
+        "stops reading a file to download in http Mode at its first bytes, at once, however long or slow",
+        () =>
+          Effect.gen(function*() {
+            // A zip of 64 MiB, within the body's bound, written as fast as the connection takes it, with and without
+            // its Content-Length, and without a type, so that its first kilobyte tells what it is; a typed one
+            // whose first 500 bytes come at once and the rest after the page's time; a typed one whose headers
+            // come and then nothing; and an SVG attachment whose headers come and then nothing. Its type alone
+            // tells each of the two typed zips, and its disposition the SVG.
+            const size = 64 * 1024 * 1024
+            const written = new Map<string, number>()
+            const server = createServer((incoming, response) => {
+              const path = incoming.url ?? ""
+              if (path === "/headers-only.zip" || path === "/attached.svg") {
+                // Its headers, and then nothing: its type, or its disposition, alone tells.
+                response.writeHead(
+                  200,
+                  path === "/attached.svg"
+                    ? { "content-type": "image/svg+xml", "content-disposition": "attachment; filename=a.svg" }
+                    : { "content-type": "application/zip" }
+                )
+                response.flushHeaders()
+                return
+              }
+              if (path === "/slow.zip") {
+                response.writeHead(200, { "content-type": "application/zip" })
+                response.write(zipStart.subarray(0, 500))
+                setTimeout(() => response.end(Buffer.alloc(1024)), 60_000)
+                return
+              }
+              if (path !== "/long.zip" && path !== "/long-sized.zip" && path !== "/long-untyped.zip") {
+                response.writeHead(404).end()
+                return
+              }
+              response.writeHead(200, {
+                ...(path === "/long-untyped.zip" ? {} : { "content-type": "application/zip" }),
+                ...(path === "/long-sized.zip" ? { "content-length": size } : {})
+              })
+              const socket = incoming.socket
+              response.on("close", () => written.set(path, socket.bytesWritten))
+              const piece = Buffer.alloc(64 * 1024)
+              let sent = 0
+              const more = (): void => {
+                while (sent < size && !response.destroyed) {
+                  sent += piece.length
+                  const chunk = sent === piece.length
+                    ? Buffer.concat([zipStart, piece.subarray(zipStart.length)])
+                    : piece
+                  if (sent >= size) {
+                    response.end(chunk)
+                    return
+                  }
+                  if (!response.write(chunk)) {
+                    response.once("drain", more)
+                    return
+                  }
                 }
               }
-            }
-            more()
-          })
-          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-          const fetcher = yield* Fetcher.Fetcher
-          for (
-            const path of [
-              "/long.zip",
-              "/long-sized.zip",
-              "/long-untyped.zip",
-              "/slow.zip",
-              "/headers-only.zip",
-              "/attached.svg"
-            ]
-          ) {
-            const started = yield* Clock.currentTimeMillis
-            const error = yield* Effect.flip(
-              fetcher.fetch(yield* request({ url: `${origin}${path}`, mode: "http", timeoutMs: 30_000 * timeScale }))
+              more()
+            })
+            const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+            // An Engine of its own, whose browser counts the bodies' streams and bytes the Engine asks it for.
+            const browser = yield* countingBodyReads(executablePath ?? "")
+            const engine = yield* Layer.build(
+              engineLayer({ echoEndpoint: `${(yield* site).origin}/trace`, browser: browser.path })
             )
-            assert.deepStrictEqual([error._tag, error.message], [
-              "InvalidRequest",
-              `${origin}${path} is a file to download, ${
-                path === "/attached.svg" ? "image/svg+xml" : "application/zip"
-              }; Xrio fetches pages`
-            ], path)
-            assert.isBelow((yield* Clock.currentTimeMillis) - started, 10_000 * timeScale, path)
-          }
-          // What the server wrote of each long one before the connection closed: its first bytes, and what the
-          // network's buffers took meanwhile, not the 64 MiB.
-          for (const path of ["/long.zip", "/long-sized.zip", "/long-untyped.zip"]) {
-            yield* eventually(() => written.has(path), "5 seconds")
-            assert.isBelow(written.get(path) ?? Infinity, 16 * 1024 * 1024, path)
-          }
-        }))
+            const fetcher = Context.get(engine, Fetcher.Fetcher)
+            // The streams the Engine opened and the bytes it read of each Fetch's body.
+            const read = new Map<string, { readonly streams: number; readonly bytes: number }>()
+            for (
+              const path of [
+                "/long.zip",
+                "/long-sized.zip",
+                "/long-untyped.zip",
+                "/slow.zip",
+                "/headers-only.zip",
+                "/attached.svg"
+              ]
+            ) {
+              const started = yield* Clock.currentTimeMillis
+              const before = yield* browser.bodyReads
+              const error = yield* Effect.flip(
+                fetcher.fetch(yield* request({ url: `${origin}${path}`, mode: "http", timeoutMs: 30_000 * timeScale }))
+              )
+              const after = yield* browser.bodyReads
+              read.set(path, { streams: after.streams - before.streams, bytes: after.bytes - before.bytes })
+              assert.deepStrictEqual([error._tag, error.message], [
+                "InvalidRequest",
+                `${origin}${path} is a file to download, ${
+                  path === "/attached.svg" ? "image/svg+xml" : "application/zip"
+                }; Xrio fetches pages`
+              ], path)
+              assert.isBelow((yield* Clock.currentTimeMillis) - started, 10_000 * timeScale, path)
+            }
+            // What the Engine read of each: nothing of those whose headers tell, no stream asked for, so not the
+            // slow zip's first 500 bytes either; and of the untyped zip exactly its first kilobyte, Chrome's window
+            // for sniffing, which tells what it is.
+            assert.deepStrictEqual(Object.fromEntries(read), {
+              "/long.zip": { streams: 0, bytes: 0 },
+              "/long-sized.zip": { streams: 0, bytes: 0 },
+              "/long-untyped.zip": { streams: 1, bytes: 1024 },
+              "/slow.zip": { streams: 0, bytes: 0 },
+              "/headers-only.zip": { streams: 0, bytes: 0 },
+              "/attached.svg": { streams: 0, bytes: 0 }
+            })
+            // What the origin wrote or queued of each long one before the connection closed: what the sockets'
+            // buffers on both sides of the Relay and the browser's took while the Engine decided. They cap it, at
+            // about 22 MB with Linux's defaults however long the Engine takes, not the whole file.
+            for (const path of ["/long.zip", "/long-sized.zip", "/long-untyped.zip"]) {
+              yield* eventually(() => written.has(path), "5 seconds")
+              assert.isBelow(written.get(path) ?? Infinity, size, path)
+            }
+          })
+      )
 
       it.effect("reads a PDF without waiting for a condition, its text never being in the page", () =>
         Effect.gen(function*() {

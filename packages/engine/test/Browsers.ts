@@ -200,6 +200,90 @@ messages(browser.stdio[4], (raw) => {
   })
 
 /**
+ * The browser at `executablePath` behind a relay of its DevTools pipes that
+ * counts what of response bodies the driver asks the browser for: the streams
+ * of bodies it opens (`Fetch.takeResponseBodyAsStream`), and the bytes of each
+ * answer to `IO.read`, which reads such a stream, and to
+ * `Fetch.getResponseBody`, decoded from base64 where the answer says it is.
+ * Everything is passed on as it came. Gives the path of a program to launch
+ * as the browser, removed with the scope, and `bodyReads`, the counts so far
+ * of every browser launched from it. Not for Windows, which does not run its
+ * script.
+ */
+export const countingBodyReads = (executablePath: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const relay = path.join(directory, "relay.mjs")
+    // One line for each stream opened and each answer read, appended by every launch.
+    const records = path.join(directory, "body-reads")
+    // The relay's splitting of a pipe into its messages, tested in `PipeMessages.test.ts`.
+    const pipeMessages = pathToFileURL(path.join(import.meta.dirname, "PipeMessages.ts")).href
+    const wrapper = path.join(directory, "browser")
+    yield* fileSystem.writeFileString(records, "")
+    yield* fileSystem.writeFileString(
+      relay,
+      `import { spawn } from "node:child_process"
+import { pipeMessages } from ${JSON.stringify(pipeMessages)}
+import { appendFileSync, createReadStream, createWriteStream } from "node:fs"
+const browser = spawn(${JSON.stringify(executablePath)}, process.argv.slice(2), {
+  stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"]
+})
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => browser.kill(signal))
+browser.on("exit", (code, signal) => process.exit(code ?? (signal === null ? 1 : 128)))
+const toDriver = createWriteStream(null, { fd: 4 })
+const toBrowser = browser.stdio[3]
+const parsed = (text) => {
+  try {
+    const message = JSON.parse(text)
+    return message !== null && typeof message === "object" ? message : undefined
+  } catch {
+    return undefined
+  }
+}
+const record = (line) => appendFileSync(${JSON.stringify(records)}, line + "\\n")
+// The ids of the commands that read a body, whose answers are counted.
+const reads = new Set()
+createReadStream(null, { fd: 3 }).on("data", pipeMessages((raw, text) => {
+  const message = parsed(text)
+  if (message?.method === "Fetch.takeResponseBodyAsStream") record("stream")
+  if ((message?.method === "IO.read" || message?.method === "Fetch.getResponseBody") && Number.isSafeInteger(message.id)) {
+    reads.add(message.id)
+  }
+  toBrowser.write(raw)
+}))
+browser.stdio[4].on("data", pipeMessages((raw, text) => {
+  const message = parsed(text)
+  if (Number.isSafeInteger(message?.id) && message.method === undefined && reads.delete(message.id)) {
+    const data = message.result?.data ?? message.result?.body
+    if (typeof data === "string") {
+      record(String(message.result.base64Encoded === true ? Buffer.from(data, "base64").length : Buffer.byteLength(data)))
+    }
+  }
+  toDriver.write(raw)
+}))
+`
+    )
+    yield* fileSystem.writeFileString(
+      wrapper,
+      `#!/bin/sh\nexec ${shellQuoted(process.execPath)} ${shellQuoted(relay)} "$@"\n`
+    )
+    yield* fileSystem.chmod(wrapper, 0o755)
+    const bodyReads = fileSystem.readFileString(records).pipe(
+      Effect.orDie,
+      Effect.map((text) => {
+        const lines = text.split("\n").filter((line) => line !== "")
+        return {
+          streams: lines.filter((line) => line === "stream").length,
+          bytes: lines.filter((line) => line !== "stream").reduce((total, line) => total + Number(line), 0)
+        }
+      })
+    )
+    return { path: wrapper, bodyReads }
+  })
+
+/**
  * Whether the browser is Xrio Browser, asked here rather than of the Session
  * Pool: Xrio Browser refuses a Persona for another browser version, where any
  * other Chrome does not know the command.
