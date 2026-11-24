@@ -24,6 +24,21 @@ export const withWallTime = (base: Clock.Clock, wall: () => number): Clock.Clock
 })
 
 /**
+ * `live`, but for its wall time, which steps by `stepMs`, as a time sync or a
+ * wake from sleep can, once `step` has run; its monotonic time and its sleeps
+ * are `live`'s.
+ */
+export const steppedBy = (live: Clock.Clock, stepMs: number) => {
+  let offset = 0
+  return {
+    clock: withWallTime(live, () => live.currentTimeMillisUnsafe() + offset),
+    step: () => {
+      offset = stepMs
+    }
+  }
+}
+
+/**
  * `live`, but for its wall time, which steps back an hour, as a time sync
  * can, at its first reading once `when` holds, and stays an hour behind; its
  * monotonic time goes on as it was. A difference of two readings of its wall

@@ -6,7 +6,20 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { CountryCode, type PersonaOs } from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
-import { Deferred, Duration, Effect, Fiber, FileSystem, Layer, Logger, Option, Path, References, Schema } from "effect"
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  Option,
+  Path,
+  References,
+  Schema
+} from "effect"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as Relay from "../src/Relay.ts"
@@ -21,6 +34,7 @@ import {
   type StandInBrowser,
   unreachable
 } from "./StandInBrowser.ts"
+import { hour, steppedBy } from "./WallClock.ts"
 
 const countryCode = Schema.decodeSync(CountryCode)
 const proxy = "http://user-country-us-session-abc123:secret@proxy.example:8000"
@@ -483,5 +497,71 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* anotherDisposed(browser, before)
         }).pipe(Effect.scoped)
     )
+  }
+)
+
+/** An answer that runs `then` as the first BrowserContext is made, the first exit's check's, and answers nothing. */
+const asTheFirstCheckBegins = (then: () => void): Answer => {
+  let contexts = 0
+  return (command) => {
+    if (command.method === "Target.createBrowserContext" && ++contexts === 1) then()
+    return Effect.succeed(undefined)
+  }
+}
+
+/**
+ * An answer whose first page cannot reach the echo endpoint, which it says
+ * once `after` has passed on the live clock, and whose later pages are
+ * `later`'s.
+ */
+const firstUnreachable = (later: Answer, after: Duration.Input = 0): Answer => {
+  let navigations = 0
+  return (command, browser) =>
+    command.method === "Page.navigate" && ++navigations === 1
+      ? Effect.andThen(Effect.sleep(after), unreachable(command, browser))
+      : later(command, browser)
+}
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, when the wall clock steps while it checks its exits",
+  (it) => {
+    it.effect("goes on to its next exit though the wall clock steps an hour forward", () =>
+      Effect.gen(function*() {
+        const wall = steppedBy(yield* Clock.Clock, hour)
+        const { browser, pool } = yield* poolOn(
+          firstOf(asTheFirstCheckBegins(wall.step), firstUnreachable(echoing("ip=1.1.1.1"))),
+          nowhereSource
+        )
+        const session = yield* freshClosed(pool).pipe(Effect.provideService(Clock.Clock, wall.clock))
+        // The second exit's check ran, and the Session leaves from that exit, whose Exit IP it learned.
+        const [first, second, ...others] = receivedOf(browser, "Target.createBrowserContext")
+        assert.lengthOf(others, 1)
+        assert.isDefined(first)
+        assert.isDefined(second)
+        assert.notStrictEqual(proxyOf(first), proxyOf(second))
+        assert.strictEqual(browser.madeWith(session.browserContext.id)?.["proxyServer"], proxyOf(second))
+        assert.deepStrictEqual(session.exitIp, { address: "1.1.1.1", country: undefined })
+      }).pipe(Effect.scoped))
+
+    it.effect("ends its next exit's check by its time though the wall clock steps an hour back", () =>
+      Effect.gen(function*() {
+        const wall = steppedBy(yield* Clock.Clock, -hour)
+        // The second BrowserContext is the second exit's check's, held until the test ends.
+        let contexts = 0
+        const hold = yield* holding((command) => command.method === "Target.createBrowserContext" && ++contexts === 2)
+        // The first exit's check takes a second of the two, so that the second
+        // exit's has only the one left: one given its own two seconds, or the
+        // hour the step added, would hold the Session past its check's time.
+        const { browser, pool } = yield* poolOn(
+          firstOf(asTheFirstCheckBegins(wall.step), hold.answer, firstUnreachable(echoing("ip=1.1.1.1"), "1 second")),
+          nowhereSource
+        )
+        // A defect if the Session waits past its check's time.
+        const session = yield* freshClosed(pool).pipe(Effect.provideService(Clock.Clock, wall.clock))
+        assert.isUndefined(session.exitIp)
+        const before = disposed(browser)
+        yield* hold.release
+        yield* anotherDisposed(browser, before)
+      }).pipe(Effect.scoped))
   }
 )

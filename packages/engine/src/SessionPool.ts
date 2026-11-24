@@ -13,7 +13,7 @@ import {
   Targets,
   Timezones
 } from "@xrio/driver"
-import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -84,10 +84,11 @@ export interface FreshOptions {
   readonly os?: PersonaOs
   /**
    * How long checking its Exit IP may take, on all the exits it tries
-   * together; 20 seconds if not given. Past it, the Session goes on with the
-   * exit it keeps, and that exit's Exit IP if its check learned one, without
-   * waiting for the browser to make or close what a check given up on asked
-   * for (see `BrowserContext.make` and `Page.open`).
+   * together; 20 seconds if not given. Counted on the monotonic clock, so
+   * that a step of the wall clock moves it neither way. Past it, the Session
+   * goes on with the exit it keeps, and that exit's Exit IP if its check
+   * learned one, without waiting for the browser to make or close what a
+   * check given up on asked for (see `BrowserContext.make` and `Page.open`).
    */
   readonly checkMaxWait?: Duration.Input
   /**
@@ -848,8 +849,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
       const opened = yield* Stopwatch.start
-      const deadline = (yield* Clock.currentTimeMillis) +
-        Duration.toMillis(freshOptions.checkMaxWait ?? ExitIp.defaultMaxWait)
+      // What is left of the time its checks share, read on the stopwatch of
+      // its browser time, which starts with it: a step of the wall clock, as
+      // from a time sync, neither cuts a check short nor lengthens it.
+      const checkMaxWaitMs = Duration.toMillis(freshOptions.checkMaxWait ?? ExitIp.defaultMaxWait)
+      const timeLeftForChecks = Effect.map(opened, (elapsed) => checkMaxWaitMs - elapsed)
       const sessionScope = yield* Scope.Scope
       // Added before anything of the Session's, so that it runs after all of
       // them have closed, and the browser time covers their closing.
@@ -883,7 +887,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           Scope.provide(scope)
         )
         routes.push(relayPort)
-        const left = deadline - (yield* Clock.currentTimeMillis)
+        const left = yield* timeLeftForChecks
         const maxWait = Duration.millis(Math.max(0, left))
         const endpoint = options.echoEndpoint ?? ExitIp.defaultEndpoint
         // No check is made that opening its route left no time for: its
@@ -971,7 +975,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       })
       for (let tried = 1; tried < exitsToTry; tried += 1) {
         const why = otherExitFor(route)
-        if (why === undefined || (yield* Clock.currentTimeMillis) >= deadline) break
+        if (why === undefined || (yield* timeLeftForChecks) <= 0) break
         // Checked before the exit it would replace is closed: one whose check
         // learned no Exit IP, as when it is broken or the check's time ran
         // out first, replaces only an exit whose check learned none either,
