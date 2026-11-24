@@ -49,7 +49,10 @@ const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
  * than Xrio reads for its length (`maxPageElements`), a page whose Formats
  * would be longer than one result holds, or an HTML page too long or too
  * large to read (`maxFormatsLength`), or one that does not stay on one
- * document while its Screenshot is taken, or a response whose
+ * document while its Screenshot is taken, or whose Screenshot is longer
+ * than one may be (`maxScreenshotLength`), or would take its request of
+ * several URLs past what their Screenshots may take together, or its
+ * response past one string (`maxScreenshotsLength`), or a response whose
  * `Content-Length` is longer than the Engine reads of one response (100 MiB
  * unless its settings say otherwise), or whose body is once its content
  * encoding is undone, which is failed without being kept. The bound is on a
@@ -143,7 +146,10 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
    * drawing, nor when the page went on to another document during each of
    * its three captures (see `FetchRequest.screenshot`), or to one that could
    * not be read, as one whose HTML is longer than Xrio parses (see
-   * `InvalidRequest`), which the Engine logs. It is left out when the response, in
+   * `InvalidRequest`), which the Engine logs, nor when the one drawn is
+   * longer than one may be (`maxScreenshotLength`), or would take its request
+   * of several URLs past what their Screenshots may take together, or its
+   * response past one string (`maxScreenshotsLength`). It is left out when the response, in
    * `http` Mode, was no page, such as an image, and when the page could not be
    * read into its Formats in the time the request keeps for that, or at all,
    * as one whose Formats nest past `maxPageDepth` or pass `maxFormatsLength`, which the Engine logs: the error then still gives the page's status and Verdict.

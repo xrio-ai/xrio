@@ -31,11 +31,15 @@ export interface TimeLimit {
  * moment either way. Once the timer has fired, `orElse` gives the result, so
  * no logger can change it or let the operation go on, and a logger that fails
  * is ignored. An operation that ended before the timer fired keeps its exit.
+ * `ranOut`, when given, runs in the timer's own step, before the operation is
+ * told to stop, so that what it reads is as it was at that moment, not as the
+ * operation's cleanup leaves it.
  */
 export const within = <A, E, R, E2>(
   ms: number,
   operation: (limit: TimeLimit) => Effect.Effect<A, E, R>,
-  orElse: () => Effect.Effect<never, E2>
+  orElse: () => Effect.Effect<never, E2>,
+  ranOut?: () => void
 ): Effect.Effect<A, E | E2, R> =>
   Effect.gen(function*() {
     // The stopwatch, on the monotonic clock, read in plain steps too, so that the timer's step can read it.
@@ -62,6 +66,7 @@ export const within = <A, E, R, E2>(
           // once, so that nothing it does after counts, whatever runs before the caller resumes; then its line.
           Effect.map(() => {
             ranOutAfterMs = elapsedMs()
+            ranOut?.()
             operationFiber?.interruptUnsafe()
           }),
           Effect.andThen(Effect.suspend(() =>

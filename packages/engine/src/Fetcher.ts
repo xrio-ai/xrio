@@ -7,6 +7,7 @@ import {
   cutScriptError,
   type EndedPage,
   type FailureMeta,
+  failureMetaOf,
   type FetchData,
   FetchRequest,
   type FetchResponse,
@@ -16,6 +17,8 @@ import {
   Internal,
   InvalidRequest,
   maxFormatsLength,
+  maxScreenshotLength,
+  maxScreenshotsLength,
   type Meta,
   NavigationFailed,
   type ResolvedMode,
@@ -54,6 +57,7 @@ import {
   Scope,
   Stream
 } from "effect"
+import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
 import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
@@ -353,7 +357,11 @@ export class Fetcher extends Context.Service<Fetcher, {
    * wait for a turn included. Gives one page for each URL, in their order,
    * with its result or its error. A page's failure, a URL the Guard refuses
    * included, is its own and leaves the others' results, so the request as
-   * a whole never fails.
+   * a whole never fails. Once all have ended, their Screenshots are counted
+   * in that order (`withinScreenshotsLength`): a page whose Screenshot would
+   * pass the bounds `maxScreenshotsLength` names, theirs together or the
+   * response's length, loses it, a result then failing with
+   * `InvalidRequest`.
    */
   readonly fetchUrls: (request: FetchUrlsRequest) => Effect.Effect<FetchUrlsResponse>
   /**
@@ -536,6 +544,277 @@ export const bodyRefused = (error: Page.BodyTooLarge) => {
   const most = Number.isInteger(mebibytes) ? `${mebibytes} MiB` : `${error.maxBodyBytes} bytes`
   return new InvalidRequest({
     message: `${withoutQuery(error.url)} sent a body larger than ${most}, the most the Engine reads of one response`
+  })
+}
+
+/** What `captureWhileShown` is told, and tells, of the page as the capture goes. */
+export interface CaptureHooks<E> {
+  /** An image too long, as it comes, before the look that decides it, unless the page has already moved on. */
+  readonly tooLong?: (error: E) => void
+  /**
+   * The page's count of committed documents, as its events tell it with no
+   * command, and the count as the read that judged the document drawn had
+   * it: another count means the page has left that document since, before
+   * the capture began included, whatever it shows now.
+   */
+  readonly revision?: { readonly at: number; readonly now: () => number }
+}
+
+/**
+ * `capture` of the document `loaderId` while it is the page's, by
+ * `current`'s look at the page's document, every 100 ms: `undefined` once
+ * another has replaced it, whether the capture was still running then or
+ * ended with an image too long (`ScreenshotTooLong`), which a capture of a
+ * replaced document does not refuse; the capture's own outcome otherwise.
+ * After an image too long, a page that has moved on since the document drawn
+ * was judged, as its revision tells, gives it up at once, with nothing told;
+ * otherwise `tooLong` is told, and the look decides: a look that fails
+ * leaves it refused unless the page has moved on meanwhile. Once the
+ * capture has its outcome, the looks every 100 ms no longer end the race
+ * but by seeing another document, so that one in flight that fails then
+ * cannot hide it. An image that comes once the page has moved on, by its
+ * revision, is given up too, so that no image of another document, or of
+ * the same one come back to, is taken for the one judged.
+ */
+export const captureWhileShown = Effect.fn("Fetcher.captureWhileShown")(function*<
+  A,
+  E extends { readonly _tag: string },
+  R,
+  E2,
+  R2
+>(
+  capture: Effect.Effect<A, E, R>,
+  current: Effect.Effect<{ readonly loaderId: string }, E2, R2>,
+  loaderId: string,
+  hooks: CaptureHooks<E> = {}
+) {
+  let captured = false
+  const movedOn = () => hooks.revision !== undefined && hooks.revision.now() !== hooks.revision.at
+  return yield* Effect.raceFirst(
+    capture.pipe(
+      // An image of a page that has moved on since the document drawn was judged is of another document, or of
+      // that one come back to: given up as any capture of a replaced document is.
+      Effect.map((image) => movedOn() ? undefined : image),
+      Effect.onExit(() =>
+        Effect.sync(() => {
+          captured = true
+        })
+      ),
+      Effect.catchIf(
+        (error) => error._tag === "ScreenshotTooLong",
+        (refused) =>
+          Effect.suspend(() => {
+            if (movedOn()) return Effect.succeed(undefined)
+            hooks.tooLong?.(refused)
+            return current.pipe(
+              Effect.matchEffect({
+                onFailure: () => movedOn() ? Effect.succeed(undefined) : Effect.fail(refused),
+                onSuccess: (now) =>
+                  now.loaderId !== loaderId || movedOn() ? Effect.succeed(undefined) : Effect.fail(refused)
+              })
+            )
+          })
+      )
+    ),
+    Effect.gen(function*() {
+      const look = current.pipe(Effect.catch((error) => captured ? Effect.never : Effect.fail(error)))
+      while ((yield* look).loaderId === loaderId) yield* Effect.sleep("100 millis")
+      return undefined
+    })
+  )
+})
+
+/**
+ * `capture` of the document a read judged, `judged`, its loader and the
+ * page's revision as that read had it, while it is the page's
+ * (`captureWhileShown`, by `snapshot`'s looks and its `revision`): a commit
+ * after that read, before the capture began included, counts as the page
+ * having left it. `keep` is given an image too long, with that revision, as
+ * it comes, unless the page has already moved on.
+ */
+export const captureOfJudged = <A, E extends { readonly _tag: string }, R, E2, R2>(
+  capture: Effect.Effect<A, E, R>,
+  judged: { readonly loaderId: string; readonly revision: number },
+  snapshot: { (): Effect.Effect<{ readonly loaderId: string }, E2, R2>; readonly revision: () => number },
+  keep: (error: E, at: number) => void
+) =>
+  captureWhileShown(capture, snapshot(), judged.loaderId, {
+    tooLong: (error) => keep(error, judged.revision),
+    revision: { at: judged.revision, now: snapshot.revision }
+  })
+
+/**
+ * The refusal of a Screenshot whose image came too long, kept with the
+ * page's revision as the read that judged its document had it
+ * (`CaptureHooks.revision`): `now`
+ * gives it only while the page is still at that revision, as its events tell
+ * at that moment, so that whatever reads it, the page's failure or the
+ * Fetch's time, never finds one of a document the page has left, though it
+ * came back to it.
+ */
+export const screenshotRefusal = (revision: () => number) => {
+  let kept: { readonly refusal: InvalidRequest; readonly at: number } | undefined
+  return {
+    keep: (refusal: InvalidRequest, at: number) => {
+      kept = { refusal, at }
+    },
+    now: (): InvalidRequest | undefined => kept !== undefined && revision() === kept.at ? kept.refusal : undefined
+  }
+}
+
+/**
+ * `pageFailed`, the page's own failure while it is drawn, but for one that
+ * comes once `refusal` gives a refusal: a Screenshot whose image came too
+ * long, of a document no other was seen to replace, which ends the Fetch
+ * with that refusal, whatever fails while the document is checked.
+ */
+export const failedOrRefused = <E>(
+  pageFailed: Effect.Effect<never, E>,
+  refusal: () => InvalidRequest | undefined
+): Effect.Effect<never, E | InvalidRequest> => pageFailed.pipe(Effect.catch((error) => Effect.fail(refusal() ?? error)))
+
+/**
+ * The error for a page whose Screenshot is longer than one may be
+ * (`maxScreenshotLength`), which names `url` without its query, and which
+ * was not kept.
+ */
+export const screenshotTooLong = (url: string) =>
+  new InvalidRequest({
+    message: `The Screenshot of ${withoutQuery(url)} is longer than ${
+      maxScreenshotLength.toLocaleString("en-US")
+    } characters of base64, the most one Screenshot may take`
+  })
+
+/** How one page of a request of several URLs ended, before its Screenshot is counted: its result, or its error. */
+export interface PageOutcome {
+  readonly url: FetchUrlsRequest["urls"][number]
+  readonly requestId: string
+  readonly outcome: Result.Result<FetchResponse, FetchError>
+}
+
+// What a Screenshot takes in a page's JSON: its field, and its base64, which needs no escape.
+const screenshotLength = (screenshot: ScreenshotData) =>
+  ",\"screenshot\":".length + JSON.stringify({ ...screenshot, data: "" }).length + screenshot.data.length
+const screenshotOf = ({ outcome }: PageOutcome) =>
+  Result.isSuccess(outcome)
+    ? outcome.success.data.screenshot
+    : outcome.failure._tag === "Blocked"
+    ? outcome.failure.page?.screenshot
+    : undefined
+
+// Which bound a page's Screenshot would pass: the request's Screenshots' together, or the response's length.
+type Passed = "screenshots" | "response"
+
+/**
+ * The pages of a request of several URLs, their Screenshots counted in the
+ * order of `urls` once all have ended, a refused page's (`Blocked.page`)
+ * among them (`maxScreenshotsLength`). A page whose Screenshot would take
+ * the total past `bound` characters, or the response, written as JSON, past
+ * `maxResponseLength`, the most one string holds, loses it: a result fails
+ * with `InvalidRequest` naming the bound it would pass, with its request's
+ * id and how it ran (`failureMetaOf`, none for a result from the cache), its
+ * Formats not given, and a refused page stays refused without it. The pages
+ * after it are counted on. Exactly: a page keeps its Screenshot when the
+ * Screenshots kept with it stay within `bound` and the response, the pages
+ * after it decided by this same rule, stays within `maxResponseLength`. So
+ * the response is within `maxResponseLength` whenever any choice of the
+ * Screenshots to keep within `bound` gives one that is, and the Screenshots
+ * kept are those of the earliest pages that can be. A request has at most
+ * `maxFetchUrls` pages, so trying each page both ways, on lengths counted
+ * once, follows at most 1,024 paths of ten steps.
+ */
+export const withinScreenshotsLength = (
+  pages: Arr.NonEmptyReadonlyArray<PageOutcome>,
+  bound: number,
+  maxResponseLength: number = constants.MAX_STRING_LENGTH
+): Arr.NonEmptyReadonlyArray<EndedPage> => {
+  // Each page as it ends.
+  const ended = Arr.map(pages, ({ outcome, requestId, url }): EndedPage =>
+    Result.isSuccess(outcome)
+      ? { url, status: "succeeded", ...outcome.success }
+      : { url, status: "failed", ...toErrorBody(outcome.failure, requestId) })
+  // Without a Screenshot, nothing is lost, and nothing need be written out to count.
+  if (!pages.some((page) => screenshotOf(page) !== undefined)) return ended
+  const refusal = (url: string, passed: Passed) =>
+    passed === "screenshots"
+      ? `The Screenshot of ${withoutQuery(url)} would take this request's Screenshots past ${
+        bound.toLocaleString("en-US")
+      } characters of base64 together, the most one request's may take`
+      : `The Screenshot of ${withoutQuery(url)} would take this request's response past ${
+        maxResponseLength.toLocaleString("en-US")
+      } characters of JSON, the most one string holds`
+  // A page without its Screenshot, for the bound it would pass.
+  const lostAs = ({ outcome, requestId, url }: PageOutcome, passed: Passed): EndedPage => {
+    if (Result.isSuccess(outcome)) {
+      const { meta } = outcome.success
+      const failureMeta = failureMetaOf(meta)
+      const refused = new InvalidRequest({
+        message: refusal(url, passed),
+        ...(failureMeta === undefined ? {} : { meta: failureMeta })
+      })
+      return { url, status: "failed", ...toErrorBody(refused, meta.requestId) }
+    }
+    const error = outcome.failure
+    if (error._tag !== "Blocked" || error.page === undefined) {
+      return { url, status: "failed", ...toErrorBody(error, requestId) }
+    }
+    const { screenshot: _screenshot, ...page } = error.page
+    const kept = new Blocked({
+      message: error.message,
+      verdict: error.verdict,
+      status: error.status,
+      attempts: error.attempts,
+      page,
+      ...(error.meta === undefined ? {} : { meta: error.meta })
+    })
+    return { url, status: "failed", ...toErrorBody(kept, requestId) }
+  }
+  // Each page with what counting it needs: as it ended, its length kept, and, with a Screenshot, its length lost
+  // for each bound it could pass.
+  const counting = Arr.map(Arr.zip(pages, ended), ([page, whole]) => {
+    const screenshot = screenshotOf(page)
+    if (screenshot === undefined) return { whole, kept: JSON.stringify(whole).length, lost: undefined }
+    const screenshots = JSON.stringify(lostAs(page, "screenshots")).length
+    // A refused page's loss names no bound, so it is written out once.
+    const lost = {
+      screenshots,
+      response: whole.status === "failed" ? screenshots : JSON.stringify(lostAs(page, "response")).length
+    }
+    // A refused page differs from its loss by its Screenshot alone; a result's loss is another page.
+    const kept = whole.status === "failed"
+      ? lost.screenshots + screenshotLength(screenshot)
+      : JSON.stringify({ ...whole, data: { ...whole.data, screenshot: undefined } }).length +
+        screenshotLength(screenshot)
+    return { whole, kept, lost: { page, screenshot, ...lost } }
+  })
+  // How each page from `index` on ends, by the rule above, given the Screenshots kept before it and the length of
+  // the response so far, with the response's length once all have: `kept`, or the bound its Screenshot would pass.
+  const decide = (
+    index: number,
+    screenshots: number,
+    response: number
+  ): { readonly ends: ReadonlyArray<"kept" | Passed>; readonly response: number } => {
+    const page = counting[index]
+    if (page === undefined) return { ends: [], response }
+    const { kept, lost } = page
+    if (lost === undefined) {
+      const rest = decide(index + 1, screenshots, response + kept)
+      return { ends: ["kept", ...rest.ends], response: rest.response }
+    }
+    const total = screenshots + lost.screenshot.data.length
+    if (total <= bound) {
+      const rest = decide(index + 1, total, response + kept)
+      if (rest.response <= maxResponseLength) return { ends: ["kept", ...rest.ends], response: rest.response }
+    }
+    const passed: Passed = total > bound ? "screenshots" : "response"
+    const rest = decide(index + 1, screenshots, response + lost[passed])
+    return { ends: [passed, ...rest.ends], response: rest.response }
+  }
+  // The response, `{"pages":[...]}` with its pages apart by commas.
+  const { ends } = decide(0, 0, "{\"pages\":[]}".length + pages.length - 1)
+  return Arr.map(counting, ({ lost, whole }, index) => {
+    const end = ends[index]
+    return lost === undefined || end === undefined || end === "kept" ? whole : lostAs(lost.page, end)
   })
 }
 
@@ -1211,31 +1490,47 @@ const asSettled = (refusal: Blocked, reason: string) =>
  * ends with that refusal, whatever it settled on before and however it then
  * ends, the end of `timeoutMs` included, as what was stopped may still be
  * unwinding (`AttemptEnd`): a body past the bound ends the request, a block
- * met before it too.
+ * met before it too. The load can also name where to read the
+ * `InvalidRequest` the end of `timeoutMs` ends it with when it has settled on
+ * no block, as a Screenshot whose image came too long before then, while it
+ * is checked (`refuseAtLimit`), read in the timer's own step, so that what
+ * the attempt's cleanup does after cannot change it.
  */
 export const withinTimeLimit = <A, E, R>(
   timeoutMs: number,
   load: (
     settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
-    limit: TimeLimit.TimeLimit
+    limit: TimeLimit.TimeLimit,
+    refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>
   ) => Effect.Effect<A, E, R>,
   refusedWith: () => Page.BodyTooLarge | undefined = () => undefined
 ): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
+    let atLimit: (() => InvalidRequest | undefined) | undefined
+    // The refusal as it was when the timer fired.
+    let refusedAsItRanOut: InvalidRequest | undefined
     const settle = (blocked: Blocked | undefined) =>
       Effect.sync(() => {
         settled = blocked
       })
+    const refuseAtLimit = (refusal: () => InvalidRequest | undefined) =>
+      Effect.sync(() => {
+        atLimit = refusal
+      })
     return TimeLimit.within(
       timeoutMs,
-      (limit) => load(settle, limit),
+      (limit) => load(settle, limit, refuseAtLimit),
       (): Effect.Effect<never, Blocked | Timeout | InvalidRequest> => {
         const refusal = refusedWith()
         if (refusal !== undefined) return Effect.fail(bodyRefused(refusal))
-        return settled === undefined
+        if (settled !== undefined) return asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
+        return refusedAsItRanOut === undefined
           ? Effect.fail(new Timeout({ message: `The fetch took longer than ${timeoutMs} ms`, timeoutMs }))
-          : asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
+          : Effect.fail(refusedAsItRanOut)
+      },
+      () => {
+        refusedAsItRanOut = atLimit?.()
       }
     ).pipe(
       Effect.catchCause((cause) => {
@@ -1443,6 +1738,13 @@ interface AttemptPlan {
    * known to be refused (`withinTimeLimit`).
    */
   readonly refused: (refusal: Refusal | undefined) => Effect.Effect<void>
+  /**
+   * Tells the Fetch where to read the refusal of the attempt's Screenshot
+   * whose image came too long, while it checks whether the document drawn
+   * was replaced, so that the Fetch's time running out meanwhile ends it with
+   * that refusal (`withinTimeLimit`).
+   */
+  readonly refusedAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>
 }
 
 /** A page the site refused, as the Fetch's `Blocked` names it. */
@@ -1647,18 +1949,31 @@ interface OpenedPage {
  * check the browser holds past a command's limit is made again
  * (`HeldRead.untilAnswered`), so that only the caller's own time ends it;
  * otherwise, as for a diagnosis, which records it, it fails as any command
- * does.
+ * does. Given `fromRevision`, the page's revision as `from` was read, a
+ * document read at a later revision counts as another though it has `from`'s
+ * loader, as one the page left and came back to from the back-forward cache.
  */
-const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*(
-  snapshot: Page.CurrentDocument,
+export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(function*<
+  S extends {
+    readonly loaderId: string
+    readonly revision: number
+    readonly loaded: boolean
+    readonly networkQuiet: boolean
+  },
+  E extends { readonly _tag: string },
+  R
+>(
+  snapshot: () => Effect.Effect<S, E, R>,
   from: Protocol.Network.LoaderId | undefined,
   until: "load" | "networkQuiet",
   deadline: number,
-  madeAgain: boolean
+  madeAgain: boolean,
+  fromRevision?: number
 ) {
   while (true) {
     const current = madeAgain ? yield* HeldRead.untilAnswered(snapshot()) : yield* snapshot()
-    if (current.loaderId !== from && current.loaded && (until === "load" || current.networkQuiet)) return current
+    const another = current.loaderId !== from || (fromRevision !== undefined && current.revision !== fromRevision)
+    if (another && current.loaded && (until === "load" || current.networkQuiet)) return current
     const left = deadline - (yield* Clock.currentTimeMillis)
     if (left <= 0) return current
     yield* Effect.sleep(Duration.millis(Math.min(100, left)))
@@ -1920,8 +2235,8 @@ const failedAttemptInTheBrowser = (exit: Exit.Exit<unknown, { readonly _tag: str
  * the browser cannot read or that did not hold in the page's time, an action
  * whose element is not there or that did not end in the page's time, a
  * request with actions whose page is a PDF, a page that nests deeper than
- * Xrio parses, a failure of the Engine's own, and an attempt cut short have
- * none.
+ * Xrio parses, a Screenshot longer than one may be, a failure of the
+ * Engine's own, and an attempt cut short have none.
  */
 const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): VerdictName | undefined => {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause))
@@ -2307,10 +2622,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
     blockedFor: Stopwatch.Elapsed | undefined,
     act: Act<E>,
     pageFailed: PageFailed,
-    refused: (refusal: Refusal | undefined) => Effect.Effect<void>
+    refused: (refusal: Refusal | undefined) => Effect.Effect<void>,
+    refusedAtLimit: AttemptPlan["refusedAtLimit"]
   ) {
     const asked = request.screenshot
     const { page, snapshot } = opened
+    // The refusal of an image that came too long, with the page's revision
+    // as the read that judged its document had it. The page's failure and
+    // the Fetch's time read it
+    // (`failedOrRefused`, `refusedAtLimit`) only while the page is still at
+    // that revision, as its events tell at that moment.
+    const tooLong = screenshotRefusal(snapshot.revision)
+    const failed = failedOrRefused(pageFailed, tooLong.now)
+    yield* refusedAtLimit(tooLong.now)
     // The latest document judged, which a failure or the cutoff leaves the page with when it is a block.
     let shown = read
     let clearedAfterMs: number | undefined
@@ -2339,14 +2663,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
         }
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
         const { loaderId } = shown.navigation
-        const screenshot = yield* Effect.raceFirst(
+        // An image too long of a page that is no block refuses the Fetch, should its time end, or the page fail,
+        // while the document drawn is checked.
+        // Tied to the revision of the read that judged this document, so that a commit since it, before the
+        // capture began included, counts as the page having left it.
+        const at = shown.navigation.revision
+        const screenshot = yield* captureOfJudged(
           Screenshot.capture(page, asked, Duration.millis(request.timeoutMs)),
-          Effect.gen(function*() {
-            while ((yield* snapshot()).loaderId === loaderId) yield* Effect.sleep("100 millis")
-            return undefined
-          })
+          shown.navigation,
+          snapshot,
+          (_tooLong, judgedAt) => {
+            if (!isBlock(shown.verdict)) tooLong.keep(screenshotTooLong(request.url), judgedAt)
+          }
         )
-        if (screenshot !== undefined && (yield* snapshot()).loaderId === loaderId) {
+        // The image is the document judged only while the page is still at that read's revision, as the page's
+        // events tell, though it came back to the same loader since.
+        if (screenshot !== undefined && (yield* snapshot()).loaderId === loaderId && snapshot.revision() === at) {
           return { read: shown, screenshot, clearedAfterMs }
         }
         // The last capture given up: only a refused page asked for waits for,
@@ -2355,7 +2687,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         if (capture === 2 && !(request.blockedPage && isBlock(shown.verdict))) break
         // The Screenshot's step leaves a read the browser holds past a
         // command's limit to fail, rather than making it again.
-        const reached = yield* awaitOwnNavigation(snapshot, loaderId, "networkQuiet", deadline, false)
+        const reached = yield* awaitOwnNavigation(snapshot, loaderId, "networkQuiet", deadline, false, at)
         // A replacement takes over from a refusal only when it had loaded
         // before it was read, and the document read is that one.
         if (!reached.loaded && isBlock(shown.verdict)) {
@@ -2382,7 +2714,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       if (isBlock(shown.verdict)) return yield* asBlocked("the document kept changing while it was drawn")
       return yield* screenshotRefused(request.url, asked?.area ?? "viewport")
     })
-    if (asked === undefined || !request.blockedPage) return yield* Effect.raceFirst(captures, pageFailed)
+    if (asked === undefined || !request.blockedPage) return yield* Effect.raceFirst(captures, failed)
     // Once the time kept for drawing has ended, the page is left as it is
     // whenever its latest document judged is a block; while it is none, its
     // drawing goes on, bounded by the request's own time.
@@ -2397,7 +2729,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // request's time ending the drawing of a refusal, which the Fetch has
     // settled on, is logged as the other reasons are.
     return yield* Effect.raceFirst(
-      Effect.raceFirst(captures, pageFailed).pipe(
+      Effect.raceFirst(captures, failed).pipe(
         Effect.catch((error) =>
           isBlock(shown.verdict)
             ? asBlocked(`it failed while it was drawn: ${tagOf(error)}`)
@@ -2610,7 +2942,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
               })
             )),
           attempt: attempts,
-          refused: () => Effect.void
+          refused: () => Effect.void,
+          refusedAtLimit: () => Effect.void
         }
         // The Session's scope and its turns', closed by one close alone
         // (`closeOnce`): its latest page's first, then the Session's, then
@@ -3148,7 +3481,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       blockedFor,
       act,
       pageFailed,
-      plan.refused
+      plan.refused,
+      plan.refusedAtLimit
     )
     const { response, verdict } = shown
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
@@ -3699,7 +4033,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const refuse = (refusal: Page.BodyTooLarge) => {
       refusedWith ??= refusal
     }
-    const fetched = (settle: (blocked: Blocked | undefined) => Effect.Effect<void>, limit: TimeLimit.TimeLimit) =>
+    const fetched = (
+      settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
+      limit: TimeLimit.TimeLimit,
+      refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>
+    ) =>
       Effect.scoped(Effect.gen(function*() {
         // The page's time counts from the live load's start, after any look
         // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
@@ -3734,9 +4072,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
                 })
             )
           // Unsettled once the attempt's turn has started, so that one that
-          // never starts leaves the Fetch on the refusal before it.
-          const started: Turn = { ...turn, start: Effect.andThen(turn.start, settle(undefined)) }
-          return each(session, started, { ...plan, refused })
+          // never starts leaves the Fetch on the refusal before it; and so is
+          // an earlier attempt's Screenshot refusal.
+          const started: Turn = {
+            ...turn,
+            start: Effect.andThen(turn.start, Effect.andThen(settle(undefined), refuseAtLimit(() => undefined)))
+          }
+          return each(session, started, { ...plan, refused, refusedAtLimit: refuseAtLimit })
         }
         const { outcome, session, mode, attempts } = yield* underRetryRules(
           request,
@@ -3865,6 +4207,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.catchTag("PageTooLarge", () => Effect.fail(new InvalidRequest({ message: pageTooLargeMessage }))),
       Effect.catchTag("UnreadablePdf", (error) => Effect.fail(pdfRefused(url, error))),
       Effect.catchTag("BodyTooLarge", (error) => Effect.fail(bodyRefused(error))),
+      Effect.catchTag("ScreenshotTooLong", () => Effect.fail(screenshotTooLong(url))),
       Effect.catchTag(
         "HtmlTooLarge",
         () => Effect.fail(new InvalidRequest({ message: htmlRefusal(`The HTML of ${withoutQuery(url)}`) }))
@@ -3904,13 +4247,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const pages = yield* Effect.forEach(urls, (url) => {
       const requestId = randomUUID()
       return fetch(new FetchRequest({ ...options, url }), { requestId }).pipe(
-        Effect.match({
-          onSuccess: ({ data, meta }): EndedPage => ({ url, status: "succeeded", data, meta }),
-          onFailure: (error): EndedPage => ({ url, status: "failed", ...toErrorBody(error, requestId) })
-        })
+        Effect.result,
+        Effect.map((outcome): PageOutcome => ({ url, requestId, outcome }))
       )
     }, { concurrency: "unbounded" })
-    const response: FetchUrlsResponse = { pages }
+    const response: FetchUrlsResponse = { pages: withinScreenshotsLength(pages, maxScreenshotsLength) }
     return response
   })
 

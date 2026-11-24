@@ -60,6 +60,22 @@ export const tallPage = (height: number) =>
 // How long the text is that `/builds` and `/grows` build: 34 Mi characters, past `maxFormatsLength`.
 const builtLength = 34 * 1024 * 1024
 
+/**
+ * A page that is a canvas of random pixels, `width` by `height` of the
+ * image's own pixels whatever the Session's device pixel ratio, which a PNG
+ * cannot compress: about four characters of base64 a pixel of its whole-page
+ * Screenshot, beside the plain rest of the page.
+ */
+const noisePage = (width: number, height: number) =>
+  page(
+    `<script>const c = document.createElement('canvas'); c.width = ${width}; c.height = ${height};`
+      + " c.style.display = 'block'; c.style.width = c.width / devicePixelRatio + 'px';"
+      + " c.style.height = c.height / devicePixelRatio + 'px'; document.body.append(c); const x = c.getContext('2d');"
+      + " const image = x.createImageData(c.width, c.height); const d = image.data;"
+      + " for (let i = 0; i < d.length; i += 65536) crypto.getRandomValues(d.subarray(i, Math.min(i + 65536, d.length)));"
+      + " for (let i = 3; i < d.length; i += 4) d[i] = 255; x.putImageData(image, 0, 0)</script>",
+    "<title>Noise</title><style>body { margin: 0 }</style>"
+  )
 // A report as a word processor saves one as a PDF.
 const reportBlocks: ReadonlyArray<Block> = [
   { heading: 1, text: "Rivers of Europe" },
@@ -254,6 +270,15 @@ export const site = makeTextSite({
   "/refusal-grows": html(
     403,
     page("<h1>Access denied</h1><script>addEventListener('resize', () => location.replace('/builds'))</script>")
+  ),
+  // Random pixels whose whole page, cut at 4,096 by 16,384 pixels, passes one Screenshot's bound, about 269 million
+  // characters; and a page of 1,200 by 12,000 of them, about 58 million, within it.
+  "/screenshot-noise-tall": html(200, noisePage(4_096, 16_384)),
+  "/screenshot-noise": html(200, noisePage(1_200, 12_000)),
+  // A refusal whose whole page, of the same random pixels, passes one Screenshot's bound.
+  "/screenshot-noise-refusal": html(
+    403,
+    noisePage(4_096, 16_384).replace("<title>Noise</title>", "<title>Access denied</title>")
   ),
   "/screenshot-very-tall": html(200, tallPage(40_000)),
   // A page 3,000 CSS pixels tall that goes on to one 2,000 tall at the

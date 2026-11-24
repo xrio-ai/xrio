@@ -724,11 +724,11 @@ export const maxFetchUrls = 10
  * others' results. More URLs, or pages that must outlast the Engine
  * stopping, are a Batch's.
  *
- * With `screenshot: { area: "page" }`, one response can be very large:
- * each of up to ten images can be as large as `ScreenshotRequest.area`
- * says, about 269 MB of base64 at most, so up to about 2.7 GB in all, more
- * than one JavaScript string holds. An interface that serves this
- * combination, which none does yet, must bound the response or refuse it.
+ * With `screenshot`, one Screenshot is at most `maxScreenshotLength`
+ * characters of base64, and all of a request's together at most
+ * `maxScreenshotsLength`, within a response of one JavaScript string: a page
+ * past either, or whose Screenshot would take the response past one string,
+ * loses it, as they say.
  */
 export class FetchUrlsRequest extends Schema.Class<FetchUrlsRequest>("FetchUrlsRequest")({
   /** The URLs, each a page of its own, in the order the response gives them; up to 10. */
@@ -743,7 +743,9 @@ const pageUrl = { url: HttpUrl }
 
 /**
  * A page of a `FetchUrlsResponse` or a Batch that succeeded: the response a Fetch
- * of its URL alone gives.
+ * of its URL alone gives. A `FetchUrlsResponse`'s page with a Screenshot
+ * succeeds only when its Screenshot kept the request within the bounds
+ * `maxScreenshotsLength` names.
  */
 export const SucceededPage = Schema.Struct({
   ...pageUrl,
@@ -757,7 +759,12 @@ export type SucceededPage = typeof SucceededPage.Type
  * A page of a `FetchUrlsResponse` or a Batch that failed: the response a
  * Fetch of its URL alone ends with, its error and, once an attempt began, the
  * `meta` beside it (`ErrorBody`), or, for a Batch's page, `internal` with no
- * `meta` when the Engine gave up on it.
+ * `meta` when the Engine gave up on it. Of a `FetchUrlsResponse`'s pages, one
+ * whose own Fetch succeeded but whose Screenshot would pass the bounds
+ * `maxScreenshotsLength` names fails with `InvalidRequest`, its `meta` that
+ * Fetch's, none when its result came from the cache; and one the site
+ * refused, whose `Blocked.page` would pass them, is that error without the
+ * page's Screenshot.
  */
 export const FailedPage = Schema.Struct({ ...pageUrl, status: Schema.Literal("failed"), ...ErrorBody.fields }).check(
   metaOnlyAfterAttempts()

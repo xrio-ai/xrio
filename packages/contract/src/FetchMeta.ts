@@ -137,3 +137,15 @@ export const FailureMeta = Schema.Struct({
   cost: Cost
 })
 export type FailureMeta = typeof FailureMeta.Type
+
+/**
+ * How the Fetch that gave a result ran, as an error that replaces that
+ * result reports it (`FailureMeta`): none for a result from the cache, whose
+ * Fetch began no attempt, since the attempts and the cost in its `meta` are
+ * those of the load it came from.
+ */
+export const failureMetaOf = (meta: Meta): FailureMeta | undefined => {
+  if (meta.cached) return undefined
+  const { attempts, cost, mode, session, timingsMs } = meta
+  return { mode, ...(session === undefined ? {} : { session }), attempts, timingsMs: { total: timingsMs.total }, cost }
+}

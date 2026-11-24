@@ -85,6 +85,15 @@ export interface SendOptions {
    * `CdpMessageTooLarge`, and no more of it is kept than its start and end.
    */
   readonly maxBytes?: MessageBytes
+  /**
+   * Given an answer longer than `maxBytes`, its first bytes as text, at most
+   * 256, before the command fails with `CdpMessageTooLarge`: what the caller
+   * can still read of it, such as an image's size from its header. Only this
+   * caller is given them, so an answer's content never reaches the error. It
+   * runs on the command's own fiber, so that a callback that throws fails
+   * that command alone.
+   */
+  readonly onTooLarge?: (head: string) => void
 }
 
 /**
@@ -358,6 +367,9 @@ export const make = Effect.fn("Connection.make")(function*(
   // not by when its caller comes to it.
   const clock = yield* Clock.Clock
   const answeredAt = new WeakMap<Pending, number>()
+  // The first bytes of each command's answer too long to read, for its `onTooLarge`, which its own fiber runs, so
+  // that what the callback does touches no other command.
+  const tooLongHeads = new WeakMap<Pending, string>()
 
   const answer = (frame: Frames.Response) => {
     const request = pending.get(frame.id)
@@ -457,6 +469,7 @@ export const make = Effect.fn("Connection.make")(function*(
       if (request === undefined) return
       pending.delete(id)
       answeredAt.set(request, clock.currentTimeMillisUnsafe())
+      tooLongHeads.set(request, message.head)
       request.settle(
         Exit.fail(new CdpMessageTooLarge({ method: request.method, bytes: message.bytes, maxBytes: message.limit }))
       )
@@ -609,6 +622,14 @@ export const make = Effect.fn("Connection.make")(function*(
               return deadline === undefined || readAt === undefined || readAt <= deadline
                 ? outcome
                 : Effect.fail(new CdpTimeout({ method, timeoutMs: Math.round(Duration.toMillis(wait)) }))
+            }),
+            // Only for a command that ends with its answer too long, not one whose answer came past its deadline.
+            Effect.tapError((error) => {
+              const head = tooLongHeads.get(entry)
+              const onTooLarge = options?.onTooLarge
+              return error._tag !== "CdpMessageTooLarge" || head === undefined || onTooLarge === undefined
+                ? Effect.void
+                : Effect.sync(() => onTooLarge(head))
             })
           )
       }).pipe(

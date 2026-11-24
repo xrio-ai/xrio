@@ -1239,6 +1239,24 @@ describe("Page", () => {
       assert.deepStrictEqual([navigation.loaderId, html], ["L2", "<p>Second</p>"])
     }))
 
+  it.effect("counts each commit its event tells, with no command, a document come back to and a crash included", () =>
+    Effect.gen(function*() {
+      const { committed, crashed, page } = yield* openPage({
+        document: { loaderId: "L1", url: "https://a.test/first" }
+      })
+      const snapshot = yield* Page.observeDocument(page)
+      const before = snapshot.revision()
+      yield* committed("https://a.test/second", "L2")
+      yield* settle(() => snapshot.revision() === before + 1)
+      // The first document, back as from the back-forward cache: another commit, though its loader is the first's.
+      yield* committed("https://a.test/first", "L1")
+      yield* settle(() => snapshot.revision() === before + 2)
+      assert.strictEqual(snapshot.revision(), before + 2)
+      yield* crashed
+      yield* Effect.yieldNow
+      assert.strictEqual(snapshot.revision(), before + 2)
+    }))
+
   it.live("fails with HtmlTooLarge for a document whose HTML is too long while the page stays on it", () =>
     Effect.gen(function*() {
       const document = { loaderId: "L1", url: "https://a.test/first" }
@@ -1254,6 +1272,30 @@ describe("Page", () => {
     }))
 
   // Live, as a snapshot gives the browser's report of a new document's response a moment to arrive.
+  it.live("reads a document again when the page leaves it and comes back while it is read, as from its cache", () =>
+    Effect.gen(function*() {
+      // The second document's HTML given, short or past the bound, while the page leaves the first and comes back.
+      for (const given of ["<p>Second</p>", `<p>${"a".repeat(70 * 1024)}</p>`]) {
+        const document = { loaderId: "L1", url: "https://a.test/first" }
+        const { browser, page, committed, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
+        const snapshot = yield* Page.observeDocument(page)
+        yield* responded(document.url, 200, "L1")
+        const read = yield* Effect.forkChild(
+          Page.readDocument(page, snapshot, { maxHtmlBytes: Page.BodyBytes.make(64 * 1024) })
+        )
+        // The second document commits, and the first comes back, while the first one's HTML is read: the HTML given
+        // may be the second's, though the page is on the first again.
+        const first = yield* browser.waitFor("DOM.getOuterHTML")
+        yield* committed("https://a.test/second", "L2")
+        yield* committed("https://a.test/first", "L1")
+        yield* browser.reply({ id: first.id, result: { outerHTML: given }, sessionId: "S1" })
+        const second = yield* browser.waitFor("DOM.getOuterHTML")
+        yield* browser.reply({ id: second.id, result: { outerHTML: "<p>First</p>" }, sessionId: "S1" })
+        const { html, navigation } = yield* Fiber.join(read)
+        assert.deepStrictEqual([navigation.loaderId, html], ["L1", "<p>First</p>"], given.slice(0, 12))
+      }
+    }))
+
   it.live("reads a document again when the page goes on to another while it is read, with that one's own status", () =>
     Effect.gen(function*() {
       const document = { loaderId: "L1", url: "https://a.test/first" }
@@ -3054,4 +3096,76 @@ describe("Page.declaredLength", () => {
       assert.isUndefined(Page.declaredLength(headers), JSON.stringify(headers))
     }
   })
+})
+
+/** A PNG's base64, `width` by `height` by its header, and `length` characters long, the rest filler. */
+const pngOf = (width: number, height: number, length: number) => {
+  const header = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header)
+  header.writeUInt32BE(13, 8)
+  header.write("IHDR", 12, "latin1")
+  header.writeUInt32BE(width, 16)
+  header.writeUInt32BE(height, 20)
+  return header.toString("base64").padEnd(length, "A")
+}
+
+describe("Page.screenshot, of a whole page, held to maxBytes", () => {
+  // Twice the least a command's bound can be.
+  const maxBytes = Connection.MessageBytes.make(2 * 64 * 1024)
+  /**
+   * A page 2,000 CSS pixels square, in a viewport 909 CSS pixels wide drawn at
+   * 1,000 device pixels, a ratio a little off 1.1, whose browser answers its
+   * captures with `images` in turn: the viewport's first.
+   */
+  const capturing = (images: ReadonlyArray<string>) =>
+    Effect.gen(function*() {
+      let shot = 0
+      const browser = yield* makeFakeBrowser((command) => {
+        if (command.method === "Page.getLayoutMetrics") {
+          return {
+            result: {
+              cssContentSize: { x: 0, y: 0, width: 2000, height: 2000 },
+              cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 909, clientHeight: 600 },
+              layoutViewport: { pageX: 0, pageY: 0, clientWidth: 1000, clientHeight: 660 }
+            }
+          }
+        }
+        if (command.method === "Page.captureScreenshot") {
+          const data = images[shot] ?? ""
+          shot += 1
+          return { result: { data } }
+        }
+        return answers({})(command)
+      })
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      return yield* Effect.result(
+        Page.screenshot(page, { format: "png", wholePage: { maxWidth: 1000, maxHeight: 1000 }, maxBytes })
+      )
+    })
+  // The viewport's image, past the bound, which sizes the page and is not kept.
+  const viewport = pngOf(1000, 660, maxBytes + 60_000)
+  // The first clip, a column and three rows past the cut, and three times the bound, as a page that draws more
+  // between its captures can make it: its size, from its answer's first bytes, has it captured again.
+  const first = pngOf(1001, 1003, 3 * maxBytes)
+
+  it.effect("keeps the image cut again within the bound, the viewport's and the first past it", () =>
+    Effect.gen(function*() {
+      const kept = pngOf(1000, 1000, maxBytes - 1_000)
+      const taken = yield* capturing([viewport, first, kept])
+      assert.strictEqual(Result.isSuccess(taken) ? taken.success : taken.failure._tag, kept)
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with CdpMessageTooLarge when the image cut again is past the bound", () =>
+    Effect.gen(function*() {
+      const taken = yield* capturing([viewport, first, pngOf(1000, 1000, maxBytes + 10)])
+      assert.strictEqual(Result.isFailure(taken) ? taken.failure._tag : "succeeded", "CdpMessageTooLarge")
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with CdpMessageTooLarge, captured once, when the first image past the bound keeps the cut", () =>
+    Effect.gen(function*() {
+      // Were it captured again, the next answer would be this one, within the bound.
+      const taken = yield* capturing([viewport, pngOf(1000, 1000, maxBytes + 10), pngOf(1000, 1000, 1_000)])
+      assert.strictEqual(Result.isFailure(taken) ? taken.failure._tag : "succeeded", "CdpMessageTooLarge")
+    }).pipe(Effect.scoped))
 })

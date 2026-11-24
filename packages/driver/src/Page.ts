@@ -10,6 +10,7 @@ import {
   Latch,
   Option,
   Ref,
+  Result,
   Schedule,
   Schema,
   Scope,
@@ -1907,6 +1908,13 @@ const watchDocument = (page: Page) =>
       return {
         ...toNavigation(reached),
         loaderId: reached.loaderId,
+        /**
+         * The page's revision as the frame was read for this document: how
+         * many documents the main frame had committed then, as `revision`
+         * counts them, so that a later count tells whether the page has left
+         * this document since, though it came back to it.
+         */
+        revision: before,
         networkError: failures.get(reached.loaderId),
         /**
          * Whether the page has asked to take the main frame to another
@@ -1931,7 +1939,17 @@ const watchDocument = (page: Page) =>
        * never succeeds: a read the page's renderer would answer can race it,
        * since a crashed renderer answers nothing.
        */
-      crashed
+      crashed,
+      /**
+       * How many documents the main frame has committed since the page was
+       * first watched, as their events have told so far, at once and with no
+       * command: one that commits counts here as soon as the connection reads
+       * its event, before a snapshot reads the frame, and after a crash too.
+       * It only grows, a document restored from the back-forward cache
+       * included, so a document the page left and came back to is told apart
+       * from one it never left.
+       */
+      revision: (): number => commits
     })
   })
 
@@ -1995,7 +2013,9 @@ export interface ReadDocumentOptions {
  * the site's. Fails with `InvalidSelector` for a `drawnSelector` the browser
  * cannot read, and with `HtmlTooLarge` for an HTML longer than `maxHtmlBytes`
  * when the page is still on that document; one it went on from meanwhile is
- * read again.
+ * read again. The page is on the same document only at the same revision of
+ * its commits (`revision`), so one it left and came back to while it was
+ * read, as from the back-forward cache, is read again too.
  */
 export const readDocument = Effect.fn("Page.readDocument")(
   function*(
@@ -2020,7 +2040,10 @@ export const readDocument = Effect.fn("Page.readDocument")(
           Effect.catchTag("HtmlTooLarge", (tooLarge) =>
             Effect.flatMap(
               current(),
-              (now) => now.loaderId === before.loaderId ? Effect.fail(tooLarge) : Effect.succeed(undefined)
+              (now) =>
+                now.loaderId === before.loaderId && now.revision === before.revision
+                  ? Effect.fail(tooLarge)
+                  : Effect.succeed(undefined)
             ))
         )
         : ""
@@ -2029,7 +2052,11 @@ export const readDocument = Effect.fn("Page.readDocument")(
         ? yield* Effect.raceFirst(drawnSizes(page, drawnSelector, drawnAtLeast), current.crashed)
         : []
       const after = yield* current()
-      if (before.loaderId === after.loaderId) return { navigation: after, html, drawnSizes: sizes }
+      // The same document only at the same revision: one the page left and came back to, as from the
+      // back-forward cache, while its HTML was read, may have given another's HTML, and is read again.
+      if (before.loaderId === after.loaderId && before.revision === after.revision) {
+        return { navigation: after, html, drawnSizes: sizes }
+      }
     }
     return yield* new DocumentKeptChanging({ message: "The document kept changing while it was read" })
   }
@@ -2299,6 +2326,13 @@ export const drawnSizes = Effect.fn("Page.drawnSizes")(function*(
   return yield* onCurrentDocument(read)
 })
 
+// The size of the PNG whose answer starts with `head`: the image's base64 after the answer's `"data":"`.
+const sizeOfAnswer = (head: string) => {
+  const field = "\"data\":\""
+  const at = head.indexOf(field)
+  return at === -1 ? undefined : Png.sizeOfBase64(head.slice(at + field.length))
+}
+
 /** How large, in the image's own pixels, `screenshot` may take a whole page. */
 export interface ScreenshotCut {
   /** The widest the image may be; a wider page is cut on its right. */
@@ -2312,6 +2346,16 @@ export type ScreenshotOptions =
   & {
     /** How long each capture may take: ten seconds unless given. */
     readonly timeout?: Duration.Input
+    /**
+     * The longest the image's answer may be, in bytes: its base64 in the
+     * browser's JSON. Past it, the capture fails with `CdpMessageTooLarge`,
+     * the connection keeping no more of it than its start and end. The image
+     * of the viewport a whole page is sized by first is held only to the
+     * connection's own bound, as is every capture without it. A whole page's
+     * first image past the bound that missed the cut, as its answer's first
+     * bytes give its size, is captured again, within the bound too.
+     */
+    readonly maxBytes?: MessageBytes
   }
   & (
     /** JPEG at quality 70, smaller, of the viewport. */
@@ -2379,18 +2423,29 @@ export type ScreenshotOptions =
  */
 export const screenshot = Effect.fn("Page.screenshot")(function*(page: Page, options: ScreenshotOptions) {
   const timeout = options.timeout ?? Duration.seconds(10)
-  const capture = (clip?: PageDomain.Viewport, optimizeForSpeed = false) =>
+  // A capture, its answer read up to `maxBytes`, or the connection's own bound without one.
+  // Given `onTooLarge`, an answer past the bound gives it its first bytes (`SendOptions.onTooLarge`).
+  const capture = (
+    clip: PageDomain.Viewport | undefined,
+    optimizeForSpeed: boolean,
+    maxBytes?: MessageBytes,
+    onTooLarge?: (head: string) => void
+  ) =>
     Effect.map(
       page.send("Page.captureScreenshot", {
         format: options.format,
         ...(options.format === "jpeg" ? { quality: 70 } : {}),
         ...(optimizeForSpeed ? { optimizeForSpeed } : {}),
         ...(clip === undefined ? {} : { clip, captureBeyondViewport: true })
-      }, { timeout }),
+      }, {
+        timeout,
+        ...(maxBytes === undefined ? {} : { maxBytes }),
+        ...(onTooLarge === undefined ? {} : { onTooLarge })
+      }),
       ({ data }) => data
     )
   const wholePage = options.format === "png" ? options.wholePage : undefined
-  if (wholePage === undefined) return yield* capture()
+  if (wholePage === undefined) return yield* capture(undefined, false, options.maxBytes)
   const { cssContentSize, cssLayoutViewport, layoutViewport } = yield* page.send(
     "Page.getLayoutMetrics",
     {},
@@ -2415,9 +2470,28 @@ export const screenshot = Effect.fn("Page.screenshot")(function*(page: Page, opt
   }
   let ratios = WholePage.both(ratio)
   let data = ""
+  // The first image may miss the cut, as a fractional ratio draws it, and is
+  // then captured again. One past the bound is let go as it comes, but its
+  // answer's first bytes, `{"id":…,"result":{"data":"` and the start of its
+  // base64, give its size, which says whether it missed the cut: so the first
+  // image is held to the bound as the second is, and a page that draws
+  // otherwise from one capture to the next is captured again all the same.
   for (let shot = 0; shot < 2; shot++) {
     const cssClip = WholePage.clip(drawn, wholePage, ratios)
-    data = yield* capture(cssClip)
+    let head: string | undefined
+    const taken = yield* Effect.result(capture(cssClip, false, options.maxBytes, (start) => {
+      head = start
+    }))
+    if (Result.isFailure(taken)) {
+      const image = shot === 0 && head !== undefined ? sizeOfAnswer(head) : undefined
+      const again = image === undefined
+        ? undefined
+        : WholePage.ratiosToCutAgain(drawn, wholePage, cssClip, image, ratios)
+      if (again === undefined) return yield* Effect.fail(taken.failure)
+      ratios = again
+      continue
+    }
+    data = taken.success
     const image = Png.sizeOfBase64(data)
     if (image === undefined) return data
     const again = WholePage.ratiosToCutAgain(drawn, wholePage, cssClip, image, ratios)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
@@ -865,6 +866,81 @@ describe("Connection", () => {
       // The other target's command, sent before, is answered as it comes.
       yield* browser.reply({ id: sentSecond.id, result: outerHTML(10), sessionId: "s2" })
       assert.strictEqual((yield* Fiber.join(second)).outerHTML, "a".repeat(10))
+    }))
+
+  it.effect("gives the command that asks the first bytes of its answer past its bound, and no other", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      const maxBytes = Connection.MessageBytes.make(checkedFrom)
+      const heads: Array<string> = []
+      const asking = yield* Effect.forkChild(Effect.flip(
+        connection.attached("s1").send("DOM.getOuterHTML", {}, { maxBytes, onTooLarge: (head) => heads.push(head) })
+      ))
+      const sentAsking = yield* browser.nextSent
+      const within = yield* Effect.forkChild(
+        connection.attached("s1").send("DOM.getOuterHTML", {}, { onTooLarge: (head) => heads.push(head) })
+      )
+      const sentWithin = yield* browser.nextSent
+      yield* browser.reply({ id: sentAsking.id, result: outerHTML(2 * checkedFrom), sessionId: "s1" })
+      assert.strictEqual((yield* Fiber.join(asking))._tag, "CdpMessageTooLarge")
+      yield* browser.reply({ id: sentWithin.id, result: outerHTML(10), sessionId: "s1" })
+      assert.strictEqual((yield* Fiber.join(within)).outerHTML, "a".repeat(10))
+      // Its first 256 bytes, the answer's id and the start of its result.
+      assert.lengthOf(heads, 1)
+      assert.lengthOf(heads[0] ?? "", 256)
+      assert.match(heads[0] ?? "", new RegExp(`^\\{"id":${sentAsking.id},.*"outerHTML":"a+$`))
+    }))
+
+  it.effect("fails only its own command when its onTooLarge throws, and the connection goes on", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      const connection = yield* Connection.make(browser.transport)
+      const maxBytes = Connection.MessageBytes.make(checkedFrom)
+      const throwing = yield* Effect.forkChild(Effect.exit(
+        connection.attached("s1").send("DOM.getOuterHTML", {}, {
+          maxBytes,
+          onTooLarge: () => {
+            throw new Error("the caller's own")
+          }
+        })
+      ))
+      const sentThrowing = yield* browser.nextSent
+      const other = yield* Effect.forkChild(connection.attached("s2").send("DOM.getOuterHTML", {}))
+      const sentOther = yield* browser.nextSent
+      yield* browser.reply({ id: sentThrowing.id, result: outerHTML(2 * checkedFrom), sessionId: "s1" })
+      const ended = yield* Fiber.join(throwing)
+      assert.isTrue(Exit.isFailure(ended) && Cause.hasDies(ended.cause))
+      // The other command, on another target, is answered as it comes.
+      yield* browser.reply({ id: sentOther.id, result: outerHTML(10), sessionId: "s2" })
+      assert.strictEqual((yield* Fiber.join(other)).outerHTML, "a".repeat(10))
+    }))
+
+  it.effect("gives onTooLarge nothing when the too-long answer came past the command's deadline", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      // The wall clock moves past the deadline while the timer has not fired, as in the late answers above.
+      const { clock, step } = yield* steppableWallClock
+      const connection = yield* Connection.make(browser.transport).pipe(Effect.provideService(Clock.Clock, clock))
+      const heads: Array<string> = []
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(
+          connection.attached("s1").send("DOM.getOuterHTML", {}, {
+            timeout: "5 seconds",
+            deadline: clock.currentTimeMillisUnsafe() + 20,
+            maxBytes: Connection.MessageBytes.make(checkedFrom),
+            onTooLarge: (head) => {
+              heads.push(head)
+              throw new Error("the caller's own")
+            }
+          })
+        ).pipe(Effect.provideService(Clock.Clock, clock))
+      )
+      const written = yield* browser.nextSent
+      step(50)
+      yield* browser.reply({ id: written.id, result: outerHTML(2 * checkedFrom), sessionId: "s1" })
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "CdpTimeout")
+      assert.deepStrictEqual(heads, [])
     }))
 
   it.effect("lets go of a reply past 64 KiB as its command stops waiting, though no more of it comes", () =>

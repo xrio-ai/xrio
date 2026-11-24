@@ -3,7 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { FetchData, FetchUrlsRequest, maxScreenshotSize } from "@xrio/contract"
+import {
+  FetchData,
+  FetchUrlsRequest,
+  maxScreenshotLength,
+  maxScreenshotSize,
+  maxScreenshotsLength
+} from "@xrio/contract"
 import { Context, Effect, Layer, Option, Result, Schema } from "effect"
 import { createServer } from "node:http"
 import * as Cost from "../src/Cost.ts"
@@ -217,6 +223,70 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }),
         { timeout: 300_000 }
       )
+
+      it.effect("fails a Fetch whose Screenshot is longer than one may be, and keeps one within it", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* LocalSite
+          const tooLong = yield* Effect.flip(fetchPath("/screenshot-noise-tall", {
+            screenshot: { area: "page" },
+            timeoutMs: 60_000 * timeScale
+          }))
+          assert.deepStrictEqual([tooLong._tag, tooLong.message], [
+            "InvalidRequest",
+            `The Screenshot of ${origin}/screenshot-noise-tall is longer than 67,108,864 characters of base64, the most one Screenshot may take`
+          ])
+          const kept = yield* fetchPath("/screenshot-noise", {
+            screenshot: { area: "page" },
+            timeoutMs: 60_000 * timeScale
+          })
+          const length = kept.data.screenshot?.data.length ?? 0
+          assert.isAbove(length, 32 * 1024 * 1024)
+          assert.isAtMost(length, maxScreenshotLength)
+        }))
+
+      it.effect(
+        "leaves a refusal asked for Blocked, without its Screenshot, when its Screenshot is longer than one may be",
+        () =>
+          Effect.gen(function*() {
+            const refused = yield* Effect.flip(fetchPath("/screenshot-noise-refusal", {
+              screenshot: { area: "page" },
+              blockedPage: true,
+              retryRules: { blocked: [] },
+              timeoutMs: 60_000 * timeScale
+            }))
+            assert.strictEqual(refused._tag, "Blocked", refused.message)
+            const refusedPage = refused._tag === "Blocked" ? refused.page : undefined
+            assert.isDefined(refusedPage)
+            assert.notProperty(refusedPage, "screenshot")
+          }),
+        { timeout: 300_000 }
+      )
+
+      it.effect("fails the pages of a request of several URLs whose Screenshots would take it past their bound together", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* LocalSite
+          // Two of about 58 million characters each, past 100,663,296 with the second: the same page twice, each
+          // its own Fetch.
+          const urls = [1, 2].map(() => `${origin}/screenshot-noise`)
+          const { pages } = yield* fetcher.fetchUrls(
+            Schema.decodeUnknownSync(FetchUrlsRequest)({
+              urls,
+              screenshot: { area: "page" },
+              timeoutMs: 60_000 * timeScale
+            })
+          )
+          const lengths = pages.map((one) => one.status === "succeeded" ? one.data.screenshot?.data.length ?? 0 : 0)
+          assert.deepStrictEqual(pages.map((one) => one.status), ["succeeded", "failed"])
+          assert.isAtMost(lengths.reduce((total, length) => total + length, 0), maxScreenshotsLength)
+          const refused = pages[1]
+          assert.deepStrictEqual(refused?.status === "failed" ? [refused.error.type, refused.error.message] : [], [
+            "invalid_request",
+            `The Screenshot of ${origin}/screenshot-noise would take this request's Screenshots past 100,663,296 characters of base64 together, the most one request's may take`
+          ])
+          // Its own Fetch ran, and its meta says how.
+          assert.strictEqual(refused?.status === "failed" ? refused.meta?.mode : undefined, "headless")
+        }))
 
       it.effect("returns a PNG of the viewport, the Session's window's size, or of the whole page, its height, as asked", () =>
         Effect.gen(function*() {

@@ -17,13 +17,15 @@ import { Exit, exitCodes } from "./ExitCode.ts"
  * all for empty text, so that a page without links prints no line. When the
  * line cannot be written, a full disk say, or a reader that went away, `xrio`
  * says so on standard error if it can, and exits as for an internal failure:
- * whoever reads its output must not take it for complete.
+ * whoever reads its output must not take it for complete. The line break is
+ * written after the text, not joined to it, so that text as long as one
+ * string holds, as a Fetch of several URLs may write, is written too.
  */
 const writeLine = Effect.fn("Output.writeLine")(function*(to: "stdout" | "stderr", text: string) {
   if (text === "") return
   const stdio = yield* Stdio.Stdio
   const sink = to === "stdout" ? stdio.stdout({ endOnDone: false }) : stdio.stderr({ endOnDone: false })
-  yield* Stream.run(Stream.make(text.endsWith("\n") ? text : `${text}\n`), sink).pipe(
+  yield* Stream.run(text.endsWith("\n") ? Stream.make(text) : Stream.make(text, "\n"), sink).pipe(
     Effect.catch((error) =>
       Effect.andThen(
         Effect.ignore(

@@ -7,9 +7,11 @@ import {
   ForbiddenTarget,
   HttpUrl,
   Internal,
+  InvalidRequest,
   maxPageDepth,
   NavigationFailed,
-  Timeout
+  Timeout,
+  toErrorBody
 } from "@xrio/contract"
 import {
   CdpConnectionClosed,
@@ -20,12 +22,29 @@ import {
   Page,
   Targets
 } from "@xrio/driver"
-import { Cause, Clock, Deferred, Effect, Exit, Fiber, Logger, Option, References, Result, Schema, Scope } from "effect"
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Logger,
+  Option,
+  References,
+  Result,
+  Schema,
+  Scope
+} from "effect"
 import { TestClock } from "effect/testing"
 import {
   attemptEnd,
   autoModesFrom,
+  awaitOwnNavigation,
   browserFailureOf,
+  captureOfJudged,
+  captureWhileShown,
   checkRequest,
   closeBy,
   closeInOrder,
@@ -36,6 +55,7 @@ import {
   diagnosticRetryVerdictOf,
   endAttempt,
   failedOnItsExit,
+  failedOrRefused,
   heldOrLost,
   InvalidMaxBodyBytes,
   madeBy,
@@ -43,12 +63,16 @@ import {
   mebibyte,
   NoAnswer,
   notSetUp,
+  type PageOutcome,
   pdfRefused,
   refusedPageOf,
   rendererCrashed,
   retryVerdictOf,
+  screenshotRefusal,
   screenshotRefused,
+  screenshotTooLong,
   verdictOf,
+  withinScreenshotsLength,
   withinTimeLimit
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
@@ -252,6 +276,524 @@ describe("screenshotRefused", () => {
       "https://a.test/feed went on to another document during each capture of its Screenshot: drawing the whole page fires a resize event at it, which a viewport Screenshot does not",
       "https://a.test/feed went on to another document during each capture of its Screenshot"
     ])
+  })
+})
+
+describe("screenshotTooLong", () => {
+  it("refuses a page whose Screenshot is longer than one may be, naming the bound and not the query", () => {
+    const error = screenshotTooLong("https://a.test/feed?token=secret")
+    assert.deepStrictEqual([error._tag, error.message], [
+      "InvalidRequest",
+      "The Screenshot of https://a.test/feed is longer than 67,108,864 characters of base64, the most one Screenshot may take"
+    ])
+  })
+})
+
+// A Screenshot of `length` characters.
+const screenshotOf = (length: number) => ({
+  mediaType: "image/png" as const,
+  data: "A".repeat(length),
+  width: 1,
+  height: 1
+})
+
+// How a page whose Fetch succeeded ended, with a Screenshot of `length` characters, or none.
+const succeededWith = (path: string, length?: number): PageOutcome => ({
+  url: Schema.decodeSync(HttpUrl)(`https://a.test/${path}?token=secret`),
+  requestId: `request of ${path}`,
+  outcome: Result.succeed({
+    data: { url: `https://a.test/${path}`, ...(length === undefined ? {} : { screenshot: screenshotOf(length) }) },
+    meta: {
+      requestId: `request of ${path}`,
+      status: 200,
+      verdict: "ok",
+      mode: "headless",
+      session: { id: "session-1", os: "windows" },
+      cached: false,
+      attempts: 1,
+      timingsMs: { total: 100 },
+      cost: { bytes: 100, browserMs: 100, llmTokens: 0 }
+    }
+  })
+})
+
+// How a page the site refused ended, its page asked for, with a Screenshot of `length` characters.
+const refusedPageWith = (path: string, length: number): PageOutcome => ({
+  url: Schema.decodeSync(HttpUrl)(`https://a.test/${path}`),
+  requestId: `request of ${path}`,
+  outcome: Result.fail(
+    new Blocked({
+      message: "The site refused the page",
+      verdict: "blocked",
+      status: 403,
+      attempts: 1,
+      page: { url: `https://a.test/${path}`, markdown: "Access denied", screenshot: screenshotOf(length) }
+    })
+  )
+})
+
+// A capture that ends at once, its image too long, and the page's document as `loaderId` gives it.
+const tooLong = Effect.fail({ _tag: "ScreenshotTooLong" } as const)
+const shown = (loaderId: string) => Effect.succeed({ loaderId })
+
+describe("captureWhileShown", () => {
+  it.effect("gives up an image too long of a document another has replaced, and refuses one of the same", () =>
+    Effect.gen(function*() {
+      // The reply came after the page went on, before any look at its document noticed.
+      assert.isUndefined(yield* captureWhileShown(tooLong, shown("L2"), "L1"))
+      assert.deepStrictEqual(yield* Effect.flip(captureWhileShown(tooLong, shown("L1"), "L1")), {
+        _tag: "ScreenshotTooLong"
+      })
+    }))
+
+  it.effect("gives up a capture still running once another document replaces it, and keeps one that ends", () =>
+    Effect.gen(function*() {
+      let loader = "L1"
+      const seen: Array<string> = []
+      const current = Effect.sync(() => {
+        seen.push(loader)
+        return { loaderId: loader }
+      })
+      const running = yield* Effect.forkChild(captureWhileShown(Effect.never, current, "L1"))
+      // The first look sees the document drawn; only then does another replace it.
+      while (seen.length === 0) yield* Effect.yieldNow
+      loader = "L2"
+      yield* TestClock.adjust("100 millis")
+      assert.isUndefined(yield* Fiber.join(running))
+      assert.deepStrictEqual(seen, ["L1", "L2"])
+      assert.strictEqual(yield* captureWhileShown(Effect.succeed("image"), shown("L1"), "L1"), "image")
+    }))
+
+  it.effect("gives up an image that comes once the page has left the document judged, though it came back to it", () =>
+    Effect.gen(function*() {
+      // `L1` judged at revision 0; the image comes at 100 ms, after `L2` committed and `L1` came back, which no look
+      // between them saw: the page is at revision 2, on `L1` again.
+      let revision = 0
+      // Each look at the page's document, by the revision it was made at.
+      const looks: Array<number> = []
+      const snapshot = Object.assign(
+        () =>
+          Effect.sync(() => {
+            looks.push(revision)
+            return { loaderId: "L1" }
+          }),
+        { revision: () => revision }
+      )
+      const image = Effect.as(Effect.sleep("100 millis"), "image of L2")
+      const taken = yield* Effect.forkChild(captureOfJudged(image, { loaderId: "L1", revision: 0 }, snapshot, () => {}))
+      // The capture has begun and made its first look at revision 0; only then does the page move on and come back.
+      while (looks.length === 0) yield* Effect.yieldNow
+      revision = 2
+      yield* TestClock.adjust("100 millis")
+      assert.strictEqual(looks[0], 0)
+      assert.isUndefined(yield* Fiber.join(taken))
+      // With no commit, the image is the document judged.
+      revision = 0
+      const kept = yield* Effect.forkChild(captureOfJudged(image, { loaderId: "L1", revision: 0 }, snapshot, () => {}))
+      yield* TestClock.adjust("100 millis")
+      assert.strictEqual(yield* Fiber.join(kept), "image of L2")
+    }))
+
+  it.effect("refuses an image too long when a look in flight fails while the look after it is pending", () =>
+    Effect.gen(function*() {
+      // The first look, at once, sees the document drawn. The second, from 100 ms, fails at 300 ms. The image
+      // comes too long at 150 ms, and the look after it sees the same document at 450 ms.
+      let looks = 0
+      const current = Effect.suspend(() => {
+        looks += 1
+        if (looks === 1) return Effect.succeed({ loaderId: "L1" })
+        if (looks === 2) return Effect.andThen(Effect.sleep("200 millis"), Effect.fail({ _tag: "CdpTimeout" } as const))
+        return Effect.as(Effect.sleep("300 millis"), { loaderId: "L1" })
+      })
+      const capture = Effect.andThen(Effect.sleep("150 millis"), tooLong)
+      const running = yield* Effect.forkChild(Effect.flip(captureWhileShown(capture, current, "L1")))
+      for (let step = 0; step < 9; step++) yield* TestClock.adjust("50 millis")
+      assert.deepStrictEqual(yield* Fiber.join(running), { _tag: "ScreenshotTooLong" })
+    }))
+
+  it.effect("refuses an image too long when the look at the page's document fails after it", () =>
+    Effect.gen(function*() {
+      // The first look sees the document drawn; the one after the image too long times out.
+      let looks = 0
+      const current = Effect.suspend(() =>
+        looks++ === 0 ? Effect.succeed({ loaderId: "L1" }) : Effect.fail({ _tag: "CdpTimeout" } as const)
+      )
+      const capture = Effect.andThen(Effect.sleep("50 millis"), tooLong)
+      const running = yield* Effect.forkChild(Effect.flip(captureWhileShown(capture, current, "L1")))
+      yield* TestClock.adjust("50 millis")
+      assert.deepStrictEqual(yield* Fiber.join(running), { _tag: "ScreenshotTooLong" })
+    }))
+})
+
+/** When, from the start, a capture of `L1` meets each thing that can end it, in `inFetch`. */
+interface CaptureScene {
+  /** When its image comes too long. */
+  readonly replyMs: number
+  /** How long each look at the page's document after the first takes; the first is at once. */
+  readonly lookMs?: number
+  /** How long the first look takes, at once unless given. */
+  readonly firstLookMs?: number
+  /** From when a look that ends sees `L2`, which replaced `L1`. */
+  readonly seenMs?: number
+  /** When the page's events tell a document committed, each adding one to its revision, with no look. */
+  readonly commitsMs?: ReadonlyArray<number>
+  /** Whether a document commits as the attempt is stopped, while its cleanup runs. */
+  readonly commitsInCleanup?: boolean
+  /** When the page's renderer crashes, which fails a look that ends after it too. */
+  readonly crashMs?: number
+  /** Whether the page is a block, whose image's refusal is never kept. */
+  readonly block?: boolean
+  /** Whether `L2` commits after the read that judged `L1` and before the capture begins. */
+  readonly commitsBeforeCapture?: boolean
+  /** Counts each time the capture tells of an image too long. */
+  readonly told?: { count: number }
+}
+
+/**
+ * How a Fetch of 1,000 ms ends whose capture of `L1` meets `scene`, raced as
+ * `withScreenshot` races it with the page's failure, its refusal kept with
+ * `screenshotRefusal` as `withScreenshot` keeps it, and the Fetch going on
+ * after the capture is given up: its error's tag, and message for
+ * `InvalidRequest`.
+ */
+const inFetch = (scene: CaptureScene) =>
+  Effect.gen(function*() {
+    const started = yield* Clock.currentTimeMillis
+    const since = Effect.map(Clock.currentTimeMillis, (now) => now - started)
+    const crashed = new Page.PageCrashed({ url: "https://a.test/" })
+    let looks = 0
+    const current = Effect.gen(function*() {
+      const lookMs = looks++ === 0 ? scene.firstLookMs : scene.lookMs ?? 100
+      if (lookMs !== undefined) yield* Effect.sleep(Duration.millis(lookMs))
+      const now = yield* since
+      if (scene.crashMs !== undefined && now >= scene.crashMs) return yield* Effect.fail(crashed)
+      return { loaderId: scene.seenMs !== undefined && now >= scene.seenMs ? "L2" : "L1" }
+    })
+    // The revision of the read that judged `L1`, which the capture is tied to, as `withScreenshot` ties it.
+    let revision = 0
+    const kept = screenshotRefusal(() => revision)
+    const at = revision
+    if (scene.commitsBeforeCapture === true) revision += 1
+    // The capture as `withScreenshot` makes it, of the read that judged `L1` at revision `at`.
+    const snapshot = Object.assign(() => current, { revision: () => revision })
+    const capture = captureOfJudged(
+      Effect.andThen(Effect.sleep(Duration.millis(scene.replyMs)), tooLong),
+      { loaderId: "L1", revision: at },
+      snapshot,
+      (_tooLong, judgedAt) => {
+        if (scene.told !== undefined) scene.told.count += 1
+        if (scene.block !== true) kept.keep(new InvalidRequest({ message: "The Screenshot is too long" }), judgedAt)
+      }
+    )
+    const pageFailed = scene.crashMs === undefined
+      ? Effect.never
+      : Effect.andThen(Effect.sleep(Duration.millis(scene.crashMs)), Effect.fail(crashed))
+    const running = yield* Effect.forkChild(Effect.flip(
+      withinTimeLimit(1_000, (_settle, _limit, refuseAtLimit) =>
+        Effect.andThen(
+          refuseAtLimit(kept.now),
+          Effect.raceFirst(Effect.andThen(capture, Effect.never), failedOrRefused(pageFailed, kept.now))
+        ).pipe(Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            if (scene.commitsInCleanup === true) revision += 1
+          })
+        )))
+    ))
+    for (let step = 0; step < 60; step++) {
+      const now = yield* since
+      for (const commitMs of scene.commitsMs ?? []) if (commitMs === now) revision += 1
+      yield* TestClock.adjust("25 millis")
+    }
+    const error = yield* Fiber.join(running)
+    return error._tag === "InvalidRequest" ? `InvalidRequest: ${error.message}` : error._tag
+  })
+
+describe("captureWhileShown in a Fetch, its refusal kept for the time's end and the page's failure", () => {
+  const refused = "InvalidRequest: The Screenshot is too long"
+
+  it.effect("ends with the size refusal when the time ends while an image too long is checked, and Timeout before", () =>
+    Effect.gen(function*() {
+      // Come at 950 ms, its look due at 1,050: the refusal.
+      assert.strictEqual(yield* inFetch({ replyMs: 950 }), refused)
+      // Come past the time: the time's end.
+      assert.strictEqual(yield* inFetch({ replyMs: 1_050 }), "Timeout")
+    }))
+
+  it.effect("ends with the size refusal when the page fails while an image too long is checked, but for a block's", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(yield* inFetch({ replyMs: 50, crashMs: 80 }), refused)
+      assert.strictEqual(yield* inFetch({ replyMs: 50, crashMs: 80, block: true }), "PageCrashed")
+    }))
+
+  it.effect("drops the refusal once a look finds the document replaced, before the time's end or a crash", () =>
+    Effect.gen(function*() {
+      // The look after the image, from 950 ms, sees `L2` at 990, committed at 975: the time's end.
+      assert.strictEqual(yield* inFetch({ replyMs: 950, lookMs: 40, seenMs: 975, commitsMs: [975] }), "Timeout")
+      // The look after the image, from 50 ms, sees `L2` at 70, committed at 50, and the renderer crashes at 80.
+      assert.strictEqual(
+        yield* inFetch({ replyMs: 50, lookMs: 20, seenMs: 50, commitsMs: [50], crashMs: 80 }),
+        "PageCrashed"
+      )
+    }))
+
+  it.effect("gives up an image too long when the page's events told another document committed, though a look fails", () =>
+    Effect.gen(function*() {
+      // A commit told at 25 ms, which no look read; the image comes at 50, and the renderer crashes at 60.
+      assert.strictEqual(yield* inFetch({ replyMs: 50, commitsMs: [25], crashMs: 60 }), "PageCrashed")
+    }))
+
+  it.effect("drops the refusal once the page's events tell a commit, while the look after the image is pending", () =>
+    Effect.gen(function*() {
+      // The image comes at 50 ms, its look due at 250; a commit is told at 75, and the renderer crashes at 100.
+      assert.strictEqual(yield* inFetch({ replyMs: 50, lookMs: 200, commitsMs: [75], crashMs: 100 }), "PageCrashed")
+      // The image comes at 950 ms, its look due at 1,150; a commit is told at 975, and the time ends at 1,000.
+      assert.strictEqual(yield* inFetch({ replyMs: 950, lookMs: 200, commitsMs: [975] }), "Timeout")
+    }))
+
+  it.effect("keeps the refusal dropped when the page goes back to the document drawn, as from its cache", () =>
+    Effect.gen(function*() {
+      // `L2` commits at 75 ms and `L1` comes back at 100, both told while the look after the image at 50 is
+      // pending, and the renderer crashes at 125.
+      assert.strictEqual(
+        yield* inFetch({ replyMs: 50, lookMs: 200, commitsMs: [75, 100], crashMs: 125 }),
+        "PageCrashed"
+      )
+      // The same at the time's end: the image at 900 ms, `L2` at 950 and `L1` back at 975, before the time ends.
+      assert.strictEqual(yield* inFetch({ replyMs: 900, lookMs: 200, commitsMs: [950, 975] }), "Timeout")
+    }))
+
+  it.effect("ends with the refusal as it was when the time ran out, though a commit comes in the cleanup after", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(yield* inFetch({ replyMs: 950, lookMs: 200, commitsInCleanup: true }), refused)
+    }))
+
+  it.effect("tells no refusal of an image too long that comes once the page has moved on", () =>
+    Effect.gen(function*() {
+      // `L2` commits at 125 ms, which the polling's look finds at 150 as the image comes too long; the renderer
+      // crashes at 175.
+      const told = { count: 0 }
+      assert.strictEqual(
+        yield* inFetch({ replyMs: 150, lookMs: 50, seenMs: 125, commitsMs: [125], crashMs: 175, told }),
+        "PageCrashed"
+      )
+      assert.strictEqual(told.count, 0)
+    }))
+
+  it.effect("drops the refusal when the page left the document judged before its capture began", () =>
+    Effect.gen(function*() {
+      // `L1` judged, and `L2` committed before the capture, whose looks each take 200 ms; its image comes too long
+      // at 50 ms, and the renderer crashes at 80, the looks still pending.
+      const told = { count: 0 }
+      assert.strictEqual(
+        yield* inFetch({
+          replyMs: 50,
+          firstLookMs: 200,
+          lookMs: 200,
+          seenMs: 0,
+          commitsBeforeCapture: true,
+          crashMs: 80,
+          told
+        }),
+        "PageCrashed"
+      )
+      assert.strictEqual(told.count, 0)
+      // The same at the time's end, the image at 950 ms.
+      assert.strictEqual(
+        yield* inFetch({ replyMs: 950, firstLookMs: 200, lookMs: 200, seenMs: 0, commitsBeforeCapture: true }),
+        "Timeout"
+      )
+    }))
+})
+
+// `L1`, read at revision 0, back at revision 2, loaded and quiet, as from the back-forward cache.
+const cameBack = () => Effect.succeed({ loaderId: "L1", revision: 2, loaded: true, networkQuiet: true })
+
+describe("awaitOwnNavigation", () => {
+  it.effect("takes a document the page came back to, as from its cache, as the page's own, given the revision it left", () =>
+    Effect.gen(function*() {
+      const back = cameBack
+      const started = yield* Clock.currentTimeMillis
+      const reached = yield* awaitOwnNavigation(back, "L1", "networkQuiet", started + 1_000, false, 0)
+      assert.deepStrictEqual([reached.revision, (yield* Clock.currentTimeMillis) - started], [2, 0])
+      // Without the revision it left, the same document is waited past until the deadline.
+      const waiting = yield* Effect.forkChild(awaitOwnNavigation(back, "L1", "networkQuiet", started + 1_000, false))
+      yield* TestClock.adjust("1 second")
+      yield* Fiber.join(waiting)
+      assert.strictEqual((yield* Clock.currentTimeMillis) - started, 1_000)
+    }))
+})
+
+describe("withinScreenshotsLength", () => {
+  it("counts every page's Screenshot in order, a refused page's included, and takes it from each that would pass", () => {
+    const late: PageOutcome = {
+      url: Schema.decodeSync(HttpUrl)("https://a.test/late"),
+      requestId: "request of late",
+      outcome: Result.fail(new Timeout({ message: "late", timeoutMs: 1_000 }))
+    }
+    const pages = [
+      succeededWith("a", 32),
+      late,
+      refusedPageWith("refused", 32),
+      succeededWith("b", 32),
+      refusedPageWith("refused-past", 32),
+      succeededWith("c"),
+      succeededWith("d", 4)
+    ] as const
+    const ended = withinScreenshotsLength(pages, 100)
+    assert.deepStrictEqual(ended.map((page) => page.status), [
+      "succeeded",
+      "failed",
+      "failed",
+      "succeeded",
+      "failed",
+      "succeeded",
+      "succeeded"
+    ])
+    // The refused page within the bound keeps its Screenshot; the one past it keeps its refusal without one.
+    const details = (index: number) => {
+      const page = ended[index]
+      return page?.status === "failed" ? page.error.details : undefined
+    }
+    assert.deepInclude(details(2)?.["page"], { screenshot: screenshotOf(32) })
+    assert.deepStrictEqual(details(4)?.["page"], { url: "https://a.test/refused-past", markdown: "Access denied" })
+    assert.strictEqual(ended[4]?.status === "failed" ? ended[4].error.type : undefined, "blocked")
+    // The last fits in what is left: 4 of the 100, after 96.
+    assert.isDefined(ended[6]?.status === "succeeded" ? ended[6].data.screenshot : undefined)
+    // The page that timed out is as its Fetch ended.
+    assert.deepStrictEqual(ended[1], {
+      url: late.url,
+      status: "failed",
+      ...toErrorBody(new Timeout({ message: "late", timeoutMs: 1_000 }), "request of late")
+    })
+  })
+
+  it("fails a result from the cache whose Screenshot would pass with its request's id and no meta", () => {
+    const fresh = succeededWith("a", 60)
+    const cached = succeededWith("b", 60)
+    const fromCache: PageOutcome = {
+      ...cached,
+      outcome: Result.map(cached.outcome, (result) => ({
+        ...result,
+        meta: { ...result.meta, cached: true, ageMs: 1_000, cost: { bytes: 0, browserMs: 0, llmTokens: 0 } }
+      }))
+    }
+    const [, refused] = withinScreenshotsLength([fresh, fromCache], 100)
+    assert.deepStrictEqual(refused?.status === "failed" ? [refused.error.requestId, refused.meta] : [], [
+      "request of b",
+      undefined
+    ])
+  })
+
+  it("takes a Screenshot that would take the response past one string, written as JSON, to the character", () => {
+    // Screenshots longer than the refusal that would take their place.
+    const pages = [succeededWith("a", 4_000), succeededWith("b", 4_000)] as const
+    // Each response's pages' statuses and errors' messages, and its length as JSON, which is within the limit.
+    const ended = (limit?: number) => {
+      const kept = withinScreenshotsLength(pages, 9_000, limit)
+      const length = JSON.stringify({ pages: kept }).length
+      if (limit !== undefined) assert.isAtMost(length, limit)
+      return {
+        statuses: kept.map((page) => page.status === "failed" ? page.error.message : page.status),
+        length
+      }
+    }
+    const both = ended()
+    assert.deepStrictEqual(both.statuses, ["succeeded", "succeeded"])
+    // To the character: at both's length both fit, and one short the second is refused, for the response's length,
+    // though the Screenshots, 8,000 characters together, are within their 9,000.
+    assert.deepStrictEqual(ended(both.length).statuses, ["succeeded", "succeeded"])
+    assert.deepStrictEqual(ended(both.length - 1).statuses, [
+      "succeeded",
+      `The Screenshot of https://a.test/b would take this request's response past ${
+        (both.length - 1).toLocaleString("en-US")
+      } characters of JSON, the most one string holds`
+    ])
+    // At the response's length with the first kept and the second refused for the response, the first is kept.
+    const first = ended(both.length - 1)
+    assert.deepStrictEqual(ended(first.length).statuses, [
+      "succeeded",
+      `The Screenshot of https://a.test/b would take this request's response past ${
+        first.length.toLocaleString("en-US")
+      } characters of JSON, the most one string holds`
+    ])
+    // Every limit from 200 past the response with both Screenshots lost, room for the refusals' own numbers, to the
+    // response with both kept: never passed.
+    const lost = JSON.stringify({ pages: withinScreenshotsLength(pages, 0) }).length
+    for (let limit = lost + 200; limit <= both.length; limit++) ended(limit)
+  })
+
+  it("keeps a Screenshot shorter than its refusal when keeping it gives the shorter response", () => {
+    const pages = [succeededWith("a", 4_000), succeededWith("b", 4)] as const
+    const statuses = (limit?: number) => {
+      const kept = withinScreenshotsLength(pages, 9_000, limit)
+      if (limit !== undefined) assert.isAtMost(JSON.stringify({ pages: kept }).length, limit)
+      return kept.map((page) => page.status === "failed" ? page.error.message : page.status)
+    }
+    const both = JSON.stringify({ pages: withinScreenshotsLength(pages, 9_000) }).length
+    assert.deepStrictEqual(statuses(both), ["succeeded", "succeeded"])
+    // One short, the second's refusal is longer than its Screenshot, so the first loses its own.
+    assert.deepStrictEqual(statuses(both - 1), [
+      `The Screenshot of https://a.test/a would take this request's response past ${
+        (both - 1).toLocaleString("en-US")
+      } characters of JSON, the most one string holds`,
+      "succeeded"
+    ])
+  })
+
+  it("keeps the earliest Screenshots that fit, a later page's past the bound among them", () => {
+    const pages = [
+      succeededWith("a", 4_000),
+      succeededWith("b", 4_000),
+      succeededWith("c", 4_004),
+      succeededWith("d", 400)
+    ] as const
+    const ended = withinScreenshotsLength(pages, 8_500, 9_683)
+    // The first and the third fit at 9,683 characters exactly, the second and the fourth refused for the response.
+    assert.strictEqual(JSON.stringify({ pages: ended }).length, 9_683)
+    assert.deepStrictEqual(
+      ended.map((page) => page.status === "failed" ? page.error.message.split(" would ")[1] : page.status),
+      [
+        "succeeded",
+        "take this request's response past 9,683 characters of JSON, the most one string holds",
+        "succeeded",
+        "take this request's response past 9,683 characters of JSON, the most one string holds"
+      ]
+    )
+  })
+
+  it("keeps the response within its limit when a Screenshot shorter than its refusal would pass the Screenshots' bound", () => {
+    const pages = [succeededWith("a", 4_000), succeededWith("b", 4)] as const
+    // Kept, the first would leave the second past the bound of 4,000 and lost to it, its refusal longer than its
+    // Screenshot: 4,865 characters, as the count before took it. So the first is lost to the response's limit and
+    // the second kept.
+    const limit = 4_807
+    const kept = withinScreenshotsLength(pages, 4_000, limit)
+    assert.isAtMost(JSON.stringify({ pages: kept }).length, limit)
+    assert.deepStrictEqual(kept.map((page) => page.status === "failed" ? page.error.message : page.status), [
+      "The Screenshot of https://a.test/a would take this request's response past 4,807 characters of JSON, the most one string holds",
+      "succeeded"
+    ])
+  })
+
+  it("fails a result whose Screenshot would pass, with its request's id and how it ran, naming it without its query", () => {
+    const [kept, refused] = withinScreenshotsLength([succeededWith("a", 60), succeededWith("b", 60)], 100)
+    assert.strictEqual(kept.status, "succeeded")
+    assert.deepStrictEqual(refused?.status === "failed" ? { error: refused.error, meta: refused.meta } : undefined, {
+      error: {
+        type: "invalid_request",
+        message:
+          "The Screenshot of https://a.test/b would take this request's Screenshots past 100 characters of base64 together, the most one request's may take",
+        retryable: false,
+        requestId: "request of b"
+      },
+      meta: {
+        mode: "headless",
+        session: { id: "session-1", os: "windows" },
+        attempts: 1,
+        timingsMs: { total: 100 },
+        cost: { bytes: 100, browserMs: 100, llmTokens: 0 }
+      }
+    })
   })
 })
 

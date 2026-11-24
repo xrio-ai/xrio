@@ -7,6 +7,7 @@ import {
   type EndedPage,
   errorInfo,
   type FailureMeta,
+  failureMetaOf,
   FetchRequest,
   FetchResponse,
   type HttpUrl,
@@ -92,12 +93,10 @@ export const maxPageOutcomeBytes = 3 * maxFormatsLength + maxScriptBytes + 65_53
  */
 const ranAs = (outcome: PageOutcome) => {
   if (outcome._tag === "Succeeded") {
-    const { requestId, mode, session, attempts, timingsMs, cost, cached } = outcome.result.meta
+    const { requestId, cached } = outcome.result.meta
     // A result from the cache was not fetched by this Fetch.
     const got = cached ? "This page's result came from the cache, and" : "This page was fetched, but its result"
-    if (cached) return { requestId, meta: undefined, got }
-    const meta: FailureMeta = { mode, ...(session === undefined ? {} : { session }), attempts, timingsMs, cost }
-    return { requestId, meta, got }
+    return { requestId, meta: failureMetaOf(outcome.result.meta), got }
   }
   if (outcome._tag === "Failed") {
     const { error } = outcome.error

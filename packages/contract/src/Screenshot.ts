@@ -35,6 +35,46 @@ export const maxScreenshotSize = { width: 4_096, height: 16_384 } as const
  */
 export const screenshotTimeMs = { viewport: 1_000, page: 12_000 } as const
 
+/**
+ * The longest one Screenshot may be, in characters of its base64
+ * (`Screenshot.data`): 67,108,864, 64 Mi, a PNG of 48 MiB. A whole page
+ * whose pixels do not compress passes it, as one cut at `maxScreenshotSize`
+ * of random values does at 269,286,308 characters, and one 1,920 pixels wide
+ * of them at about 126 million; a page of text, photographs and plain areas
+ * compresses far below it. A Screenshot past it is not kept: the Fetch fails
+ * with `InvalidRequest`, its message naming the bound, which the Retry Rules
+ * do not try again, since another attempt draws the same page, and which is
+ * not cached. A refused page's, asked for with `FetchRequest.blockedPage`, is
+ * left out of `Blocked.page`, as one the browser failed to draw. A page that
+ * goes on to another document while its image is drawn or checked, one it
+ * comes back to included, has that image given up rather than refused: the
+ * Fetch then draws the document that replaced it, or ends as it would
+ * without the image, as with `Timeout` when its time runs out first.
+ */
+export const maxScreenshotLength = 67_108_864
+
+/**
+ * The longest all the Screenshots of one `FetchUrlsRequest` may be
+ * together, in characters: 100,663,296, 96 Mi. One JavaScript string holds
+ * 536,870,888 characters, and ten pages may take 33,554,432 each in Formats
+ * (`maxFormatsLength`) and 10,000,000 in their scripts' values
+ * (`maxScriptBytes`), which leaves 101,326,568 for their Screenshots and the
+ * rest of each page, its `meta` and its final URL among them. That alone
+ * does not keep the response one string, so once all have ended the pages
+ * keep their Screenshots, a refused page's (`Blocked.page`) among them, in
+ * the order of `urls`: a page keeps its Screenshot when the Screenshots kept
+ * with it stay within this bound, and some choice for the pages after it
+ * keeps the response, written as JSON, within the 536,870,888 characters
+ * one string holds. So the response fits whenever any choice of Screenshots
+ * does, and the earliest pages that can keep theirs do. A result that
+ * loses its Screenshot fails with `InvalidRequest`, naming the bound its
+ * Screenshot would pass, its Formats not given, with its Fetch's `meta`,
+ * none for a result from the cache; a refused page stays refused without
+ * it. It bounds the response: while its pages run, a request holds each
+ * one's Screenshot as it is drawn, up to `maxScreenshotLength` each.
+ */
+export const maxScreenshotsLength = 100_663_296
+
 /** How much of the page a Screenshot shows. */
 export const ScreenshotArea = Schema.Literals(["viewport", "page"])
 export type ScreenshotArea = typeof ScreenshotArea.Type
@@ -51,12 +91,16 @@ export const ScreenshotRequest = Schema.Struct({
    * `FetchRequest.screenshot`).
    *
    * A whole page can be large: the page decides its own size and what it
-   * draws, so one image, cut at `maxScreenshotSize`, can be about 269 MB of
+   * draws, so one image, cut at `maxScreenshotSize`, would be about 269 MB of
    * base64 when its pixels do not compress, as a canvas of random values
    * measured: the image is opaque, 3 bytes a pixel before base64. That takes
    * the cut's whole width, which a page wider than its viewport, or a high
    * device pixel ratio, reaches; a page 1,920 image pixels wide stops at
-   * about 126 MB. Content the page loads only once it scrolls into view,
+   * about 126 MB. Both are past `maxScreenshotLength`, whose comment says how
+   * the Fetch of such a page ends: with `InvalidRequest`, a refused page's
+   * with `Blocked` without its image, and one that goes on to another
+   * document meanwhile otherwise; a page of text, photographs and plain
+   * areas compresses far below it. Content the page loads only once it scrolls into view,
    * such as lazy images, is drawn as it stands when the image is taken.
    *
    * Where the page's scroll bar takes room, as on Linux, the browser draws
