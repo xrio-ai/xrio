@@ -64,6 +64,8 @@ import {
   NoAnswer,
   notSetUp,
   type PageOutcome,
+  pauseBeforeJudging,
+  pauseCreditedTo,
   pdfRefused,
   refusedPageOf,
   rendererCrashed,
@@ -1893,4 +1895,110 @@ describe("madeBy", () => {
       const made = yield* madeBy((yield* Clock.currentTimeMillis) + 200, holdingTheThread(400, began))
       assert.deepStrictEqual([made, began.value], [Option.none(), true])
     }))
+})
+
+/** A page's document as a stand-in snapshot gives it. */
+const documentAt = (loaderId: string, loaded: boolean, networkQuiet: boolean) => ({ loaderId, loaded, networkQuiet })
+
+/** A stand-in snapshot of a page that stays at its document `L1`, loaded and still busy. */
+const busyAtFirst = () => Effect.succeed(documentAt("L1", true, false))
+
+describe("pauseBeforeJudging", () => {
+  it.effect("waits, after the pause, for a document the page went to meanwhile until it has loaded and gone quiet", () =>
+    Effect.gen(function*() {
+      let current = documentAt("L1", true, true)
+      const snapshot = () => Effect.sync(() => current)
+      // The pause, a second, at whose end the page has gone to another document, still loading.
+      const pause = Effect.sleep("1 second").pipe(Effect.tap(() =>
+        Effect.sync(() => {
+          current = documentAt("L2", false, false)
+        })
+      ))
+      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, pause, "L1", deadline))
+      yield* TestClock.adjust("1 second")
+      yield* TestClock.adjust("500 millis")
+      assert.isUndefined(pausing.pollUnsafe())
+      current = documentAt("L2", true, false)
+      yield* TestClock.adjust("500 millis")
+      // Loaded, its network not yet quiet: still waited for.
+      assert.isUndefined(pausing.pollUnsafe())
+      current = documentAt("L2", true, true)
+      yield* TestClock.adjust("500 millis")
+      assert.isTrue(yield* Fiber.join(pausing))
+    }))
+
+  it.effect("waits for a document the page went to before the pause began, compared with the navigation's own document", () =>
+    Effect.gen(function*() {
+      // The navigation ended on L1; as the pause begins, the page is already on L2, loaded, its network still busy.
+      let current = documentAt("L2", true, false)
+      const snapshot = () => Effect.sync(() => current)
+      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, Effect.sleep("1 second"), "L1", deadline))
+      yield* TestClock.adjust("1 second")
+      yield* TestClock.adjust("500 millis")
+      assert.isUndefined(pausing.pollUnsafe())
+      current = documentAt("L2", true, true)
+      yield* TestClock.adjust("500 millis")
+      assert.isTrue(yield* Fiber.join(pausing))
+    }))
+
+  it.effect("takes the page back on the navigation's own document as it is", () =>
+    Effect.gen(function*() {
+      // As the pause ends the page is on L2, still loading; during the wait for it, the page goes back to L1, as from
+      // the back-forward cache, its network busy: L1 is taken as it is, as the navigation left it.
+      let current = documentAt("L1", true, true)
+      const snapshot = () => Effect.sync(() => current)
+      const pause = Effect.sleep("1 second").pipe(Effect.tap(() =>
+        Effect.sync(() => {
+          current = documentAt("L2", false, false)
+        })
+      ))
+      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, pause, "L1", deadline))
+      yield* TestClock.adjust("1 second")
+      yield* TestClock.adjust("200 millis")
+      assert.isUndefined(pausing.pollUnsafe())
+      current = documentAt("L1", true, false)
+      yield* TestClock.adjust("200 millis")
+      // Ended already, so that a rule that waits on fails here rather than at the runner's timeout.
+      assert.isDefined(pausing.pollUnsafe())
+      assert.isTrue(yield* Fiber.join(pausing))
+    }))
+
+  it.effect("goes on at once after the pause on the navigation's own document, and gives false for a pause cut short", () =>
+    Effect.gen(function*() {
+      // A page whose network has not gone quiet since: the navigation's own document is not waited for again.
+      const snapshot = busyAtFirst
+      const deadline = (yield* Clock.currentTimeMillis) + 60_000
+      const pausing = yield* Effect.forkChild(pauseBeforeJudging(snapshot, Effect.sleep("1 second"), "L1", deadline))
+      yield* TestClock.adjust("1 second")
+      assert.isDefined(pausing.pollUnsafe())
+      assert.isTrue(yield* Fiber.join(pausing))
+      // A pause the deadline cuts short.
+      const short = yield* Effect.forkChild(
+        pauseBeforeJudging(snapshot, Effect.sleep("1 second"), "L1", (yield* Clock.currentTimeMillis) + 300)
+      )
+      yield* TestClock.adjust("1 second")
+      assert.isFalse(yield* Fiber.join(short))
+    }))
+})
+
+/** A judged read of the document `L1`, its Verdict `verdict`. */
+const judgedL1 = (verdict: string) => ({ verdict, navigation: { loaderId: "L1" } })
+
+describe("pauseCreditedTo", () => {
+  it("credits the pause before the first judgement to that document only when its Verdict lets the actions run", () => {
+    assert.deepStrictEqual(
+      [
+        pauseCreditedTo(true, judgedL1("ok")),
+        // A block's document takes no credit, so that one the Retry Rules' wait clears takes its own pause, even
+        // restored under the block's own loader, as from the back-forward cache.
+        pauseCreditedTo(true, judgedL1("blocked")),
+        pauseCreditedTo(true, judgedL1("captcha")),
+        pauseCreditedTo(false, judgedL1("ok"))
+      ],
+      ["L1", undefined, undefined, undefined]
+    )
+  })
 })

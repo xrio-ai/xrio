@@ -47,6 +47,12 @@ const pages: Readonly<Record<string, readonly [status: number, type: string, bod
     "text/html",
     `<!DOCTYPE html><title>Acting</title><h1>Acting</h1><p>${paragraph}</p><button id="show" onclick="const more = document.createElement('button'); more.id = 'more'; more.textContent = 'More'; more.onclick = () => { const shown = document.createElement('p'); shown.textContent = 'Shown after ' + 'two clicks'; document.body.append(shown) }; document.body.append(more)">Show</button>`
   ],
+  // Room to scroll, and a paragraph that says how far the wheel has turned down in all, once it has turned.
+  "/wheel": [
+    200,
+    "text/html",
+    `<!DOCTYPE html><title>Wheel</title><h1>Wheel</h1><p>${paragraph}</p><p id="turned"></p><div style="height: 5000px"></div><script>let turned = 0; addEventListener("wheel", (event) => { turned += event.deltaY; document.getElementById("turned").textContent = "Wheel turned: " + turned + " px" }, true)</script>`
+  ],
   // A paragraph its script adds well after the page's default wait, written in parts so that its HTML holds it only then.
   "/late": [
     200,
@@ -336,6 +342,33 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       const ran = yield* xrio(["fetch", `${origin}/arrival`, "--no-referer", "-f", "text", ...settings(origin)])
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.include(ran.stdout, "Its request sent no referer.")
+    }))
+
+  it.effect("sends the actions' input at once with --no-humanize, and at a person's pace without it", () =>
+    Effect.gen(function*() {
+      const { origin } = yield* site
+      // A scroll of 250 pixels, which no notch, of 40, 100 or 120, divides.
+      const turned = (flags: ReadonlyArray<string>) =>
+        Effect.gen(function*() {
+          const ran = yield* xrio([
+            "fetch",
+            `${origin}/wheel`,
+            "--action",
+            JSON.stringify({ type: "scroll", y: 250 }),
+            ...flags,
+            "--full-page",
+            "-f",
+            "text",
+            ...settings(origin)
+          ])
+          assert.strictEqual(ran.code, 0, ran.stderr)
+          assert.match(ran.stdout, /Wheel turned: \d+ px/, ran.stdout)
+          return Number(/Wheel turned: (\d+) px/.exec(ran.stdout)?.[1])
+        })
+      // At once, the last notch cut short: the distance asked.
+      assert.strictEqual(yield* turned(["--no-humanize"]), 250)
+      // At a person's pace, whole notches: never the distance asked.
+      assert.notStrictEqual(yield* turned([]), 250)
     }))
 
   it.effect("reads the page once the wait condition it names holds", () =>

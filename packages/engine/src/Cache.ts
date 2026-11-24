@@ -123,19 +123,21 @@ export class Cache extends Context.Service<Cache, {
  * changes what a Fetch returns, and of the Engine's own such settings,
  * `partition`. The first element numbers this choice and the format of the
  * result kept under it, so that changing either later leaves the entries of
- * the old one unread rather than misread: 9 since a request's `humanize`
- * counts; 8 before since a page's Screenshot is bounded
+ * the old one unread rather than misread: 10 since the Engine acts on a
+ * request's `humanize`, so that no result kept while it did not, its input sent
+ * at once, is taken for one sent at a person's pace; 9 before since a request's
+ * `humanize` counts; 8 before since a page's Screenshot is bounded
  * (`maxScreenshotLength`), so that a result kept before, whose Screenshot may
- * pass the bound, is never served; 7 before since a request in `auto` starts
- * an attempt in `http` only when it says so (`httpInAuto`); 6 before since a
+ * pass the bound, is never served; 7 before since a request in `auto` starts an
+ * attempt in `http` only when it says so (`httpInAuto`); 6 before since a
  * page's Formats are bounded (`maxFormatsLength`), likewise; 5 before since a
- * result may carry a Screenshot, which a request's key names, and 4 before
- * that since a request's actions count. Whether a block carries its page
+ * result may carry a Screenshot, which a request's key names, and 4 before that
+ * since a request's actions count. Whether a block carries its page
  * (`blockedPage`) does not count, since a block is never kept.
  */
 export const keyOf = (request: FetchRequest, partition = ""): string =>
   createHash("sha256").update(JSON.stringify([
-    9,
+    10,
     partition,
     new URL(request.url).href,
     request.formats.toSorted(),

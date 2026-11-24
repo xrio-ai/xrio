@@ -903,8 +903,16 @@ addEventListener("scroll", () => log("scrolled " + scrollY))
  * page whose network never goes quiet, a button that opens a pop-up, a frame
  * of its own site and one that holds another, a button its script adds well
  * after the page's default wait, and room to scroll. It logs the input it
- * sees (`logInput`), its frame to it too. With the URL of each request it
- * received, its query included.
+ * sees (`logInput`), its frame to it too. It also serves `/recording`, a page
+ * that records each pointer move, press, key and wheel turn with its time
+ * (`recordInput`); `/alerts`, a page that opens four alerts one after
+ * another and shows how long each held it; `/goes-to-refusal`, a page that
+ * goes to `/refused-recording`, a refusal with the same button that records
+ * its input, during a person's pause before a first click, timed by three
+ * requests to `/held`, which the site answers after `?ms=`; and
+ * `/refused-to-recording`, a refusal that replaces itself with `/recording` 6
+ * seconds after it loads. With the URL of each request it received, its query
+ * included.
  */
 export const makeActingSite = Effect.gen(function*() {
   const received: Array<string> = []
@@ -947,6 +955,11 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
     const { pathname, searchParams } = new URL(url, "http://127.0.0.1")
     // Never answered, so that the page keeps a request open.
     if (pathname === "/hang") return
+    // Answered after `?ms=`, so that, with two more such requests open, the page's network goes quiet only then.
+    if (pathname === "/held") {
+      setTimeout(() => response.writeHead(204).end(), Number(searchParams.get("ms")))
+      return
+    }
     const referer = new URL(incoming.headers.referer ?? "http://127.0.0.1/")
     if (pathname === "/slow-document") {
       const slowMs = Number(new URLSearchParams(referer.search).get("slow"))
@@ -978,6 +991,11 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
       : pathname === "/refused-moving"
       // As a check in the browser does once it passes; the slow document takes its time from this page's query.
       ? [403, page(`<h1>Access denied</h1>${runAfterLoad(1_000, "location.replace('/slow-document')")}`)]
+      : pathname === "/refused-to-recording"
+      // As a check in the browser does once it passes, to the page that records its input: 6 s after load, past the
+      // navigation's end and a person's pause of 2 s at most after it in either browser, so that the refusal is
+      // judged first.
+      ? [403, page(`<h1>Access denied</h1>${runAfterLoad(6_000, "location.replace('/recording')")}`)]
       : pathname === "/refused-moving-busy"
       // The same, to a page whose network never goes quiet.
       ? [403, page(`<h1>Access denied</h1>${runAfterLoad(1_000, "location.replace('/busy-network')")}`)]
@@ -989,6 +1007,47 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
       ]
       : pathname === "/pop-up"
       ? [200, page(`<h1>Pop-up</h1><script>alert("From the pop-up")</script>`)]
+      : pathname === "/recording"
+      ? [
+        200,
+        page(`<h1>Recording</h1><p>${paragraph}</p><input id="q"><button id="button">Button</button>
+<div style="height: 5000px"></div>${recordInput}`)
+      ]
+      : pathname === "/goes-to-refusal"
+      // A button, three requests the site answers a second later, and 1.4 s after those answers a refusal in its
+      // place. The test relies on that timing and on its seed: the navigation ends once at most two requests have
+      // been open for 500 ms, so with three open it ends 500 ms after their answers at the earliest, and the refusal
+      // comes after that, within the pause before the first click, which the test's seed draws long, and which now
+      // comes before the page's first judgement.
+      ? [
+        200,
+        page(
+          `<h1>Going</h1><p>${paragraph}</p><button id="button">Button</button>${
+            runAfterLoad(
+              0,
+              "Promise.all([1, 2, 3].map((n) => fetch('/held?ms=1000&n=' + n)))"
+                + ".then(() => setTimeout(() => location.replace('/refused-recording'), 1_400))"
+            )
+          }`
+        )
+      ]
+      : pathname === "/refused-recording"
+      // A refusal with the same button, which records any input that reaches it.
+      ? [403, page(`<h1>Access denied</h1><button id="button">Button</button>${recordInput}`)]
+      : pathname === "/alerts"
+      // Four alerts, one after another, and how long each held the page, as the page reads its clock around it.
+      ? [
+        200,
+        page(`<h1>Alerts</h1><p>${paragraph}</p><p id="held"></p><script>
+const held = []
+for (let alerted = 0; alerted < 4; alerted++) {
+  const start = performance.now()
+  alert("Alert " + alerted)
+  held.push(Math.round(performance.now() - start))
+}
+document.getElementById("held").textContent = held.join(" ")
+</script>`)
+      ]
       : [404, page("<h1>Not found</h1>")]
     response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
   })
@@ -1041,6 +1100,34 @@ document.getElementById("look").addEventListener("click", () => {
   })
   return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
 })
+
+/**
+ * A recorder of a page's input, as a page's own script can read it: each
+ * pointer move, press, key and turn of the wheel, with when it came, in
+ * whole milliseconds of the page's clock, and a key's name, a wheel's
+ * distance down or the pointer's place, separated by tabs, which no key's
+ * name holds, one line each, in a box the page does not show.
+ */
+const recordInput = `<pre id="recorded" style="display: none"></pre><script>
+for (const type of ["pointermove", "pointerdown", "keydown", "wheel"]) {
+  addEventListener(type, (event) => {
+    document.getElementById("recorded").textContent +=
+      [
+        type,
+        Math.round(event.timeStamp),
+        event.key ?? (type === "wheel" ? event.deltaY : event.clientX + "," + event.clientY)
+      ].join("\\t") + "\\n"
+  }, true)
+}
+</script>`
+
+/** What `recordInput` recorded: each event's type, its time and its key, distance or the pointer's place. */
+export const recordedIn = (rawHtml: string | undefined) =>
+  (/<pre id="recorded"[^>]*>([^<]*)<\/pre>/.exec(rawHtml ?? "")?.[1] ?? "").split("\n").filter((line) => line !== "")
+    .map((line) => {
+      const [type = "", at = "0", detail = ""] = line.split("\t")
+      return { type, at: Number(at), detail }
+    })
 
 /** The lines a page of the acting site logged (`logInput`), as its HTML holds them. */
 export const loggedIn = (rawHtml: string | undefined) =>

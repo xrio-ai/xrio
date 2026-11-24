@@ -1967,6 +1967,58 @@ interface OpenedPage {
   readonly bodies: Page.DocumentBodies
 }
 
+/** What `pauseBeforeJudging` reads of the page's document. */
+interface DocumentSeen {
+  readonly loaderId?: Protocol.Network.LoaderId | undefined
+  readonly loaded: boolean
+  readonly networkQuiet: boolean
+}
+
+/**
+ * Takes `pause`, the person's pause before a first click, typing or scroll,
+ * before the attempt first judges the page, and gives whether the pause
+ * ended by `deadline`. Should the page then be on a document other than
+ * `navigated`, the one the navigation ended on, that document is waited for
+ * as a page's own navigation is, until it has loaded and its network has
+ * gone quiet, or until `deadline`, so that the judgement reads it ready, as it
+ * reads the navigation's; should the page go back to `navigated` meanwhile,
+ * as from the browser's back-forward cache, that is taken as it is. With no
+ * `navigated`, every document counts as another.
+ */
+export const pauseBeforeJudging = Effect.fn("Fetcher.pauseBeforeJudging")(function*<
+  E extends { readonly _tag: string }
+>(
+  snapshot: () => Effect.Effect<DocumentSeen, E>,
+  pause: Effect.Effect<void>,
+  navigated: Protocol.Network.LoaderId | undefined,
+  deadline: number
+) {
+  const waited = yield* pause.pipe(
+    Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+  )
+  if (Option.isNone(waited)) return false
+  while (true) {
+    const current = yield* HeldRead.untilAnswered(snapshot())
+    if (navigated !== undefined && current.loaderId === navigated) return true
+    if (current.loaded && current.networkQuiet) return true
+    const left = deadline - (yield* Clock.currentTimeMillis)
+    if (left <= 0) return true
+    yield* Effect.sleep(Duration.millis(Math.min(100, left)))
+  }
+})
+
+/**
+ * The document the pause before the first judgement counts for, should
+ * `paused` say it was taken: the one that judgement read, when its Verdict
+ * lets the actions run on it. A block's is none, so that a document the
+ * Retry Rules' wait clears takes its own pause, even one the browser
+ * restores under the block's own loader, as from its back-forward cache.
+ */
+export const pauseCreditedTo = (
+  paused: boolean,
+  read: { readonly verdict: unknown; readonly navigation: { readonly loaderId?: string | undefined } }
+): Protocol.Network.LoaderId | undefined => paused && !isBlock(read.verdict) ? read.navigation.loaderId : undefined
+
 /**
  * Waits for the page to replace the document `from` with one of its own, a
  * navigation the page starts itself, until that document reaches `until` as
@@ -3023,7 +3075,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
                 countUsage: (usage) =>
                   Effect.sync(() => {
                     progress.used.add(usage)
-                  })
+                  }),
+                humanize: request.humanize
               }).pipe(Scope.provide(sessionScope))
             )
             const giveUp = Effect.asVoid(Effect.forkDetach(Fiber.interrupt(preparing)))
@@ -3362,7 +3415,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               page,
               snapshot,
               request.actions,
-              session.os,
+              { os: session.os, humanize: request.humanize },
               request.url,
               content,
               fetchEndOf(request, deadline),
@@ -3414,17 +3467,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * judges the page is, until the request's time ends it. A page that was
    * first a block and then replaced itself with one that is not, as a check
    * in the browser does once it passes, gives how long that took, from the
-   * block's Verdict to the new page's. A page that is then no block runs the
-   * request's actions, if any: before the first that sends input, it tells
-   * `plan` that input begins and gives `beforeInput` how the page had ended
-   * until then. It then waits for the request's wait condition, if any
-   * (`ready`). All of it ends by `deadline`, and the page is read and judged
-   * again; one whose condition does not hold by then fails with `NotReady`,
-   * and an action fails as `Action.Prepared` says. The page's Screenshot,
-   * when the request asks for one, is taken last, of the document it returns,
-   * and of a block only when the request asks for the page the site refused
-   * (`blockedPage`); a document that replaces it meanwhile is waited for
-   * until `deadline` too, and runs the actions if they have not run.
+   * block's Verdict to the new page's. With Humanize and a first click,
+   * typing or scroll, the first judgement waits for the person's pause before
+   * that action, and for any document the page goes to meanwhile, so that it
+   * reads the page that input then reaches. A page that is then no block runs
+   * the request's actions, if any: as the first that sends input begins it, as
+   * `Action.Prepared` says, after any pause before it, it tells `plan` that
+   * input begins and gives `beforeInput` how the page had ended until then. It
+   * then waits for the request's wait condition, if any (`ready`). All of it
+   * ends by `deadline`, and the page is read and judged again; one whose
+   * condition does not hold by then fails with `NotReady`, and an action fails
+   * as `Action.Prepared` says. The page's Screenshot, when the request asks for
+   * one, is taken last, of the document it returns, and of a block only when
+   * the request asks for the page the site refused (`blockedPage`); a document
+   * that replaces it meanwhile is waited for until `deadline` too, and runs the
+   * actions if they have not run.
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
@@ -3458,6 +3515,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // block during its capture.
     let acted = false
     let scripts: ReadonlyArray<ScriptResult> = []
+    // The document judged right after the pause before the first action, when it was taken then (`pauseFirst`) and
+    // that judgement lets the actions run (`pauseCreditedTo`): the one document whose first action takes no pause of
+    // its own. Any other takes its own, as does a document the Retry Rules' wait clears, even one restored under the
+    // block's own loader.
+    let pausedOn: Protocol.Network.LoaderId | undefined
     const act = Effect.fn("Fetcher.act")(function*(page: Read, clearedAfterMs: number | undefined) {
       if (actions === undefined || acted) return page
       acted = true
@@ -3474,7 +3536,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
               ...(clearedAfterMs === undefined ? {} : { clearedAfterMs })
             })
           )
-        )
+        ),
+        { paused: pausedOn !== undefined && page.navigation.loaderId === pausedOn }
       )
       // The document the actions left, which may be another, a PDF or a block among them.
       return yield* judged(request, opened, keep)
@@ -3485,7 +3548,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // drawn stays refused (`withScreenshot`).
     const { taken, blockedFor } = yield* Effect.raceFirst(
       Effect.gen(function*() {
+        // With Humanize and a first click, typing or scroll, the person's pause before that action is taken before the
+        // page is judged, so that what the Verdict reads, and the Retry Rules act on, is the page that input then
+        // reaches. A document other than the one the navigation ended on, which the page went to after it or during
+        // the pause, is waited for as a page's own navigation is, until its network goes quiet.
+        const pauseFirst = actions?.pauseFirst
+        const paused = pauseFirst !== undefined &&
+          (yield* pauseBeforeJudging(opened.snapshot, pauseFirst, navigation.loaderId, deadline))
         let read = yield* judged(request, opened, keep)
+        pausedOn = pauseCreditedTo(paused, read)
         const timing = isBlock(read.verdict) ? yield* Stopwatch.start : undefined
         // A check in a frame of another site can pass after the page's own
         // network has gone quiet, where the navigation ends; the page then
@@ -3905,10 +3976,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // The actions, telling which has begun and when all have ended.
       const followed: Action.Prepared | undefined = actions === undefined ? undefined : {
         ...actions,
-        run: (actionsDeadline, beforeInputRuns) =>
-          actions.run(actionsDeadline, beforeInputRuns, (index, reached) => {
-            running = index
-            sentInput = reached === "sent"
+        run: (actionsDeadline, beforeInputRuns, options) =>
+          actions.run(actionsDeadline, beforeInputRuns, {
+            ...options,
+            onStep: (index, reached) => {
+              running = index
+              sentInput = reached === "sent"
+            }
           }).pipe(Effect.tap(() =>
             Effect.sync(() => {
               actionsEnded = true

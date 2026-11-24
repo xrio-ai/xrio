@@ -7,6 +7,7 @@ import {
   CdpConnectionClosed,
   type CdpError,
   type Connection,
+  Humanize,
   Page,
   Scopes,
   Targets,
@@ -103,6 +104,13 @@ export interface FreshOptions {
    * Exit IP.
    */
   readonly countUsage?: (usage: SessionUsage) => Effect.Effect<void>
+  /**
+   * Whether its pages' dialogs wait before their answers, as a person reads
+   * one, the request's `humanize`: as `Humanize.dialogWaits` says, for the
+   * Session's pages and pop-ups together, in the order the browser opened
+   * them. Without it, each is answered at once.
+   */
+  readonly humanize?: boolean
 }
 
 /** What a Session has used so far, which a Fetch's cost counts. */
@@ -1022,8 +1030,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           (reason) => warn("The Session keeps the browser's own timezone", reason)
         )
         : undefined
-      // A pop-up a click opens may share its opener's process, which its dialog would hold.
-      yield* Page.answerPopUpDialogs(targets, browserContext)
+      const dialogWait = freshOptions.humanize === true ? yield* Humanize.dialogWaits() : undefined
+      // A pop-up a click opens may share its opener's process, which its dialog would hold. Its pages' dialogs
+      // are answered by the same answerer, so that they and the pop-ups' take the Session's waits in the order
+      // the browser opened them.
+      const dialogs = yield* Page.answerPopUpDialogs(targets, browserContext, dialogWait)
       const followed = yield* targets.follow(browserContext)
       if (requested !== undefined && exitCountry !== requested) {
         yield* exitCountry === undefined
@@ -1041,10 +1052,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
       // A page given its timezone through DevTools is frozen before it closes,
       // so that none of its timers runs once its attachments have ended.
-      const openPage = Page.open(
-        browserContext,
-        timezoneGiven === undefined ? {} : { beforeClose: timezoneGiven.beforeClose }
-      ).pipe(
+      const openPage = Page.open(browserContext, {
+        ...(timezoneGiven === undefined ? {} : { beforeClose: timezoneGiven.beforeClose }),
+        dialogs
+      }).pipe(
         Effect.withSpan("Session.openPage", { attributes: { "session.id": id } })
       )
 

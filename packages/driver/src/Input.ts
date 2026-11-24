@@ -1360,7 +1360,7 @@ export interface ScrollOptions {
   /**
    * The element the pointer is over as it scrolls, which scrolls the first
    * box under it that can scroll, the page's included; by default the
-   * viewport's center, or with Humanize a point in its middle third.
+   * viewport's center, with Humanize or without.
    */
   readonly over?: ElementSelector
 }
@@ -1444,14 +1444,15 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * `y`. The page reads each event at the pointer's place, one notch in its
  * legacy `wheelDelta`. Without Humanize, the notches come at once, and the
  * last is cut short, so that the page scrolls `x` and `y`. With it, the
- * pointer travels as for a click, to a point of the viewport's middle third
- * without `over`, and the wheel turns whole notches, the nearest number to
- * the distance, at least one, in turns of the finger through both axes'
- * notches, as `notchPauses` says, so that the wheel pauses as it goes from
- * one axis to the other. A scroll over `over` ends with it in view: should
- * the wheel have taken it out of view, it is scrolled back into view as for
- * a click, which changes nothing when it is in view, unless it has gone, as
- * it has with a document the page has left since.
+ * pointer travels as for a click, to the viewport's center without `over`,
+ * as to a target a third of its shorter side across, and the wheel turns
+ * whole notches, the nearest number to the distance, at least one, in turns
+ * of the finger through both axes' notches, as `notchPauses` says, so that
+ * the wheel pauses as it goes from one axis to the other. A scroll over
+ * `over` ends with it in view: should the wheel have taken it out of view,
+ * it is scrolled back into view as for a click, which changes nothing when
+ * it is in view, unless it has gone, as it has with a document the page has
+ * left since.
  *
  * A device's notches within a turn of the wheel keep to the box the first
  * took, so that a box at its end stops the scroll. Each of these notches is
@@ -1510,14 +1511,18 @@ export const scroll = Effect.fn("Input.scroll")(
 )
 
 /**
- * Where a scroll with no element turns the wheel: at the viewport's center
- * without Humanize, and with it at a point of its middle third, a third of
- * its shorter side across, the viewport read once.
+ * Where a scroll with no element turns the wheel: at the viewport's center,
+ * with Humanize or without, as the contract says, so that the wheel's events
+ * go to the same point either way, as on a page of two panes, where a point
+ * off center could be over the other pane. Which boxes they scroll, each way,
+ * is as the contract says. With Humanize the pointer travels there as to a
+ * target a third of the viewport's shorter side across. The viewport is read
+ * once.
  */
-const overViewport = Effect.fn("Input.overViewport")(function*(page: Page.Page, humanize: boolean) {
+const overViewport = Effect.fn("Input.overViewport")(function*(page: Page.Page) {
   const viewport = yield* viewportOf(page)
   const destination: Destination = {
-    point: yield* pointInViewport(viewport, humanize ? 1 / 3 : 0),
+    point: yield* pointInViewport(viewport, 0),
     width: Math.min(viewport.width, viewport.height) / 3,
     pixel: viewport.pixel
   }
@@ -1537,7 +1542,7 @@ const scrollAimed = Effect.fn("Input.scrollAimed")(
     // Where the wheel turns: over the element, as `moveOnto` moves there, or over the viewport.
     let point: Point
     if (aimed === undefined) {
-      const destination = yield* overViewport(page, humanize)
+      const destination = yield* overViewport(page)
       yield* moveTo(hand, destination)
       point = destination.point
     } else {

@@ -1856,6 +1856,23 @@ describe("Input with Humanize", () => {
       }
     }))
 
+  it.live("turns the wheel of a scroll with no element at the viewport's center, with Humanize or without", () =>
+    Effect.gen(function*() {
+      // So that, on a page of two panes, the wheel reaches the pane at the center, whatever the draws.
+      for (const humanize of [false, true]) {
+        for (const seed of ["center-1", "center-2", "center-3", "center-4", "center-5"]) {
+          const received = yield* onFakePage(
+            humanize,
+            (hand, world) => Input.scroll(hand, world, down(240, 120)),
+            seed
+          )
+          const turns = received.filter(({ params }) => params["type"] === "mouseWheel").map(mouse)
+          assert.isAtLeast(turns.length, 1, seed)
+          for (const { x, y } of turns) assert.deepStrictEqual([x, y], [400, 300], `${String(humanize)} ${seed}`)
+        }
+      }
+    }))
+
   it.live("types at a typist's varying pace, Shift down only around the keys that need it", () =>
     Effect.gen(function*() {
       const received = yield* onFakePage(true, (hand) => Input.typeText(hand, "Hi, WORLD é."), "typing")

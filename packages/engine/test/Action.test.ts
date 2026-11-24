@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio/content"
 import { type Action as ActionRequest } from "@xrio/contract"
 import { Page } from "@xrio/driver"
-import { Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Random, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as Action from "../src/Action.ts"
 import { type Emit, makeStandIn, type Received, Refusal } from "./StandIn.ts"
@@ -67,14 +67,26 @@ type AfterClick = "commits" | "neverCommits"
  * another document: one that `commits` as the click is released, and loads
  * and goes quiet, or one that `neverCommits`, which the page asks for and
  * the browser never answers for, holding every read of the frame. Either
- * way, the browser never answers whether the new document is active.
+ * way, the browser never answers whether the new document is active. Each
+ * input command the page receives goes on `sent`, by its method, and on
+ * `timed`, by its type, with when it came on Effect's clock.
  */
-const clickedPage = (afterClick: AfterClick) =>
+const clickedPage = (
+  afterClick: AfterClick,
+  sent: Array<string> = [],
+  timed: Array<{ readonly type: string; readonly at: number }> = []
+) =>
   Effect.gen(function*() {
     let clicked = false
     let reported = false
     const answer = (command: Received, emit: Emit) =>
       Effect.gen(function*() {
+        if (command.method.startsWith("Input.")) {
+          sent.push(command.method)
+          const { params } = command
+          const type = typeof params === "object" && params !== null && "type" in params ? String(params.type) : ""
+          timed.push({ type, at: yield* Clock.currentTimeMillis })
+        }
         if (command.method === "Page.getNavigationHistory") return undefined
         if (command.method === "Page.getFrameTree") {
           if (!reported) {
@@ -159,16 +171,22 @@ const crashingPage = (at: CrashAt) =>
 
 /**
  * Prepares `actions` on the page, its document read through the driver's
- * snapshot of it, for a Fetch that ends at `closeBy`, by default far off.
+ * snapshot of it, for a Fetch that ends at `closeBy`, by default far off,
+ * with Humanize should `humanize` say so, by default without.
  */
-const prepared = (page: Page.Page, actions: ReadonlyArray<ActionRequest>, closeBy = Number.MAX_SAFE_INTEGER) =>
+const prepared = (
+  page: Page.Page,
+  actions: ReadonlyArray<ActionRequest>,
+  closeBy = Number.MAX_SAFE_INTEGER,
+  humanize = false
+) =>
   Effect.gen(function*() {
     const snapshot = yield* Page.observeDocument(page)
     return yield* Action.prepare(
       page,
       snapshot,
       actions,
-      "windows",
+      { os: "windows", humanize },
       first.url,
       yield* Content.Content,
       closeBy,
@@ -297,7 +315,7 @@ describe("Action", () => {
       const steps: Array<string> = []
       const startedAt = yield* Clock.currentTimeMillis
       yield* Effect.flip(
-        actions.run(startedAt + 300, Effect.void, (index, reached) => steps.push(`${index} ${reached}`))
+        actions.run(startedAt + 300, Effect.void, { onStep: (index, reached) => steps.push(`${index} ${reached}`) })
       )
       // Sent as the code went out, then not, as the browser said it never ran, and the world made again never answered.
       assert.deepStrictEqual(steps, ["0 began", "0 sent", "0 began"])
@@ -385,6 +403,83 @@ describe("Action", () => {
       assert.isBelow((yield* Clock.currentTimeMillis) - startedAt, 1_000)
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
+  it.effect("sends no input when a Humanized action's pause outlasts the action's time", () =>
+    Effect.gen(function*() {
+      const sent: Array<string> = []
+      const page = yield* clickedPage("commits", sent)
+      const actions = yield* prepared(page, [click], Number.MAX_SAFE_INTEGER, true)
+      // 300 ms, where the pause before an action takes at least 500: by 400 ms, before any pause could have ended,
+      // the action has run out of time, with no input sent.
+      const running = yield* actions.run((yield* Clock.currentTimeMillis) + 300, Effect.void).pipe(
+        Effect.flip,
+        Effect.forkScoped
+      )
+      yield* TestClock.adjust("400 millis")
+      for (let turn = 0; turn < 50 && running.pollUnsafe() === undefined; turn++) yield* Effect.yieldNow
+      const ended = running.pollUnsafe()
+      assert.isTrue(ended !== undefined && Exit.isSuccess(ended) && ended.value._tag === "ActionOutOfTime")
+      assert.deepStrictEqual(sent, [])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.effect("leaves the pause before a first click, typing or scroll to the caller with Humanize, which then takes none", () =>
+    Effect.gen(function*() {
+      const scroll: ActionRequest = { type: "scroll", x: 0, y: 100 }
+      const wait: ActionRequest = { type: "wait", for: { type: "time", ms: 100 } }
+      // A pause for the caller only with Humanize, and only when the first action is one a person pauses before: not a
+      // wait or a script.
+      const offered = (humanize: boolean, actions: ReadonlyArray<ActionRequest>) =>
+        Effect.gen(function*() {
+          // A page whose world parses a script's code, for a script among the actions.
+          const page = actions.some((action) => action.type === "script")
+            ? (yield* heldPage()).page
+            : yield* clickedPage("commits")
+          return (yield* prepared(page, actions, Number.MAX_SAFE_INTEGER, humanize)).pauseFirst !== undefined
+        })
+      assert.deepStrictEqual(
+        [
+          yield* offered(true, [click]),
+          yield* offered(true, [scroll]),
+          yield* offered(true, [wait, click]),
+          yield* offered(true, [{ type: "script", code: "return 1" }, click]),
+          yield* offered(false, [click])
+        ],
+        [true, true, false, false, false]
+      )
+      // Told it was taken, a scroll moves the pointer within 300 ms, where its own pause would take 500 at least.
+      const sent: Array<string> = []
+      const page = yield* clickedPage("commits", sent)
+      const actions = yield* prepared(page, [scroll], Number.MAX_SAFE_INTEGER, true)
+      const running = yield* actions.run((yield* Clock.currentTimeMillis) + 10_000, Effect.void, { paused: true }).pipe(
+        Effect.forkScoped
+      )
+      for (let ms = 0; ms < 300 && !sent.includes("Input.dispatchMouseEvent"); ms += 10) {
+        yield* TestClock.adjust("10 millis")
+        for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow
+      }
+      assert.include(sent, "Input.dispatchMouseEvent")
+      yield* Fiber.interrupt(running)
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.effect("pauses before a Humanized scroll, then moves the pointer along a path, on the test's clock", () =>
+    Effect.gen(function*() {
+      const timed: Array<{ readonly type: string; readonly at: number }> = []
+      const page = yield* clickedPage("commits", [], timed)
+      const actions = yield* prepared(page, [{ type: "scroll", x: 0, y: 100 }], Number.MAX_SAFE_INTEGER, true)
+      const startedAt = yield* Clock.currentTimeMillis
+      const running = yield* actions.run(startedAt + 60_000, Effect.void).pipe(Effect.forkScoped)
+      // The pause, of 2 s at most, and the pointer's travel to the viewport's center, the clock turned 10 ms at a time.
+      for (let ms = 0; ms < 3_000; ms += 10) {
+        yield* TestClock.adjust("10 millis")
+        for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow
+      }
+      yield* Fiber.interrupt(running)
+      const moves = timed.filter(({ type }) => type === "mouseMoved").map(({ at }) => at - startedAt)
+      // A pause of 500 ms at least before the first move, to where the pointer enters the page, and then a path of
+      // more moves, not a jump: the seed puts that entry far from the viewport's center, 13 moves away.
+      assert.isAtLeast(moves[0] ?? 0, 500)
+      assert.isAtLeast(moves.length, 4)
+    }).pipe(Effect.scoped, Effect.provide(Content.layer), Random.withSeed("a pointer far from the center")))
+
   it.live("tells as each action begins, and as a click has sent its input, in that order", () =>
     Effect.gen(function*() {
       const page = yield* clickedPage("commits")
@@ -393,7 +488,7 @@ describe("Action", () => {
       yield* actions.run(
         (yield* Clock.currentTimeMillis) + 500,
         Effect.void,
-        (index, reached) => void told.push(`${index} ${reached}`)
+        { onStep: (index, reached) => void told.push(`${index} ${reached}`) }
       )
       assert.deepStrictEqual(told, ["0 began", "0 sent"])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
@@ -449,7 +544,7 @@ describe("Action", () => {
         const running = yield* Effect.forkChild(actions.run(
           (yield* Clock.currentTimeMillis) + 5_000,
           Effect.void,
-          (index, step) => void told.push(`${index} ${step}`)
+          { onStep: (index, step) => void told.push(`${index} ${step}`) }
         ))
         yield* Deferred.await(reached)
         assert.deepStrictEqual(told, expected, name)
@@ -500,7 +595,7 @@ describe("Action", () => {
         const running = yield* Effect.forkChild(actions.run(
           (yield* Clock.currentTimeMillis) + 5_000,
           Effect.void,
-          (index, step) => void told.push(`${index} ${step}`)
+          { onStep: (index, step) => void told.push(`${index} ${step}`) }
         ))
         yield* Deferred.await(reached)
         assert.deepStrictEqual(told, expected, name)
@@ -571,12 +666,56 @@ describe("Action", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
-  it.live("ends with PageCrashed when the renderer crashes as input begins, though the deadline passes before the step", () =>
+  it.effect("ends with PageCrashed, before any input's bookkeeping, when the renderer crashes in the pause before a click", () =>
+    Effect.gen(function*() {
+      // With the click first, and after a wait of 100 ms; the crash comes 200 ms into the click's pause, which takes
+      // at least 500, as the test's clock reads it.
+      const cases: ReadonlyArray<readonly [string, ReadonlyArray<ActionRequest>, number]> = [
+        ["a click first", [click], 0],
+        ["a click after a wait", [{ type: "wait", for: { type: "time", ms: 100 } }, click], 100]
+      ]
+      for (const [name, actions, waitMs] of cases) {
+        const { crash, page } = yield* crashingPage("whenTold")
+        const run = yield* prepared(page, actions, Number.MAX_SAFE_INTEGER, true)
+        let inputBegun = false
+        const steps: Array<string> = []
+        const running = yield* run.run(
+          (yield* Clock.currentTimeMillis) + 5_000,
+          Effect.sync(() => {
+            inputBegun = true
+          }),
+          { onStep: (index, reached) => steps.push(`${index} ${reached}`) }
+        ).pipe(Effect.flip, Effect.forkScoped)
+        if (waitMs > 0) {
+          yield* TestClock.adjust(`${waitMs} millis`)
+          for (let turn = 0; turn < 50; turn++) yield* Effect.yieldNow
+        }
+        yield* TestClock.adjust("200 millis")
+        for (let turn = 0; turn < 50; turn++) yield* Effect.yieldNow
+        // The click has begun and has not reached its press, and its input has not begun.
+        const clickAt = actions.length - 1
+        assert.deepStrictEqual(
+          [running.pollUnsafe(), inputBegun, steps.at(-1)],
+          [undefined, false, `${clickAt} began`],
+          name
+        )
+        yield* crash
+        for (let turn = 0; turn < 50 && running.pollUnsafe() === undefined; turn++) yield* Effect.yieldNow
+        const ended = running.pollUnsafe()
+        assert.deepStrictEqual(
+          [ended !== undefined && Exit.isSuccess(ended) ? ended.value._tag : "", inputBegun],
+          ["PageCrashed", false],
+          name
+        )
+      }
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.live("ends with PageCrashed when the renderer crashes as the first input's bookkeeping runs, past the deadline", () =>
     Effect.gen(function*() {
       const { crash, page } = yield* crashingPage("whenTold")
       const run = yield* prepared(page, [click])
       const deadline = (yield* Clock.currentTimeMillis) + 500
-      // The crash comes after the check before the step, and the deadline passes before the step begins.
+      // The crash comes inside the step, as its input begins, and the bookkeeping holds the step past the deadline.
       const error = yield* Effect.flip(
         run.run(deadline, Effect.andThen(crash, Effect.sleep("700 millis")))
       )

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Clock, Effect } from "effect"
+import { Blocked } from "@xrio/contract"
+import { Clock, Effect, Random } from "effect"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks } from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
-import { executablePath, fetcherLayer, lateMs, loggedIn, makeActingSite, request } from "./Fetchers.ts"
+import { executablePath, fetcherLayer, lateMs, loggedIn, makeActingSite, recordedIn, request } from "./Fetchers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // The Fetcher's tests with a browser of the request's actions. What they share
@@ -15,6 +16,168 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
     (it) => {
+      it.effect("sends the actions' input at a person's pace by default: paths, varying keys, notches and pauses", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          // The pace's draws seeded, and what is checked of them wide enough to hold on a slow machine.
+          const { data } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/recording`,
+              formats: ["rawHtml"],
+              timeoutMs: 60_000 * timeScale,
+              actions: [
+                { type: "click", selector: "#button" },
+                { type: "type", selector: "#q", text: "Hello there" },
+                { type: "scroll", y: 250 },
+                { type: "click", selector: "#button" }
+              ]
+            })
+          ).pipe(Random.withSeed("a person's pace"))
+          const recorded = recordedIn(data.rawHtml)
+          const presses = recorded.flatMap(({ type }, index) => type === "pointerdown" ? [index] : [])
+          // Three clicks, the typing's among them, each after the pointer traveled to it, its moves counted from the last
+          // press or wheel event before it, so that the scroll's own trip is not counted: one or more, as a slow
+          // machine can skip every place along a path but the last. The path itself is checked on a test clock, in the
+          // driver's tests.
+          assert.lengthOf(presses, 3)
+          for (const [nth, press] of presses.entries()) {
+            const since = recorded.slice(0, press).findLastIndex(({ type }) =>
+              type === "pointerdown" || type === "wheel"
+            )
+            const moves = recorded.slice(since + 1, press).filter(({ type }) => type === "pointermove")
+            assert.isAtLeast(moves.length, 1, `moves before press ${nth}`)
+          }
+          // Keys a typist's varying gaps apart, never all alike and none faster than a person's.
+          const keys = recorded.filter(({ type }) => type === "keydown")
+          assert.strictEqual(keys.map(({ detail }) => detail).filter((key) => key !== "Shift").join(""), "Hello there")
+          const typed = keys.filter(({ detail }) => detail !== "Shift")
+          const gaps = typed.slice(1).map(({ at }, index) => at - (typed[index]?.at ?? 0))
+          for (const gap of gaps) assert.isAtLeast(gap, 30)
+          assert.isAtLeast(new Set(gaps).size, 3)
+          // The wheel in whole notches of the Session's system, 40, 100 or 120 pixels, none of which divides 250: as
+          // many as come within half a notch of it.
+          const wheels = recorded.filter(({ type }) => type === "wheel").map(({ detail }) => Number(detail))
+          const notch = wheels[0] ?? 0
+          assert.include([40, 100, 120], notch)
+          assert.deepStrictEqual(wheels, Array.from({ length: Math.round(250 / notch) }, () => notch))
+          // A pause before each action: the pointer rests after a click, and after the typing, before it moves on.
+          const restAfter = (index: number) => {
+            const next = recorded.slice(index + 1).find(({ type }) => type === "pointermove")
+            return (next?.at ?? 0) - (recorded[index]?.at ?? 0)
+          }
+          assert.isAtLeast(restAfter(presses[0] ?? 0), 400)
+          assert.isAtLeast(restAfter(recorded.findLastIndex(({ type }) => type === "keydown")), 400)
+          // And after the scroll's last notch, before the last click: a pause has a floor no slow machine shortens.
+          assert.isAtLeast(restAfter(recorded.findLastIndex(({ type }) => type === "wheel")), 400)
+        }))
+
+      it.effect("judges again a page that went to another document during the pause before its first click", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          // The page goes to a refusal while the click's pause runs: the refusal is judged before any input, and the
+          // click never reaches it.
+          const failed = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/goes-to-refusal`,
+                formats: ["rawHtml"],
+                blockedPage: true,
+                retryRules: { maxAttempts: 1 },
+                timeoutMs: 30_000 * timeScale,
+                actions: [{ type: "click", selector: "#button" }]
+              })
+            ).pipe(Random.withSeed("pause 0"))
+          )
+          assert.strictEqual(failed._tag, "Blocked", failed.message)
+          const refused = failed instanceof Blocked ? failed.page?.rawHtml : undefined
+          assert.include(refused ?? "", "Access denied")
+          assert.deepStrictEqual(recordedIn(refused).filter(({ type }) => type === "pointerdown"), [])
+        }))
+
+      it.effect("pauses before the first click again on a page that cleared a block during the Retry Rules' wait", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          // A refusal that replaces itself with the recording page 6 s after load, once it has been judged, as a check
+          // in the browser does once it passes. The pause taken before the refusal was judged is taken again on the
+          // page that cleared, so the pointer first moves there 500 ms of quiet after its load, and that pause, of
+          // 500 ms at least, after it: a second in, where without it the pointer moves as soon as the page is judged,
+          // about 600 ms in.
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/refused-to-recording`,
+              formats: ["rawHtml"],
+              timeoutMs: 60_000 * timeScale,
+              actions: [{ type: "click", selector: "#button" }]
+            })
+          ).pipe(Random.withSeed("a page that clears"))
+          assert.strictEqual(data.url, `${origin}/recording`)
+          // The first move that takes the pointer somewhere: the browser itself moves it where it stands as a new page
+          // comes under it.
+          const moves = recordedIn(data.rawHtml).filter(({ type }) => type === "pointermove")
+          const firstMove = moves.find(({ detail }) => detail !== moves[0]?.detail)
+          assert.isAtLeast(
+            firstMove?.at ?? 0,
+            1_000,
+            JSON.stringify({ attempts: meta.attempts, verdict: meta.verdict, recorded: recordedIn(data.rawHtml) })
+          )
+        }))
+
+      it.effect("sends the actions' input at once with humanize false: one move to each click, the exact distance", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          const { data } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/recording`,
+              formats: ["rawHtml"],
+              timeoutMs: 30_000 * timeScale,
+              humanize: false,
+              actions: [{ type: "click", selector: "#button" }, { type: "scroll", y: 250 }]
+            })
+          )
+          const recorded = recordedIn(data.rawHtml)
+          // One press, and one move before it.
+          assert.lengthOf(recorded.filter(({ type }) => type === "pointerdown"), 1)
+          const press = recorded.findIndex(({ type }) => type === "pointerdown")
+          assert.lengthOf(recorded.slice(0, press).filter(({ type }) => type === "pointermove"), 1)
+          const wheels = recorded.filter(({ type }) => type === "wheel").map(({ detail }) => Number(detail))
+          assert.strictEqual(wheels.reduce((sum, delta) => sum + delta, 0), 250)
+        }))
+
+      it.effect("answers a Session's first dialogs after a person's pause, by default, within its bound, and at once with humanize false", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          // By default, with `humanize` left out, and with `false`, the draws seeded. What the page measures holds
+          // the browser's own time to hand each dialog over and take its answer too, so the bounds leave room for it;
+          // the waits' budget itself is checked on a test clock, in the driver's `Humanize.test.ts`.
+          const held = (humanize: false | undefined) =>
+            Effect.gen(function*() {
+              const { data } = yield* fetcher.fetch(
+                yield* request({
+                  url: `${origin}/alerts`,
+                  formats: ["rawHtml"],
+                  timeoutMs: 30_000 * timeScale,
+                  ...(humanize === undefined ? {} : { humanize })
+                })
+              ).pipe(Random.withSeed("a dialog's pause"))
+              return (/<p id="held">([^<]*)<\/p>/.exec(data.rawHtml ?? "")?.[1] ?? "").split(" ").map(Number)
+            })
+          const paced = yield* held(undefined)
+          assert.lengthOf(paced, 4)
+          assert.isAtLeast(paced[0] ?? 0, 790)
+          // The first three wait 5 seconds at most in all, with a second's room for a slow machine; the fourth not at
+          // all.
+          assert.isAtMost((paced[0] ?? 0) + (paced[1] ?? 0) + (paced[2] ?? 0), 5_000 + 1_000)
+          assert.isBelow(paced[3] ?? 0, 790)
+          const atOnce = yield* held(false)
+          assert.lengthOf(atOnce, 4)
+          for (const ms of atOnce) assert.isBelow(ms, 790)
+        }))
+
       it.effect("runs each action as trusted input, in order, and reads the page they left", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
@@ -286,7 +449,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
           const { origin, received } = yield* makeActingSite
-          // The late button is not there yet: an action does not wait for its element.
+          // The late button is not there yet: an action does not wait for its element. At once, so that the
+          // pauses of a person's pace do not outlast the button's lateness.
           const cases = [
             [
               "/acting?case=absent",
@@ -303,7 +467,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           for (const [path, action, message] of cases) {
             const error = yield* Effect.flip(
               fetcher.fetch(
-                yield* request({ url: `${origin}${path}`, actions: [{ type: "click", selector: "#button" }, action] })
+                yield* request({
+                  url: `${origin}${path}`,
+                  humanize: false,
+                  actions: [{ type: "click", selector: "#button" }, action]
+                })
               )
             )
             assert.deepStrictEqual(
@@ -408,6 +576,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               url: `${origin}/acting?case=pop-up`,
               formats: ["rawHtml"],
               timeoutMs,
+              // At once, so that what the time below measures is the dialog's answer, not a person's pace.
+              humanize: false,
               actions: [{ type: "click", selector: "#pop-up" }, { type: "click", selector: "#button" }]
             })
           )

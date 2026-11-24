@@ -8,7 +8,7 @@ import {
   type PersonaOs,
   type ScriptResult
 } from "@xrio/contract"
-import { Input, IsolatedWorld, Page } from "@xrio/driver"
+import { Humanize, Input, IsolatedWorld, Page } from "@xrio/driver"
 import { Clock, Duration, Effect, Option, Schema, type Scope } from "effect"
 import { Buffer } from "node:buffer"
 import * as HeldRead from "./HeldRead.ts"
@@ -52,6 +52,23 @@ export class InvalidScript extends Schema.TaggedError<InvalidScript>()("InvalidS
    */
   reason: Schema.String
 }) {}
+
+/** The actions a person pauses before, with `humanize`. */
+const paced: ReadonlySet<Action["type"]> = new Set(["click", "type", "scroll"])
+
+/** How a page's input is sent. */
+export interface InputOptions {
+  /** The operating system the Session presents, whose wheel's notch a scroll turns in. */
+  readonly os: PersonaOs
+  /**
+   * Whether input goes at a person's pace, the request's `humanize`: a
+   * pause of `Humanize.beforeAction` before each `click`, `type` and
+   * `scroll`, the hand's move to the keyboard before typing, and the
+   * driver's pace for each move, key and notch, its landing tested in the
+   * driver's world.
+   */
+  readonly humanize: boolean
+}
 
 /** The page's document, as a snapshot reads it. */
 type Document = Effect.Success<ReturnType<Page.CurrentDocument>>
@@ -115,9 +132,28 @@ interface Step {
    * time. `reached` is told `sent`, for one that sends input, just before
    * what changes the page goes to it: the press, or the scroll's first notch,
    * once the pointer is where it acts; a script's code, as the driver sends
-   * it, and `began` again should the driver find that code never ran.
+   * it, and `began` again should the driver find that code never ran. With
+   * `paused`, the person's pause before it has been taken already, as
+   * `Prepared.pauseFirst` says, and it takes none of its own. `begins` runs,
+   * in one step a stop cannot split: for a click, typing or scroll, after its
+   * pause and the read of the document it goes to, as it hands the action to
+   * the driver, which then looks up its element, if any; for a script, as it
+   * starts.
    */
-  readonly run: (deadline: number, reached: (state: "began" | "sent") => void) => Effect.Effect<boolean, StepError>
+  readonly run: (
+    deadline: number,
+    reached: (state: "began" | "sent") => void,
+    paused: boolean,
+    begins: Effect.Effect<void>
+  ) => Effect.Effect<boolean, StepError>
+}
+
+/** What `Prepared.run` is told besides its deadline and `beforeInput`. */
+interface RunOptions {
+  /** Told of each action's index as it begins, and as one that sends input sends it, as `run` says. */
+  readonly onStep?: (index: number, reached: "began" | "sent") => void
+  /** Whether the caller took `pauseFirst`, so that the first action takes no pause of its own. */
+  readonly paused?: boolean
 }
 
 /** The actions of a request, prepared on its page before the page is asked for. */
@@ -133,28 +169,40 @@ export interface Prepared {
    */
   readonly scripts: () => ReadonlyArray<ScriptResult>
   /**
+   * With `humanize`, the person's pause before the first action, when that
+   * is a `click`, a `type` or a `scroll`, for the caller to take before it
+   * judges the page the actions start on, so that what the Verdict reads is
+   * the page that input then reaches; `run` is then told `paused`. Otherwise
+   * none, and the pause, if any, is taken in the action: after a `wait`
+   * first, the Verdict is read before the waits, with Humanize or without.
+   */
+  readonly pauseFirst: Effect.Effect<void> | undefined
+  /**
    * Runs the actions in order, each by `deadline`, in milliseconds since the
    * epoch, and returns what their scripts returned, in order; it runs them
-   * once. `beforeInput` runs once, before the first action that sends input
-   * to the page, a script included, and `onStep`, if given, with each
-   * action's index as it begins (`began`) and, for one that sends input, just
-   * before what changes the page goes to it (`sent`): a click's press or a
-   * scroll's first notch, the pointer moved there; for typing, after the
-   * click that focuses its element, its first character, as a key, after any
-   * Shift that key needs, or as text no key types, as `é`; for a script, its
-   * code, as the driver sends it, and `began` again should it find that the
-   * code never ran. `onStep` is called as each happens, in the same step, and
-   * must neither wait nor fail. Fails with `ActionFailed` for an action whose element is not there
-   * or cannot be aimed at, and for a script that throws or whose value cannot
-   * be returned; with `ActionOutOfTime` for one that does not end by
-   * `deadline`, a script still running being stopped as the scope closes;
-   * and with `PageCrashed` as soon as the page's renderer
-   * has crashed.
+   * once. `beforeInput` runs at most once, as the first action that sends input
+   * to the page, a script included, begins it, as `Step.run` says: for a click,
+   * typing or scroll, after its pause, so that a renderer that crashes during
+   * that pause has had no input, and not at all should that action run out of
+   * time first; and `onStep`, if given, with each action's index as it begins
+   * (`began`) and, for one that sends input, just before what changes the page
+   * goes to it (`sent`): a click's press or a scroll's first notch, the pointer
+   * moved there; for typing, after the click that focuses its element, its
+   * first character, as a key, after any Shift that key needs, or as text no
+   * key types, as `é`; for a script, its code, as the driver sends it, and
+   * `began` again should it find that the code never ran. `onStep` is called as
+   * each happens, in the same step, and must neither wait nor fail. Fails with
+   * `ActionFailed` for an action whose element is not there or cannot be aimed
+   * at, and for a script that throws or whose value cannot be returned; with
+   * `ActionOutOfTime` for one that does not end by `deadline`, a script still
+   * running being stopped as the scope closes; and with `PageCrashed` as soon
+   * as the page's renderer has crashed. With `paused`, the caller has taken
+   * `pauseFirst`, and the first action takes no pause of its own.
    */
   readonly run: (
     deadline: number,
     beforeInput: Effect.Effect<void>,
-    onStep?: (index: number, reached: "began" | "sent") => void
+    options?: RunOptions
   ) => Effect.Effect<ReadonlyArray<ScriptResult>, StepError | ActionOutOfTime>
 }
 
@@ -223,30 +271,29 @@ const scriptFailed = (
 
 /**
  * Prepares `actions` on `page` before it is navigated, reading its document
- * through `snapshot`, for a Session that presents `os`, whose wheel's notch
- * a scroll turns in: each selector is read against the page's blank
- * document, so that one the browser cannot read fails at once, with
- * `InvalidSelector`, before the page is asked for; and each `wait` starts
- * watching its condition, so that a quiet network counts the page's requests
- * from its first on. `content` reads the page's text, as at `url`, for a
- * `wait` for text, from its HTML read up to `maxHtmlBytes`, past which a
- * check fails with `HtmlTooLarge`. Each script's code is parsed, never run,
- * in the isolated world its scripts share, on the blank document, so that
- * code the browser cannot read fails at once, with `InvalidScript`. It
- * watches for the renderer's crash from then on. No script of the Engine's
- * runs in the page's own world: input goes through the Input domain, the page
- * is read through the DOM domain, scripts run only in their isolated world,
- * and a scroll reads where the box it scrolls has gone in the driver's own
- * world, apart from the scripts'. The one exception is each world's making,
- * whose check reads a single global of a random name, changing nothing, and
- * can land in the page's own world only if the page goes to another site at
- * that moment. Once a script has begun, whatever runs in the renderer is
- * stopped, once, as the scope closes, which closes the page, the close
- * waiting for its commands' answers only until `closeBy`, when the Fetch
- * ends, read once their sends have started, and with none left, for neither:
- * a script can leave code behind, such as a timer's, that holds the renderer,
- * and every command to the page with it, those that close it included. With
- * nothing running, the stop changes nothing.
+ * through `snapshot`, its input sent as `input` says: each selector is read
+ * against the page's blank document, so that one the browser cannot read fails
+ * at once, with `InvalidSelector`, before the page is asked for; and each
+ * `wait` starts watching its condition, so that a quiet network counts the
+ * page's requests from its first on. `content` reads the page's text, as at
+ * `url`, for a `wait` for text, from its HTML read up to `maxHtmlBytes`, past
+ * which a check fails with `HtmlTooLarge`. Each script's code is parsed, never
+ * run, in the isolated world its scripts share, on the blank document, so that
+ * code the browser cannot read fails at once, with `InvalidScript`. It watches
+ * for the renderer's crash from then on. No script of the Engine's runs in the
+ * page's own world: input goes through the Input domain, the page is read
+ * through the DOM domain, scripts run only in their isolated world, and a
+ * scroll reads where the box it scrolls has gone, and with Humanize a click
+ * tests where it lands, in the driver's own world, apart from the scripts'. The
+ * one exception is each world's making, whose check reads a single global of a
+ * random name, changing nothing, and can land in the page's own world only if
+ * the page goes to another site at that moment. Once a script has begun,
+ * whatever runs in the renderer is stopped, once, as the scope closes, which
+ * closes the page, the close waiting for its commands' answers only until
+ * `closeBy`, when the Fetch ends, read once their sends have started, and with
+ * none left, for neither: a script can leave code behind, such as a timer's,
+ * that holds the renderer, and every command to the page with it, those that
+ * close it included. With nothing running, the stop changes nothing.
  */
 // Annotated, since the type TypeScript infers for it names a protocol type of
 // the driver's that no package exports.
@@ -254,7 +301,7 @@ export const prepare: (
   page: Page.Page,
   snapshot: Page.CurrentDocument,
   actions: ReadonlyArray<Action>,
-  os: PersonaOs,
+  input: InputOptions,
   url: string,
   content: Content.Content["Service"],
   closeBy: number,
@@ -265,7 +312,7 @@ export const prepare: (
   page: Page.Page,
   snapshot: Page.CurrentDocument,
   actions: ReadonlyArray<Action>,
-  os: PersonaOs,
+  input: InputOptions,
   url: string,
   content: Content.Content["Service"],
   closeBy: number,
@@ -275,12 +322,18 @@ export const prepare: (
   // for one, an input's or a read's, ends with the crash rather than at the
   // deadline.
   const crash = yield* Page.watchCrash(page, url)
-  // The driver's world in the page's main frame, where a scroll reads the room of the box it scrolls, apart from
-  // the world the page's scripts share, which their code could reach. Made in the page's scope, so that it closes
-  // with the page, not within an action's time, and sends nothing as it does.
-  const scrollWorld = yield* IsolatedWorld.make(page, { closesWithPage: true })
-  // The hand that sends the page's input, which keeps where it left the pointer from one action to the next.
-  const hand = yield* Input.makeHand(page, { humanize: false })
+  // The driver's world in the page's main frame, where a scroll watches where its notches go and a Humanized
+  // landing is tested, apart from the world the page's scripts share, which their code could reach. Made in the
+  // page's scope, so that it closes with the page, not within an action's time, and sends nothing as it does.
+  const driverWorld = yield* IsolatedWorld.make(page, { closesWithPage: true })
+  // The hand that sends the page's input, which keeps where it left the pointer from one action to the next, and
+  // with Humanize tests where it lands in that world.
+  const hand = yield* Input.makeHand(
+    page,
+    input.humanize ? { humanize: true, world: driverWorld } : { humanize: false }
+  )
+  // A person's pause before acting, and before typing the hand's move from the mouse to the keyboard.
+  const pause = (span: Humanize.Span) => input.humanize ? Humanize.pause(span) : Effect.void
   const steps: Array<Step> = []
   // The world the page's scripts share, made with the first, and what they return.
   let world: IsolatedWorld.IsolatedWorld | undefined
@@ -300,10 +353,24 @@ export const prepare: (
     ): Step => ({
       description,
       input: true,
-      run: Effect.fn("Action.input")(function*(deadline: number, reached: (state: "began" | "sent") => void) {
+      run: Effect.fn("Action.input")(function*(
+        deadline: number,
+        reached: (state: "began" | "sent") => void,
+        paused: boolean,
+        begins: Effect.Effect<void>
+      ) {
+        // A person's pause before acting, unless the caller took it, which the action's deadline bounds as it bounds
+        // the input; the document read after it, so that it is the one the input goes to.
+        const waited = yield* (paused ? Effect.void : pause(Humanize.beforeAction)).pipe(
+          Effect.timeoutOption(Duration.millis(Math.max(0, deadline - (yield* Clock.currentTimeMillis))))
+        )
+        if (Option.isNone(waited)) return false
         const read = yield* HeldRead.by(snapshot(), deadline)
         if (Option.isNone(read)) return false
         const before = read.value
+        // Input begins only now, as the action goes to the driver, so that a crash during the pause or the read
+        // leaves the attempt as one with none.
+        yield* Effect.uninterruptible(begins)
         const sent = yield* send(Effect.sync(() => reached("sent"))).pipe(
           Effect.catchTag(
             ["ElementUnavailable", "InputStuck"],
@@ -331,7 +398,10 @@ export const prepare: (
           `${name}, typing into ${Input.describe(action)}`,
           // Sent once the text starts to go, not while the click that focuses the element does.
           (dispatching) =>
-            Input.click(hand, action).pipe(Effect.andThen(Input.typeText(hand, action.text, dispatching)))
+            Input.click(hand, action).pipe(
+              Effect.andThen(pause(Humanize.handToKeyboard)),
+              Effect.andThen(Input.typeText(hand, action.text, dispatching))
+            )
         ))
         break
       }
@@ -346,10 +416,10 @@ export const prepare: (
         steps.push(inputStep(
           `${name}, a scroll${over === undefined ? "" : ` over ${Input.describe(over)}`}`,
           (dispatching) =>
-            Input.scroll(hand, scrollWorld, {
+            Input.scroll(hand, driverWorld, {
               x: Input.ScrollDistance.make(x),
               y: Input.ScrollDistance.make(y),
-              notch: wheelNotch[os],
+              notch: wheelNotch[input.os],
               ...(over === undefined ? {} : { over })
             }, dispatching).pipe(
               // The driver's own code failing in its world, or its answer too large to take, a fault of the driver's:
@@ -413,7 +483,13 @@ export const prepare: (
           description,
           // A script can send input of its own, such as a form's submission.
           input: true,
-          run: Effect.fn("Action.script")(function*(deadline: number, reached: (state: "began" | "sent") => void) {
+          run: Effect.fn("Action.script")(function*(
+            deadline: number,
+            reached: (state: "began" | "sent") => void,
+            _paused: boolean,
+            begins: Effect.Effect<void>
+          ) {
+            yield* Effect.uninterruptible(begins)
             const read = yield* HeldRead.by(snapshot(), deadline)
             if (Option.isNone(read)) return false
             const before = read.value
@@ -483,27 +559,32 @@ export const prepare: (
     first: steps[0]?.description ?? "actions[0]",
     descriptions: steps.map((step) => step.description),
     scripts: () => pendingScript === undefined ? [...scripts] : [...scripts, { index: pendingScript }],
+    pauseFirst: input.humanize && actions[0] !== undefined && paced.has(actions[0].type)
+      ? Humanize.pause(Humanize.beforeAction)
+      : undefined,
     run: Effect.fn("Action.run")(function*(
       deadline: number,
       beforeInput: Effect.Effect<void>,
-      onStep?: (index: number, reached: "began" | "sent") => void
+      { onStep, paused = false }: RunOptions = {}
     ) {
       let inputSent = false
       for (const [index, step] of steps.entries()) {
         // A crash already reported comes first, before the first input's bookkeeping and before a step that
         // would end at once for want of time.
         yield* crash.check
-        if (step.input && !inputSent) {
-          inputSent = true
-          yield* beforeInput
-        }
+        const first = step.input && !inputSent
+        if (first) inputSent = true
         onStep?.(index, "began")
         const reached = (state: "began" | "sent") => onStep?.(index, state)
         const ended = (yield* Clock.currentTimeMillis) < deadline &&
-          (yield* Effect.raceFirst(step.run(deadline, reached), crash.crashed))
+          (yield* Effect.raceFirst(
+            step.run(deadline, reached, paused && index === 0, first ? beforeInput : Effect.void),
+            crash.crashed
+          ))
         if (!ended) {
-          // A crash reported once the check above had passed, while the first input's bookkeeping ran or as the
-          // step gave up for want of time, is still the crash.
+          // A crash reported once the check above had passed, as the step gave up for want of time or before a
+          // step the deadline kept from running, is still the crash. The race above catches one reported while
+          // the step runs, its first input's bookkeeping included; these are races a test can hardly arrange.
           yield* crash.check
           return yield* new ActionOutOfTime({ action: step.description })
         }

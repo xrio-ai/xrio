@@ -136,8 +136,7 @@ const defaultDistance = Effect.succeed(0)
  * `script` names below; a wait, which sends nothing; or a script of the
  * caller's, run apart from the page's own scripts, whose own events, as an
  * `element.click()` dispatches, the page reads as untrusted. How fast input
- * goes, and the path the pointer takes, depend on the request's `humanize`,
- * once the Engine reads it (see `humanize`):
+ * goes, and the path the pointer takes, depend on the request's `humanize`:
  *
  * - `click`: a click with the left mouse button on the element, scrolled into
  *   view first if it is not: at its center when its whole box is on screen, or
@@ -160,7 +159,10 @@ const defaultDistance = Effect.succeed(0)
  *   has one for, Shift included; a line break presses Enter, which can submit
  *   the form a field is in, and a tab presses Tab. A run of characters with no
  *   key on that layout, such as `é`, is committed whole, as an input method
- *   commits text, with no key's events.
+ *   commits text, with no key's events. The keys go to whatever has the
+ *   keyboard's focus as they are sent, as a person's do: should the page
+ *   move the focus after the click, as in the pause before the hand reaches
+ *   the keyboard with `humanize`, the text goes where the page put it.
  * - `scroll`: the mouse wheel, turned `x` pixels right and then `y` down,
  *   negative for left and up, with the pointer over the element `selector`
  *   names, scrolled into view first, as for a click, or over the viewport's
@@ -478,19 +480,21 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * Fetch fails with `NavigationFailed` and `PAGE_CRASHED` once an input
    * action has begun, or when no attempt is left.
    *
-   * An action can change something on the site, such as a form sent, so a
-   * page whose first input action, a click, typing, a scroll or a script, has begun
+   * An action can change something on the site, such as a form sent, so a page
+   * whose first input action, a click, typing, a scroll or a script, has begun
    * takes no other attempt, whatever it ends with: the Retry Rules act only on
-   * how the page ended before it. A `wait` sends nothing to the site, so a
-   * page whose actions so far are waits can still be tried again, as after a
-   * renderer's crash. A caller whose action leads to a page that runs a
-   * check can end with a
-   * `wait` for what the page after it holds. Each page of a request of
-   * several URLs, and of a Batch, runs them all in its own Session; a Batch's
-   * page that its Engine stopped while fetching, and that another fetches
-   * again from the start, runs them again. Only a browser Mode renders the
-   * page, so `auto` then uses one, and `http` fails the request with
-   * `InvalidRequest`.
+   * how the page ended before it. A click, typing or scroll begins once its
+   * pause with Humanize and its read of the page are done, as the Engine hands
+   * it to the driver, which then looks up its element, if any; a script begins
+   * as it starts. A page whose renderer crashes before then can still be tried
+   * again. A `wait` sends nothing to the site, so a page whose actions so far
+   * are waits can still be tried again, as after a renderer's crash. A caller
+   * whose action leads to a page that runs a check can end with a `wait` for
+   * what the page after it holds. Each page of a request of several URLs, and
+   * of a Batch, runs them all in its own Session; a Batch's page that its
+   * Engine stopped while fetching, and that another fetches again from the
+   * start, runs them again. Only a browser Mode renders the page, so `auto`
+   * then uses one, and `http` fails the request with `InvalidRequest`.
    *
    * A PDF's text is read from its body and is never in the page, so a
    * request whose page is a PDF, one Chrome shows or one it would save,
@@ -534,30 +538,39 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
     )
   ),
   /**
-   * Whether input goes at a person's pace (Humanize), as it does unless this
-   * is `false`. The Engine does not read it yet: until it does, input and
-   * dialogs go as they do with `false`, and the field counts only in the
-   * cache's key and in the bytes of a Batch's stored requests, where each
-   * page's request names it, so that a Batch at the edge of the queue's limit
-   * can pass it. Each time below is drawn anew within a range. Most ranges are
-   * taken from published measurements and models of how people point and
-   * type; the pace of a scroll's notches, and how long Shift is held around
-   * its key, which none of them measures, are estimates:
+   * Whether input goes at a person's pace (Humanize), as it does unless this is
+   * `false`. It counts in the cache's key, and in the bytes of a Batch's
+   * stored requests, where each page's request names it, so a Batch at the
+   * edge of the queue's limit can now pass it. Each time below is drawn anew
+   * within the range in parentheses, around the typical value it names. Most
+   * ranges are taken from published measurements and models of how people
+   * point and type; the pace of a scroll's notches, and how long Shift is
+   * held around its key, which none of them measures, are estimates:
    *
-   * - Before each `click`, `type` and `scroll`, a pause of about a second, as
-   *   a person takes before acting.
+   * - Before each `click`, `type` and `scroll`, a pause of about a second
+   *   (0.5 to 2 s), as a person takes before acting. It comes before a
+   *   Verdict in one case only: when the first action is one of these, its
+   *   pause comes before the attempt first judges the page, so that the
+   *   Verdict reads the page that input then reaches. Every other pause
+   *   comes after the last Verdict read, so a page that replaces itself
+   *   during that pause gets the input under the Verdict read before it.
    * - The pointer travels from where it is to its point along a slightly
    *   curved path, quick in the middle and slow at each end, in the time a
    *   person's hand takes for that distance and that size of target. A
    *   click lands near the point `click` names, where the browser's hit
    *   test finds a press there would reach the element, and otherwise at
    *   that point, as for an element in a frame. Its button is held about a
-   *   tenth of a second.
+   *   tenth of a second (60 to 140 ms).
    * - Typing starts once the hand would have reached the keyboard, about 0.4
-   *   seconds after the click, and presses each key a typist's varying gap
-   *   after the last, about 0.2 seconds, holding it about as long as a person
-   *   does, so that one key can go down before the last is up.
-   * - A scroll turns the wheel in whole notches, in short bursts.
+   *   seconds after the click (0.3 to 0.5 s), and presses each key a typist's
+   *   varying gap after the last, about 0.2 seconds (from 60 ms to three times
+   *   the typist's own median gap, itself 150 to 260 ms), holding it about as
+   *   long as a person does (70 to 170 ms), so that one key can go down before
+   *   the last is up. Shift goes down before its key (30 to 80 ms) and comes
+   *   up after it (20 to 60 ms).
+   * - A scroll turns the wheel in whole notches, in short bursts of up to 5
+   *   notches (40 to 90 ms apart), with a pause between bursts (250 to 600
+   *   ms).
    * - A `wait` and a `script` send no input of Humanize's, and are the same
    *   either way: Humanize gives no pace to a script's code, nor to the
    *   events it dispatches.
@@ -570,11 +583,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    *
    * It also covers a page's dialogs, in a browser Mode, with or without
    * actions, so that every request's dialogs are answered alike: each is
-   * answered after a pause of about a second and a half, as a person reads
-   * one. In each Session, only the first 3 dialogs wait, for 5 seconds at
-   * most in all, and the rest are answered at once, so that a page that
-   * opens dialog after dialog cannot spend more than 5 seconds of a
-   * Session's time on them.
+   * answered after a pause of about a second and a half (0.8 to 2.5 s), as a
+   * person reads one. In each Session, only the first 3 dialogs wait, for 5
+   * seconds at most in all; the last of them can then wait less than its
+   * range, once the others have taken most of the 5 seconds. The rest are
+   * answered at once, so that a page that opens dialog after dialog cannot
+   * spend more than 5 seconds of a Session's time on them.
    *
    * With `false`, input and dialogs' answers go at once, as fast as the page
    * takes them, the pointer jumps to the point a `click` names, and a scroll

@@ -131,6 +131,12 @@ const fetchFlags = {
       "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts, or, for a refused page asked for with --blocked-page, in the error's details.page.scripts, which is absent when that page could not be read, or not in its time; may be repeated, and the actions run in order"
     )
   ),
+  noHumanize: Flag.Boolean("no-humanize").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription(
+      "Send the actions' input, and answer the page's dialogs, at once rather than at a person's pace, which takes about 1.7 s a click and 0.2 s a character typed"
+    )
+  ),
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Write the response as JSON, with how it was obtained, or the error as JSON")
@@ -249,6 +255,7 @@ const run = Effect.fn("xrio.fetch")(function*(input: FetchInput) {
     blockedPage: input.blockedPage,
     ...(waitFor === undefined ? {} : { waitFor }),
     ...(actions.length === 0 ? {} : { actions }),
+    humanize: !input.noHumanize,
     ...Option.match(input.country, { onNone: () => ({}), onSome: (country) => ({ country }) }),
     ...Option.match(input.os, { onNone: () => ({}), onSome: (os) => ({ persona: { os } }) }),
     ...Option.match(input.referer, {

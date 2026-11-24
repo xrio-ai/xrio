@@ -104,6 +104,12 @@ export interface Navigation {
   /** The page's URL after every redirect, scripted ones included. */
   readonly url: string
   /**
+   * The loader of the document the navigation ended on, as the page's own
+   * navigations during it have left it. Absent when the browser started none,
+   * as for a navigation within the document, or never answered.
+   */
+  readonly loaderId?: Network.LoaderId | undefined
+  /**
    * The HTTP response of the page's document. Absent when no response arrived
    * in time, or for documents without one.
    */
@@ -608,6 +614,7 @@ const toNavigation = (progress: Progress): Navigation => {
   const response = progress.responses.get(progress.loaderId)
   return {
     url: progress.url,
+    loaderId: progress.loaderId,
     ...(response === undefined ? {} : { response }),
     loaded: progress.lifecycle.has("load"),
     networkQuiet: progress.lifecycle.has("networkAlmostIdle"),

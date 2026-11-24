@@ -863,12 +863,15 @@ describe("Page.navigate", () => {
       yield* lifecycle("networkAlmostIdle")
       yield* lifecycle("load", "L2")
       yield* lifecycle("networkAlmostIdle", "L2")
-      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+      const navigation = yield* Fiber.join(fiber)
+      assert.deepStrictEqual(summary(navigation), {
         url: "https://a.test/final",
         status: 201,
         loaded: true,
         networkQuiet: true
       })
+      // The loader of the document the navigation ended on, the script's.
+      assert.strictEqual(navigation.loaderId, "L2")
     }))
 
   it.effect("ignores the events of other frames", () =>
