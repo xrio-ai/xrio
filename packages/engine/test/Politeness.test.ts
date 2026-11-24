@@ -584,6 +584,86 @@ describe("Politeness", () => {
       assert.strictEqual((yield* Fiber.join(waiting)).heldUntil, outcome === "paused" ? 120_000 : 61_000)
     }))
 
+  it.effect("fails a start at its deadline with a hold that came after its place, not the interval", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 120_000 })
+      // A first request starts at 0, so that the next may start at 120 seconds.
+      const first = yield* politeness.turn(shop, never)
+      yield* first.start
+      // A second takes its place just before its deadline, and then a 503 to
+      // the first holds the Site until 70 seconds.
+      yield* TestClock.setTime(9_999)
+      const second = yield* politeness.turn(shop, 10_000)
+      yield* TestClock.setTime(10_000)
+      yield* first.answered(responded(503, "60"))
+      // The hold, which a Batch hands its page back for, over the deadline and
+      // the interval.
+      const error = yield* Effect.flip(second.start)
+      assert.deepStrictEqual([error.reason, error.heldUntil], [
+        "its errors or its Retry-After hold it until 1970-01-01T00:01:10.000Z",
+        70_000
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a start the interval and a hold both keep past its deadline with the hold", () =>
+    Effect.gen(function*() {
+      for (const [retryAfter, heldUntil] of [["60", 60_000], ["150", 150_000]] as const) {
+        const politeness = yield* limits({ intervalMs: 120_000 })
+        const first = yield* politeness.turn(shop, never)
+        yield* first.start
+        const second = yield* politeness.turn(shop, 10_000)
+        // Held until before the interval's end, and until after it.
+        yield* first.answered(responded(503, retryAfter))
+        assert.strictEqual((yield* Effect.flip(second.start)).heldUntil, heldUntil, retryAfter)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a start for the interval when a hold ends before its deadline", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 120_000 })
+      const first = yield* politeness.turn(shop, never)
+      yield* first.start
+      const second = yield* politeness.turn(shop, 10_000)
+      // Held until 5 seconds, which alone would let the request start in time.
+      yield* first.answered(responded(503, "5"))
+      const error = yield* Effect.flip(second.start)
+      assert.deepStrictEqual([error.reason, error.heldUntil], ["its requests start 120000 ms apart", undefined])
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a start at its deadline with a hold that lasts past it, and for no time left once it has ended", () =>
+    Effect.gen(function*() {
+      // A 503 at 9,999 holds the Site for `backoffMs`.
+      for (
+        const [backoffMs, reason, heldUntil] of [
+          [60_000, "its errors or its Retry-After hold it until 1970-01-01T00:01:09.999Z", 69_999],
+          [1, "no time was left for the request", undefined]
+        ] as const
+      ) {
+        const politeness = yield* limits({ intervalMs: 0, backoffMs })
+        const first = yield* politeness.turn(shop, never)
+        yield* first.start
+        yield* TestClock.setTime(9_999)
+        const second = yield* politeness.turn(shop, 10_000)
+        yield* first.answered(responded(503))
+        yield* TestClock.setTime(10_000)
+        const error = yield* Effect.flip(second.start)
+        assert.deepStrictEqual([error.reason, error.heldUntil], [reason, heldUntil], String(backoffMs))
+        yield* TestClock.setTime(0)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("fails a start at its deadline for no time left, though the interval would keep it too", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 120_000 })
+      const first = yield* politeness.turn(shop, never)
+      yield* first.start
+      yield* TestClock.setTime(9_999)
+      const second = yield* politeness.turn(shop, 10_000)
+      yield* TestClock.setTime(10_000)
+      const error = yield* Effect.flip(second.start)
+      assert.deepStrictEqual([error.reason, error.heldUntil], ["no time was left for the request", undefined])
+    }).pipe(Effect.scoped))
+
   it.effect("gives back at once the place of a turn its Site's hold fails", () =>
     Effect.gen(function*() {
       const politeness = yield* limits({ maxInFlight: 1, intervalMs: 0 })

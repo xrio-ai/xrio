@@ -78,8 +78,12 @@ export interface Turn {
    * `intervalMs` has passed since the Site's last start and no hold is
    * left, and before the turn's deadline, so that the request has time to
    * run. Another request may start first, or the Site's errors hold it,
-   * while this one waits. Fails at once when the Site is held until the
-   * deadline or later. Once per turn.
+   * while this one waits. Fails at once when the request cannot start
+   * before its deadline: with the Site's hold when one that has not ended
+   * lasts until the deadline or later, even once the deadline has come or
+   * when the interval would also keep it; otherwise for no time left once
+   * the deadline has come; otherwise for the interval when it would start
+   * the request at the deadline or later. Once per turn.
    */
   readonly start: Effect.Effect<void, NoTurnInTime>
   /**
@@ -209,6 +213,14 @@ const held = (site: Site, until: number) =>
 /** The failure of a request asked for once its deadline has come. */
 const noTimeLeft = (site: Site) => new NoTurnInTime({ site, reason: "no time was left for the request" })
 
+/**
+ * When a hold read at `now` ends, if it keeps a request from starting before
+ * `deadline`: only a hold that has not ended, and lasts until the deadline or
+ * later. Undefined for any other.
+ */
+const holdPast = (heldUntil: number, now: number, deadline: number) =>
+  heldUntil >= deadline && heldUntil > now ? heldUntil : undefined
+
 /** What the limits keep of a Site while it has requests, and until its holds have passed. */
 interface SiteState {
   /** The Site's places in flight. */
@@ -217,14 +229,17 @@ interface SiteState {
   requests: number
   /** When its next request may start, `intervalMs` after the last one started. */
   nextStart: number
-  /**
-   * Until when its errors or its `Retry-After` hold it: `-Infinity` while
-   * they never have, which no moment of the clock can equal.
-   */
+  /** Until when its errors or its `Retry-After` hold it: `neverHeld` while they never have. */
   heldUntil: number
   /** Its errors in a row. */
   errors: number
 }
+
+/**
+ * A Site's `heldUntil` while it has never been held: earlier than any moment
+ * of the clock, so that it neither holds nor delays a request.
+ */
+const neverHeld = Number.NEGATIVE_INFINITY
 
 // How often the limits forget the Sites they no longer need to keep.
 const sweepMs = 60_000
@@ -261,7 +276,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       places: Semaphore.makeUnsafe(limits.maxInFlight),
       requests: 0,
       nextStart: now,
-      heldUntil: Number.NEGATIVE_INFINITY,
+      heldUntil: neverHeld,
       errors: 0
     }
     if (known === undefined) sites.set(site, state)
@@ -299,28 +314,57 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     )
   })
 
+  /**
+   * Why a request cannot start before `deadline`, from the clock and its Site's
+   * hold read at one moment, `now`; undefined when neither keeps it. With
+   * `nextStart`, the interval is weighed too. When a hold, the deadline and
+   * the interval meet, the first of these that applies is the reason:
+   *
+   * 1. A hold that has not ended and lasts until the deadline or later, even
+   *    at the deadline and whatever the interval, because its end is what a
+   *    request that can wait needs: by it a Batch hands its page back.
+   * 2. The deadline, once it has come, whatever the interval, so that a
+   *    request at its deadline fails for the same reason at its turn as at
+   *    its start.
+   * 3. The interval, when it would start the request at the deadline or later.
+   */
+  const noStart = (
+    site: Site,
+    deadline: number,
+    read: { readonly now: number; readonly heldUntil: number; readonly nextStart?: number }
+  ): NoTurnInTime | undefined => {
+    const until = holdPast(read.heldUntil, read.now, deadline)
+    if (until !== undefined) return held(site, until)
+    if (read.now >= deadline) return noTimeLeft(site)
+    if (read.nextStart !== undefined && read.nextStart >= deadline) {
+      return new NoTurnInTime({ site, reason: `its requests start ${limits.intervalMs} ms apart` })
+    }
+    return undefined
+  }
+
   // Another request may start first, or an error hold the Site, while this
   // one waits, so the wait is checked again when it ends.
   const start = Effect.fn("Politeness.start")(function*(site: Site, state: SiteState, deadline: number) {
     while (true) {
-      // One synchronous step from reading the clock to taking the start, so
-      // that no other request can start between the two.
-      const { now, startsAt, heldUntil } = yield* Clock.clockWith((clock) =>
+      // One synchronous step from reading the clock and the Site to taking
+      // the start, so that no other request can start, and no hold come,
+      // between them.
+      const { now, startsAt, failure } = yield* Clock.clockWith((clock) =>
         Effect.sync(() => {
           const at = clock.currentTimeMillisUnsafe()
-          const earliest = Math.max(at, state.nextStart, state.heldUntil)
-          if (earliest < deadline && earliest === at) state.nextStart = at + limits.intervalMs
-          // The hold as this step read it, so that the reason below is the one it found.
-          return { now: at, startsAt: earliest, heldUntil: state.heldUntil }
+          const step = {
+            now: at,
+            startsAt: Math.max(at, state.nextStart, state.heldUntil),
+            failure: noStart(site, deadline, { now: at, heldUntil: state.heldUntil, nextStart: state.nextStart })
+          }
+          if (step.failure === undefined && step.startsAt === at) state.nextStart = at + limits.intervalMs
+          return step
         })
       )
-      if (startsAt >= deadline) {
-        if (startsAt === now) return yield* noTimeLeft(site)
-        return yield* heldUntil === startsAt
-          ? held(site, startsAt)
-          : new NoTurnInTime({ site, reason: `its requests start ${limits.intervalMs} ms apart` })
-      }
+      if (failure !== undefined) return yield* failure
       if (startsAt === now) return undefined
+      // No reason to fail means the clock, the interval and the hold all fall
+      // before the deadline, so this wait ends before it.
       yield* Effect.sleep(Duration.millis(startsAt - now))
     }
   })
@@ -328,15 +372,11 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
   const checkHold = Effect.fn("Politeness.checkHold")(function*(site: Site, deadline: number) {
     return yield* Clock.clockWith((clock) =>
       Effect.suspend(() => {
-        const now = clock.currentTimeMillisUnsafe()
-        const state = sites.get(site)
-        // The hold first, so that a request its Site holds learns of the hold,
-        // by which a Batch hands its page back, even at its deadline. Only an
-        // active hold counts: one that has ended holds nothing.
-        if (state !== undefined && state.heldUntil >= deadline && state.heldUntil > now) {
-          return Effect.fail(held(site, state.heldUntil))
-        }
-        return now >= deadline ? Effect.fail(noTimeLeft(site)) : Effect.void
+        const failure = noStart(site, deadline, {
+          now: clock.currentTimeMillisUnsafe(),
+          heldUntil: sites.get(site)?.heldUntil ?? neverHeld
+        })
+        return failure === undefined ? Effect.void : Effect.fail(failure)
       })
     )
   })
@@ -383,10 +423,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
       // The hold and the clock read in one step, so that a hold extended
       // meanwhile is the one reported.
       const holding = yield* Clock.clockWith((clock) =>
-        Effect.sync(() => {
-          const until = state.heldUntil
-          return until >= deadline && until > clock.currentTimeMillisUnsafe() ? until : undefined
-        })
+        Effect.sync(() => holdPast(state.heldUntil, clock.currentTimeMillisUnsafe(), deadline))
       )
       if (holding !== undefined) return yield* held(site, holding)
       return yield* new NoTurnInTime({
