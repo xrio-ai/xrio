@@ -5,10 +5,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Blocked, type FetchResponse, type Verdict } from "@xrio/contract"
 import {
+  Cause,
   Clock,
   Context,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   FileSystem,
   Layer,
@@ -16,16 +18,20 @@ import {
   type Path,
   PlatformError,
   Ref,
-  type Scope
+  Scope
 } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
+import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { createHash } from "node:crypto"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import * as Cache from "../src/Cache.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { named, request } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
+import { floorFor } from "./SmallDisk.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
 
 /** A live result with `verdict`, as a Fetch that loaded its page returns it. */
@@ -721,7 +727,7 @@ describe("Cache", () => {
         }))
     })))
 
-  it.effect("lowers more results than one step of a pass takes, and removes them in the same pass", () =>
+  it.effect("removes more results past this Engine's time to keep results than one step of a pass takes, in the same pass", () =>
     run(Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       // 501 results, one more than a step takes, stored at 0 and kept 10
@@ -737,10 +743,341 @@ describe("Cache", () => {
       yield* TestClock.setTime(2 * hour)
       const removed = yield* removals
       // An Engine that keeps results for an hour, whose pass as it opens
-      // brings every result's time down to an hour and removes them all.
+      // removes them all, past that hour, whatever their own times.
       yield* removed.logging(open(directory, { keepCachedForMs: hour }))
       assert.deepStrictEqual(yield* removed.next, { results: 501, strayFiles: 0 })
       assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+    })))
+
+  it.effect("lowers the times of results kept longer a batch at a time, each checked for room in its own transaction, and waits for room for the rest", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // 501 results, one more than a batch, stored at an hour and a half and
+      // kept 10 hours, now 2 hours on: within the hour this Engine keeps
+      // results, so only the lowering brings their times down.
+      for (let index = 0; index < 501; index++) {
+        yield* storage.sql`INSERT INTO cache_entries (key, stored_at, expires_at)
+          VALUES (${named({ url: `https://example.com/${index}` }).key}, ${1.5 * hour}, ${10 * hour})`
+      }
+      yield* TestClock.setTime(2 * hour)
+      // Room for the first batch's change above the floor, each written to
+      // the log and the database's pages on the file system alone, and none
+      // for the next; the reader asks SQLite whether it runs in a
+      // transaction, as one cannot begin inside another.
+      const floorBytes = 1_024 * 1_024
+      const inTransaction: Array<boolean> = []
+      let reads = 0
+      const room = storage.sql.unsafe("BEGIN").pipe(
+        Effect.andThen(storage.sql.unsafe("ROLLBACK")),
+        Effect.as(false),
+        Effect.catch(() => Effect.succeed(true)),
+        Effect.map((inside) => {
+          inTransaction.push(inside)
+          reads++
+          const fileSystem = reads === 1 ? floorBytes + 2 * Storage.writtenBytesOfMovedRows(500) : floorBytes
+          return { fileSystem, database: 0, running: 0 }
+        })
+      )
+      const removed = yield* removals
+      yield* removed.logging(
+        Cache.layer(directory, { keepCachedForMs: hour, floor: yield* floorFor(floorBytes, room) }).pipe(
+          Layer.provide(Layer.succeed(Storage.Storage, storage)),
+          Layer.build
+        )
+      )
+      yield* removed.next
+      const times = yield* storage.sql<{ readonly expires: number; readonly n: number }>`SELECT expires_at AS expires,
+        COUNT(*) AS n FROM cache_entries GROUP BY expires_at ORDER BY expires_at`
+      assert.deepStrictEqual(times.map(({ expires, n }) => [expires, n]), [[2.5 * hour, 500], [10 * hour, 1]])
+      assert.deepStrictEqual(inTransaction, [true, true])
+    })))
+
+  it.effect("lowers no time in a batch whose room is a byte short of what its rows may write as their index entries move, twice", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // A batch of results kept longer than this Engine's hour, as above.
+      for (let index = 0; index < 500; index++) {
+        yield* storage.sql`INSERT INTO cache_entries (key, stored_at, expires_at)
+          VALUES (${named({ url: `https://example.com/${index}` }).key}, ${1.5 * hour}, ${10 * hour})`
+      }
+      yield* TestClock.setTime(2 * hour)
+      // A byte short of the room the batch's change takes above the floor,
+      // its log and the database's pages: room that a smaller figure for
+      // the rows would hold.
+      const floorBytes = 1_024 * 1_024
+      const room = Effect.succeed({
+        fileSystem: floorBytes + 2 * Storage.writtenBytesOfMovedRows(500) - 1,
+        database: 0,
+        running: 0
+      })
+      const removed = yield* removals
+      yield* removed.logging(
+        Cache.layer(directory, { keepCachedForMs: hour, floor: yield* floorFor(floorBytes, room) }).pipe(
+          Layer.provide(Layer.succeed(Storage.Storage, storage)),
+          Layer.build
+        )
+      )
+      yield* removed.next
+      const times = yield* storage.sql<{ readonly expires: number; readonly n: number }>`SELECT expires_at AS expires,
+        COUNT(*) AS n FROM cache_entries GROUP BY expires_at ORDER BY expires_at`
+      assert.deepStrictEqual(times.map(({ expires, n }) => [expires, n]), [[10 * hour, 500]])
+    })))
+
+  it.effect("lowers no time while the room its rows take is held by a job item running or a file being written", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const floorBytes = 1_024 * 1_024
+      // Just the room three results' change takes above the floor, beside
+      // `running` items whose outcomes may take a megabyte, and `pending`
+      // bytes of files being written: how many of the three it lowered.
+      const lowered = Effect.fn(function*(running: number, pending: number) {
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        for (const word of ["a", "b", "c"]) {
+          yield* storage.sql`INSERT INTO cache_entries (key, stored_at, expires_at)
+            VALUES (${named({ url: `https://example.com/${word}` }).key}, ${1.5 * hour}, ${10 * hour})`
+        }
+        const room = Effect.succeed({
+          fileSystem: floorBytes + 2 * Storage.writtenBytesOfMovedRows(3),
+          database: 0,
+          running
+        })
+        const floor = yield* floorFor(floorBytes, room, floorBytes)
+        if (pending > 0) yield* floor.pending.hold(() => Effect.succeed(pending))
+        const removed = yield* removals
+        yield* removed.logging(
+          Cache.layer(directory, { keepCachedForMs: hour, floor }).pipe(
+            Layer.provide(Layer.succeed(Storage.Storage, storage)),
+            Layer.build
+          )
+        )
+        yield* removed.next
+        const [row] = yield* storage.sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM cache_entries
+          WHERE expires_at = ${2.5 * hour}`
+        return row?.n
+      })
+      yield* TestClock.setTime(2 * hour)
+      assert.strictEqual(yield* Effect.scoped(lowered(0, 0)), 3)
+      // One item running, or a block of a file being written, and it waits.
+      assert.strictEqual(yield* Effect.scoped(lowered(1, 0)), 0)
+      assert.strictEqual(yield* Effect.scoped(lowered(0, 4_096)), 0)
+    })))
+
+  it.effect("removes a result past this Engine's time to keep results though its own time waits to be lowered for room", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // A result stored at 0 and kept 10 hours, 2 hours on: past the hour
+      // this Engine keeps results, though its own time is not.
+      const key = named({ url: "https://example.com/a" }).key
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, 0, ${10 * hour})`
+      }))
+      yield* TestClock.setTime(2 * hour)
+      // No room above the floor to lower any time.
+      const floorBytes = 1_024 * 1_024
+      const room = Effect.succeed({ fileSystem: floorBytes, database: 0, running: 0 })
+      const removed = yield* removals
+      yield* removed.logging(open(directory, { keepCachedForMs: hour, floor: yield* floorFor(floorBytes, room) }))
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      assert.deepStrictEqual((yield* keptIn(directory)).keys, [])
+    })))
+
+  it.effect("names a file it could not remove once in its warning, with a time to keep results given", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const key = "expired-0"
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, 0, ${hour})`
+      }))
+      yield* fileSystem.makeDirectory(`${directory}/cache`)
+      yield* fileSystem.writeFileString(`${directory}/cache/${key}.json`, "{}")
+      yield* TestClock.setTime(2 * hour)
+      const changed = yield* changedFileSystem((real) => ({
+        remove: (path, options) =>
+          path.endsWith(`/${key}.json`)
+            ? Effect.fail(
+              PlatformError.systemError({
+                _tag: "Busy",
+                module: "FileSystem",
+                method: "remove",
+                pathOrDescriptor: path
+              })
+            )
+            : real.remove(path, options)
+      }))
+      const removed = yield* removals
+      yield* removed.logging(open(directory, { keepCachedForMs: hour })).pipe(
+        Effect.provideService(FileSystem.FileSystem, changed)
+      )
+      assert.strictEqual(yield* removed.warnedFiles, 1)
+    })))
+
+  it.effect("looks for the results past their time through their indexes, from each cursor in the index's order, with no sort and no condition the index does not hold", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // The cache's looks for what it removes, as it makes them.
+      const looks: Array<readonly [string, ReadonlyArray<unknown>]> = []
+      const recording = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const statement: unknown = Reflect.apply(target, self, args)
+          const [strings] = args
+          // A statement compiles to its SQL and its parameters.
+          const compiled: unknown = Array.isArray(strings) &&
+              /^\s*SELECT key, (expires|stored)_at AS time/.test(strings[0] ?? "") &&
+              typeof statement === "object" && statement !== null && "compile" in statement &&
+              typeof statement.compile === "function"
+            ? statement.compile()
+            : undefined
+          if (Array.isArray(compiled) && typeof compiled[0] === "string" && Array.isArray(compiled[1])) {
+            looks.push([compiled[0], compiled[1]])
+          }
+          return statement
+        }
+      })
+      yield* TestClock.setTime(2 * hour)
+      const removed = yield* removals
+      yield* removed.logging(
+        Cache.layer(directory, { keepCachedForMs: hour }).pipe(
+          Layer.provide(Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: recording }))),
+          Layer.build
+        )
+      )
+      yield* removed.next
+      assert.strictEqual(looks.length, 2)
+      // SQLite searches an index for each, from the cursor, so that it
+      // reads only the results past the time it asks for, in order.
+      for (const [text, params] of looks) {
+        const plan = yield* storage.sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${text}`, params)
+        const details = plan.map(({ detail }) => detail).join("; ")
+        assert.match(details, /SEARCH cache_entries USING (COVERING )?INDEX cache_entries_(expiring|stored)/, details)
+        // In the index's own order, its key last, as the cursor reads it:
+        // no sort of what it found.
+        assert.notMatch(details, /TEMP B-TREE/, details)
+      }
+      // Each look's condition is its index's alone, so that a statement
+      // reads at most a batch: one stored within the time a write may take
+      // is passed over after it is read, not in the statement.
+      for (const [text] of looks) {
+        const where = text.slice(text.indexOf("WHERE"), text.indexOf("ORDER BY"))
+        const column = /expires_at AS time/.test(text) ? "expires_at" : "stored_at"
+        assert.notMatch(where, column === "expires_at" ? /stored_at/ : /expires_at/, where)
+      }
+    })))
+
+  it.effect(
+    "passes over the results within the time a write may take as it reads, a batch a statement with other work between, and removes one past them in the same pass",
+    () =>
+      run(Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        // 1,200 results past their own time but stored within the hour a
+        // write may take, more than two batches, and after them, by the time
+        // it expired, one stored long before.
+        const eligible = named({ url: "https://example.com/eligible" }).key
+        const recent = Array.from({ length: 1_200 }, (_, index) => named({ url: `https://example.com/${index}` }).key)
+        yield* Effect.scoped(Effect.gen(function*() {
+          const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+          for (const key of recent) {
+            yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, ${2.5 * hour}, ${
+              2.6 * hour
+            })`
+          }
+          yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${eligible}, 0, ${2.7 * hour})`
+        }))
+        // Each with its file.
+        yield* fileSystem.makeDirectory(`${directory}/cache`)
+        for (const key of [...recent, eligible]) {
+          yield* fileSystem.writeFileString(`${directory}/cache/${key}.json`, "{}")
+        }
+        yield* TestClock.setTime(3 * hour)
+        // Other work: a fiber that counts each turn it is given, yielding
+        // after each, as `Effect.forever` does.
+        let turns = 0
+        yield* Effect.forkScoped(Effect.forever(Effect.sync(() => turns++)))
+        // Each look for results past their time, as it runs: how many it read,
+        // and the turns other work had had before it.
+        const looks: Array<{ readonly rows: number; readonly turns: number }> = []
+        const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const recording = new Proxy(storage.sql, {
+          apply: (target, self, args: Parameters<typeof storage.sql>) => {
+            const statement: unknown = Reflect.apply(target, self, args)
+            const [strings] = args
+            // The batch: the look, its cursor, and its limit after it.
+            return Array.isArray(strings) && /^\s*LIMIT/.test(strings[1] ?? "") && Effect.isEffect(statement)
+              ? Effect.suspend(() => {
+                const before = turns
+                return statement.pipe(
+                  Effect.tap((rows) =>
+                    Effect.sync(() => looks.push({ rows: Array.isArray(rows) ? rows.length : -1, turns: before }))
+                  )
+                )
+              })
+              : statement
+          }
+        })
+        const removed = yield* removals
+        yield* removed.logging(
+          Cache.layer(directory).pipe(
+            Layer.provide(Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: recording }))),
+            Layer.build
+          )
+        )
+        assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+        // A batch to a statement, in three.
+        assert.deepStrictEqual(looks.map(({ rows }) => rows), [500, 500, 201])
+        // Other work ran between each statement and the next.
+        for (const [index, look] of looks.entries()) {
+          if (index > 0) assert.isAbove(look.turns, looks[index - 1]?.turns ?? Infinity)
+        }
+        const kept = yield* keptIn(directory)
+        assert.strictEqual(kept.keys.length, 1_200)
+        assert.notInclude(kept.keys, eligible)
+        // The files of those passed over stay with their rows.
+        assert.strictEqual(kept.files.length, 1_200)
+      })),
+    60_000
+  )
+
+  it.effect("removes what expired before it lowers the times of results kept longer, so the room that frees serves the lowering", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // Three results stored at an hour and a half and kept 10 hours, within
+      // the hour this Engine keeps results, and one expired by its own time.
+      const keys = ["a", "b", "c"].map((word) => named({ url: `https://example.com/${word}` }).key)
+      const expiredKey = named({ url: "https://example.com/expired" }).key
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        for (const key of keys) {
+          yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, ${1.5 * hour}, ${
+            10 * hour
+          })`
+        }
+        yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${expiredKey}, 0, ${hour})`
+      }))
+      yield* TestClock.setTime(2 * hour)
+      // Room for the lowering only once the expired result is gone, as its
+      // removal frees it.
+      const floorBytes = 1_024 * 1_024
+      const change = Storage.writtenBytesOfMovedRows(3)
+      const reader = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => reader.close()))
+      const room = Effect.sync(() => {
+        const kept = reader.prepare("SELECT COUNT(*) AS n FROM cache_entries WHERE key = ?").get(expiredKey)
+        const gone = kept?.["n"] === 0
+        return { fileSystem: floorBytes + 2 * change - (gone ? 0 : 1), database: 0, running: 0 }
+      })
+      const removed = yield* removals
+      yield* removed.logging(open(directory, { keepCachedForMs: hour, floor: yield* floorFor(floorBytes, room) }))
+      assert.deepStrictEqual(yield* removed.next, { results: 1, strayFiles: 0 })
+      // The three lowered to an hour after they were stored.
+      const times = reader.prepare("SELECT expires_at AS expires FROM cache_entries").all()
+      assert.deepStrictEqual(times.map((row) => row["expires"]), [2.5 * hour, 2.5 * hour, 2.5 * hour])
     })))
 
   it.effect("removes the rest of what expired, in batches, past a file it cannot remove, and that file later", () =>
@@ -1086,5 +1423,170 @@ describe("Cache", () => {
       assert.deepStrictEqual(asked.messages, ["The result could not be cached"])
       assert.isFalse((yield* fetch({ maxAgeMs: minute })).meta.cached)
       assert.strictEqual(yield* loads, 3)
+    })))
+
+  it.effect("keeps no result whose file would leave the disk's free space under the floor, and returns it all the same", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      // The room as the floor reads it: ten bytes over a floor of a megabyte,
+      // fewer than the result's file takes, and a database with free pages of
+      // its own, which a cache's file cannot use.
+      const room = Effect.succeed({ fileSystem: 1_024 * 1_024 + 10, database: 1_024 * 1_024 * 1_024, running: 0 })
+      const { fetch, loads } = yield* fetchingThrough(
+        yield* open(directory, { floor: yield* floorFor(1_024 * 1_024, room, 1_000) })
+      )
+      const first = yield* logging(fetch({ maxAgeMs: minute }))
+      assert.isFalse(first.value.meta.cached)
+      assert.deepStrictEqual(first.messages, ["The result could not be cached"])
+      // Kept nothing, so the next is loaded live too.
+      assert.isFalse((yield* fetch({ maxAgeMs: minute })).meta.cached)
+      assert.strictEqual(yield* loads, 2)
+      assert.deepStrictEqual((yield* keptIn(directory)).files, [])
+      // A megabyte more of the file system's free space keeps it.
+      const roomier = yield* fileSystem.makeTempDirectoryScoped()
+      const enough = Effect.succeed({ fileSystem: 2 * 1_024 * 1_024, database: 0, running: 0 })
+      const kept = yield* fetchingThrough(
+        yield* open(roomier, { floor: yield* floorFor(1_024 * 1_024, enough, 1_000) })
+      )
+      yield* kept.fetch({ maxAgeMs: minute })
+      assert.isTrue((yield* kept.fetch({ maxAgeMs: minute })).meta.cached)
+      assert.strictEqual(yield* kept.loads, 1)
+    })))
+
+  it.effect("counts a result's file in whole blocks of its file system's size, with its row in the index, though its text takes fewer bytes", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const megabyte = 1_024 * 1_024
+      // One result's file, kept by a cache of its own: its text's bytes, and
+      // its key's, for its row in the index.
+      const measured = yield* fileSystem.makeTempDirectoryScoped()
+      yield* (yield* fetchingThrough(yield* open(measured))).fetch({ maxAgeMs: minute })
+      const { files, keys } = yield* keptIn(measured)
+      const textBytes = Number((yield* fileSystem.stat(`${measured}/cache/${files[0]}`)).size)
+      const indexBytes = Storage.writtenBytesOfIndexRow(Buffer.byteLength(keys[0] ?? "") + 32)
+      // Room over the floor for the index's row, written twice, and for the
+      // text, but a byte short of the text's whole blocks.
+      const stored = (blockBytes: number, fileSystemBytes: number) =>
+        Effect.gen(function*() {
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const room = Effect.succeed({ fileSystem: fileSystemBytes, database: 0, running: 0, blockBytes })
+          const { fetch } = yield* fetchingThrough(yield* open(directory, { floor: yield* floorFor(megabyte, room) }))
+          return (yield* logging(fetch({ maxAgeMs: minute }))).messages
+        })
+      const fourKiB = Storage.writtenBytesOfFile(textBytes, 4_096)
+      assert.isAbove(fourKiB, textBytes)
+      assert.deepStrictEqual(yield* stored(4_096, megabyte + 2 * indexBytes + fourKiB - 1), [
+        "The result could not be cached"
+      ])
+      assert.deepStrictEqual(yield* stored(4_096, megabyte + 2 * indexBytes + fourKiB), [])
+      // Blocks of 64 KiB, which the room it read gives.
+      assert.deepStrictEqual(yield* stored(65_536, megabyte + 2 * indexBytes + fourKiB), [
+        "The result could not be cached"
+      ])
+    })))
+
+  it.effect("counts the other files the Engine is writing, read before the room, so that one that lands as the room is read counts twice", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const megabyte = 1_024 * 1_024
+      // A megabyte over the floor: room for this result alone, and not with
+      // another megabyte being written. That other file lands, its bytes
+      // released, as this result's store reads the room; the room it read
+      // is what it was before the file landed.
+      const written = yield* Scope.make()
+      const room = Scope.close(written, Exit.void).pipe(
+        Effect.as({ fileSystem: 2 * megabyte, database: 0, running: 0 })
+      )
+      const floor = yield* floorFor(megabyte, room)
+      yield* floor.pending.hold(() => Effect.succeed(megabyte)).pipe(Scope.provide(written))
+      const { fetch } = yield* fetchingThrough(yield* open(directory, { floor }))
+      const first = yield* logging(fetch({ url: "https://example.com/first", maxAgeMs: minute }))
+      assert.deepStrictEqual(first.messages, ["The result could not be cached"])
+      // With nothing else being written, it is kept.
+      const second = yield* logging(fetch({ url: "https://example.com/second", maxAgeMs: minute }))
+      assert.deepStrictEqual(second.messages, [])
+      assert.strictEqual((yield* keptIn(directory)).files.length, 1)
+    })))
+
+  it.effect("decides a result's room in a transaction of the database, which holds the lock claims and submits take", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // The room reader asks SQLite whether its connection is in a
+      // transaction: one cannot begin inside another.
+      const inTransaction: Array<boolean> = []
+      const room = storage.sql.unsafe("BEGIN").pipe(
+        Effect.andThen(storage.sql.unsafe("ROLLBACK")),
+        Effect.as(false),
+        Effect.catch(() => Effect.succeed(true)),
+        Effect.tap((inside) => Effect.sync(() => inTransaction.push(inside))),
+        Effect.as({ fileSystem: 1_024 * 1_024 * 1_024, database: 0, running: 0 })
+      )
+      const cache = yield* Cache.layer(directory, { floor: yield* floorFor(1_024 * 1_024, room) }).pipe(
+        Layer.provide(Layer.succeed(Storage.Storage, storage)),
+        Layer.build,
+        Effect.map(Context.get(Cache.Cache))
+      )
+      const { fetch } = yield* fetchingThrough(cache)
+      const first = yield* logging(fetch({ maxAgeMs: minute }))
+      assert.deepStrictEqual(first.messages, [])
+      assert.deepStrictEqual(inTransaction, [true])
+    })))
+
+  it.effect("returns a result whose store failed, though its rollback failed too, and the SQL client gave both as defects", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      // A transaction whose rollback fails: the client gives its body's
+      // failure and the rollback's error, each as a defect.
+      const failingRollback = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.failCause(
+                    Cause.combine(
+                      Cause.die(Cause.squash(cause)),
+                      Cause.die(
+                        new SqlError({ reason: new UnknownError({ cause: new Error("the rollback failed") }) })
+                      )
+                    )
+                  )
+                )
+              )
+            : Reflect.get(target, property, receiver)
+      })
+      // Too little room, so the cache refuses the result in its transaction.
+      const room = Effect.succeed({ fileSystem: 1_024 * 1_024 + 10, database: 0, running: 0 })
+      const cache = yield* Cache.layer(directory, { floor: yield* floorFor(1_024 * 1_024, room) }).pipe(
+        Layer.provide(Layer.succeed(Storage.Storage, Storage.Storage.of({ sql: failingRollback }))),
+        Layer.build,
+        Effect.map(Context.get(Cache.Cache))
+      )
+      const { fetch } = yield* fetchingThrough(cache)
+      const first = yield* logging(fetch({ maxAgeMs: minute }))
+      assert.isFalse(first.value.meta.cached)
+      assert.deepStrictEqual(first.messages, ["The result could not be cached"])
+    })))
+
+  it.effect("keeps no result whose file would take the room the job items running keep for their outcomes", () =>
+    run(Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      // The room that kept a result's file above, but with 100 items running,
+      // each of which may still write 10,000 bytes, twice.
+      const room = Effect.succeed({ fileSystem: 2 * 1_024 * 1_024, database: 0, running: 100 })
+      const { fetch, loads } = yield* fetchingThrough(
+        yield* open(directory, { floor: yield* floorFor(1_024 * 1_024, room, 10_000) })
+      )
+      const first = yield* logging(fetch({ maxAgeMs: minute }))
+      assert.deepStrictEqual(first.messages, ["The result could not be cached"])
+      assert.isFalse((yield* fetch({ maxAgeMs: minute })).meta.cached)
+      assert.strictEqual(yield* loads, 2)
     })))
 })

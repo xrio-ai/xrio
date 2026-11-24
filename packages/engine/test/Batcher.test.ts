@@ -2,11 +2,12 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import { assert, describe, it } from "@effect/vitest"
-import { BatchRequest, type FetchResponse, maxFetchUrls, Timeout } from "@xrio/contract"
-import { Context, Effect, Layer, Schema, Stream } from "effect"
+import { BatchRequest, type FetchResponse, maxBatchPageRequestBytes, maxFetchUrls, Timeout } from "@xrio/contract"
+import { Context, Effect, Layer, Ref, Schema, Stream } from "effect"
 import * as Batcher from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Storage from "../src/Storage.ts"
+import { floorFor, setRoom } from "./SmallDisk.ts"
 
 /** A Batcher on a job queue on `storage` that fetches no page, so that each stays queued. */
 const idleBatcherOn = <E>(storage: Layer.Layer<Storage.Storage, E>) =>
@@ -261,6 +262,39 @@ describe("A Batch's bound on what it keeps", () => {
       })
     }))
 
+  it.live("refuses a Batch with a page whose Site takes more than a DNS name may, with InvalidRequest", () =>
+    Effect.gen(function*() {
+      const batcher = yield* loadingBatcher(Number.MAX_SAFE_INTEGER)
+      // A host whose registrable domain, a label of 300 characters and its
+      // suffix, takes 304 bytes, which the URL standard reads but no DNS
+      // name can be.
+      const long = `https://${"a".repeat(300)}.com/`
+      const error = yield* Effect.flip(
+        batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: [...urls(1), long], mode: "http" }))
+      )
+      assert.strictEqual(error._tag, "InvalidRequest")
+      assert.match(
+        error.message,
+        /^The Batch's page 2's Site, its host's registrable domain, takes 304 bytes, more than the 253 bytes a DNS name takes at most, so no such host can be fetched and it was not queued$/
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a Batch with a page whose request takes more than a Batch keeps of one, with InvalidRequest", () =>
+    Effect.gen(function*() {
+      const batcher = yield* loadingBatcher(Number.MAX_SAFE_INTEGER)
+      // A URL of 17 MiB, a page's request past the 16 MiB a Batch keeps of one.
+      const long = `https://example.com/${"a".repeat(17 * 1_024 * 1_024)}`
+      const error = yield* Effect.flip(
+        batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: [...urls(1), long], mode: "http" }))
+      )
+      assert.strictEqual(error._tag, "InvalidRequest")
+      assert.match(
+        error.message,
+        /^The Batch's page 2's request takes [\d,]+ bytes as kept, more than the 16,777,216 bytes a Batch keeps of one page's request, so it was not queued$/
+      )
+      assert.strictEqual(maxBatchPageRequestBytes, 16 * 1_024 * 1_024)
+    }).pipe(Effect.scoped))
+
   it.live("refuses a Batch whose pages' requests alone take more, with InvalidRequest", () =>
     Effect.gen(function*() {
       const batcher = yield* loadingBatcher(1_000)
@@ -313,4 +347,125 @@ describe("A Batch's bound on what it keeps", () => {
     )
     assert.strictEqual(error?.requestId, `request of ${urls(1)[0]}`)
   })
+})
+
+/**
+ * A Batcher on a job queue on `storage` that keeps `floorBytes` free, with
+ * the room `room` reads, and whose pages each load `loaded`.
+ */
+const flooredBatcher = (storage: Storage.Storage["Service"], floorBytes: number, room: Storage.Floor["room"]) =>
+  Effect.flatMap(floorFor(floorBytes, room, Batcher.maxPageOutcomeBytes), (floor) =>
+    Batcher.layer.pipe(
+      Layer.provide(JobQueue.layer({
+        handlers: [JobQueue.handle(Batcher.kind, (request) => Effect.succeed(loaded(request.url)))],
+        concurrency: 1,
+        floor
+      })),
+      Layer.provide(Layer.succeed(Storage.Storage, storage)),
+      Layer.build,
+      Effect.map(Context.get(Batcher.Batcher))
+    ))
+
+const memoryStorage = Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+
+describe("A Batch under the Engine's floor of free space", () => {
+  it.live("says it waits, for storage, and that it goes on, around the pages it fetches once there is room", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 1_024 * 1_024
+      // Room for the floor and the Batch's requests, not for a page's result as it may be.
+      const { set, room } = yield* setRoom(storage, { fileSystem: floorBytes + 500_000, database: 0 })
+      const batcher = yield* flooredBatcher(storage, floorBytes, room)
+      const batch = yield* batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(1), mode: "http" }))
+      const waited = yield* batcher.events(batch).pipe(
+        Stream.takeUntil((event) => event.type === "batchWaiting"),
+        Stream.runCollect,
+        Effect.timeout("4 seconds")
+      )
+      assert.deepStrictEqual(waited, [{ type: "batchWaiting", sequence: 1, reason: "storage" }])
+      // Room for the most a page's result may write, twice, and the margin.
+      yield* Ref.set(set, {
+        fileSystem: floorBytes * 1.25 + 2 * Storage.writtenBytesOfValue(Batcher.maxPageOutcomeBytes),
+        database: 0
+      })
+      const events = yield* Stream.runCollect(batcher.events(batch)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(events.map((event) => event.type), [
+        "batchWaiting",
+        "batchResumed",
+        "pageEnded",
+        "batchEnded"
+      ])
+      assert.deepStrictEqual(events.map((event) => event.sequence), [1, 2, 3, 4])
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a Batch whose requests do not fit above the floor, with Internal, and keeps nothing of it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // A floor of 256 MiB, of which the file system keeps about 197 MB
+      // alone: its free space holds that and the requests, and the room left
+      // would not hold the rest.
+      const floorBytes = 256 * 1_024 * 1_024
+      const { room } = yield* setRoom(storage, { fileSystem: floorBytes, database: 4_096 })
+      const batcher = yield* flooredBatcher(storage, floorBytes, room)
+      const error = yield* Effect.flip(batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(10) })))
+      assert.strictEqual(error._tag, "Internal")
+      assert.match(
+        error.message,
+        /^The Engine's disk has 268,435,456 bytes free on its file system and 4,096 bytes in its database's free pages, against a floor of 268,435,456 bytes; this Batch's requests, of [\d,]+ bytes, with what the pages being fetched may still write, may take [\d,]+ bytes as written, which pass through the database's log, on the file system, before they reach its pages, and the room left would be less than the floor, so it was not queued$/
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("names what the database's log holds when it is what leaves the room under the floor", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      // A floor of 256 MiB, of which the file system keeps about 197 MB
+      // alone, and half a megabyte over it, which holds the Batch's requests
+      // but not with the megabyte the log holds, which a checkpoint may still
+      // copy into the database's pages.
+      const floorBytes = 256 * megabyte
+      const { room } = yield* setRoom(storage, {
+        fileSystem: floorBytes + megabyte / 2,
+        database: 0,
+        checkpointBytes: megabyte
+      })
+      const batcher = yield* flooredBatcher(storage, floorBytes, room)
+      const error = yield* Effect.flip(batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(1) })))
+      assert.strictEqual(error._tag, "Internal")
+      assert.include(error.message, "and its log holds 1,048,576 bytes that may still be copied into those pages")
+      assert.match(error.message, /and the room left would be less than the floor, so it was not queued$/)
+    }).pipe(Effect.scoped))
+
+  it.live("names the part of the floor the file system keeps alone when it is what the file system cannot hold", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // The default floor, 2 GiB of the database's free pages, and 32 MiB on
+      // the file system, which holds the requests' log copy but not the part
+      // of the floor it keeps alone: 64 MiB and a page's removal, its
+      // request, its Site and its result.
+      const megabyte = 1_024 * 1_024
+      const { room } = yield* setRoom(storage, { fileSystem: 32 * megabyte, database: 2_048 * megabyte })
+      const batcher = yield* flooredBatcher(storage, 1_024 * megabyte, room)
+      const error = yield* Effect.flip(batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(1) })))
+      assert.strictEqual(error._tag, "Internal")
+      assert.match(
+        error.message,
+        /the file system's free space cannot hold the log's copy, what the free pages do not, and the 196,738,523 bytes of the floor it keeps alone for the Engine's own writes and a page's removal, so it was not queued$/
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("says when the file system's free space is what cannot hold a Batch's requests, though the room holds the floor", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // A gibibyte of the database's free pages, two above the floor of
+      // one, and a page free on the file system.
+      const { room } = yield* setRoom(storage, { fileSystem: 4_096, database: 2 * 1_024 * 1_024 * 1_024 })
+      const batcher = yield* flooredBatcher(storage, 1_024 * 1_024 * 1_024, room)
+      const error = yield* Effect.flip(batcher.submit(Schema.decodeUnknownSync(BatchRequest)({ urls: urls(1) })))
+      assert.strictEqual(error._tag, "Internal")
+      assert.match(
+        error.message,
+        /, against a floor of 1,073,741,824 bytes; .* and the file system's free space cannot hold the log's copy, what the free pages do not, and the 196,738,523 bytes of the floor it keeps alone for the Engine's own writes and a page's removal, so it was not queued$/
+      )
+    }).pipe(Effect.scoped))
 })

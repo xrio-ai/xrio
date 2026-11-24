@@ -4,14 +4,31 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { ResolvedMode, Verdict } from "@xrio/contract"
-import { Context, type Duration, Effect, FileSystem, Layer, Logger, Path, Random, Schema } from "effect"
+import {
+  Context,
+  type Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Logger,
+  Path,
+  Random,
+  Ref,
+  Schedule,
+  Schema,
+  Scope
+} from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
+import { statSync } from "node:fs"
+import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import * as Playbook from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import { messageOf, openPlaybooks } from "./Playbooks.ts"
+import { floorFor, setRoom } from "./SmallDisk.ts"
 
 const acme = Site.Site.make("acme.example")
 const news = Site.Site.make("example-news.co.uk")
@@ -140,6 +157,19 @@ describe("Playbooks", () => {
       assert.deepStrictEqual((yield* service.show(acme)).modes, {})
     }).pipe(Effect.scoped))
 
+  it.effect("keeps nothing of an attempt at a Site past the most a DNS name takes, which no host can have", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage, {})
+      const long = Site.Site.make(`${"a".repeat(Site.maxSiteBytes - 3)}.com`)
+      yield* service.record({ site: long, mode: "headless", verdict: "ok" })
+      assert.deepStrictEqual(yield* keptOf(storage, long), { attempts: 0, sites: 0 })
+      // One of the most a Site takes is kept.
+      const longest = Site.Site.make(`${"a".repeat(Site.maxSiteBytes - 4)}.com`)
+      yield* service.record({ site: longest, mode: "headless", verdict: "ok" })
+      assert.deepStrictEqual(yield* keptOf(storage, longest), { attempts: 1, sites: 1 })
+    }).pipe(Effect.scoped))
+
   it.effect("forgets a Site's attempts on reset, and only that Site's", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
@@ -210,6 +240,54 @@ describe("Playbooks", () => {
       assert.deepStrictEqual(yield* keptOf(storage, news), { attempts: 1, sites: 1 })
       yield* later("20 minutes")
       assert.deepStrictEqual(yield* keptOf(storage, news), { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("waits to forget a Site while the file system could not hold the log of its removal beside the floor, and forgets it once it can", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      // Short of the pages a removal writes, beside what a removal leaves of
+      // the floor on the file system.
+      const kept = Storage.keptBesideRemoval(floorBytes, Storage.writtenBytesOfRemoval(Site.maxSiteBytes))
+      const { set, room } = yield* setRoom(storage, { fileSystem: kept, database: 0 })
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }, yield* floorFor(floorBytes, room))
+      yield* service.record({ site: acme, mode: "http", verdict: "ok" })
+      yield* later("61 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 1, sites: 1 })
+      yield* Ref.set(set, { fileSystem: 100_000_000, database: 0 })
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("waits to forget a Site while the room the items running keep, or a file being written, would be spent, and forgets it once that ends", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      const kept = Storage.keptBesideRemoval(floorBytes, Storage.writtenBytesOfRemoval(Site.maxSiteBytes))
+      const item = Storage.writtenBytesOfValue(0)
+      // What removing a Site of 3 attempts writes, as the Playbooks count it.
+      const removal = Storage.writtenBytesOfScatteredRows(4 * (Buffer.byteLength(acme) + 64), 4)
+      // One item running, in the job queue's tables.
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('j', 'batch', 'running', 0)`
+      yield* storage.sql`INSERT INTO job_items (job_id, position, status, lease, lease_expires_at)
+        VALUES ('j', 0, 'running', 'live', 0)`
+      const { set, room } = yield* setRoom(storage, { fileSystem: removal + kept + item - 1, database: 0 })
+      const floor = yield* floorFor(floorBytes, room)
+      const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }, floor)
+      yield* recordAll(service, acme, "http", ["ok", "blocked", "ok"])
+      yield* later("61 minutes")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 3, sites: 1 })
+      // The item ended: room without it, short of a file of 1,000 bytes being written.
+      yield* storage.sql`DELETE FROM job_items`
+      yield* Ref.set(set, { fileSystem: removal + kept + 1_000 - 1, database: 0 })
+      const writing = yield* Scope.make()
+      yield* floor.pending.hold(() => Effect.succeed(1_000)).pipe(Scope.provide(writing))
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 3, sites: 1 })
+      // The file written: the Site is forgotten.
+      yield* Scope.close(writing, Exit.void)
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* keptOf(storage, acme), { attempts: 0, sites: 0 })
     }).pipe(Effect.scoped))
 
   it.effect("keeps a Site for forgetAfterMs from its latest attempt, in any Mode", () =>
@@ -545,6 +623,52 @@ describe("Playbooks", () => {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Playbooks, on disk", (it) => {
+  it.effect(
+    "writes no more to the log as it forgets Sites whose attempts lie apart than it counts for their removal",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        // 300 Sites of 60 attempts each, in Modes of 20, recorded in turns, so
+        // that each Site's attempts lie apart in their table.
+        yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 17999)
+        INSERT INTO playbook_attempts (site, mode, verdict)
+        SELECT 'site' || printf('%03d', i % 300) || '.test',
+          CASE (i / 300) / 20 WHEN 0 THEN 'http' WHEN 1 THEN 'headless' ELSE 'headed' END, 'ok' FROM n`
+        yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299)
+        INSERT INTO playbook_sites (site, last_attempt_at) SELECT 'site' || printf('%03d', i) || '.test', 0 FROM n`
+        // The log's growth in each of the Playbooks' transactions, never folded back.
+        yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
+        yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+        const logFile = join(directory, `${Storage.databaseFile}-wal`)
+        const logBytes = () => statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
+        let most = 0
+        const measured = new Proxy(storage.sql, {
+          get: (target, property, receiver) =>
+            property === "withTransaction"
+              ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                Effect.suspend(() => {
+                  const before = logBytes()
+                  return target.withTransaction(effect).pipe(
+                    Effect.tap(() => Effect.sync(() => (most = Math.max(most, logBytes() - before))))
+                  )
+                })
+              : Reflect.get(target, property, receiver)
+        })
+        yield* openPlaybooks(Storage.Storage.of({ sql: measured }), { forgetAfterMs: 0 })
+        yield* Effect.repeat(
+          storage.sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM playbook_sites`,
+          { until: ([row]) => row?.n === 0, schedule: Schedule.spaced("20 millis") }
+        ).pipe(Effect.timeout("20 seconds"))
+        // What one removal of 5 Sites is counted to write: their 305 rows.
+        const bytes = 305 * (Buffer.byteLength("site000.test") + 64)
+        assert.isAtMost(most, Storage.writtenBytesOfScatteredRows(bytes, 305))
+        // More than a removal of rows that lie together is counted to write.
+        assert.isAbove(most, Storage.writtenBytesOfRemoval(bytes))
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
   it.effect("keeps what they learned in the state directory from one Engine to the next", () =>
     Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()

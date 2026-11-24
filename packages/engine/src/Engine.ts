@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio/content"
-import { defaultJobMaxStoredBytes, defaultJobRetentionMs } from "@xrio/contract"
+import { defaultJobMaxStoredBytes, defaultJobRetentionMs, maxBatchPageRequestBytes } from "@xrio/contract"
 import type { Browser } from "@xrio/driver"
 import { Duration, Effect, type FileSystem, Layer, type Path, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
@@ -224,6 +224,32 @@ export class InvalidMaxBodyMiB extends Schema.TaggedError<InvalidMaxBodyMiB>()("
   reason: Schema.String
 }) {}
 
+/** `minFreeBytes` cannot be used: it is not a whole number of bytes from 0. */
+export class InvalidMinFreeBytes extends Schema.TaggedError<InvalidMinFreeBytes>()("InvalidMinFreeBytes", {
+  reason: Schema.String
+}) {}
+
+/** The free space the Engine keeps by default on its state directory's disk: 1 GiB. */
+export const defaultMinFreeBytes = 2 ** 30
+
+/** A floor of free space, in bytes: a whole number from 0, where 0 keeps none. */
+export const MinFreeBytes = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }))
+
+/**
+ * The floor of free space an Engine keeps for `minFreeBytes`, its default if
+ * not given, read with `room`, for a Batch's pages, each of which may still
+ * write `Batcher.maxPageOutcomeBytes` (`Storage.makeFloor`); none for 0.
+ */
+export const floorOf = (
+  minFreeBytes: number | undefined,
+  room: Storage.Floor["room"]
+): Effect.Effect<Storage.Floor | undefined> => {
+  const bytes = minFreeBytes ?? defaultMinFreeBytes
+  return bytes === 0
+    ? Effect.succeed(undefined)
+    : Storage.makeFloor(bytes, room, Batcher.maxPageOutcomeBytes, maxBatchPageRequestBytes)
+}
+
 /** The job settings cannot be used. */
 export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()("InvalidJobSettings", {
   reason: Schema.String
@@ -283,8 +309,14 @@ export interface EngineOptions {
    * removed: 7 days unless given, at most a century, and never less than
    * `maxAgeMs`. A request that allows an older result takes none older.
    * Given, it also removes sooner the results already kept with a longer
-   * time, by this Engine or another on the same state directory; left out,
-   * it lowers nothing, and neither does a shorter `maxAgeMs`.
+   * time, by this Engine or another on the same state directory: this
+   * Engine serves none older than it at the time a lookup starts, and
+   * removes them once past it, at its first pass after that and after the
+   * hour a write of the cache may take since they were stored. It lowers
+   * their stored times, for the other Engines, a batch at a time as its
+   * disk holds the change above the floor of free space, waiting for a
+   * later pass otherwise. Left out, it lowers nothing, and neither does a
+   * shorter `maxAgeMs`.
    */
   readonly keepCachedForMs?: number
   /** How the Engine runs jobs; each setting left out takes its default, as `JobSettings` gives it. */
@@ -359,6 +391,58 @@ export interface EngineOptions {
    * price: none unless given, and then no result has a price.
    */
   readonly rates?: Cost.RatesSettings
+  /**
+   * How many bytes the Engine keeps free on its state directory's disk for
+   * its own writes, such as starting a job's page, cancelling a job or
+   * opening its database: 1 GiB unless given (`defaultMinFreeBytes`). With
+   * 0, it keeps none, and checks no room at all. The room counts the
+   * database's free pages, which a removed job leaves, since the database
+   * never shrinks, but for the part of the floor the file system's free
+   * space keeps alone, for the Engine's own writes through the database's
+   * log and for the removal of one page, its request, its Site and its
+   * result, which writes about their size there: 64 MiB and that, about
+   * 197 MB in all, or all of a smaller floor (`Storage.keptOnFileSystem`).
+   * It keeps room for each page being fetched, in any Engine on the state
+   * directory, for the most its result may write, and for what the
+   * database's write-ahead log holds, which a checkpoint may still copy
+   * into its pages. The smallest floor that keeps these promises is that
+   * part, about 197 MB: a smaller one above 0, all of it kept on the file
+   * system, keeps less, such as no room for the cancel of a large Batch.
+   * The marks that tell a Batch it waits are among the Engine's own writes,
+   * within that part: about 53 bytes for each Batch each time it starts to
+   * wait.
+   * - Short of room for the floor and one more page, the job queue starts
+   *   no page of any Batch: they wait in the queue, and each Batch with a
+   *   page left to start, its Site not held back, gets `batchWaiting`,
+   *   until the room holds that and a quarter of the floor more of what it
+   *   fell short of, the room above the floor or the file system's free
+   *   space, as jobs expire or the disk is freed. Each gets
+   *   `batchResumed` as its own next page starts.
+   * - Short of room only for every page being fetched and the next, or only
+   *   for the margin of the Batches that wait, the next waits, without an
+   *   event, until one being fetched ends or the margin is met.
+   * - A room that cannot be read is no reason to stop: the floor fails
+   *   open. Batches that wait keep waiting; everything else, pages, submits
+   *   and the cache, goes on as without a floor, with a warning.
+   * - A Batch whose requests do not fit above it is refused with `Internal`,
+   *   and a Fetch's result whose file would not fit is returned but not
+   *   cached.
+   *
+   * The floor guards against the Engine's own stored data filling the disk:
+   * a Batch's requests and results, and the cache's files. A reader that
+   * keeps the database's log from being folded back for long, as another
+   * program holding a read transaction does, lets the Engine's own small
+   * writes add to the log past the part of the floor kept for them: a
+   * lease's renewals, the Playbooks' attempts. As with another program that
+   * fills the disk, the floor cannot keep room from that.
+   *
+   * Another program that fills the disk can still stop the Engine. The
+   * floor can be undershot by the cache's files the other Engines on the
+   * state directory are writing at once, each as large as the Fetch's result
+   * it keeps, a screenshot's included: job items are counted across Engines,
+   * and a cache's files only within the Engine that writes them.
+   */
+  readonly minFreeBytes?: number
 }
 
 /**
@@ -448,6 +532,7 @@ export type EngineUnavailable =
   | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
+  | InvalidMinFreeBytes
   | Cache.InvalidCacheSettings
   | Cost.InvalidRates
   | Playbook.InvalidPlaybookSettings
@@ -465,10 +550,11 @@ export type EngineUnavailable =
  * held for longer than it may wait is not kept back, so that it fails at
  * once, as a Fetch would, instead of waiting in the queue for the hold.
  */
-const jobQueue = (settings: typeof JobSettings.Type) =>
+const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | undefined) =>
   Layer.unwrap(Effect.gen(function*() {
     const politeness = yield* Politeness.Politeness
     return JobQueue.layer({
+      ...(floor === undefined ? {} : { floor }),
       handlers: [Batcher.handler({ maxSiteWaitMs: settings.maxSiteWaitMs })],
       concurrency: settings.concurrency,
       lease: Duration.millis(settings.leaseMs),
@@ -522,14 +608,17 @@ export const layer = (
   // One Storage, so that the Playbooks, the cache and the job queue share one
   // database.
   const storage = Storage.layer(options.stateDirectory)
-  const playbooks = Playbook.layer(options.playbooks)
-  const cache = Cache.layer(options.stateDirectory, cacheSettings(options))
+  // Storage with the room left on its disk, which the floor of free space reads.
+  const storageAndRoom = Storage.roomLayer(options.stateDirectory).pipe(Layer.provideMerge(storage))
+  const playbooks = (floor: Storage.Floor | undefined) => Playbook.layer(options.playbooks, floor)
+  const cache = (floor: Storage.Floor | undefined) =>
+    Cache.layer(options.stateDirectory, { ...cacheSettings(options), ...(floor === undefined ? {} : { floor }) })
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
-  const fetcher = (rates: Cost.Rates, maxBodyMiB: number) =>
+  const fetcher = (rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
     Fetcher.layer({ rates, maxBodyBytes: maxBodyMiB * Fetcher.mebibyte }).pipe(
-      Layer.provide(Layer.mergeAll(pool, content, guard, cache)),
-      Layer.provideMerge(Layer.merge(playbooks, Politeness.layer(options.siteLimits))),
+      Layer.provide(Layer.mergeAll(pool, content, guard, cache(floor))),
+      Layer.provideMerge(Layer.merge(playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
     )
   // The job settings, the rates and the longest body are read before
@@ -547,14 +636,20 @@ export const layer = (
       ),
       Schema.decodeEffect(MaxBodyMiB)(options.maxBodyMiB ?? Fetcher.defaultMaxBodyMiB).pipe(
         Effect.mapError((error) => new InvalidMaxBodyMiB({ reason: error.message }))
+      ),
+      Schema.decodeEffect(Schema.UndefinedOr(MinFreeBytes))(options.minFreeBytes).pipe(
+        Effect.mapError((error) => new InvalidMinFreeBytes({ reason: error.message }))
       )
     ]).pipe(
-      Effect.map(([settings, rates, maxBodyMiB]) =>
-        Batcher.layer.pipe(
-          Layer.provide(jobQueue(settings)),
-          Layer.provideMerge(fetcher(rates, maxBodyMiB)),
-          Layer.provide(storage)
-        )
+      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes]) =>
+        Layer.unwrap(Effect.gen(function*() {
+          const room = yield* Storage.StorageRoom
+          const floor = yield* floorOf(minFreeBytes, room.read)
+          return Batcher.layer.pipe(
+            Layer.provide(jobQueue(settings, floor)),
+            Layer.provideMerge(fetcher(rates, maxBodyMiB, floor))
+          )
+        })).pipe(Layer.provide(storageAndRoom))
       )
     )
   )

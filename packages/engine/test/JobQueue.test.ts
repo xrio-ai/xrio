@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
+import { maxBatchPageRequestBytes } from "@xrio/contract"
 import {
   Cause,
   Clock,
@@ -18,6 +19,8 @@ import {
   Option,
   Path,
   Ref,
+  References,
+  Schedule,
   Schema,
   SchemaTransformation,
   Scope,
@@ -27,11 +30,15 @@ import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
 import { SqlError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
+import { statSync } from "node:fs"
+import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { maxPageOutcomeBytes } from "../src/Batcher.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Politeness from "../src/Politeness.ts"
-import { Site } from "../src/Site.ts"
+import { maxSiteBytes, Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { capRoomAt, floorFor, roomUnderCap, setRoom } from "./SmallDisk.ts"
 
 /** `count` positions from `first` on. */
 const positionsFrom = (first: number, count: number) => Array.from({ length: count }, (_, index) => first + index)
@@ -60,12 +67,15 @@ const echo = (word: string) =>
 
 /**
  * A logger of the warnings logged with `message`, as a logger and as a
- * Layer: how many there were, and the reason of the error each carries.
+ * Layer: how many there were, the reason of the error each carries, and
+ * each one's annotations.
  */
 const warningsOf = (message: string) => {
   const reasons: Array<string> = []
-  const logger = Logger.make(({ cause, logLevel, message: logged }) => {
+  const annotations: Array<Readonly<Record<string, unknown>>> = []
+  const logger = Logger.make(({ cause, fiber, logLevel, message: logged }) => {
     if (logLevel !== "Warn" || (Array.isArray(logged) ? logged[0] : logged) !== message) return
+    annotations.push(fiber.getRef(References.CurrentLogAnnotations))
     // The error, logged beside the message or as its cause.
     const error = Array.isArray(logged) ? logged.find((part) => part instanceof JobQueue.JobQueueFailed) : undefined
     const failure = error ?? Cause.squash(cause)
@@ -75,9 +85,28 @@ const warningsOf = (message: string) => {
     logger,
     layer: Logger.layer([logger]),
     reasons: Effect.sync(() => [...reasons]),
+    annotations: Effect.sync(() => [...annotations]),
     count: Effect.sync(() => reasons.length)
   }
 }
+
+/** A logger of the info lines logged with `message`, as a Layer, and how many there were. */
+const infoOf = (message: string) => {
+  let count = 0
+  const logger = Logger.make(({ logLevel, message: logged }) => {
+    if (logLevel === "Info" && (Array.isArray(logged) ? logged[0] : logged) === message) count++
+  })
+  return { logger, layer: Logger.layer([logger]), count: Effect.sync(() => count) }
+}
+
+/** The tags of `job`'s events, a job of `Sited` items, until one `until` takes. */
+const tagsOfSited = (queue: JobQueue.JobQueue["Service"], job: JobQueue.JobId, until: (tag: string) => boolean) =>
+  queue.events(Sited, job).pipe(
+    Stream.map((event) => event._tag),
+    Stream.takeUntil(until),
+    Stream.runCollect,
+    Effect.timeout("10 seconds")
+  )
 
 // A logger that fails on every line it is given.
 const failingLogs = Logger.layer([Logger.make(() => {
@@ -173,7 +202,7 @@ const Bounded = JobQueue.makeKind("bounded", {
 
 // A word that encodes as itself the first time, and `times` as long after:
 // an item whose inputs are written longer than they were measured.
-const shifting = (times: number) => {
+const shifting = (times: number, maxInputBytes?: number) => {
   let encodings = 0
   return JobQueue.makeKind("shifting", {
     item: Schema.String.pipe(Schema.decodeTo(
@@ -185,8 +214,21 @@ const shifting = (times: number) => {
     )),
     result: Schema.String,
     error: Schema.String
-  })
+  }, maxInputBytes === undefined ? {} : { maxInputBytes })
 }
+
+// A kind whose items' Sites are their words' first `maxSiteBytes`
+// characters, the most a Site takes, or as many as `siteLength` gives.
+const sitedKind = (siteLength: () => number = () => maxSiteBytes) =>
+  JobQueue.makeKind("sited", { item: Schema.String, result: Schema.String, error: Schema.String }, {
+    siteOf: (word) => Site.make(word.slice(0, siteLength()))
+  })
+
+const Sited = sitedKind()
+
+// A kind of its own bound for one item's input.
+const inputBounded = (maxInputBytes: number) =>
+  JobQueue.makeKind("input", { item: Schema.String, result: Schema.String, error: Schema.String }, { maxInputBytes })
 
 // A kind of its own bound for one item's outcome.
 const smallKind = (maxOutcomeBytes: number) =>
@@ -224,14 +266,13 @@ const Unwritable = JobQueue.makeKind("unwritable", {
 
 // A JSON value as Effect reads it, whose `toJSON`, which it does not see,
 // throws what `thrown` gives.
-function refusingToJson(thrown: () => unknown): unknown {
-  return Object.defineProperty({}, "toJSON", {
+const refusingToJson = (thrown: () => unknown): unknown =>
+  Object.defineProperty({}, "toJSON", {
     enumerable: false,
     value: () => {
       throw thrown()
     }
   })
-}
 
 // A result whose JSON V8 cannot write, as it cannot one longer than its
 // longest string, without making one that long: a JSON value as Effect reads
@@ -253,6 +294,109 @@ const thousands = <Failure>(kind: JobQueue.JobKind<string, string, Failure>) =>
     ),
     started: Ref.get(started)
   }))
+
+/** A job's events of kind `Bounded` as their tags, until it ends or `until` holds of the last. */
+const tagsUntil = (
+  queue: JobQueue.JobQueue["Service"],
+  job: JobQueue.JobId,
+  until: (event: JobQueue.JobEvent<string, { readonly word: string }>) => boolean = () => false
+) =>
+  queue.events(Bounded, job).pipe(
+    Stream.takeUntil(until),
+    Stream.runCollect,
+    Effect.map((events) => events.map((event) => event._tag))
+  )
+
+// The room a floor of `floorBytes` needs for `items` items of `Bounded`
+// running, each of whose outcomes may write 2,000 bytes, written twice.
+const roomForItems = (floorBytes: number, items: number) => ({
+  fileSystem: floorBytes + 2 * items * Storage.writtenBytesOfValue(2_000),
+  database: 0
+})
+
+// Reads `read` every 10 milliseconds until what it reads passes `done`, for
+// up to 4 seconds.
+const waitUntil = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
+  read.pipe(Effect.repeat({ until: done, schedule: Schedule.spaced("10 millis") }), Effect.timeout("4 seconds"))
+
+// A floor of `floorBytes` with a megabyte of a cache's file being written
+// beside a room a megabyte over it: the file lands, its bytes released, as
+// the room is first read, and that read gives the room as it was before;
+// later reads give it as it is once the file has landed.
+const landingRoom = (storage: Storage.Storage["Service"], floorBytes: number, megabyte: number) =>
+  Effect.gen(function*() {
+    const written = yield* Scope.make()
+    let reads = 0
+    const room = Effect.suspend(() => {
+      reads += 1
+      return Effect.as(reads === 1 ? Scope.close(written, Exit.void) : Effect.void, reads === 1)
+    }).pipe(
+      Effect.flatMap((first) =>
+        Effect.map(Storage.runningItems(storage.sql), (running) => ({
+          fileSystem: floorBytes + (first ? megabyte : 0),
+          database: 0,
+          running
+        }))
+      ),
+      Effect.orDie
+    )
+    const floor = yield* floorFor(floorBytes, room)
+    yield* floor.pending.hold(() => Effect.succeed(megabyte)).pipe(Scope.provide(written))
+    return { floor }
+  })
+
+// What removing an item of `input` and `result` writes, with its outcome's
+// JSON beside its input, and no Site.
+const removalOf = (input: string, result: string) =>
+  Storage.writtenBytesOfRemoval(
+    Buffer.byteLength(input) + Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result }))
+  )
+
+// A floor of `floorBytes` for a Batch's bounds, as the Engine makes it: the
+// most a page's outcome and its request may take.
+const batchFloor = (floorBytes: number, room: Storage.Floor["room"]) =>
+  floorFor(floorBytes, room, maxPageOutcomeBytes, maxBatchPageRequestBytes)
+
+// What a removal leaves of a floor of `floorBytes` on the file system, for a
+// queue of `Echo` items, whose outcomes and inputs have no bound.
+const echoKept = (floorBytes: number) =>
+  Storage.keptBesideRemoval(floorBytes, Storage.writtenBytesOfRemoval(maxSiteBytes))
+
+// A job's rows left: its items, their inputs, its events and its own.
+const RowsLeft = Schema.Tuple([
+  Schema.Struct({ items: Schema.Int, inputs: Schema.Int, events: Schema.Int, jobs: Schema.Int })
+])
+
+const rowsLeft = (storage: Storage.Storage["Service"], job: JobQueue.JobId) =>
+  storage.sql`SELECT
+      (SELECT COUNT(*) FROM job_items WHERE job_id = ${job}) AS items,
+      (SELECT COUNT(*) FROM job_item_inputs WHERE job_id = ${job}) AS inputs,
+      (SELECT COUNT(*) FROM job_events WHERE job_id = ${job}) AS events,
+      (SELECT COUNT(*) FROM jobs WHERE id = ${job}) AS jobs`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(RowsLeft)),
+    Effect.map(([row]) => row),
+    Effect.orDie
+  )
+
+// A job's events as the database keeps them, in order.
+const storedTags = (storage: Storage.Storage["Service"], job: string) =>
+  Effect.map(
+    storage.sql<{ readonly type: string }>`SELECT type FROM job_events WHERE job_id = ${job} ORDER BY sequence`,
+    (rows) => rows.map((row) => row.type)
+  )
+
+// Items of `Bounded` that each wait, once started, until the test lets them
+// all end, and record which started.
+const gatedBounded = Effect.gen(function*() {
+  const gate = yield* Deferred.make<void>()
+  const startedRef = yield* Ref.make<ReadonlyArray<string>>([])
+  const handler = JobQueue.handle(
+    Bounded,
+    (word) =>
+      Ref.update(startedRef, (all) => [...all, word]).pipe(Effect.andThen(Deferred.await(gate)), Effect.as(word))
+  )
+  return { handler, started: Ref.get(startedRef), finish: Deferred.succeed(gate, undefined) }
+})
 
 /** Moves the test clock on by `duration`, and lets what it wakes run. */
 const later = (duration: Duration.Input) => TestClock.adjust(duration).pipe(Effect.andThen(Effect.yieldNow))
@@ -659,7 +803,7 @@ describe("JobQueue", () => {
         parent TEXT REFERENCES parents (id) DEFERRABLE INITIALLY DEFERRED
       )`
       yield* storage.sql`CREATE TRIGGER break_commit AFTER UPDATE OF status ON job_items
-        WHEN NEW.input = '"break"' AND NEW.status = 'succeeded'
+        WHEN (SELECT q.input FROM job_item_inputs q WHERE q.job_id = NEW.job_id AND q.position = NEW.position) = '"break"' AND NEW.status = 'succeeded'
         BEGIN INSERT INTO children (parent) VALUES ('missing'); END`
       const warnings = warningsOf(
         "A job's item's outcome could not be written, so the queue tries to write why in its place"
@@ -700,10 +844,10 @@ describe("JobQueue", () => {
         parent TEXT REFERENCES parents (id) DEFERRABLE INITIALLY DEFERRED
       )`
       yield* storage.sql`CREATE TRIGGER break_commit AFTER UPDATE OF status ON job_items
-        WHEN NEW.input = '"break"' AND NEW.status = 'succeeded' AND NEW.attempts = 1
+        WHEN (SELECT q.input FROM job_item_inputs q WHERE q.job_id = NEW.job_id AND q.position = NEW.position) = '"break"' AND NEW.status = 'succeeded' AND NEW.attempts = 1
         BEGIN INSERT INTO children (parent) VALUES ('missing'); END`
       yield* storage.sql`CREATE TRIGGER refuse_short AFTER UPDATE OF status ON job_items
-        WHEN NEW.input = '"break"' AND NEW.status = 'abandoned' AND NEW.attempts = 1
+        WHEN (SELECT q.input FROM job_item_inputs q WHERE q.job_id = NEW.job_id AND q.position = NEW.position) = '"break"' AND NEW.status = 'abandoned' AND NEW.attempts = 1
         BEGIN SELECT RAISE(ABORT, 'the short outcome is refused'); END`
       const tried = warningsOf(
         "A job's item's outcome could not be written, so the queue tries to write why in its place"
@@ -739,8 +883,8 @@ describe("JobQueue", () => {
       // Recording `flaky`'s result fails at its first start with a plain
       // SQLITE_ERROR, malformed JSON, which a retry need not meet again.
       yield* storage.sql`CREATE TRIGGER flaky AFTER UPDATE OF status ON job_items
-        WHEN NEW.input = '"flaky"' AND NEW.status = 'succeeded' AND NEW.attempts = 1
-        BEGIN SELECT json(NEW.input || '{'); END`
+        WHEN (SELECT q.input FROM job_item_inputs q WHERE q.job_id = NEW.job_id AND q.position = NEW.position) = '"flaky"' AND NEW.status = 'succeeded' AND NEW.attempts = 1
+        BEGIN SELECT json('{'); END`
       const tried = warningsOf(
         "A job's item's outcome could not be written, so the queue tries to write why in its place"
       )
@@ -828,7 +972,9 @@ describe("JobQueue", () => {
       assert.deepStrictEqual(yield* started, ["a", "b", "c"])
       // One event for each item, in order, and the job's.
       assert.deepStrictEqual(
-        events.map((event) => event._tag === "ItemEnded" ? event.position : event.status),
+        events.map((event) =>
+          event._tag === "ItemEnded" ? event.position : event._tag === "JobEnded" ? event.status : event._tag
+        ),
         [0, 1, 2, 3, 4, "completed"]
       )
       assert.deepStrictEqual(events.map((event) => event.sequence), [1, 2, 3, 4, 5, 6])
@@ -1171,7 +1317,7 @@ describe("JobQueue", () => {
       yield* storage.sql`UPDATE jobs SET bounded = 1, max_stored_bytes = 10`
       // Ending `a` is refused, as a full disk refuses it, until the trigger goes.
       yield* storage.sql`CREATE TRIGGER refuse_a BEFORE UPDATE OF status ON job_items
-        WHEN NEW.input = '"a"' AND NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
+        WHEN (SELECT q.input FROM job_item_inputs q WHERE q.job_id = NEW.job_id AND q.position = NEW.position) = '"a"' AND NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
       const queue = yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 1 })
       yield* Stream.runDrain(queue.events(Bounded, other)).pipe(Effect.timeout("4 seconds"))
       assert.deepStrictEqual((yield* everyItem(queue, Bounded, stuck)).map(({ status }) => status), [
@@ -1200,7 +1346,7 @@ describe("JobQueue", () => {
       // item waits. The client counts the refusals, and how many there had
       // been when `after` first reads as ended.
       yield* storage.sql`CREATE TRIGGER refuse_stuck BEFORE UPDATE OF status ON job_items
-        WHEN NEW.input GLOB '"stuck *' AND NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
+        WHEN (SELECT q.input FROM job_item_inputs q WHERE q.job_id = NEW.job_id AND q.position = NEW.position) GLOB '"stuck *' AND NEW.status = 'failed' BEGIN SELECT RAISE(ABORT, 'refused'); END`
       let refusals = 0
       let refusalsBeforeAfter: number | undefined
       const slow = new Proxy(storage.sql, {
@@ -1214,12 +1360,14 @@ describe("JobQueue", () => {
                 Effect.tap(() =>
                   refusalsBeforeAfter !== undefined
                     ? Effect.void
-                    : target<{ readonly status: string }>`SELECT status FROM job_items WHERE input = '"after"'`.pipe(
-                      Effect.map(([item]) => {
-                        if (item?.status === "failed") refusalsBeforeAfter = refusals
-                      }),
-                      Effect.orDie
-                    )
+                    : target<{ readonly status: string }>`SELECT i.status FROM job_items i
+                      JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position WHERE q.input = '"after"'`
+                      .pipe(
+                        Effect.map(([item]) => {
+                          if (item?.status === "failed") refusalsBeforeAfter = refusals
+                        }),
+                        Effect.orDie
+                      )
                 )
               )
             : Reflect.get(target, property, receiver)
@@ -1549,6 +1697,61 @@ describe("JobQueue", () => {
       })
     }).pipe(Effect.scoped))
 
+  it.live("refuses a job one of whose items' inputs takes more than its kind keeps of one, and keeps nothing of it", () =>
+    Effect.gen(function*() {
+      const Bounded100 = JobQueue.makeKind("bounded-input", {
+        item: Schema.String,
+        result: Schema.String,
+        error: Schema.String
+      }, { maxInputBytes: 100 })
+      const queue = yield* openQueue<never>(yield* memoryStorage, { handlers: [], concurrency: 0 })
+      // Each word in quotes, in UTF-8: the second takes 202 bytes.
+      const refused = yield* Effect.flip(queue.submit(Bounded100, ["a", "x".repeat(200)]))
+      assert.instanceOf(refused, JobQueue.JobItemOverBound)
+      assert.deepStrictEqual([refused.position, refused.bytes, refused.maxInputBytes], [1, 202, 100])
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps on the file system alone the removal of an item whose input takes the floor's bound for one and whose Site takes the most a Site may, though no kind run here bounds its inputs", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // A floor of a gibibyte, of which the file system keeps 64 MiB and the
+      // removal alone.
+      const floorBytes = 2 ** 30
+      // Inputs of up to a megabyte, as another Engine's kinds may keep.
+      const inputBytes = 1_000_000
+      const { room } = yield* setRoom(storage, { fileSystem: 1_000, database: 1_000_000_000 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 0,
+        floor: yield* floorFor(floorBytes, room, 0, inputBytes)
+      })
+      const refused = yield* Effect.flip(queue.submit(Echo, ["a"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      assert.deepStrictEqual(
+        [refused.short, refused.keptBytes],
+        ["fileSystem", Storage.keptOnFileSystem(floorBytes, Storage.writtenBytesOfRemoval(inputBytes + maxSiteBytes))]
+      )
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job one of whose items' inputs takes more than its kind keeps of one as encoded the second time", () =>
+    Effect.gen(function*() {
+      // `a` encodes as 3 bytes the first time, and 102 the second.
+      const Shifting = shifting(100, 100)
+      const queue = yield* openQueue<never>(yield* memoryStorage, { handlers: [], concurrency: 0 })
+      const refused = yield* Effect.flip(queue.submit(Shifting, ["a"]))
+      assert.instanceOf(refused, JobQueue.JobItemOverBound)
+      assert.deepStrictEqual([refused.position, refused.bytes, refused.maxInputBytes], [0, 102, 100])
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it("raises a kind's bound for one item's input to a whole number, takes one that is not a number as 0, and positive infinity as none", () => {
+    assert.strictEqual(inputBounded(1.5).maxInputBytes, 2)
+    assert.strictEqual(inputBounded(Number.NaN).maxInputBytes, 0)
+    assert.strictEqual(inputBounded(-1).maxInputBytes, 0)
+    assert.isUndefined(inputBounded(Infinity).maxInputBytes)
+  })
+
   it.live("refuses a job whose inputs alone take more than maxStoredBytes, and keeps nothing of it", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
@@ -1566,6 +1769,1633 @@ describe("JobQueue", () => {
       yield* queue.submit(Echo, ["狐"])
       assert.strictEqual((yield* queue.list).length, 1)
     }).pipe(Effect.scoped))
+
+  it.live("starts no item while the room would not hold the floor, so that at a concurrency of 16 no outcome is refused, and goes on once room returns", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // Any warning that a write failed: none should.
+      let failedWrites = 0
+      const failures = Logger.make(({ logLevel, message }) => {
+        const text = String(Array.isArray(message) ? message[0] : message)
+        if (logLevel === "Warn" && /could not be written|could not run its items/.test(text)) failedWrites++
+      })
+      const { handler } = yield* thousands(Bounded)
+      // Each outcome takes about a thousand bytes, of the 2,000 its kind keeps room for.
+      const items = Array.from({ length: 400 }, (_, index) => `item ${index}`)
+      // Submitted through a queue without a floor, which checks no room,
+      // before the one that runs it opens, so that its first claims find it.
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, items)
+      // Room for some of the items' outcomes, not for all.
+      yield* capRoomAt(storage, 450 * 1_024)
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 16,
+        floor: yield* floorFor(16 * 1_024, roomUnderCap(storage))
+      }).pipe(Effect.provide(Logger.layer([failures])))
+      yield* tagsUntil(queue, job, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      // Those running as it began to wait end as they would, their outcomes
+      // written, and then nothing starts.
+      const waiting = yield* waitUntil(
+        everyItem(queue, Bounded, job),
+        (all) => all.every((item) => item.status !== "running")
+      )
+      const ended = waiting.filter((item) => item.outcome !== undefined)
+      assert.isAbove(ended.length, 0)
+      assert.isBelow(ended.length, items.length)
+      assert.isTrue(ended.every((item) => item.status === "succeeded"), "no outcome was refused")
+      assert.strictEqual(waiting.filter((item) => item.status === "running").length, 0)
+      assert.strictEqual(failedWrites, 0)
+      // Room returns, and every item ends.
+      yield* storage.sql.unsafe("PRAGMA max_page_count = 1073741823")
+      const tags = yield* tagsUntil(queue, job).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual(tags.filter((tag) => tag !== "ItemEnded"), ["JobWaiting", "JobResumed", "JobEnded"])
+      const all = yield* everyItem(queue, Bounded, job)
+      assert.isTrue(all.every((item) => item.status === "succeeded"))
+    }).pipe(Effect.scoped))
+
+  it.live("holds the next item back while the room keeps the floor for the outcomes of those running and not one more, at a concurrency of 16", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { room, reads } = yield* setRoom(storage, roomForItems(floorBytes, 3))
+      const { handler, started, finish } = yield* gatedBounded
+      // Submitted through a queue without a floor, which checks no room,
+      // before the one that runs it opens: on the same connection, it does
+      // not see the other's changes, so its first claims must find the job,
+      // which is followed through it.
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const job = yield* queue.submit(Bounded, Array.from({ length: 10 }, (_, index) => `item ${index}`))
+      const floored = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 16,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* waitUntil(started, (all) => all.length === 3)
+      // Room for the outcomes of the three running, and not a fourth: two
+      // more decisions of the floor's, as other loops look, start none.
+      const decided = yield* reads
+      yield* waitUntil(reads, (count) => count >= decided + 2)
+      assert.strictEqual((yield* started).length, 3)
+      assert.deepStrictEqual(yield* storedTags(storage, job), [])
+      // As each ends, the next starts, and all end.
+      yield* finish
+      yield* Stream.runDrain(floored.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* storedTags(storage, job)).filter((tag) => tag !== "ItemEnded"), ["JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("counts an item whose handler has ended as running until its outcome is written", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { room, reads } = yield* setRoom(storage, roomForItems(floorBytes, 1))
+      const started = yield* Ref.make(0)
+      const handler = JobQueue.handle(
+        Bounded,
+        (word) => Ref.update(started, (count) => count + 1).pipe(Effect.as(word))
+      )
+      // The first item's outcome waits to be written, after its handler has
+      // ended, until the test lets it go on.
+      const writing = yield* Deferred.make<void>()
+      const goOn = yield* Deferred.make<void>()
+      let paused = false
+      const pausing = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              Effect.currentSpan.pipe(
+                Effect.option,
+                Effect.flatMap((span) => {
+                  if (paused || Option.getOrUndefined(span)?.name !== "JobQueue.endClaimed") return Effect.void
+                  paused = true
+                  return Deferred.succeed(writing, undefined).pipe(Effect.andThen(Deferred.await(goOn)))
+                }),
+                Effect.andThen(target.withTransaction(effect))
+              )
+            : Reflect.get(target, property, receiver)
+      })
+      const queue = yield* openQueue(Storage.Storage.of({ sql: pausing }), {
+        handlers: [handler],
+        concurrency: 2,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      // Submitted through a queue without a floor, which checks no room.
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, [
+        "a",
+        "b"
+      ])
+      yield* Deferred.await(writing).pipe(Effect.timeout("4 seconds"))
+      // Two more decisions of the floor's, as the other loop looks, start
+      // no second item.
+      const decided = yield* reads
+      yield* waitUntil(reads, (count) => count >= decided + 2)
+      assert.strictEqual(yield* Ref.get(started), 1)
+      yield* Deferred.succeed(goOn, undefined)
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.strictEqual(yield* Ref.get(started), 2)
+    }).pipe(Effect.scoped))
+
+  it.live("counts the items another Engine on the database runs in the room it keeps for those running", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      // Room for the job's submit, as its rows may take, and its first item.
+      const { set, room, reads } = yield* setRoom(storage, roomForItems(floorBytes, 30))
+      const { handler, started, finish } = yield* gatedBounded
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const job = yield* queue.submit(Bounded, ["a", "b"])
+      yield* waitUntil(started, (all) => all.length === 1)
+      // Room for the one running, and not a second. The other Engine opens
+      // only now, so that its claims, each a decision of the floor's, find
+      // the job.
+      yield* Ref.set(set, roomForItems(floorBytes, 1))
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor: yield* floorFor(floorBytes, room) })
+      const decided = yield* reads
+      yield* waitUntil(reads, (count) => count >= decided + 2)
+      assert.strictEqual((yield* started).length, 1)
+      yield* finish
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+    }).pipe(Effect.scoped))
+
+  it.live(
+    "goes on only once the room is a quarter of the floor above what it needs, and tells a job submitted meanwhile that it waits",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* memoryStorage
+        const { handler, started } = yield* thousands(Bounded)
+        const floorBytes = 64 * 1_024
+        const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 2))
+        const queue = yield* openQueue(storage, {
+          handlers: [handler],
+          concurrency: 0
+        })
+        const first = yield* queue.submit(Bounded, ["a"])
+        const second = yield* queue.submit(Bounded, ["b"])
+        // Room for the floor alone.
+        yield* Ref.set(set, roomForItems(floorBytes, 0))
+        const floored = yield* openQueue(storage, {
+          handlers: [handler],
+          concurrency: 1,
+          floor: yield* floorFor(floorBytes, room)
+        })
+        yield* waitUntil(storedTags(storage, second), (tags) => tags.length > 0)
+        const third = yield* queue.submit(Bounded, ["c"])
+        yield* waitUntil(storedTags(storage, third), (tags) => tags.length > 0)
+        // Room for the floor and one outcome, a byte short of the quarter of
+        // the floor more that going on again needs.
+        yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 1).fileSystem + floorBytes / 4 - 1, database: 0 })
+        yield* Effect.sleep("2500 millis")
+        assert.deepStrictEqual(yield* started, [])
+        for (const job of [first, second, third]) {
+          assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting"])
+        }
+        // With the margin, all go on, each told once.
+        yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 2).fileSystem + floorBytes / 4, database: 0 })
+        for (const job of [first, second, third]) {
+          yield* Stream.runDrain(floored.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+          assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+        }
+      }).pipe(Effect.scoped),
+    15_000
+  )
+
+  it.live(
+    "keeps a job's wait for room with the job, so that an Engine opened later keeps its margin and tells it that it goes on",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* memoryStorage
+        const { handler, started } = yield* thousands(Bounded)
+        const floorBytes = 64 * 1_024
+        const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 2))
+        const floor = yield* floorFor(floorBytes, room)
+        const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+        const job = yield* queue.submit(Bounded, ["a"])
+        yield* Ref.set(set, roomForItems(floorBytes, 0))
+        // An Engine that finds too little room, and then stops.
+        const firstScope = yield* Scope.make()
+        yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor }).pipe(Scope.provide(firstScope))
+        yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+        yield* Scope.close(firstScope, Exit.void)
+        // The next, with room for the floor and one outcome but not the margin.
+        yield* Ref.set(set, roomForItems(floorBytes, 1))
+        const next = yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor })
+        yield* Effect.sleep("1500 millis")
+        assert.deepStrictEqual(yield* started, [])
+        // Room for the floor, one outcome and the margin.
+        yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 1).fileSystem + floorBytes / 4, database: 0 })
+        yield* Stream.runDrain(next.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+        assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+      }).pipe(Effect.scoped),
+    15_000
+  )
+
+  it.live(
+    "tells no job that it waits whose items all run, and tells none that it goes on until an item can start",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* memoryStorage
+        // A floor whose quarter is less than one item's outcome, written
+        // twice, so that the margin alone cannot make room for a second.
+        const floorBytes = 16 * 1_024
+        // Room for the floor and one item's outcome: `a` starts, and `b` is
+        // held back for the room `a` keeps.
+        const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 1))
+        const { handler, started, finish } = yield* gatedBounded
+        // Submitted through an Engine without a floor, which checks no room.
+        const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+        const running = yield* queue.submit(Bounded, ["a"])
+        const waiting = yield* queue.submit(Bounded, ["b"])
+        const floored = yield* openQueue(storage, {
+          handlers: [handler],
+          concurrency: 2,
+          floor: yield* floorFor(floorBytes, room)
+        })
+        yield* waitUntil(started, (all) => all.length === 1)
+        // Room for the floor alone: the job with an item left to start waits,
+        // and the one whose only item runs is not told it does.
+        yield* Ref.set(set, roomForItems(floorBytes, 0))
+        yield* waitUntil(storedTags(storage, waiting), (tags) => tags.length > 0)
+        assert.deepStrictEqual(yield* storedTags(storage, running), [])
+        // Room for one more outcome, with the margin, but not for the one
+        // running and the next: nothing can start, so the wait goes on.
+        yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 1).fileSystem + floorBytes / 4, database: 0 })
+        yield* Effect.sleep("1500 millis")
+        assert.deepStrictEqual(yield* storedTags(storage, waiting), ["JobWaiting"])
+        assert.deepStrictEqual(yield* started, ["a"])
+        // Room for both: it goes on, and the first ends never having waited.
+        yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 2).fileSystem + floorBytes / 4, database: 0 })
+        yield* waitUntil(storedTags(storage, waiting), (tags) => tags.length > 1)
+        yield* finish
+        yield* Stream.runDrain(floored.events(Bounded, waiting)).pipe(Effect.timeout("4 seconds"))
+        assert.deepStrictEqual(yield* storedTags(storage, waiting), [
+          "JobWaiting",
+          "JobResumed",
+          "ItemEnded",
+          "JobEnded"
+        ])
+        yield* Stream.runDrain(floored.events(Bounded, running)).pipe(Effect.timeout("4 seconds"))
+        assert.deepStrictEqual(yield* storedTags(storage, running), ["ItemEnded", "JobEnded"])
+      }).pipe(Effect.scoped),
+    15_000
+  )
+
+  it.live("keeps its jobs waiting while it cannot read the room", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const { handler, started } = yield* thousands(Bounded)
+      const floorBytes = 64 * 1_024
+      const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 2))
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const job = yield* queue.submit(Bounded, ["a"])
+      yield* Ref.set(set, roomForItems(floorBytes, 0))
+      const floored = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+      yield* Ref.set(set, "unreadable")
+      yield* Effect.sleep("1500 millis")
+      assert.deepStrictEqual(yield* started, [])
+      assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting"])
+      // Room for the floor, one outcome and the margin.
+      yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 1).fileSystem + floorBytes / 4, database: 0 })
+      yield* Stream.runDrain(floored.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped), 15_000)
+
+  it.live("holds items back without saying its job waits while the room holds the floor and one more item, however many run", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // Each item runs a while, so that as many run at once as the room
+      // allows: one, since the room holds the floor and one item's outcome
+      // and not two.
+      const handler = JobQueue.handle(Bounded, (word) => Effect.sleep("50 millis").pipe(Effect.as(word)))
+      const floorBytes = 4_096
+      const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 30))
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 8,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const job = yield* queue.submit(Bounded, Array.from({ length: 20 }, (_, index) => `item ${index}`))
+      yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 2).fileSystem - 1, database: 0 })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual((yield* storedTags(storage, job)).filter((tag) => tag !== "ItemEnded"), ["JobEnded"])
+      assert.isTrue((yield* everyItem(queue, Bounded, job)).every((item) => item.status === "succeeded"))
+    }).pipe(Effect.scoped))
+
+  it.live("counts in a submit each item's Site, kept beside its input, and refuses a job that fits only without them", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 4_096
+      const word = "x".repeat(20_000)
+      const bytes = Buffer.byteLength(JSON.stringify(word))
+      // Room for the floor and the input, as written twice, and not with its
+      // Site, the most a Site takes.
+      const { room } = yield* setRoom(storage, {
+        fileSystem: floorBytes + 2 * Storage.writtenBytesOfRows(bytes, 1),
+        database: 0
+      })
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const refused = yield* Effect.flip(queue.submit(Sited, [word]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      assert.strictEqual(refused.writtenBytes, Storage.writtenBytesOfRows(bytes + maxSiteBytes, 1))
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job one of whose items' Sites takes more than any host that can be fetched, for that and not for room, and keeps nothing of it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // No room at all: the job is refused for its Site before its room is read.
+      const { room } = yield* setRoom(storage, { fileSystem: 0, database: 0 })
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        floor: yield* floorFor(4_096, room)
+      })
+      const LongSited = sitedKind(() => maxSiteBytes + 1)
+      const refused = yield* Effect.flip(queue.submit(LongSited, ["a", "x".repeat(300)]))
+      assert.instanceOf(refused, JobQueue.JobSiteOverBound)
+      assert.deepStrictEqual([refused.position, refused.bytes, refused.maxSiteBytes], [1, 254, 253])
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job one of whose items' Sites takes more than any host that can be fetched the second time it is read", () =>
+    Effect.gen(function*() {
+      const queue = yield* openQueue<never>(yield* memoryStorage, { handlers: [], concurrency: 0 })
+      // The Site of the first reading fits; the second's does not.
+      let reads = 0
+      const Shifting = sitedKind(() => (reads += 1) === 1 ? maxSiteBytes : maxSiteBytes + 1)
+      const refused = yield* Effect.flip(queue.submit(Shifting, ["x".repeat(300)]))
+      assert.instanceOf(refused, JobQueue.JobSiteOverBound)
+      assert.deepStrictEqual([refused.position, refused.bytes], [0, 254])
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("keeps no Site past the most a Site takes for an item queued without one, and runs it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // An item queued before its kind's items named Sites, or before the
+      // bound: its Site is found as it is first claimed.
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('old', 'sited', 'running', 0)`
+      yield* storage.sql`INSERT INTO job_items (job_id, position, status, started) VALUES ('old', 0, 'queued', 0)`
+      yield* storage.sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('old', 0, ${
+        JSON.stringify("x".repeat(300))
+      })`
+      const LongSited = sitedKind(() => maxSiteBytes + 1)
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(LongSited, (word) => Effect.succeed(word.length.toString()))],
+        concurrency: 1
+      })
+      const job = JobQueue.JobId.make("old")
+      yield* Stream.runDrain(queue.events(LongSited, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual((yield* everyItem(queue, LongSited, job)).map(({ status }) => status), ["succeeded"])
+      const [row] = yield* storage.sql<{ readonly site: string | null }>`SELECT site FROM job_items`
+      assert.strictEqual(row?.site, "")
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job whose inputs, as encoded the second time, no longer fit above the floor, and keeps nothing of it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 4_096
+      // `a` encodes as 3 bytes the first time, which the room holds, and as
+      // 100,002 the second, which it does not.
+      const Shifting = shifting(100_000)
+      const { room } = yield* setRoom(storage, {
+        fileSystem: floorBytes + 2 * Storage.writtenBytesOfRows(3, 1),
+        database: 0
+      })
+      const queue = yield* openQueue<never>(storage, {
+        handlers: [],
+        concurrency: 0,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const refused = yield* Effect.flip(queue.submit(Shifting, ["a"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      assert.deepStrictEqual([refused.bytes, refused.writtenBytes], [100_002, Storage.writtenBytesOfRows(100_002, 1)])
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("refuses a job whose inputs, as rows take more than their bytes, do not fit above the floor, and keeps nothing of it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 4_096
+      // Room for the floor and twice the input's bytes, as written twice,
+      // but not for the room rows take more than their bytes.
+      const input = "x".repeat(5_000)
+      const bytes = Buffer.byteLength(JSON.stringify(input))
+      const { room } = yield* setRoom(storage, { fileSystem: floorBytes + 2 * bytes, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 0,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const refused = yield* Effect.flip(queue.submit(Echo, [input]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      assert.deepStrictEqual(
+        [refused.fileSystemBytes, refused.databaseBytes, refused.floorBytes, refused.bytes, refused.writtenBytes],
+        [floorBytes + 2 * bytes, 0, floorBytes, bytes, Storage.writtenBytesOfRows(bytes, 1)]
+      )
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("refuses the second of two jobs submitted at once that the room holds only one of", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const input = "x".repeat(20_000)
+      const written = Storage.writtenBytesOfRows(Buffer.byteLength(JSON.stringify(input)), 1)
+      // The first submit's transaction waits to begin until the second has
+      // been queued, as when two read the room at once.
+      const entered = yield* Deferred.make<void>()
+      const second = yield* Deferred.make<void>()
+      let first = true
+      const late = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+              if (!first) return target.withTransaction(effect)
+              first = false
+              return Deferred.succeed(entered, undefined).pipe(
+                Effect.andThen(Deferred.await(second)),
+                Effect.andThen(target.withTransaction(effect))
+              )
+            }
+            : Reflect.get(target, property, receiver)
+      })
+      const floor = yield* floorFor(floorBytes, roomUnderCap(storage))
+      const lateQueue = yield* openQueue<never>(Storage.Storage.of({ sql: late }), {
+        handlers: [],
+        concurrency: 0,
+        floor
+      })
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, floor })
+      // Room for one job's inputs as the queue counts them, written twice,
+      // and less once the first is written.
+      yield* capRoomAt(storage, floorBytes + 2 * written + 10_000)
+      const firstSubmit = yield* Effect.forkScoped(Effect.flip(lateQueue.submit(Echo, [input])))
+      yield* Deferred.await(entered).pipe(Effect.timeout("4 seconds"))
+      yield* queue.submit(Echo, [input])
+      yield* Deferred.succeed(second, undefined)
+      assert.instanceOf(yield* Fiber.join(firstSubmit), JobQueue.JobNoRoom)
+      assert.strictEqual((yield* queue.list).length, 1)
+    }).pipe(Effect.scoped))
+
+  it.live("keeps the room of an item whose lease ran out, since its writer may still write its outcome", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      // Room for the job's submit, as its rows may take, and its first item.
+      const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 30))
+      const { handler, started } = yield* gatedBounded
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* queue.submit(Bounded, ["a"])
+      yield* waitUntil(started, (all) => all.length === 1)
+      // Room for another job's input as written, and not with what `a` may
+      // still write; and `a`'s lease has run out, though it runs on.
+      const input = Storage.writtenBytesOfRows(Buffer.byteLength(JSON.stringify("b")), 1)
+      yield* Ref.set(set, { fileSystem: floorBytes + 2 * input + Storage.writtenBytesOfValue(2_000), database: 0 })
+      yield* storage.sql`UPDATE job_items SET lease_expires_at = 0 WHERE status = 'running'`
+      const refused = yield* Effect.flip(queue.submit(Bounded, ["b"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+    }).pipe(Effect.scoped))
+
+  it.live("counts the pages a submit's transaction writes whole beside its rows, so that one small job is refused on a near-full disk", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // 16 KiB free and a floor of 4 KiB: more than the input's bytes twice
+      // over, and less than the pages its transaction changes.
+      const { room } = yield* setRoom(storage, { fileSystem: 16 * 1_024, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 0,
+        floor: yield* floorFor(4_096, room)
+      })
+      const refused = yield* Effect.flip(queue.submit(Echo, ["a"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      assert.strictEqual(refused.short, "fileSystem")
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("goes on once the database's free pages hold what fell short, when the room above the floor was, though the file system's free space is as it was", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      // The default floor and a Batch's bounds, and 300 MiB on the file
+      // system with no free pages: it holds an item's log copy and the part
+      // of the floor it keeps alone, though not the pages the item would add
+      // to the database, which free pages may give.
+      const floorBytes = 1_024 * megabyte
+      const { set, room } = yield* setRoom(storage, { fileSystem: 300 * megabyte, database: 0 })
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word))
+      // Submitted through a queue without a floor, which checks no room,
+      // before the one that runs it opens, whose first claim then finds it.
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(floorBytes, room)
+      })
+      yield* tagsUntil(queue, job, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      const [mark] = yield* storage.sql<{ readonly mark: number }>`SELECT waiting_for_room AS mark FROM jobs`
+      assert.strictEqual(mark?.mark, 1)
+      // A removal leaves 2 GiB of free pages, and the file system as it was.
+      yield* Ref.set(set, { fileSystem: 300 * megabyte, database: 2_048 * megabyte })
+      const tags = yield* tagsUntil(queue, job).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual(tags, ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("marks a job submitted while another waits for the file system with what it fell short of itself, and starts it once that returns", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const floorBytes = 1_024 * megabyte
+      // 250 MiB on the file system, which cannot hold an item's log copy and
+      // the part of the floor it keeps alone: the first job waits for it.
+      const { set, room } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word))
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const first = yield* submitting.submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(floorBytes, room)
+      })
+      yield* tagsUntil(queue, first, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      // The file system holds that now, though not with the first's margin,
+      // and the room above the floor falls short: the second waits for that.
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 650 * megabyte })
+      const second = yield* submitting.submit(Bounded, ["b"])
+      yield* tagsUntil(queue, second, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      const marks = yield* storage.sql<
+        { readonly mark: number }
+      >`SELECT waiting_for_room AS mark FROM jobs ORDER BY sequence`
+      assert.deepStrictEqual(marks.map(({ mark }) => mark), [2, 1])
+      // The first cancelled, and a removal's free pages: the second goes on.
+      yield* queue.cancel(first)
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 2_048 * megabyte })
+      const tags = yield* tagsUntil(queue, second).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual(tags, ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("holds a job only behind another's margin without telling it that it waits, and starts it once that margin ends", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const floorBytes = 1_024 * megabyte
+      const margin = warningsOf(
+        "The job queue starts no item: its disk has room above its floor, but not the margin jobs that wait ask"
+      )
+      // The first job waits for the file system at 250 MiB.
+      const { set, room, reads } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word))
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const first = yield* submitting.submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(floorBytes, room)
+      })
+        .pipe(Effect.provide(margin.layer))
+      yield* tagsUntil(queue, first, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      // The room holds the floor and an item, though not with the first's
+      // margin: the second waits behind it, told nothing, as the queue warns.
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 800 * megabyte })
+      const second = yield* submitting.submit(Bounded, ["b"])
+      const decided = yield* reads
+      yield* waitUntil(reads, (count) => count >= decided + 3)
+      const marks = yield* storage.sql<
+        { readonly mark: number }
+      >`SELECT waiting_for_room AS mark FROM jobs ORDER BY sequence`
+      assert.deepStrictEqual(marks.map(({ mark }) => mark), [2, 0])
+      assert.strictEqual(yield* margin.count, 1)
+      // The first cancelled: the second starts, with no event of a wait.
+      yield* queue.cancel(first)
+      const tags = yield* tagsUntil(queue, second).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual(tags, ["ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("tells no job that it waits whose items a claim would not start: their Sites held back, held since the claim or as the room is read, not known yet, or no attempt left", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const { room } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      const handler = JobQueue.handle(Sited, (word) => Effect.succeed(word))
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      // A Site held back for good; one free, whose job the claim finds; one
+      // held from the second time the holds are read, as after the claim;
+      // and one held as the room is read the second time, as the marks read it.
+      const held = yield* submitting.submit(Sited, ["held.test"])
+      const free = yield* submitting.submit(Sited, ["free.test"])
+      const late = yield* submitting.submit(Sited, ["late.test"])
+      const during = yield* submitting.submit(Sited, ["during.test"])
+      // Items queued before their kind's items named Sites, one at a free
+      // Site and one at a held one, which count once a claim has come to
+      // them, and none has, as each stops at the free job; and one whose
+      // lease ran out after its last attempt, which a claim ends.
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('legacy', 'sited', 'running', 0),
+        ('legacy-held', 'sited', 'running', 0), ('spent', 'sited', 'running', 0)`
+      yield* storage.sql`INSERT INTO job_items (job_id, position, status, started)
+        VALUES ('legacy', 0, 'queued', 0), ('legacy-held', 0, 'queued', 0)`
+      yield* storage
+        .sql`INSERT INTO job_items (job_id, position, status, attempts, lease, lease_expires_at, site, started)
+        VALUES ('spent', 0, 'running', 3, 'gone', 0, 'spent.test', 1)`
+      yield* storage.sql`INSERT INTO job_item_inputs (job_id, position, input)
+        VALUES ('legacy', 0, ${JSON.stringify("legacy.test")}), ('legacy-held', 0, ${JSON.stringify("held.test")}),
+          ('spent', 0, ${JSON.stringify("spent.test")})`
+      const heldSites = new Set(["held.test"])
+      let holdReads = 0
+      let roomReads = 0
+      yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(
+          1_024 * megabyte,
+          room.pipe(Effect.tap(() => Effect.sync(() => (roomReads += 1) === 2 && heldSites.add("during.test"))))
+        ),
+        sites: {
+          maxInFlight: 16,
+          intervalMs: 0,
+          holds: Effect.sync(() => {
+            if ((holdReads += 1) === 2) heldSites.add("late.test")
+            return new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY]))
+          })
+        }
+      })
+      const marks = storage.sql<{ readonly id: string; readonly mark: number }>`SELECT id, waiting_for_room AS mark
+        FROM jobs ORDER BY sequence`
+      const marked = yield* waitUntil(marks, (rows) => rows.some((row) => row.id === free && row.mark !== 0))
+      const names = new Map([[held, "held"], [free, "free"], [late, "late"], [during, "during"]])
+      assert.deepStrictEqual(marked.map((row) => [names.get(JobQueue.JobId.make(row.id)) ?? row.id, row.mark]), [
+        ["held", 0],
+        ["free", 2],
+        ["late", 0],
+        ["during", 0],
+        ["legacy", 0],
+        ["legacy-held", 0],
+        ["spent", 0]
+      ])
+    }).pipe(Effect.scoped))
+
+  it.live("tells a job queued before the bound on a Site that it waits, when its Site, past the bound, is kept as none", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const { room } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      const LongSited = sitedKind(() => maxSiteBytes + 1)
+      // Its item starts without a Site, as its Site cannot be kept.
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('old', 'sited', 'running', 0)`
+      yield* storage.sql`INSERT INTO job_items (job_id, position, status, started) VALUES ('old', 0, 'queued', 0)`
+      yield* storage.sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('old', 0, ${
+        JSON.stringify("x".repeat(300))
+      })`
+      yield* openQueue(storage, {
+        handlers: [JobQueue.handle(LongSited, (word) => Effect.succeed(word))],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room)
+      })
+      const marks = storage.sql<{ readonly mark: number }>`SELECT waiting_for_room AS mark FROM jobs`
+      yield* waitUntil(marks, (rows) => rows.every((row) => row.mark === 2))
+    }).pipe(Effect.scoped))
+
+  it.live("asks no margin of other jobs for a job that waits while its Site is held back", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      // The first job waits for the file system at 250 MiB.
+      const { set, room } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      const handler = JobQueue.handle(Sited, (word) => Effect.succeed(word))
+      const heldSites = new Set<string>()
+      const first = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Sited, [
+        "first.test"
+      ])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room),
+        sites: {
+          maxInFlight: 16,
+          intervalMs: 0,
+          holds: Effect.sync(() => new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY])))
+        }
+      })
+      yield* waitUntil(
+        storage.sql<{ readonly mark: number }>`SELECT waiting_for_room AS mark FROM jobs`,
+        (rows) => rows[0]?.mark === 2
+      )
+      // Its Site held back since, and room for an item without its margin:
+      // another job starts, and it keeps its mark.
+      heldSites.add("first.test")
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 2_048 * megabyte })
+      const second = yield* queue.submit(Sited, ["second.test"])
+      yield* Stream.runDrain(queue.events(Sited, second)).pipe(Effect.timeout("10 seconds"))
+      const [kept] = yield* storage.sql<{ readonly mark: number }>`SELECT waiting_for_room AS mark FROM jobs
+        WHERE id = ${first}`
+      assert.strictEqual(kept?.mark, 2)
+    }).pipe(Effect.scoped))
+
+  it.live("asks no margin of other jobs for a waiting job whose items' Sites are not known yet, or that reached its bound", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const { set, room, reads } = yield* setRoom(storage, { fileSystem: 450 * megabyte, database: 2_048 * megabyte })
+      const handler = JobQueue.handle(Sited, (word) => Effect.succeed(word))
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room)
+      })
+      // Once the queue has opened: two jobs that wait for the file system,
+      // one whose item's Site is not known, which no claim has come to, and
+      // one at its bound, which starts no item.
+      yield* waitUntil(reads, (count) => count >= 1)
+      yield* storage.sql`INSERT INTO jobs (sequence, id, kind, status, submitted_at, waiting_for_room) VALUES
+        (1000000, 'unknown', 'sited', 'running', 0, 2)`
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at, waiting_for_room, bounded) VALUES
+        ('full', 'sited', 'running', 0, 2, 1)`
+      yield* storage.sql`INSERT INTO job_items (job_id, position, status, site, started) VALUES
+        ('unknown', 0, 'queued', NULL, 0), ('full', 0, 'queued', 'full.test', 0)`
+      yield* storage.sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES
+        ('unknown', 0, ${JSON.stringify("unknown.test")}), ('full', 0, ${JSON.stringify("full.test")})`
+      // Another job, before them, which a claim comes to first, and room for
+      // an item without a margin: it starts, once a job of no items wakes
+      // the queue.
+      yield* storage.sql`INSERT INTO jobs (sequence, id, kind, status, submitted_at) VALUES
+        (10, 'other', 'sited', 'running', 0)`
+      yield* storage.sql`INSERT INTO job_items (job_id, position, status, site, started) VALUES
+        ('other', 0, 'queued', 'other.test', 0)`
+      yield* storage.sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES
+        ('other', 0, ${JSON.stringify("other.test")})`
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 2_048 * megabyte })
+      yield* queue.submit(Sited, [])
+      yield* Stream.runDrain(queue.events(Sited, JobQueue.JobId.make("other"))).pipe(Effect.timeout("10 seconds"))
+    }).pipe(Effect.scoped))
+
+  it.live("gives the items queued without a Site theirs, at most 200 in one claim, and goes on in the next", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // Three jobs of 500 items each, queued before their kind named Sites,
+      // all at a Site held back, so that each claim gives Sites and starts
+      // none.
+      for (const job of ["one", "two", "three"]) {
+        yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES (${job}, 'sited', 'running', 0)`
+        yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 499)
+          INSERT INTO job_items (job_id, position, status, started) SELECT ${job}, i, 'queued', 0 FROM n`
+        yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 499)
+          INSERT INTO job_item_inputs (job_id, position, input) SELECT ${job}, i, '"held.test"' FROM n`
+      }
+      // The most Sites one transaction gives.
+      let inTransaction = 0
+      let most = 0
+      const counted = new Proxy(storage.sql, {
+        apply: (target, self, args: Parameters<typeof storage.sql>) => {
+          const [strings] = args
+          if (Array.isArray(strings) && strings[0]?.startsWith("UPDATE job_items SET site")) {
+            inTransaction++
+            most = Math.max(most, inTransaction)
+          }
+          return Reflect.apply(target, self, args)
+        },
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              Effect.suspend(() => {
+                inTransaction = 0
+                return target.withTransaction(effect)
+              })
+            : Reflect.get(target, property, receiver)
+      })
+      yield* openQueue(Storage.Storage.of({ sql: counted }), {
+        handlers: [JobQueue.handle(Sited, (word) => Effect.succeed(word))],
+        concurrency: 1,
+        sites: {
+          maxInFlight: 16,
+          intervalMs: 0,
+          holds: Effect.succeed(new Map([[Site.make("held.test"), Number.POSITIVE_INFINITY]]))
+        }
+      })
+      const siteless = storage.sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM job_items WHERE site IS NULL`
+      yield* waitUntil(siteless, ([row]) => row?.n === 0)
+      assert.strictEqual(most, 200)
+      const [sample] = yield* storage.sql<{ readonly site: string }>`SELECT site FROM job_items
+        WHERE job_id = 'three' AND position = 499`
+      assert.strictEqual(sample?.site, "held.test")
+    }).pipe(Effect.scoped))
+
+  it.live("keeps a waiting job's margin for a page a claim has just given its Site, and starts it once the margin is met", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const { set, room, reads } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      const returned = infoOf("The job queue starts items again: its disk has room above its floor")
+      const handler = JobQueue.handle(Sited, (word) => Effect.succeed(word))
+      const heldSites = new Set<string>()
+      // Two pages, the second queued as before Sites were kept.
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Sited, [
+        "first.test",
+        "second.test"
+      ])
+      yield* storage.sql`UPDATE job_items SET site = NULL WHERE position = 1`
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room),
+        sites: {
+          maxInFlight: 16,
+          intervalMs: 0,
+          holds: Effect.sync(() => new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY])))
+        }
+      }).pipe(Effect.provide(returned.layer))
+      // Its events' tags, until one `until` takes.
+      const tagsOf = (until: (tag: string) => boolean) =>
+        queue.events(Sited, job).pipe(
+          Stream.map((event) => event._tag),
+          Stream.takeUntil(until),
+          Stream.runCollect,
+          Effect.timeout("10 seconds")
+        )
+      // It waits for the file system, for its first page.
+      yield* tagsOf((tag) => tag === "JobWaiting")
+      // Its first page's Site held, and room for a page without the margin:
+      // the claim gives the second page its Site, and still keeps the margin.
+      heldSites.add("first.test")
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 2_048 * megabyte })
+      const decided = yield* reads
+      yield* waitUntil(reads, (count) => count >= decided + 3)
+      const [second] = yield* storage.sql<{ readonly site: string | null; readonly status: string }>`SELECT site, status
+        FROM job_items WHERE position = 1`
+      assert.deepStrictEqual(second, { site: "second.test", status: "queued" })
+      // Nor does it say the room returned, as the room it read first did
+      // before the second page had its Site.
+      assert.strictEqual(yield* returned.count, 0)
+      // With the margin met, it goes on.
+      yield* Ref.set(set, { fileSystem: 600 * megabyte, database: 2_048 * megabyte })
+      const tags = yield* tagsOf((tag) => tag === "ItemEnded")
+      assert.deepStrictEqual(tags, ["JobWaiting", "JobResumed", "ItemEnded"])
+      assert.strictEqual(yield* returned.count, 1)
+    }).pipe(Effect.scoped))
+
+  it.live("keeps a waiting job waiting when the room cannot be read again after a claim gives its page a Site", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const { set, room } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      // Once armed, the second read of the room fails: a claim's read after
+      // it gives a page its Site.
+      let armed = false
+      let readsSinceArmed = 0
+      const flaky = Effect.suspend(() =>
+        armed && (readsSinceArmed += 1) === 2
+          ? Effect.fail(new Storage.StorageUnavailable({ path: ":memory:", reason: "the test's room cannot be read" }))
+          : room
+      )
+      const handler = JobQueue.handle(Sited, (word) => Effect.succeed(word))
+      const heldSites = new Set<string>()
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      // A job of two pages, its second queued as before Sites were kept.
+      const waiting = yield* submitting.submit(Sited, ["first.test", "second.test"])
+      yield* storage.sql`UPDATE job_items SET site = NULL WHERE job_id = ${waiting} AND position = 1`
+      yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, flaky),
+        sites: {
+          maxInFlight: 16,
+          intervalMs: 0,
+          holds: Effect.sync(() => new Map([...heldSites].map((site) => [Site.make(site), Number.POSITIVE_INFINITY])))
+        }
+      })
+      yield* waitUntil(
+        storage.sql<{ readonly mark: number }>`SELECT waiting_for_room AS mark FROM jobs WHERE id = ${waiting}`,
+        (rows) => rows[0]?.mark === 2
+      )
+      // Its first page's Site held, room for a page, and the read after the
+      // claim gives its second page a Site failing: the job, which waits,
+      // keeps waiting, as with any room that cannot be read.
+      heldSites.add("first.test")
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 2_048 * megabyte })
+      armed = true
+      yield* waitUntil(Effect.sync(() => readsSinceArmed), (count) => count >= 4)
+      const [second] = yield* storage.sql<{ readonly site: string | null; readonly status: string }>`SELECT site, status
+        FROM job_items WHERE job_id = ${waiting} AND position = 1`
+      assert.deepStrictEqual(second, { site: "second.test", status: "queued" })
+    }).pipe(Effect.scoped))
+
+  it.live("says the room returned when only the read after a claim gives a Site holds an item, and warns again of the next shortage", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const short = warningsOf(
+        "The job queue starts no item: its disk's file system has too little free space for an item's log copy and the part of the floor it keeps alone"
+      )
+      const returned = infoOf("The job queue starts items again: its disk has room above its floor")
+      const low = { fileSystem: 250 * megabyte, database: 2_048 * megabyte }
+      const { set, room } = yield* setRoom(storage, low)
+      // The room as short while the job queued without a Site has none, as
+      // the claim that gives it reads it first, and as it is from then:
+      // the claim's second read is the first that holds an item.
+      const seen: Array<"short" | "set"> = []
+      const first = storage.sql<{ readonly site: string | null }>`SELECT site FROM job_items WHERE job_id = 'old'`.pipe(
+        Effect.orDie,
+        Effect.flatMap(([old]) => {
+          const unset = old !== undefined && old.site === null
+          seen.push(unset ? "short" : "set")
+          return unset ? Effect.succeed({ ...low, running: 0 }) : room
+        })
+      )
+      const handler = JobQueue.handle(Sited, (word) => Effect.succeed(word))
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const waiting = yield* submitting.submit(Sited, ["a.test"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, first)
+      }).pipe(Effect.provide(Logger.layer([short.logger, returned.logger])))
+      yield* waitUntil(short.count, (count) => count === 1)
+      // A job queued as before Sites were kept, room enough, and a claim
+      // whose first read is short: it gives the job's page its Site, reads
+      // the room again, and starts it.
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('old', 'sited', 'running', 0)`
+      yield* storage.sql`INSERT INTO job_items (job_id, position, status, started) VALUES ('old', 0, 'queued', 0)`
+      yield* storage.sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES ('old', 0, ${
+        JSON.stringify("old.test")
+      })`
+      yield* Ref.set(set, { fileSystem: 4_096 * megabyte, database: 0 })
+      yield* queue.cancel(waiting)
+      yield* Stream.runDrain(queue.events(Sited, JobQueue.JobId.make("old"))).pipe(Effect.timeout("10 seconds"))
+      assert.strictEqual(yield* returned.count, 1)
+      // A read that found the room short was followed by one that held it.
+      assert.include(seen.join(" "), "short set")
+      // Short again: a new job is warned of.
+      yield* Ref.set(set, low)
+      const next = yield* queue.submit(Sited, ["b.test"])
+      yield* waitUntil(
+        storage.sql<{ readonly mark: number }>`SELECT waiting_for_room AS mark FROM jobs WHERE id = ${next}`,
+        (rows) => rows[0]?.mark === 2
+      )
+      assert.strictEqual(yield* short.count, 2)
+    }).pipe(Effect.scoped))
+
+  it.live("says nothing of the room's return from a claim the Sites it gave cut short", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const returned = infoOf("The job queue starts items again: its disk has room above its floor")
+      const { set, room, reads } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 2_048 * megabyte })
+      const handler = JobQueue.handle(Sited, (word) => Effect.succeed(word))
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const first = yield* submitting.submit(Sited, ["a.test"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room),
+        sites: {
+          maxInFlight: 16,
+          intervalMs: 0,
+          holds: Effect.succeed(new Map([[Site.make("held.test"), Number.POSITIVE_INFINITY]]))
+        }
+      }).pipe(Effect.provide(returned.layer))
+      yield* tagsOfSited(queue, first, (tag) => tag === "JobWaiting")
+      // A job that waits for the file system, of 200 pages queued as before
+      // Sites were kept: the first 199 at a Site held back, the 200th at a
+      // free one, which makes it ask its margin again.
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at, waiting_for_room) VALUES
+        ('old', 'sited', 'running', 0, 2)`
+      yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199)
+        INSERT INTO job_items (job_id, position, status, started) SELECT 'old', i, 'queued', 0 FROM n`
+      yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199)
+        INSERT INTO job_item_inputs (job_id, position, input)
+        SELECT 'old', i, CASE WHEN i < 199 THEN '"held.test"' ELSE '"free.test"' END FROM n`
+      // Room for a page, though not with its margin, and the first job gone.
+      yield* Ref.set(set, { fileSystem: 450 * megabyte, database: 2_048 * megabyte })
+      yield* queue.cancel(first)
+      const given = storage.sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM job_items
+        WHERE job_id = 'old' AND site IS NOT NULL`
+      yield* waitUntil(given, ([row]) => row?.n === 200)
+      // The next claim's read of the room, which one item loop makes only
+      // once the claim the Sites cut short has ended.
+      const after = yield* reads
+      yield* waitUntil(reads, (count) => count > after)
+      assert.strictEqual(yield* returned.count, 0)
+      const [queued] = yield* storage.sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM job_items
+        WHERE job_id = 'old' AND status = 'queued'`
+      assert.strictEqual(queued?.n, 200)
+    }).pipe(Effect.scoped))
+
+  it.live("looks for any item again, not only one whose lease ran out, when the room cannot be read after a claim held back for room gives a Site", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const item = Storage.writtenBytesOfValue(2_000)
+      const { set, room } = yield* setRoom(storage, { fileSystem: floorBytes + 60 * item, database: 0 })
+      // Once armed, the second read of the room fails: after a claim's
+      // first, the claim's after it gives a Site.
+      let armed = false
+      let readsSinceArmed = 0
+      const flaky = Effect.suspend(() =>
+        armed && (readsSinceArmed += 1) === 2
+          ? Effect.fail(new Storage.StorageUnavailable({ path: ":memory:", reason: "the test's room cannot be read" }))
+          : room
+      )
+      // Items whose words start with `g` or `w` run until the test ends.
+      const gate = yield* Deferred.make<void>()
+      const started = yield* Ref.make<ReadonlyArray<string>>([])
+      const handler = JobQueue.handle(Sited, (word) =>
+        Ref.update(started, (all) => [...all, word]).pipe(
+          Effect.andThen(/^[gw]/.test(word) ? Deferred.await(gate) : Effect.void),
+          Effect.as(word)
+        ))
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 3,
+        floor: yield* floorFor(floorBytes, flaky, 2_000)
+      })
+      yield* queue.submit(Sited, ["g1.test", "g2.test"])
+      yield* waitUntil(Ref.get(started), (all) => all.length === 2)
+      // An older job's queued item, and a waiting job's item whose lease ran
+      // out, its Site not known yet, as one queued before Sites were kept.
+      yield* storage.sql`INSERT INTO jobs (sequence, id, kind, status, submitted_at) VALUES
+        (50, 'older', 'sited', 'running', 0)`
+      yield* storage.sql`INSERT INTO jobs (sequence, id, kind, status, submitted_at, waiting_for_room) VALUES
+        (1000, 'waits', 'sited', 'running', 0, 1)`
+      yield* storage
+        .sql`INSERT INTO job_items (job_id, position, status, attempts, lease, lease_expires_at, site, started)
+        VALUES ('older', 0, 'queued', 0, NULL, NULL, 'u.test', 0), ('waits', 0, 'running', 1, 'gone', 0, NULL, 1)`
+      yield* storage.sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES
+        ('older', 0, ${JSON.stringify("u.test")}), ('waits', 0, ${JSON.stringify("w.test")})`
+      // A job to cancel, whose cancel wakes the queue without a read of the room.
+      yield* storage.sql`INSERT INTO jobs (sequence, id, kind, status, submitted_at) VALUES
+        (2000, 'dropped', 'sited', 'running', 0)`
+      // Room for one more item, not for those running and another: the
+      // claim holds the older item back, looks for one whose lease ran out,
+      // gives it its Site, and cannot read the room again. It looks for any
+      // item again, and starts the older job's, as without a floor.
+      yield* Ref.set(set, { fileSystem: floorBytes + 6 * item, database: 0 })
+      armed = true
+      yield* queue.cancel(JobQueue.JobId.make("dropped"))
+      yield* Stream.runDrain(queue.events(Sited, JobQueue.JobId.make("older"))).pipe(Effect.timeout("4 seconds"))
+      const [waiting] = yield* storage.sql<
+        { readonly site: string | null; readonly status: string }
+      >`SELECT site, status
+        FROM job_items WHERE job_id = 'waits'`
+      assert.deepStrictEqual(waiting, { site: "w.test", status: "running" })
+      yield* Deferred.succeed(gate, undefined)
+    }).pipe(Effect.scoped))
+
+  it.live("says nothing of the room's return from a claim that wrote since it read the room, as it ends items with no attempt left", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 16 * 1_024
+      const item = Storage.writtenBytesOfValue(2_000)
+      const returned = infoOf("The job queue starts items again: its disk has room above its floor")
+      const short = warningsOf(
+        "The job queue starts no item: its disk's file system has too little free space for an item's log copy and the part of the floor it keeps alone"
+      )
+      // The room under the database's own cap, its reads counted.
+      let reads = 0
+      const counted = roomUnderCap(storage).pipe(Effect.tap(() => Effect.sync(() => reads++)))
+      // A job held for room.
+      const job = yield* (yield* openQueue(storage, { handlers: [JobQueue.handle(Bounded, echo)], concurrency: 0 }))
+        .submit(Bounded, ["a"])
+      yield* capRoomAt(storage, floorBytes)
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Bounded, echo)],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, counted)
+      }).pipe(Effect.provide(Logger.layer([returned.logger, short.logger])))
+      yield* waitUntil(short.count, (count) => count === 1)
+      // 150 items whose leases ran out after their last attempt, which a
+      // claim ends, writing why; the job cancelled; and room for an item by
+      // a page, which those ends take.
+      yield* queue.cancel(job)
+      yield* storage.sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('spent', 'bounded', 'running', 0),
+        ('dropped', 'bounded', 'running', 0)`
+      yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 149)
+        INSERT INTO job_items (job_id, position, status, attempts, lease, lease_expires_at, started)
+        SELECT 'spent', i, 'running', 3, 'gone', 0, 1 FROM n`
+      yield* storage.sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 149)
+        INSERT INTO job_item_inputs (job_id, position, input) SELECT 'spent', i, '"spent"' FROM n`
+      yield* capRoomAt(storage, floorBytes + 2 * item + 4_096)
+      yield* queue.cancel(JobQueue.JobId.make("dropped"))
+      yield* Stream.runDrain(queue.events(Bounded, JobQueue.JobId.make("spent"))).pipe(Effect.timeout("10 seconds"))
+      // The claim that ended them read room for an item before it wrote;
+      // the next, which one item loop makes once that one has ended, reads
+      // none.
+      const after = reads
+      yield* waitUntil(Effect.sync(() => reads), (count) => count > after)
+      assert.strictEqual(yield* returned.count, 0)
+    }).pipe(Effect.scoped))
+
+  it.live("warns again of a shortage after the room held an item", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const short = warningsOf(
+        "The job queue starts no item: its disk's file system has too little free space for an item's log copy and the part of the floor it keeps alone"
+      )
+      // The info line that the room returned.
+      const returnedLines: Array<string> = []
+      const returned = {
+        logger: Logger.make(({ logLevel, message }) => {
+          const text = String(Array.isArray(message) ? message[0] : message)
+          if (logLevel === "Info" && text === "The job queue starts items again: its disk has room above its floor") {
+            returnedLines.push(text)
+          }
+        }),
+        count: Effect.sync(() => returnedLines.length)
+      }
+      const { set, room } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 0 })
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word))
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const first = yield* submitting.submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room)
+      })
+        .pipe(Effect.provide(Logger.layer([short.logger, returned.logger])))
+      yield* tagsUntil(queue, first, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      // The job cancelled, the room ample, and a job of no items, which
+      // ends as it is queued and wakes the queue: its claim reads the room
+      // with nothing queued, and says the room returned.
+      yield* queue.cancel(first)
+      yield* Ref.set(set, { fileSystem: 4_096 * megabyte, database: 0 })
+      yield* queue.submit(Bounded, [])
+      yield* waitUntil(returned.count, (count) => count === 1)
+      // Short again of the file system's part, though the room holds the
+      // floor and the job's input, and another job, through the queue that
+      // runs it, so that it looks at once.
+      yield* Ref.set(set, { fileSystem: 250 * megabyte, database: 2_048 * megabyte })
+      const second = yield* queue.submit(Bounded, ["b"])
+      yield* tagsUntil(queue, second, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      assert.strictEqual(yield* short.count, 2)
+    }).pipe(Effect.scoped))
+
+  it.live("warns again when what the room is short of changes, from the room above the floor to the file system's free space", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const above = warningsOf("The job queue starts no item: its disk has too little room above its floor")
+      const short = warningsOf(
+        "The job queue starts no item: its disk's file system has too little free space for an item's log copy and the part of the floor it keeps alone"
+      )
+      // Short of the room above the floor at 300 MiB, with no free pages.
+      const { set, room, reads } = yield* setRoom(storage, { fileSystem: 300 * megabyte, database: 0 })
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word))
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room)
+      }).pipe(Effect.provide(Logger.layer([above.logger, short.logger])))
+      yield* tagsUntil(queue, job, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      // Then short of the file system's free space alone.
+      yield* Ref.set(set, { fileSystem: 250 * megabyte, database: 2_048 * megabyte })
+      const decided = yield* reads
+      yield* waitUntil(reads, (count) => count >= decided + 2)
+      assert.deepStrictEqual([yield* above.count, yield* short.count], [1, 1])
+    }).pipe(Effect.scoped))
+
+  it.live("warns that the file system's free space is what is short when it cannot hold the part of the floor it keeps alone", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const megabyte = 1_024 * 1_024
+      const short = warningsOf(
+        "The job queue starts no item: its disk's file system has too little free space for an item's log copy and the part of the floor it keeps alone"
+      )
+      const above = warningsOf("The job queue starts no item: its disk has too little room above its floor")
+      // 250 MiB on the file system and 2 GiB of free pages: the room in all
+      // holds the default floor, and the file system does not hold its part.
+      const { room } = yield* setRoom(storage, { fileSystem: 250 * megabyte, database: 2_048 * megabyte })
+      const handler = JobQueue.handle(Bounded, (word) => Effect.succeed(word))
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* batchFloor(1_024 * megabyte, room)
+      }).pipe(Effect.provide(Logger.layer([short.logger, above.logger])))
+      yield* tagsUntil(queue, job, (event) => event._tag === "JobWaiting").pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual([yield* short.count, yield* above.count], [1, 0])
+      // What it had and what it asked: an item's log copy, 112,491,738
+      // bytes, and the part of the floor the file system keeps alone,
+      // 196,738,523; the free pages hold the item's pages.
+      const [logged] = yield* short.annotations
+      assert.deepStrictEqual(
+        [logged?.["fileSystemBytes"], logged?.["fileSystemNeededBytes"], logged?.["keptBytes"]],
+        [250 * megabyte, 309_230_261, 196_738_523]
+      )
+    }).pipe(Effect.scoped))
+
+  it.live(
+    "keeps the margin on the file system's free space too, so that a job waits once and goes on once",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* memoryStorage
+        const floorBytes = 64 * 1_024
+        const item = Storage.writtenBytesOfValue(2_000)
+        // The database's free pages hold far more than the floor, so the file
+        // system's free space, which alone holds the log's copy and keeps the
+        // floor, under 64 MiB, whole, decides.
+        const database = 1_024 * 1_024 * 1_024
+        const { set, room, reads } = yield* setRoom(storage, { fileSystem: floorBytes + item - 1, database })
+        const { handler } = yield* thousands(Bounded)
+        const floored = yield* openQueue(storage, {
+          handlers: [handler],
+          concurrency: 1,
+          floor: yield* floorFor(floorBytes, room)
+        })
+        const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+        yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+        // A page more than one item's outcome, short of the margin of a
+        // quarter of the floor: it waits on, through several decisions.
+        yield* Ref.set(set, { fileSystem: floorBytes + item + 4_096, database })
+        const decided = yield* reads
+        yield* waitUntil(reads, (count) => count >= decided + 2)
+        assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting"])
+        yield* Ref.set(set, { fileSystem: floorBytes + item + floorBytes / 4, database })
+        yield* Stream.runDrain(floored.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+        assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+      }).pipe(Effect.scoped),
+    15_000
+  )
+
+  it.live("tells each job that waited that it goes on as its own next item starts", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 16 * 1_024
+      const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 0))
+      const { handler, started, finish } = yield* gatedBounded
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const first = yield* submitting.submit(Bounded, ["a"])
+      const second = yield* submitting.submit(Bounded, ["b"])
+      const floored = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 2,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* waitUntil(storedTags(storage, second), (tags) => tags.length > 0)
+      // Room for one item, with the margin: the first goes on, and the
+      // second is held back for the room the first keeps, still waiting.
+      yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 1).fileSystem + floorBytes / 4, database: 0 })
+      yield* waitUntil(started, (all) => all.length === 1)
+      assert.deepStrictEqual(yield* storedTags(storage, first), ["JobWaiting", "JobResumed"])
+      assert.deepStrictEqual(yield* storedTags(storage, second), ["JobWaiting"])
+      yield* finish
+      for (const job of [first, second]) {
+        yield* Stream.runDrain(floored.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+        assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+      }
+    }).pipe(Effect.scoped), 15_000)
+
+  it.live("tells a job that waited that it goes on when an Engine that keeps no floor starts its item", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { room } = yield* setRoom(storage, roomForItems(floorBytes, 0))
+      const { handler } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const flooredScope = yield* Scope.make()
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor: yield* floorFor(floorBytes, room) }).pipe(
+        Scope.provide(flooredScope)
+      )
+      yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+      yield* Scope.close(flooredScope, Exit.void)
+      const unfloored = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
+      yield* Stream.runDrain(unfloored.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("starts again an item whose lease ran out with the room it kept, though the room holds no second item", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { handler } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      // As an Engine that stopped while it ran `a` leaves it.
+      yield* storage.sql`UPDATE job_items
+        SET status = 'running', lease = 'gone', lease_expires_at = 0, attempts = 1, started = 1`
+      const { room } = yield* setRoom(storage, roomForItems(floorBytes, 1))
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      const [item] = yield* everyItem(queue, Bounded, job)
+      assert.deepStrictEqual([item?.status, item?.attempts], ["succeeded", 2])
+    }).pipe(Effect.scoped))
+
+  it.live("tells the jobs that wait for room that they wait a few at a time, and one at a time where a few are refused", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { room } = yield* setRoom(storage, roomForItems(floorBytes, 0))
+      const { handler } = yield* thousands(Bounded)
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const jobs: Array<JobQueue.JobId> = []
+      for (let index = 0; index < 45; index++) jobs.push(yield* submitting.submit(Bounded, [`item ${index}`]))
+      // The first job's mark is refused, as a full disk refuses a write, so
+      // the first group of 20 is refused whole.
+      const first = jobs[0] ?? ""
+      // A trigger takes no parameters; the id is the test's own.
+      yield* storage.sql.unsafe(`CREATE TRIGGER refuse_first BEFORE INSERT ON job_events
+        WHEN NEW.job_id = '${first}' AND NEW.type = 'JobWaiting' BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor: yield* floorFor(floorBytes, room) })
+      yield* waitUntil(storedTags(storage, jobs[44] ?? ""), (tags) => tags.length > 0)
+      for (const job of jobs.slice(1)) assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting"])
+      assert.deepStrictEqual(yield* storedTags(storage, first), [])
+    }).pipe(Effect.scoped))
+
+  it.live("reads the room again before it tells jobs that they wait, and tells none once room has returned", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      // The claim reads too little room, and the marking that follows it
+      // reads the room as it is by then, enough for an item.
+      let reads = 0
+      const room = Effect.suspend(() => {
+        reads += 1
+        return Effect.map(Storage.runningItems(storage.sql), (running) => ({
+          ...(reads === 1 ? roomForItems(floorBytes, 0) : roomForItems(floorBytes, 2)),
+          running
+        }))
+      }).pipe(Effect.orDie)
+      const { handler } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* storedTags(storage, job), ["ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("starts a page whose lease ran out on the room it kept, while the oldest queued one is held back for a second's", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { handler, started } = yield* thousands(Bounded)
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const older = yield* submitting.submit(Bounded, ["a"])
+      const younger = yield* submitting.submit(Bounded, ["b"])
+      // As an Engine that stopped while it ran `b` leaves it.
+      yield* storage.sql`UPDATE job_items SET status = 'running', lease = 'gone', lease_expires_at = 0, attempts = 1,
+        started = 1 WHERE job_id = ${younger}`
+      const { room } = yield* setRoom(storage, roomForItems(floorBytes, 1))
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* Stream.runDrain(queue.events(Bounded, younger)).pipe(Effect.timeout("4 seconds"))
+      yield* Stream.runDrain(queue.events(Bounded, older)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* started, ["b", "a"])
+    }).pipe(Effect.scoped))
+
+  it.live("keeps room for what the write-ahead log holds, which a checkpoint may still copy into the database", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      // Room for the floor and one item, and a log that holds as much again
+      // as one item may write.
+      const item = Storage.writtenBytesOfValue(2_000)
+      const { set, room } = yield* setRoom(storage, { ...roomForItems(floorBytes, 1), checkpointBytes: 2 * item })
+      const { handler, started } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+      assert.deepStrictEqual(yield* started, [])
+      // Once a checkpoint has copied it and the log is empty, with the margin.
+      yield* Ref.set(set, { fileSystem: roomForItems(floorBytes, 1).fileSystem + floorBytes / 4, database: 0 })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* started, ["a"])
+    }).pipe(Effect.scoped))
+
+  it.live("starts the items of jobs that do not wait while it cannot read the room, and keeps those that wait waiting", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { set, room } = yield* setRoom(storage, roomForItems(floorBytes, 0))
+      const { handler, started } = yield* thousands(Bounded)
+      // Queued before the floored queue opens, so that its first claim finds it.
+      const waiting = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* waitUntil(storedTags(storage, waiting), (tags) => tags.length > 0)
+      yield* Ref.set(set, "unreadable")
+      const other = yield* queue.submit(Bounded, ["b"])
+      yield* Stream.runDrain(queue.events(Bounded, other)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* started, ["b"])
+      assert.deepStrictEqual(yield* storedTags(storage, waiting), ["JobWaiting"])
+    }).pipe(Effect.scoped))
+
+  it.live("counts in a submit the cache's files being written, read before the room", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const megabyte = 1_024 * 1_024
+      // A megabyte over the floor, and a megabyte of a cache's file being
+      // written, which lands, its bytes released, as the submit reads the
+      // room; the room it read is what it was before the file landed.
+      const { floor } = yield* landingRoom(storage, floorBytes, megabyte)
+      // No claim of its own reads the room first.
+      const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, floor })
+      const refused = yield* Effect.flip(queue.submit(Bounded, ["a"]))
+      assert.instanceOf(refused, JobQueue.JobNoRoom)
+      assert.strictEqual(refused.pendingBytes, megabyte)
+      assert.deepStrictEqual(yield* queue.list, [])
+    }).pipe(Effect.scoped))
+
+  it.live("counts in a claim the cache's files being written, and starts the item once they are written", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const megabyte = 1_024 * 1_024
+      const { handler, started } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      // A megabyte over the floor, and a megabyte of a cache's file being
+      // written until the test ends it.
+      const { room } = yield* setRoom(storage, { fileSystem: floorBytes + megabyte, database: 0 })
+      const floor = yield* floorFor(floorBytes, room)
+      const again = yield* Scope.make()
+      yield* floor.pending.hold(() => Effect.succeed(megabyte)).pipe(Scope.provide(again))
+      const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor })
+      yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+      assert.deepStrictEqual(yield* started, [])
+      yield* Scope.close(again, Exit.void)
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* storedTags(storage, job), ["JobWaiting", "JobResumed", "ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("reads in a claim the cache's files being written before the room, so that one that lands as it reads counts twice", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const megabyte = 1_024 * 1_024
+      const { handler, started } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      const { floor } = yield* landingRoom(storage, floorBytes, megabyte)
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor })
+      yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+      assert.deepStrictEqual(yield* started, [])
+    }).pipe(Effect.scoped))
+
+  it.live("tells no job that it waits that ended between the claim and its mark", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { handler } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      // Too little room at every read. At the mark's, the second, the job is
+      // cancelled, as another Engine's cancel ends it, through the client.
+      let reads = 0
+      const room = Effect.suspend(() => {
+        reads += 1
+        return reads === 2
+          ? storage.sql`UPDATE jobs SET status = 'cancelled' WHERE id = ${job}`.pipe(
+            Effect.andThen(storage.sql`INSERT INTO job_events (job_id, sequence, type)
+              VALUES (${job}, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM job_events WHERE job_id = ${job}), 'JobEnded')`),
+            Effect.asVoid
+          )
+          : Effect.void
+      }).pipe(
+        Effect.andThen(Storage.runningItems(storage.sql)),
+        Effect.map((running) => ({ ...roomForItems(floorBytes, 0), running })),
+        Effect.orDie
+      )
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor: yield* floorFor(floorBytes, room) })
+      yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+      yield* waitUntil(Effect.sync(() => reads), (count) => count >= 3)
+      assert.deepStrictEqual(yield* storedTags(storage, job), ["JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("tells no job that it waits when the room cannot be read at its mark, and starts its item as without a floor", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const { handler, started } = yield* thousands(Bounded)
+      const job = yield* (yield* openQueue(storage, { handlers: [handler], concurrency: 0 })).submit(Bounded, ["a"])
+      // Too little room at the claim's read, and none that can be read after.
+      let reads = 0
+      const room = Effect.suspend(() => {
+        reads += 1
+        return reads === 1
+          ? Storage.runningItems(storage.sql).pipe(
+            Effect.orDie,
+            Effect.map((running) => ({ ...roomForItems(floorBytes, 0), running }))
+          )
+          : Effect.fail(new Storage.StorageUnavailable({ path: ":memory:", reason: "unreadable" }))
+      })
+      const queue = yield* openQueue(storage, {
+        handlers: [handler],
+        concurrency: 1,
+        floor: yield* floorFor(floorBytes, room)
+      })
+      yield* Stream.runDrain(queue.events(Bounded, job)).pipe(Effect.timeout("4 seconds"))
+      assert.deepStrictEqual(yield* started, ["a"])
+      assert.deepStrictEqual(yield* storedTags(storage, job), ["ItemEnded", "JobEnded"])
+    }).pipe(Effect.scoped))
+
+  it.live("warns of no job left untold when a refused group's jobs are each told alone", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 64 * 1_024
+      const warnings = warningsOf("The job queue could not tell every job that waits for room that it waits")
+      const { handler } = yield* thousands(Bounded)
+      const submitting = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+      const jobs: Array<JobQueue.JobId> = []
+      for (let index = 0; index < 5; index++) jobs.push(yield* submitting.submit(Bounded, [`item ${index}`]))
+      // Marks are refused while a flag row exists. The group's read of the
+      // room, the second, sets it, and the group's rollback takes it away,
+      // so only the group is refused, and each job alone is not.
+      yield* storage.sql`CREATE TABLE refuse_marks (x INTEGER)`
+      yield* storage.sql`CREATE TRIGGER refuse_while_flagged BEFORE INSERT ON job_events
+        WHEN NEW.type = 'JobWaiting' AND EXISTS (SELECT 1 FROM refuse_marks)
+        BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      let reads = 0
+      const room = Effect.suspend(() => {
+        reads += 1
+        return reads === 2 ? Effect.asVoid(storage.sql`INSERT INTO refuse_marks VALUES (1)`) : Effect.void
+      }).pipe(
+        Effect.andThen(Storage.runningItems(storage.sql)),
+        Effect.map((running) => ({ ...roomForItems(floorBytes, 0), running })),
+        Effect.orDie
+      )
+      yield* openQueue(storage, { handlers: [handler], concurrency: 1, floor: yield* floorFor(floorBytes, room) }).pipe(
+        Effect.provide(warnings.layer)
+      )
+      for (const job of jobs) yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+      // Past the marks' end: the claim's read, the group's, the five jobs'
+      // alone, and the next claim's.
+      yield* waitUntil(Effect.sync(() => reads), (count) => count >= 8)
+      assert.strictEqual(yield* warnings.count, 0)
+    }).pipe(Effect.scoped))
+
+  it.live(
+    "keeps 64 MiB and an item's worst case of the floor on the file system alone, at which a cancel goes through, free pages holding the rest",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* memoryStorage
+        const megabyte = 1_024 * 1_024
+        // A floor of 96 MiB: 64 MiB of it on the file system alone, and the
+        // rest in 40 MiB of the database's free pages, which rows removed leave.
+        const floorBytes = 96 * megabyte
+        yield* storage.sql`CREATE TABLE filler (x BLOB)`
+        for (let row = 0; row < 40; row++) yield* storage.sql`INSERT INTO filler VALUES (zeroblob(${megabyte}))`
+        yield* storage.sql`DELETE FROM filler`
+        const { handler, started } = yield* thousands(Bounded)
+        const items = Array.from({ length: 2_000 }, (_, index) => `item ${index}`)
+        const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 0 })
+        const job = yield* queue.submit(Bounded, items)
+        // The file system short of the part of the floor it keeps alone, 64
+        // MiB and one item's removal, and the item's own log copy, by less
+        // than a page, as the cap rounds down to whole pages, though the room
+        // in all holds the floor and the item.
+        const [pages] = yield* storage.sql<
+          { readonly free: number; readonly size: number }
+        >`SELECT f.freelist_count AS free, s.page_size AS size FROM pragma_freelist_count() f, pragma_page_size() s`
+        const item = Storage.writtenBytesOfValue(2_000)
+        const removal = Storage.writtenBytesOfRemoval(2_000 + maxSiteBytes)
+        yield* capRoomAt(
+          storage,
+          (pages?.free ?? 0) * (pages?.size ?? 4_096) + Storage.keptOnFileSystem(floorBytes, removal) + item - 1
+        )
+        yield* openQueue(storage, {
+          handlers: [handler],
+          concurrency: 1,
+          floor: yield* floorFor(floorBytes, roomUnderCap(storage))
+        })
+        yield* waitUntil(storedTags(storage, job), (tags) => tags.length > 0)
+        assert.deepStrictEqual(yield* started, [])
+        // A cancel of its 2,000 items goes through at that margin. Here the
+        // database is in memory and keeps no log, so the free pages alone hold
+        // the cancel's writes; that a cancel needs the file system's room for
+        // the log, only the run on a real file system shows.
+        yield* queue.cancel(job)
+        assert.strictEqual((yield* queue.get(job)).status, "cancelled")
+      }).pipe(Effect.scoped),
+    30_000
+  )
 
   it.live("waits a second between failed reads of other Engines' changes", () =>
     Effect.gen(function*() {
@@ -1661,6 +3491,342 @@ describe("JobQueue", () => {
       assert.deepStrictEqual(yield* queue.list, [])
       assert.deepStrictEqual(yield* rowsOf(running), { items: 0, events: 0 })
       assert.strictEqual((yield* Effect.flip(Stream.runCollect(queue.events(Echo, running))))._tag, "JobNotFound")
+    }).pipe(Effect.scoped))
+
+  it.effect("writes no more of a job's inputs, to the log or the database's pages, than a submit counts, at any size of input", () =>
+    Effect.gen(function*() {
+      // Inputs of 12 bytes, as JSON, where each row's own bytes are most of
+      // it, and of about half a page, each of which takes a page of its own.
+      for (const [length, count] of [[10, 2_000], [1_997, 2_000], [2_030, 1_000]] as const) {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* diskStorage(directory)
+        const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
+        yield* queue.submit(Echo, ["first"])
+        // The log emptied and not folded back, so that it holds all the submit wrote.
+        yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
+        yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+        const pages = storage.sql<{ readonly pages: number }>`SELECT page_count AS pages FROM pragma_page_count()`.pipe(
+          Effect.map(([row]) => row?.pages ?? 0)
+        )
+        const before = yield* pages
+        const words = Array.from({ length: count }, (_, index) => `${index}`.padEnd(length, "x"))
+        yield* queue.submit(Echo, words)
+        const bytes = words.reduce((sum, word) => sum + Buffer.byteLength(JSON.stringify(word)), 0)
+        const allowed = Storage.writtenBytesOfRows(bytes, count)
+        const logged = statSync(join(directory, `${Storage.databaseFile}-wal`)).size
+        assert.isAtMost(logged, allowed, `the log, for inputs of ${length} characters`)
+        assert.isAtMost(((yield* pages) - before) * 4_096, allowed, `the pages, for inputs of ${length} characters`)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "writes no more for a job of one item than a submit counts, as its tables and indexes split",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* diskStorage(directory)
+        const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
+        yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
+        const logFile = join(directory, `${Storage.databaseFile}-wal`)
+        // A request of 380 bytes, with its Site, submitted again and again,
+        // each after the log is emptied, so that the log holds what one wrote.
+        const word = "x".repeat(378)
+        const allowed = Storage.writtenBytesOfRows(Buffer.byteLength(JSON.stringify(word)) + maxSiteBytes, 1)
+        let most = 0
+        for (let job = 0; job < 1_500; job++) {
+          yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+          yield* queue.submit(Sited, [word])
+          most = Math.max(most, statSync(logFile).size)
+        }
+        assert.isAtMost(most, allowed)
+        // Past what a fresh database's first job writes: some submits split.
+        assert.isAbove(most, 17 * 4_120)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.effect("cancels, claims and ends items of large inputs writing a few pages to the log, not their inputs", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      const logFile = join(directory, `${Storage.databaseFile}-wal`)
+      // The log emptied, then the most it held since: SQLite folds it back
+      // into the database and writes it again from its start, and never
+      // shrinks it.
+      const emptyLog = storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+      const logBytes = () => statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
+      // Inputs of 4 MiB each, which an item's row held before they had a
+      // table of their own, so that each change of its size wrote them twice.
+      const input = "x".repeat(4 * 1_024 * 1_024)
+      const submitting = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
+      const cancelled = yield* submitting.submit(Echo, [input, input])
+      const ran = yield* submitting.submit(Echo, [input, input])
+      yield* emptyLog
+      yield* submitting.cancel(cancelled)
+      assert.isAtMost(logBytes(), 256 * 1_024)
+      yield* emptyLog
+      const running = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, () => Effect.succeed("done"))],
+        concurrency: 1
+      })
+      yield* Stream.runDrain(running.events(Echo, ran))
+      assert.isAtMost(logBytes(), 256 * 1_024)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("removes a job of several large results one at a time, folding the log back between, within the room one result's removal takes", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* diskStorage(directory)
+      // The log's size after each of the queue's transactions, while the
+      // test measures: the most it held, since the Storage's own checkpoint
+      // empties it once a minute.
+      const logFile = join(directory, `${Storage.databaseFile}-wal`)
+      let measuring = false
+      let most = 0
+      const measured = new Proxy(storage.sql, {
+        get: (target, property, receiver) =>
+          property === "withTransaction"
+            ? <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(effect).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    if (measuring) most = Math.max(most, statSync(logFile, { throwIfNoEntry: false })?.size ?? 0)
+                  })
+                )
+              )
+            : Reflect.get(target, property, receiver)
+      })
+      // Six results of 4 MiB each, kept a minute once the job has ended.
+      const result = "x".repeat(4 * 1_024 * 1_024)
+      const queue = yield* openQueue(Storage.Storage.of({ sql: measured }), {
+        handlers: [JobQueue.handle(Echo, () => Effect.succeed(result))],
+        concurrency: 1,
+        keepEndedFor: "1 minute"
+      })
+      const job = yield* queue.submit(Echo, Array.from({ length: 6 }, (_, index) => `word ${index}`))
+      yield* Stream.runDrain(queue.events(Echo, job))
+      // The log emptied, and the database's own size limit at the pages it
+      // has: the removal may not grow the database.
+      yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+      const [counted] = yield* storage.sql<
+        { readonly pages: number }
+      >`SELECT page_count AS pages FROM pragma_page_count()`
+      yield* storage.sql.unsafe(`PRAGMA max_page_count = ${counted?.pages ?? 0}`)
+      measuring = true
+      yield* later("2 minutes")
+      // Every one of its rows gone, not only past its time.
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+      // `secure_delete` overwrote each result's pages through the log, one
+      // result a transaction, the log folded back between by SQLite's own
+      // checkpoint: at its largest it held one result's removal, not six.
+      assert.isAbove(most, result.length)
+      assert.isAtMost(
+        most,
+        Storage.writtenBytesOfValue(Buffer.byteLength(JSON.stringify({ _tag: "Succeeded", result })))
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("waits to remove a job past its time while the file system could not hold the removal's log, and removes it at the margin", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      // Results of 3 MB, each removed in a transaction of its own; and a file
+      // system a byte short of what a removal leaves of the floor and one
+      // item's removal through the log, as when a reader keeps the log from
+      // being folded back.
+      const result = "x".repeat(3_000_000)
+      const margin = echoKept(floorBytes) + removalOf(`"a"`, result)
+      const { set, room } = yield* setRoom(storage, { fileSystem: margin - 1, database: 0 })
+      // Room enough for its claims, whose outcomes this kind does not bound.
+      yield* Ref.set(set, { fileSystem: margin + 100_000_000, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, () => Effect.succeed(result))],
+        concurrency: 1,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const job = yield* queue.submit(Echo, ["a", "b", "c"])
+      yield* Stream.runDrain(queue.events(Echo, job))
+      yield* Ref.set(set, { fileSystem: margin - 1, database: 0 })
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 3, inputs: 3, events: 4, jobs: 1 })
+      // At the margin, every row of it goes, the room it read unchanged.
+      yield* Ref.set(set, { fileSystem: margin, database: 0 })
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("waits to remove a job past its time while the file system could not hold what a checkpoint still owes the database", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      const result = "x".repeat(3_000_000)
+      // Room for the removal at its margin, and a megabyte held in the log
+      // that a checkpoint may still copy into the database, which has no
+      // free pages for it.
+      const margin = echoKept(floorBytes) + removalOf(`"a"`, result)
+      const { set, room } = yield* setRoom(storage, { fileSystem: margin + 100_000_000, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, () => Effect.succeed(result))],
+        concurrency: 1,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const job = yield* queue.submit(Echo, ["a"])
+      yield* Stream.runDrain(queue.events(Echo, job))
+      yield* Ref.set(set, { fileSystem: margin + 1_000_000 - 1, database: 0, checkpointBytes: 1_000_000 })
+      yield* later("2 minutes")
+      assert.strictEqual((yield* rowsLeft(storage, job)).items, 1)
+      // Once the log is folded back, it goes on.
+      yield* Ref.set(set, { fileSystem: margin + 1_000_000 - 1, database: 0, checkpointBytes: 0 })
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("waits to remove a job past its time while the room an item running keeps would be spent", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      const result = "x".repeat(3_000_000)
+      // Room for the removal at the margin, and not with the room a running
+      // item of `Bounded` keeps for its outcome.
+      const margin = Storage.keptBesideRemoval(floorBytes, Storage.writtenBytesOfRemoval(2_000 + maxSiteBytes)) +
+        removalOf(`"a"`, result)
+      const { set, room } = yield* setRoom(storage, { fileSystem: margin + 100_000_000, database: 0 })
+      const { handler, started, finish } = yield* gatedBounded
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, () => Effect.succeed(result)), handler],
+        concurrency: 2,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const ended = yield* queue.submit(Echo, ["a"])
+      yield* Stream.runDrain(queue.events(Echo, ended))
+      const running = yield* queue.submit(Bounded, ["b"])
+      while ((yield* started).length < 1) yield* later("10 millis")
+      yield* Ref.set(set, { fileSystem: margin + Storage.writtenBytesOfValue(2_000) - 1, database: 0 })
+      yield* later("2 minutes")
+      assert.strictEqual((yield* rowsLeft(storage, ended)).items, 1)
+      // Once the item running has ended, its room is free.
+      yield* finish
+      yield* Stream.runDrain(queue.events(Bounded, running))
+      yield* later("1 minute")
+      assert.strictEqual((yield* rowsLeft(storage, ended)).items, 0)
+    }).pipe(Effect.scoped))
+
+  it.effect("removes a job past its time whose items are small while an older one of a large item waits for room", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      const large = "x".repeat(3_000_000)
+      // Room for the small job's removal, and not the large one's.
+      const { set, room } = yield* setRoom(storage, { fileSystem: floorBytes + 100_000_000, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, (word) => Effect.succeed(word === "large" ? large : word))],
+        concurrency: 1,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const older = yield* queue.submit(Echo, ["large"])
+      yield* Stream.runDrain(queue.events(Echo, older))
+      const younger = yield* queue.submit(Echo, ["small"])
+      yield* Stream.runDrain(queue.events(Echo, younger))
+      yield* Ref.set(set, { fileSystem: echoKept(floorBytes) + removalOf(`"small"`, "small") + 1_000, database: 0 })
+      yield* later("2 minutes")
+      assert.strictEqual((yield* rowsLeft(storage, older)).items, 1)
+      assert.deepStrictEqual(yield* rowsLeft(storage, younger), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("counts an item's Site, kept beside its input, in what removing it writes", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      const { set, room } = yield* setRoom(storage, { fileSystem: floorBytes + 100_000_000, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const job = yield* queue.submit(Echo, ["a"])
+      yield* Stream.runDrain(queue.events(Echo, job))
+      // A Site of a million characters, as a long host gives one.
+      yield* storage.sql`UPDATE job_items SET site = substr(hex(zeroblob(500000)), 1, 1000000) WHERE job_id = ${job}`
+      // Room for the item's input and outcome, and not with its Site.
+      yield* Ref.set(set, { fileSystem: echoKept(floorBytes) + removalOf(`"a"`, "a") + 500_000, database: 0 })
+      yield* later("2 minutes")
+      assert.strictEqual((yield* rowsLeft(storage, job)).items, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("waits to remove a job's events alone while the file system could not hold the pages that changes", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      const { set, room } = yield* setRoom(storage, { fileSystem: floorBytes + 100_000_000, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      // 26 events, of which the first removal takes 20 and no item.
+      const job = yield* queue.submit(Echo, Array.from({ length: 25 }, (_, index) => `word ${index}`))
+      yield* Stream.runDrain(queue.events(Echo, job))
+      const kept = yield* rowsLeft(storage, job)
+      assert.isAtLeast(kept.events, 20)
+      // A byte short of the pages a removal changes, with no value of it.
+      yield* Ref.set(set, { fileSystem: echoKept(floorBytes) + Storage.writtenBytesOfRemoval(0) - 1, database: 0 })
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), kept)
+      yield* Ref.set(set, { fileSystem: floorBytes + 100_000_000, database: 0 })
+      yield* later("1 minute")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("removes a job past its time at the room claims leave, with a floor smaller than the most a removal may write", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      // A floor of 10 MiB, all of which the file system keeps alone, for
+      // items whose outcomes may take 20 MB: one item's removal may take
+      // more than the whole floor.
+      const floorBytes = 10 * 2 ** 20
+      const Small = smallKind(20_000_000)
+      const { set, room } = yield* setRoom(storage, { fileSystem: floorBytes + 100_000_000, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Small, () => Effect.succeed("x".repeat(3_000_000)))],
+        concurrency: 1,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const job = yield* queue.submit(Small, ["a"])
+      yield* Stream.runDrain(queue.events(Small, job))
+      // The file system at the floor, the most claims and submits leave: a
+      // removal of a 3 MB result goes on there.
+      assert.strictEqual(
+        Storage.keptOnFileSystem(floorBytes, Storage.writtenBytesOfRemoval(20_000_000 + maxSiteBytes)),
+        floorBytes
+      )
+      yield* Ref.set(set, { fileSystem: floorBytes, database: 0 })
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
+    }).pipe(Effect.scoped))
+
+  it.effect("removes a job past its time while it cannot read the room, as without a floor", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const floorBytes = 2 ** 20
+      const { set, room } = yield* setRoom(storage, { fileSystem: floorBytes + 100_000_000, database: 0 })
+      const queue = yield* openQueue(storage, {
+        handlers: [JobQueue.handle(Echo, echo)],
+        concurrency: 1,
+        keepEndedFor: "1 minute",
+        floor: yield* floorFor(floorBytes, room)
+      })
+      const job = yield* queue.submit(Echo, ["a"])
+      yield* Stream.runDrain(queue.events(Echo, job))
+      yield* Ref.set(set, "unreadable")
+      yield* later("2 minutes")
+      assert.deepStrictEqual(yield* rowsLeft(storage, job), { items: 0, inputs: 0, events: 0, jobs: 0 })
     }).pipe(Effect.scoped))
 
   it.effect("keeps a job for the time it was given as it ended, whatever another Engine's setting", () =>
@@ -1822,9 +3988,17 @@ describe("JobQueue", () => {
         let job: JobQueue.JobId | undefined
         let statements = 0
         let removedBefore: string | undefined
+        // The queue's own removal looks for jobs past their time as it opens,
+        // and not again on the test's clock: it has looked once that look has
+        // run, so that none of its statements are counted as the reader's.
+        const removalLooked = yield* Deferred.make<void>()
         const sql = new Proxy(storage.sql, {
           apply: (target, self, args: Parameters<typeof storage.sql>) => {
             const [strings] = args
+            if (job === undefined && Array.isArray(strings) && strings[0]?.includes("FROM jobs WHERE expires_at <=")) {
+              const look: unknown = Reflect.apply(target, self, args)
+              if (Effect.isEffect(look)) return Effect.tap(look, () => Deferred.succeed(removalLooked, undefined))
+            }
             // A statement, not a fragment built for one, such as a column list.
             if (job !== undefined && Array.isArray(strings) && strings[0]?.trimStart().startsWith("SELECT")) {
               statements++
@@ -1840,6 +4014,7 @@ describe("JobQueue", () => {
           }
         })
         const reading = yield* openQueue<never>({ ...storage, sql }, { handlers: [], concurrency: 0 })
+        yield* Deferred.await(removalLooked)
         const submitted = yield* reading.submit(Echo, Array.from({ length: 15 }, (_, index) => `word ${index}`))
         yield* reading.cancel(submitted)
         job = submitted
@@ -1878,16 +4053,16 @@ describe("JobQueue", () => {
       const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
       yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
       const Count = Schema.Struct({ n: Schema.Number })
-      const rowsLeft = () =>
+      const rowsLeftNow = () =>
         Schema.decodeUnknownSync(Count)(
           other.prepare(`SELECT
             (SELECT COUNT(*) FROM job_items) + (SELECT COUNT(*) FROM job_events) + (SELECT COUNT(*) FROM jobs) AS n`)
             .get()
         ).n
-      const seen: Array<number> = [rowsLeft()]
+      const seen: Array<number> = [rowsLeftNow()]
       const watching = yield* Effect.forkChild(Effect.gen(function*() {
         while (seen.at(-1) !== 0) {
-          const left = rowsLeft()
+          const left = rowsLeftNow()
           if (left !== seen.at(-1)) seen.push(left)
           yield* Effect.yieldNow
         }
@@ -1924,7 +4099,7 @@ describe("JobQueue", () => {
       const Bytes = Schema.Struct({ bytes: Schema.Number })
       const bytesLeft = () =>
         Schema.decodeUnknownSync(Bytes)(
-          other.prepare("SELECT COALESCE(SUM(octet_length(input)), 0) AS bytes FROM job_items").get()
+          other.prepare("SELECT COALESCE(SUM(octet_length(input)), 0) AS bytes FROM job_item_inputs").get()
         ).bytes
       const seen: Array<number> = [bytesLeft()]
       const watching = yield* Effect.forkChild(Effect.gen(function*() {
@@ -2320,6 +4495,33 @@ const diskStorage = (directory: string) =>
   Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
 
 layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines on one state directory", (it) => {
+  it.effect("lets two Engines in one process read the room in turn without either stalling the other", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // Each with a connection of its own and the room as the Engine reads
+      // it, which each reads while it holds the database's lock: one that
+      // waited for that read would wait while the other, waiting for the
+      // lock, held the process's one thread.
+      const engine = Effect.gen(function*() {
+        const storage = yield* diskStorage(directory)
+        const room = yield* Storage.roomLayer(directory).pipe(
+          Layer.provide(Layer.succeed(Storage.Storage, storage)),
+          Layer.build,
+          Effect.map(Context.get(Storage.StorageRoom))
+        )
+        return yield* openQueue(storage, {
+          handlers: [JobQueue.handle(Echo, echo)],
+          concurrency: 4,
+          floor: yield* floorFor(1_024, room.read)
+        })
+      })
+      const first = yield* engine
+      yield* engine
+      const job = yield* first.submit(Echo, Array.from({ length: 40 }, (_, index) => `word ${index}`))
+      yield* eventsOf(first, job).pipe(Effect.timeout("4 seconds"))
+      assert.isTrue((yield* everyItem(first, Echo, job)).every((item) => item.status === "succeeded"))
+    }).pipe(Effect.scoped))
+
   it.effect("runs a job one submits and the other follows, each seeing what the other changed", () =>
     Effect.gen(function*() {
       const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()

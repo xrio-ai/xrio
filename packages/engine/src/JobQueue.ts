@@ -20,8 +20,23 @@ import { SqlError } from "effect/sql/SqlError"
 import type * as Statement from "effect/sql/Statement"
 import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
-import { Site } from "./Site.ts"
-import { reasonOf, sqliteCodeOf, Storage } from "./Storage.ts"
+import { maxSiteBytes, Site } from "./Site.ts"
+import {
+  type Floor,
+  holds,
+  holdsRemoval,
+  keptBesideRemoval,
+  keptOnFileSystem,
+  neededOf,
+  reasonOf,
+  type Room,
+  shortOf,
+  sqliteCodeOf,
+  Storage,
+  writtenBytesOfRemoval,
+  writtenBytesOfRows,
+  writtenBytesOfValue
+} from "./Storage.ts"
 
 export { JobId, JobStatus }
 
@@ -37,6 +52,60 @@ export class JobNotFound extends Schema.TaggedError<JobNotFound>()("JobNotFound"
 export class JobOverBound extends Schema.TaggedError<JobOverBound>()("JobOverBound", {
   bytes: Schema.Number,
   maxStoredBytes: Schema.Number
+}) {}
+
+/**
+ * A job was not queued: one of its items' inputs, the one at `position`,
+ * takes `bytes` as it is kept, more than its kind keeps of one
+ * (`makeKind`'s `maxInputBytes`).
+ */
+export class JobItemOverBound extends Schema.TaggedError<JobItemOverBound>()("JobItemOverBound", {
+  position: Schema.Number,
+  bytes: Schema.Number,
+  maxInputBytes: Schema.Number
+}) {}
+
+/**
+ * A job was not queued: one of its items' Sites, the one at `position`'s,
+ * takes `bytes`, more than any Site that can be fetched (`maxSiteBytes`).
+ */
+export class JobSiteOverBound extends Schema.TaggedError<JobSiteOverBound>()("JobSiteOverBound", {
+  position: Schema.Number,
+  bytes: Schema.Number,
+  maxSiteBytes: Schema.Number
+}) {}
+
+/**
+ * A job was not queued: its items' inputs do not fit in the room its Engine's
+ * disk has above the floor of free space it keeps (`JobQueueOptions.floor`).
+ */
+export class JobNoRoom extends Schema.TaggedError<JobNoRoom>()("JobNoRoom", {
+  /**
+   * Which part of the room fell short: `fileSystem`, whose free space could
+   * not hold the inputs' log copy, what the free pages do not, and the part
+   * of the floor it keeps alone (`keptBytes`), or `floor`, the room they
+   * would leave.
+   */
+  short: Schema.Literals(["fileSystem", "floor"]),
+  /** The part of the floor the file system's free space keeps alone (`Storage.keptOnFileSystem`). */
+  keptBytes: Schema.Number,
+  /** The file system's free space the disk had. */
+  fileSystemBytes: Schema.Number,
+  /** Of that, what the Engine's cache files being written hold. */
+  pendingBytes: Schema.Number,
+  /** What the database's write-ahead log holds, which a checkpoint may still copy into its pages. */
+  checkpointBytes: Schema.Number,
+  /** What the database's free pages held. */
+  databaseBytes: Schema.Number,
+  floorBytes: Schema.Number,
+  /** The bytes of the job's inputs. */
+  bytes: Schema.Number,
+  /**
+   * The most the inputs take as written, with what the items running may
+   * still write, each in the database's pages, and as much again in its
+   * write-ahead log.
+   */
+  writtenBytes: Schema.Number
 }) {}
 
 /**
@@ -117,6 +186,8 @@ export interface JobKind<Item, Result, Failure> {
   readonly overBoundError: ((detail: OverBound<Result, Failure>) => Failure) | undefined
   /** @internal The most bytes one item's outcome may take as it is kept. */
   readonly maxOutcomeBytes: number | undefined
+  /** @internal The most bytes one item's input may take as it is kept. */
+  readonly maxInputBytes: number | undefined
 }
 
 // An outcome's JSON value that does not write as a string: one too long for
@@ -150,7 +221,11 @@ export const minOutcomeBytes = 1024
  * than the bound. A bound of fewer than `minOutcomeBytes`, or not a whole
  * number, is raised to the next whole number of at least that; one that is
  * not a number, or negative infinity, to `minOutcomeBytes`. Positive
- * infinity is no bound, as one left out is.
+ * infinity is no bound, as one left out is. A kind may bound one item's
+ * input as it is kept too (`maxInputBytes`): a job with an item past it is
+ * not queued. A bound that is not whole is raised to the next whole number,
+ * one that is not a number, or negative, to 0, and positive infinity is no
+ * bound.
  */
 export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, FailureEncoded>(
   name: string,
@@ -162,10 +237,14 @@ export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, Fail
   options: {
     readonly siteOf?: (item: Item) => Site
     readonly maxOutcomeBytes?: number
+    readonly maxInputBytes?: number
     readonly overBoundError?: (detail: OverBound<Result, Failure>) => Failure
   } = {}
 ): JobKind<Item, Result, Failure> => ({
   name,
+  maxInputBytes: options.maxInputBytes === undefined || options.maxInputBytes === Infinity
+    ? undefined
+    : Math.max(0, Number.isFinite(options.maxInputBytes) ? Math.ceil(options.maxInputBytes) : 0),
   siteOf: options.siteOf,
   overBoundError: options.overBoundError,
   maxOutcomeBytes: options.maxOutcomeBytes === undefined || options.maxOutcomeBytes === Infinity
@@ -233,7 +312,9 @@ export interface ItemsPart<Item, Result, Failure> {
 /**
  * A step in a job's progress, numbered from 1 within the job, so that a
  * follower can go on after the last one it saw. A job ends with exactly one
- * `JobEnded`; items that a cancel stopped have no `ItemEnded`.
+ * `JobEnded`; items that a cancel stopped have no `ItemEnded`. A job whose
+ * items wait for room on the Engine's disk gets `JobWaiting` as its next item
+ * would have started, and `JobResumed` as they start again.
  */
 export type JobEvent<Result, Failure> =
   | {
@@ -243,6 +324,14 @@ export type JobEvent<Result, Failure> =
     readonly outcome: ItemOutcome<Result, Failure>
   }
   | { readonly _tag: "JobEnded"; readonly sequence: number; readonly status: Exclude<JobStatus, "running"> }
+  | { readonly _tag: "JobWaiting"; readonly sequence: number; readonly reason: WaitReason }
+  | { readonly _tag: "JobResumed"; readonly sequence: number }
+
+/**
+ * Why a job's items wait in the queue: `storage`, the Engine's disk has too
+ * little room above the floor of free space it keeps.
+ */
+export type WaitReason = "storage"
 
 /**
  * The Engine's durable queue of jobs, such as Batch and Crawl: long
@@ -261,12 +350,14 @@ export class JobQueue extends Context.Service<JobQueue, {
   /**
    * Queues a job of `kind` with `items`, in order, and gives its id at once.
    * The job keeps the bytes this Engine's `maxStoredBytes` sets at most, and
-   * one whose inputs alone take more is not queued.
+   * one whose inputs alone take more is not queued; nor is one with an
+   * item's input past its kind's bound or a Site past `maxSiteBytes`, nor
+   * one whose inputs do not fit above the Engine's floor of free space.
    */
   readonly submit: <Item, Result, Failure>(
     kind: JobKind<Item, Result, Failure>,
     items: ReadonlyArray<Item>
-  ) => Effect.Effect<JobId, JobOverBound | JobQueueFailed>
+  ) => Effect.Effect<JobId, JobOverBound | JobItemOverBound | JobSiteOverBound | JobNoRoom | JobQueueFailed>
   /** A job, of any kind. */
   readonly get: (job: JobId) => Effect.Effect<JobSummary, JobNotFound | JobQueueFailed>
   /** Every job, of any kind, oldest first. */
@@ -345,6 +436,8 @@ export interface JobHandler<R> {
    * still reads: for an item kept before its kind named Sites.
    */
   readonly siteOf: (input: string) => Effect.Effect<Site | undefined>
+  /** @internal Whether its kind's items name Sites. */
+  readonly namesSites: boolean
   /**
    * @internal What an item waiting in the queue ends with, as it is kept,
    * once its job keeps no more than `maxStoredBytes`: one that never
@@ -353,6 +446,8 @@ export interface JobHandler<R> {
   readonly waiting: (maxStoredBytes: number, started: boolean) => Effect.Effect<EndedItem>
   /** @internal The most bytes one item's outcome may take as it is kept, if its kind bounds it. */
   readonly maxOutcomeBytes: number | undefined
+  /** @internal The most bytes one item's input may take as it is kept, if its kind bounds it. */
+  readonly maxInputBytes: number | undefined
 }
 
 /** Why an outcome is not kept for its size, as the queue tells the item's kind. */
@@ -438,7 +533,8 @@ const logWarning = (...message: ReadonlyArray<unknown>) =>
 const logInfo = (...message: ReadonlyArray<unknown>) =>
   Effect.logInfo(...message).pipe(Effect.catchCause(() => Effect.void))
 
-// What `write` gives, cut to the queue's longest reason, so that what is
+// What `write` gives, cut to `maxAbandonedBytes` characters, as many as an
+// abandoned outcome could hold, each taking at least a byte, so that what is
 // added to it never makes a string too long for V8; or, should it throw, as
 // `String` does for a value that does not convert to text, a phrase naming
 // `what` as one that does not.
@@ -462,7 +558,8 @@ const defectMessage = (defect: unknown) =>
   }, "a defect")
 
 // Whether what `JSON.stringify` threw is V8's refusal of a string past its
-// longest, read as reading it never throws.
+// longest, checked so that the check itself never throws, as reading a thrown
+// value's `message` can.
 const isTooLongForString = (error: unknown) => {
   try {
     return error instanceof RangeError && error.message === "Invalid string length"
@@ -576,7 +673,9 @@ export const handle = <Item, Result, Failure, R>(
   return {
     kind: kind.name,
     maxOutcomeBytes,
+    maxInputBytes: kind.maxInputBytes,
     waiting: (maxStoredBytes, started) => replacement({ bound: "job", maxStoredBytes, outcome: undefined, started }),
+    namesSites: siteOf !== undefined,
     siteOf: (input) =>
       siteOf === undefined
         ? Effect.succeed(undefined)
@@ -682,6 +781,40 @@ export interface JobQueueOptions<R> {
    */
   readonly maxStoredBytes?: number
   /**
+   * The free space the queue keeps on its database's disk, how to read the
+   * room there, and the most one item running may still write. Before it
+   * starts an item, in the transaction that claims it, the room must keep
+   * the floor once each item running, in any Engine on the database, and
+   * the one it starts have written the most their outcomes may (the
+   * floor's `itemBytes`, or a kind's `maxOutcomeBytes` if more): an item
+   * counts until the transaction that ends it, and so do the cache's files
+   * this Engine is writing. Every write to the database counts twice, in
+   * its pages and in its write-ahead log, and what the log holds already
+   * counts as pages a checkpoint may still copy. The file system's free
+   * space alone keeps 64 MiB of the floor and one item's worst case, or all
+   * of a smaller floor (`Storage.keptOnFileSystem`).
+   * - Short of room for the floor and one item, no item of any job starts:
+   *   each job with an item left to start, its Site not held back, is
+   *   marked as waiting, with `JobWaiting`. While any job waits, a start
+   *   needs a quarter of the floor more of what it fell short of when it
+   *   was marked, the room above the floor or the file system's free
+   *   space: the margin that keeps a job from waiting and going on again
+   *   and again near the floor, and that room an expiry frees in the
+   *   database meets, when it was what fell short. Each job gets
+   *   `JobResumed` as its own next item starts, by any Engine, one with no
+   *   floor too. The mark is kept with the job, so every Engine, and the
+   *   next to open the database, keeps to it.
+   * - Short of room only for every item running and the next, or only for
+   *   the margin of the jobs that wait, the next waits, without an event,
+   *   until one running ends or the margin is met.
+   * - Room that cannot be read leaves jobs as they are: those that wait
+   *   keep waiting, and the others' items start as without a floor.
+   *
+   * A job whose inputs, as SQLite keeps them, do not fit above the floor is
+   * not queued. Without it, the queue starts items whatever room is left.
+   */
+  readonly floor?: Floor
+  /**
    * The politeness limits, for the items of kinds that name their Sites:
    * without them, items start in their order however busy their Sites are.
    */
@@ -722,7 +855,7 @@ const InputRows = Schema.Array(Schema.Struct({ input: Schema.String }))
 
 const EventRows = Schema.Array(Schema.Struct({
   sequence: Count,
-  type: Schema.Literals(["ItemEnded", "JobEnded"]),
+  type: Schema.Literals(["ItemEnded", "JobEnded", "JobWaiting", "JobResumed"]),
   position: Schema.NullOr(Count),
   outcome: Schema.NullOr(Schema.String),
   job_status: JobStatus
@@ -734,6 +867,7 @@ const ClaimRows = Schema.Array(Schema.Struct({
   input: Schema.String,
   attempts: Count,
   lease: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["queued", "running"]),
   kind: Schema.String,
   site: Schema.NullOr(Site)
 }))
@@ -763,7 +897,37 @@ const recheckRefusedEndEvery = Duration.seconds(1)
 
 const DueRows = Schema.Array(Schema.Struct({ id: JobId }))
 
-const ItemSizeRows = Schema.Array(Schema.Struct({ id: Schema.Int, bytes: Count }))
+const MarkableRows = Schema.Array(Schema.Struct({ id: JobId, sequence: Schema.Int }))
+
+const DueJobRows = Schema.Array(Schema.Struct({ id: JobId, expires_at: Schema.Int }))
+
+const WaitingForRoomRows = Schema.Array(
+  Schema.Struct({ floor: Schema.Literals([0, 1]), file_system: Schema.Literals([0, 1]) })
+)
+
+// The mark of a job that waits (`waiting_for_room`): for the room above the
+// floor, or for the file system's free space.
+const markOf = { floor: 1, fileSystem: 2 } as const
+
+// What the queue warns as it starts no item, for what it is short of.
+const waitingMessage = {
+  fileSystem:
+    "The job queue starts no item: its disk's file system has too little free space for an item's log copy and the part of the floor it keeps alone",
+  floor: "The job queue starts no item: its disk has too little room above its floor",
+  margin: "The job queue starts no item: its disk has room above its floor, but not the margin jobs that wait ask"
+} as const
+
+// Whether any job waits for room, for the room above the floor or for the
+// file system's free space, with the bytes held for files being written.
+interface Waiting {
+  readonly pending: number
+  readonly waitingForFloor: boolean
+  readonly waitingForFileSystem: boolean
+}
+
+const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
+
+const ItemSizeRows = Schema.Array(Schema.Struct({ id: Schema.Int, position: Schema.Int, bytes: Count }))
 
 /**
  * The first of `items`, in order, whose sizes together fit `bytes`, and
@@ -806,7 +970,7 @@ type ClaimResult =
     readonly _tag: "NoneReady"
     readonly at: number
     readonly kept: ReadonlyMap<Site, number>
-    /** When to look again, for an item whose end was refused. */
+    /** When to look again: at the room, while items wait for it, or for an item whose end was refused. */
     readonly recheckAt?: number
   }
 
@@ -828,6 +992,22 @@ const eventPage = 10
 // changed: they cannot tell it, as it tells its own followers and item loops.
 const recheckEvery = Duration.seconds(1)
 
+// How many jobs one transaction marks as waiting for room.
+const marksPerTransaction = 20
+
+// How often an Engine whose items wait for room on its disk reads the room
+// again: a file freed elsewhere, or another Engine's removal, tells it nothing.
+const recheckRoomEvery = Duration.seconds(1)
+
+// How many items' Sites one claim gives at most, for the items queued before
+// their kinds' items named Sites, so that no claim holds the lock long: the
+// next claim goes on with the rest.
+const sitesPerTransaction = 200
+
+// How many items' rows a submit writes in one statement: five values each,
+// well within SQLite's 32,766 a statement.
+const itemRowsPerStatement = 1_000
+
 // How often an Engine removes the jobs it no longer keeps.
 const removeEvery = Duration.minutes(1)
 
@@ -846,6 +1026,10 @@ const removeEvery = Duration.minutes(1)
 // 2 MB as well, the first held 11 to 14 ms, nine pages at a time, and the
 // second 17 to 20 ms, a page at a time, but for one run's 233 ms at a load
 // average of 17.
+// The floor of free space relies on a removal writing no more to the log at a
+// time than one item's worst case (`Storage.keptOnFileSystem`): these stay
+// under it, and SQLite's own checkpoint, which Storage leaves on, folds the
+// log back between.
 const removePerTransaction = 20
 const removeBytesPerTransaction = 2_000_000
 
@@ -906,11 +1090,41 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const boundOf = (column: Statement.Fragment) => sql`COALESCE(${column}, ${maxStoredBytes ?? null})`
       const handlers = new Map(options.handlers.map((handler) => [handler.kind, handler]))
       const kinds = [...handlers.keys()]
+      // The kinds run here whose items name Sites.
+      const sitedKinds = options.handlers.filter((handler) => handler.namesSites).map((handler) => handler.kind)
       const sites = options.sites
       // How many of each Site's items run in this Engine, and when it last
       // claimed one, counted as they are claimed, one claim at a time, so
       // that two item loops never both take a Site's last place or start.
       const runningOfSite = new Map<Site, number>()
+      const { floor } = options
+      // The most bytes one item running may still write in the database: for
+      // the floor's own figure, or the most one item's outcome of the kinds
+      // run here may take, whichever is more.
+      const outcomeBytes = floor === undefined
+        ? 0
+        : Math.max(floor.itemBytes, ...options.handlers.map((handler) => handler.maxOutcomeBytes ?? 0))
+      const itemWrittenBytes = floor === undefined ? 0 : writtenBytesOfValue(outcomeBytes)
+      // The part of the floor the file system keeps alone, for the Engine's
+      // own writes and the removal of one item: its input, its Site, at most
+      // `maxSiteBytes`, and its outcome, of any kind, since any Engine
+      // removes any job past its time: the floor's figures, or those of the
+      // kinds run here, whichever are more.
+      const removalWrittenBytes = floor === undefined ? 0 : writtenBytesOfRemoval(
+        outcomeBytes + maxSiteBytes +
+          Math.max(floor.inputBytes, ...options.handlers.map((handler) => handler.maxInputBytes ?? 0))
+      )
+      const keptBytes = floor === undefined ? 0 : keptOnFileSystem(floor.bytes, removalWrittenBytes)
+      // What a removal leaves of it: all but its own most, which it keeps
+      // for the removal, so that one can always go on at the room claims
+      // and submits leave.
+      const keptBesideRemovalBytes = floor === undefined ? 0 : keptBesideRemoval(floor.bytes, removalWrittenBytes)
+      // Whether this Engine last found too little room for an item, whether
+      // marking jobs as waiting was refused, and whether a removal waited for
+      // room, so that each change is logged once.
+      let lowOnRoom: "fileSystem" | "floor" | "margin" | undefined
+      let marksRefused = false
+      let removalHeld = false
       const lastClaimOfSite = new Map<Site, number>()
       const claiming = yield* Semaphore.make(1)
       // Told that the database changed, by this Engine after each commit, or
@@ -945,7 +1159,11 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         )
 
       // Records an event of `job`, numbered after its last.
-      const appendEvent = (job: JobId, type: "ItemEnded" | "JobEnded", position: number | null) =>
+      const appendEvent = (
+        job: JobId,
+        type: "ItemEnded" | "JobEnded" | "JobWaiting" | "JobResumed",
+        position: number | null
+      ) =>
         sql`INSERT INTO job_events (job_id, sequence, type, position)
           VALUES (${job}, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM job_events WHERE job_id = ${job}), ${type},
             ${position})`
@@ -1039,7 +1257,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           const now = yield* Clock.currentTimeMillis
           const after = range?.after === undefined ? sql.literal("") : sql`AND i.position > ${range.after}`
           const limit = range === undefined ? sql.literal("") : sql`LIMIT ${range.limit}`
-          const found = yield* sql`SELECT ${columns} FROM job_items i
+          // An item's input, `q.input`, is kept in a table of its own.
+          const found = yield* sql`SELECT ${columns}
+            FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
             WHERE i.job_id = ${job} ${after}
               AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = ${job} AND ${jobStillKept(now)})
             ORDER BY i.position ${limit}`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(rows)))
@@ -1073,15 +1293,66 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             )
           )
         // Their bytes as SQLite keeps them, in UTF-8, measured one at a
-        // time, so that a job refused for its size is never held whole.
+        // time, so that a job refused for its size is never held whole; and
+        // their Sites', which are kept beside them, for the room they take.
         let bytes = 0
-        for (const [position, item] of items.entries()) bytes += Buffer.byteLength(yield* encode(item, position))
+        let siteBytes = 0
+        const { maxInputBytes } = kind
+        for (const [position, item] of items.entries()) {
+          const itemBytes = Buffer.byteLength(yield* encode(item, position))
+          if (maxInputBytes !== undefined && itemBytes > maxInputBytes) {
+            return yield* new JobItemOverBound({ position, bytes: itemBytes, maxInputBytes })
+          }
+          bytes += itemBytes
+          const itemSiteBytes = Buffer.byteLength(kind.siteOf?.(item) ?? "")
+          if (itemSiteBytes > maxSiteBytes) {
+            return yield* new JobSiteOverBound({ position, bytes: itemSiteBytes, maxSiteBytes })
+          }
+          siteBytes += itemSiteBytes
+        }
         if (maxStoredBytes !== undefined && bytes > maxStoredBytes) {
           return yield* new JobOverBound({ bytes, maxStoredBytes })
         }
         const job = JobId.make(randomUUID())
         const now = yield* Clock.currentTimeMillis
         yield* transaction(Effect.gen(function*() {
+          // The room is read in the transaction, which holds the database's
+          // lock, so that another submit or claim, in this Engine or another,
+          // never spends the same room. It must keep the floor once the
+          // inputs are written, as rows take more than their bytes, and the
+          // items running have written their outcomes. Room that cannot be
+          // read is no reason to refuse: the job is queued as without a
+          // floor, and its items wait for room if need be.
+          // The room read, and a refusal for `inputBytes` of inputs and
+          // `sitesBytes` of Sites, if they do not fit in it.
+          let admitted: { readonly guard: Floor; readonly room: Room; readonly pendingBytes: number } | undefined
+          const noRoomFor = (inputBytes: number, sitesBytes: number) => {
+            if (admitted === undefined) return undefined
+            const { guard, room, pendingBytes } = admitted
+            const writtenBytes = writtenBytesOfRows(inputBytes + sitesBytes, items.length) +
+              room.running * itemWrittenBytes
+            const short = shortOf(room, guard.bytes, writtenBytes, { kept: keptBytes, outside: pendingBytes })
+            return short === undefined ? undefined : new JobNoRoom({
+              short,
+              keptBytes,
+              fileSystemBytes: room.fileSystem,
+              pendingBytes,
+              checkpointBytes: room.checkpointBytes ?? 0,
+              databaseBytes: room.database,
+              floorBytes: guard.bytes,
+              bytes: inputBytes,
+              writtenBytes
+            })
+          }
+          if (floor !== undefined) {
+            // The bytes held first, so that a file that lands as the room is
+            // read is counted twice rather than not at all.
+            const pendingBytes = yield* floor.pending.bytes
+            const read = yield* Effect.result(floor.room)
+            if (Result.isSuccess(read)) admitted = { guard: floor, room: read.success, pendingBytes }
+          }
+          const refused = noRoomFor(bytes, siteBytes)
+          if (refused !== undefined) return yield* refused
           yield* sql`INSERT INTO jobs (id, kind, status, submitted_at, stored_bytes, max_stored_bytes)
             VALUES (${job}, ${kind.name}, 'running', ${now}, ${bytes}, ${maxStoredBytes ?? null})`
           // What is written is counted again, should an item encode
@@ -1089,14 +1360,46 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // It is checked before each item is written, so that a job known
           // to be too large is refused for that, not for a disk it filled.
           let written = 0
+          let writtenSites = 0
+          // The items' own rows, written a group at a time after their
+          // inputs, so that a job takes about one statement an item, as
+          // before its inputs had a table of their own: a transaction yields
+          // between statements, and another Engine in this process waiting
+          // for the lock waits without yielding.
+          const rows: Array<{ readonly position: number; readonly site: string | null }> = []
           for (const [position, item] of items.entries()) {
             const input = yield* encode(item, position)
-            written += Buffer.byteLength(input)
+            const inputBytes = Buffer.byteLength(input)
+            if (maxInputBytes !== undefined && inputBytes > maxInputBytes) {
+              return yield* new JobItemOverBound({ position, bytes: inputBytes, maxInputBytes })
+            }
+            written += inputBytes
             if (maxStoredBytes !== undefined && written > maxStoredBytes) {
               return yield* new JobOverBound({ bytes: written, maxStoredBytes })
             }
-            yield* sql`INSERT INTO job_items (job_id, position, input, site, status, started)
-              VALUES (${job}, ${position}, ${input}, ${kind.siteOf?.(item) ?? null}, 'queued', 0)`
+            const site = kind.siteOf?.(item)
+            if (site !== undefined && Buffer.byteLength(site) > maxSiteBytes) {
+              return yield* new JobSiteOverBound({ position, bytes: Buffer.byteLength(site), maxSiteBytes })
+            }
+            writtenSites += Buffer.byteLength(site ?? "")
+            // Past what the room was read for, checked again, so that the
+            // job is refused before what it writes takes the floor.
+            if (written + writtenSites > bytes + siteBytes) {
+              const past = noRoomFor(written, writtenSites)
+              if (past !== undefined) return yield* past
+            }
+            yield* sql`INSERT INTO job_item_inputs (job_id, position, input) VALUES (${job}, ${position}, ${input})`
+            rows.push({ position, site: site ?? null })
+          }
+          for (let first = 0; first < rows.length; first += itemRowsPerStatement) {
+            const [head, ...rest] = rows.slice(first, first + itemRowsPerStatement).map(({ position, site }) => ({
+              job_id: String(job),
+              position,
+              site,
+              status: "queued",
+              started: 0
+            }))
+            if (head !== undefined) yield* sql`INSERT INTO job_items ${sql.insert([head, ...rest])}`
           }
           if (written !== bytes) yield* sql`UPDATE jobs SET stored_bytes = ${written} WHERE id = ${job}`
           // A job without items has nothing to wait for.
@@ -1161,7 +1464,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           kind.name,
           // Whether an item follows each, by the job's key, without reading it,
           // in the same statement, so that it agrees with the part read.
-          sql`i.position, i.input, i.status, i.attempts, i.outcome,
+          sql`i.position, q.input, i.status, i.attempts, i.outcome,
             EXISTS (SELECT 1 FROM job_items n WHERE n.job_id = i.job_id AND n.position > i.position) AS more`,
           ItemRows,
           range
@@ -1187,7 +1490,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         kind: JobKind<Item, Result, Failure>,
         job: JobId
       ) {
-        const rows = yield* itemsOfKeptJob(job, kind.name, sql`i.input`, InputRows)
+        const rows = yield* itemsOfKeptJob(job, kind.name, sql`q.input`, InputRows)
         return yield* Effect.forEach(rows, (row) => decode(kind.itemJson)(row.input))
       })
 
@@ -1208,6 +1511,9 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             if (row.type === "JobEnded" && status !== "running") {
               return Effect.succeed({ _tag: "JobEnded", sequence, status })
             }
+            // Room is the one reason a job waits today.
+            if (row.type === "JobWaiting") return Effect.succeed({ _tag: "JobWaiting", sequence, reason: "storage" })
+            if (row.type === "JobResumed") return Effect.succeed({ _tag: "JobResumed", sequence })
             if (row.type === "ItemEnded" && position !== null && outcome !== null) {
               return decodeOutcome(outcome).pipe(
                 Effect.map((decoded) => ({ _tag: "ItemEnded", sequence, position, outcome: decoded }))
@@ -1301,6 +1607,239 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           if (running <= 1) runningOfSite.delete(claim.site)
           else runningOfSite.set(claim.site, running - 1)
           return sites !== undefined && running === sites.maxInFlight ? notify : Effect.void
+        })
+
+      // An item `i` of a job of kind `kind` that a claim would start by
+      // `now`: queued or with its lease run out, with an attempt left, and
+      // its Site known and not one of `kept`, or none, as '' or for a kind
+      // that names none. One of a kind that names Sites whose Site is not
+      // known yet, as one queued before Sites were kept, counts once a claim
+      // has come to it and given it its Site: until then its job is not told
+      // it waits, and asks no margin.
+      const startableItem = (now: number, kept: ReadonlyArray<Site>, kind: Statement.Fragment) =>
+        sql`i.status IN ('queued', 'running') AND (i.status = 'queued' OR i.lease_expires_at <= ${now})
+          AND i.attempts < ${maxAttempts}
+          AND (i.site IS NOT NULL AND i.site NOT IN ${sql.in(kept)} OR i.site IS NULL AND ${
+          sitedKinds.length === 0 ? sql.literal("1") : sql`${kind} NOT IN ${sql.in(sitedKinds)}`
+        })`
+
+      // Marks each running job of a kind run here, that still takes items,
+      // with one left to start, as waiting for room, unless it waits
+      // already, with `JobWaiting`: a job submitted while items wait gets one
+      // as its first item would have started. A job whose items all run has
+      // none waiting, and is not marked. The jobs are marked oldest first,
+      // `marksPerTransaction` at a time, each group in a transaction of its
+      // own that reads the room again and marks none once it holds the floor
+      // and one item, as when room returned since the claim looked, or once
+      // it cannot be read, as the floor fails open. A group the database
+      // refuses, as a disk too full for all of its events refuses it, is
+      // tried again one job at a time, so that the events that fit are
+      // written; a job refused alone is left for the next claim. Gives
+      // whether it marked any.
+      const markWaiting = Effect.fn("JobQueue.markWaiting")(function*(guard: Floor, now: number) {
+        // A job that may be marked: running, of a kind run here, not at its
+        // bound, not waiting yet, with an item left to start that has an
+        // attempt left. Checked in the transaction that marks it too, so that
+        // a job cancelled or ended meanwhile is never told it waits after it
+        // ended; whether a claim would start its item is checked there.
+        const markable = (kept: ReadonlyArray<Site>) =>
+          sql`status = 'running' AND bounded = 0 AND waiting_for_room = 0 AND ${sql.in("kind", kinds)}
+            AND EXISTS (
+              SELECT 1 FROM job_items i WHERE i.job_id = jobs.id AND ${startableItem(now, kept, sql`jobs.kind`)}
+            )`
+        // Marks those of `jobs` that may still be marked and have an item a
+        // claim would start, unless the room holds an item or cannot be
+        // read: gives how many it marked, or that it should mark no more.
+        // The Sites held back are read after the room, so that one held as
+        // the room is read is counted.
+        const markGroup = (jobs: ReadonlyArray<{ readonly id: JobId }>) =>
+          transaction(Effect.gen(function*() {
+            const read = yield* readRoom(guard, now, Effect.map(keptBack(now), (held) => [...held.keys()]))
+            if (read.room === undefined || holdsOne(guard, read, read.room)) return "stop" as const
+            // One held only by the margin of those that wait already is not
+            // marked: it waits without an event, as one held for the items
+            // running does, so that it never waits and goes on again and
+            // again at their margin's edge, and starts once that ends.
+            const reason = waitOf(guard, read, read.room)
+            if (reason === "margin") return "stop" as const
+            const marked = yield* sql`UPDATE jobs SET waiting_for_room = ${markOf[reason]}
+              WHERE ${sql.in("id", jobs.map(({ id }) => id))} AND ${markable(read.kept)} RETURNING id`.pipe(
+              Effect.flatMap(decode(DueRows))
+            )
+            for (const { id } of marked) yield* appendEvent(id, "JobWaiting", null)
+            return marked.length
+          }))
+        // Each group is looked for after the last, whose jobs were marked or
+        // refused: a cursor, not a list of those refused, so that the
+        // query's size never grows with them.
+        let after = 0
+        let markedAny = false
+        let refusal: JobQueueFailed | undefined
+        while (true) {
+          const candidates = yield* sql`SELECT id, sequence FROM jobs WHERE sequence > ${after} AND ${markable([])}
+            ORDER BY sequence LIMIT ${marksPerTransaction}`.pipe(
+            Effect.mapError(storageFailed),
+            Effect.flatMap(decode(MarkableRows))
+          )
+          const last = candidates.at(-1)
+          if (last === undefined) break
+          after = last.sequence
+          const group = yield* Effect.result(markGroup(candidates))
+          if (Result.isSuccess(group)) {
+            if (group.success === "stop") break
+            if (group.success > 0) markedAny = true
+            continue
+          }
+          let stop = false
+          for (const candidate of candidates) {
+            const one = yield* Effect.result(markGroup([candidate]))
+            if (Result.isFailure(one)) {
+              refusal = one.failure
+            } else if (one.success === "stop") {
+              stop = true
+              break
+            } else if (one.success > 0) markedAny = true
+          }
+          if (stop) break
+        }
+        if (refusal === undefined) marksRefused = false
+        else if (!marksRefused) {
+          marksRefused = true
+          yield* logWarning("The job queue could not tell every job that waits for room that it waits", refusal)
+        }
+        return markedAny
+      })
+
+      // The room, read in the claim's transaction, so that no other Engine on
+      // the database claims or submits between the read and the claim: the
+      // bytes this Engine's cache files being written hold, read first, so
+      // that a file that lands as the room is read is counted twice rather
+      // than not at all; whether any job waits for room, and for which; and
+      // the room, or none if it cannot be read, which the floor's reader logs.
+      const readRoom = Effect.fn("JobQueue.readRoom")(function*(
+        guard: Floor,
+        now: number,
+        heldSites: Effect.Effect<ReadonlyArray<Site>>
+      ) {
+        const pending = yield* guard.pending.bytes
+        const room = yield* Effect.option(guard.room)
+        // A job that waits asks its margin of others only while it has an
+        // item a claim could start, its Site not held back as the holds are
+        // now; one whose Site is held keeps its mark, and asks none.
+        const kept = yield* heldSites
+        const waitingOf = (mark: 1 | 2) =>
+          sql`EXISTS (
+            SELECT 1 FROM jobs j WHERE j.status = 'running' AND j.bounded = 0 AND j.waiting_for_room = ${mark}
+              AND ${sql.in("j.kind", kinds)} AND EXISTS (
+                SELECT 1 FROM job_items i WHERE i.job_id = j.id AND ${startableItem(now, kept, sql`j.kind`)}
+              )
+          )`
+        const [flags] = yield* sql`SELECT ${waitingOf(markOf.floor)} AS floor,
+            ${waitingOf(markOf.fileSystem)} AS file_system`.pipe(
+          Effect.flatMap(decode(WaitingForRoomRows))
+        )
+        const waitingForFloor = flags?.floor === 1
+        const waitingForFileSystem = flags?.file_system === 1
+        return {
+          pending,
+          waiting: waitingForFloor || waitingForFileSystem,
+          waitingForFloor,
+          waitingForFileSystem,
+          kept,
+          room: Option.getOrUndefined(room)
+        }
+      })
+
+      // What of the room falls short of the floor and one item, if any, with
+      // the margin on what fell short for a job that waits: short of that,
+      // no item of any job starts.
+      const checkOfOne = (guard: Floor, read: Waiting) => ({
+        kept: keptBytes,
+        outside: read.pending,
+        margin: read.waitingForFloor ? guard.bytes / 4 : 0,
+        fileSystemMargin: read.waitingForFileSystem ? guard.bytes / 4 : 0
+      })
+      const shortOfOne = (guard: Floor, read: Waiting, room: Room) =>
+        shortOf(room, guard.bytes, itemWrittenBytes, checkOfOne(guard, read))
+      const holdsOne = (guard: Floor, read: Waiting, room: Room) => shortOfOne(guard, read, room) === undefined
+
+      // What a job that cannot start waits for, read without any job's
+      // margin, so that each waits for what it fell short of itself: the
+      // file system's free space, when it cannot hold an item's log copy and
+      // the part of the floor it keeps alone, which no free page of the
+      // database gives; or the room above the floor, which the free pages a
+      // removal leaves may give; or, when the room holds the floor and an
+      // item, only the margin of the jobs that wait already.
+      const waitOf = (guard: Floor, read: Waiting, room: Room): "fileSystem" | "floor" | "margin" =>
+        holds(room, guard.bytes, itemWrittenBytes, { kept: keptBytes, outside: read.pending })
+          ? "margin"
+          : room.fileSystem - read.pending < itemWrittenBytes + keptBytes
+          ? "fileSystem"
+          : "floor"
+
+      // Whether the item a claim found may start, given the floor. The room
+      // must hold the floor once each item running, in any Engine, and this
+      // one have written the most their outcomes may, and this Engine's cache
+      // files being written have been: an item counts until the transaction
+      // that ends it, and one whose lease ran out, which `reuse` says, is
+      // counted already. Short of room for the floor and one item, no item
+      // of any job starts, and the jobs with an item left to start are to be
+      // marked as waiting. While any job waits, a start needs a quarter of
+      // the floor more of what fell short when it was marked, the room above
+      // the floor or the file system's free space, the margin that keeps a
+      // job from waiting and going on again and again near the floor; each
+      // job goes on, told so, as its own next item
+      // starts (`claimNext`). The marks are kept with the jobs, so every
+      // Engine, and one opened later, keeps the margin. Room for one item but
+      // not for every item running and this one holds it back without a
+      // mark, until one running ends. Each change is logged once.
+      const decide = Effect.fn("JobQueue.decide")(function*(
+        guard: Floor,
+        read: Waiting & { readonly room: Room },
+        reuse: boolean
+      ) {
+        const { pending, room } = read
+        const roomBytes = room.fileSystem + room.database
+        if (!holdsOne(guard, read, room)) {
+          // Logged once for each reason, and again when it changes.
+          const reason = waitOf(guard, read, room)
+          if (reason !== lowOnRoom) {
+            lowOnRoom = reason
+            const needed = neededOf(room, guard.bytes, itemWrittenBytes, checkOfOne(guard, read))
+            yield* logWarning(waitingMessage[reason]).pipe(
+              Effect.annotateLogs({
+                fileSystemBytes: room.fileSystem - pending,
+                fileSystemNeededBytes: needed.fileSystem,
+                roomBytes: roomBytes - pending,
+                roomNeededBytes: needed.room,
+                floorBytes: guard.bytes,
+                keptBytes,
+                itemBytes: itemWrittenBytes
+              })
+            )
+          }
+          return "wait" as const
+        }
+        if (
+          !holds(room, guard.bytes, (room.running + (reuse ? 0 : 1)) * itemWrittenBytes, {
+            kept: keptBytes,
+            outside: pending
+          })
+        ) {
+          return "hold" as const
+        }
+        return "start" as const
+      })
+
+      // Logs, once, that the room holds an item again, after a warning that
+      // it did not, so that the next shortage is warned of again.
+      const roomReturned = (guard: Floor, room: Room, now: number) =>
+        Effect.suspend(() => {
+          if (lowOnRoom === undefined) return Effect.void
+          lowOnRoom = undefined
+          return logInfo("The job queue starts items again: its disk has room above its floor").pipe(
+            Effect.annotateLogs({ roomBytes: room.fileSystem + room.database, floorBytes: guard.bytes, at: now })
+          )
         })
 
       // Items of jobs that keep no more whose end the database refused, each
@@ -1397,21 +1936,67 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         const bounded = yield* endWaitingOfBounded(now)
         if (bounded.endedAny) yield* notify
         const kept = [...keptSites.keys()]
+        let roomMarked = false
+        let noRoom: "wait" | "hold" | undefined
+        // Whether a job waits for room, or the room could not be read: the
+        // room is then read again a second later, as a claim that takes
+        // nothing would not otherwise look again.
+        let watchRoom = false
+        // Whether it gave `sitesPerTransaction` items their Sites and left
+        // the rest to the next claim, so that no claim holds the lock long.
+        let sitesLeft = false
+        // The claim's last read of the room, which says whether it returned,
+        // and whether the claim wrote since, as it gives a Site or ends an
+        // item with no attempt left, which that read does not count.
+        let lastRead: Effect.Success<ReturnType<typeof readRoom>> | undefined
+        let wroteSinceRead = false
         const claimed = yield* transaction(Effect.gen(function*() {
+          let sitesFound = 0
+          let siteGiven = false
+          let read: Effect.Success<ReturnType<typeof readRoom>> | undefined
+          // On a room that cannot be read, the jobs that wait for room keep
+          // waiting, and the others' items start as without a floor.
+          let skipWaiting = false
+          // Takes a read of the room, the claim's first or one after it gave
+          // a page its Site, for what follows.
+          const take = (fresh: typeof read) => {
+            read = fresh
+            lastRead = fresh
+            wroteSinceRead = false
+            watchRoom = fresh !== undefined && (fresh.waiting || fresh.room === undefined)
+            skipWaiting = fresh !== undefined && fresh.room === undefined
+          }
+          take(floor === undefined ? undefined : yield* readRoom(floor, now, Effect.succeed(kept)))
+          // Held back for the room of a second item, a claim looks for one
+          // whose lease ran out, which starts again on the room it kept.
+          let expiredOnly = false
           while (true) {
-            const [next] = yield* sql`SELECT i.job_id, i.position, i.input, i.attempts, i.lease, j.kind, i.site
+            const [next] =
+              yield* sql`SELECT i.job_id, i.position, q.input, i.attempts, i.lease, i.status, j.kind, i.site
               FROM jobs j JOIN job_items i ON i.job_id = j.id
+                JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
               WHERE j.status = 'running' AND j.bounded = 0 AND ${sql.in("j.kind", kinds)}
-                AND i.status IN ('queued', 'running')
+                ${skipWaiting ? sql`AND j.waiting_for_room = 0` : sql.literal("")}
+                AND ${expiredOnly ? sql`i.status = 'running'` : sql`i.status IN ('queued', 'running')`}
                 AND (i.status = 'queued' OR i.lease_expires_at <= ${now})
                 AND (i.site IS NULL OR i.site NOT IN ${sql.in(kept)})
               ORDER BY j.sequence, i.position LIMIT 1`.pipe(Effect.flatMap(decode(ClaimRows)))
             if (next === undefined) return Option.none<Claim>()
             if (next.site === null) {
               const site = yield* (handlers.get(next.kind)?.siteOf(next.input) ?? Effect.succeed(undefined))
-              if (site !== undefined) {
-                yield* sql`UPDATE job_items SET site = ${site} WHERE job_id = ${next.job_id} AND position = ${next.position}`
-                continue
+              // One past the most any host that can be fetched has, kept
+              // before the bound, is not kept: the item keeps '' for none,
+              // starts as one without a Site, and fails as its host cannot be
+              // reached.
+              const known = site !== undefined && Buffer.byteLength(site) <= maxSiteBytes ? site : ""
+              if (known !== "" || handlers.get(next.kind)?.namesSites === true) {
+                yield* sql`UPDATE job_items SET site = ${known} WHERE job_id = ${next.job_id} AND position = ${next.position}`
+                sitesFound++
+                siteGiven = true
+                wroteSinceRead = true
+                if (sitesFound < sitesPerTransaction) continue
+                sitesLeft = true
+                return Option.none<Claim>()
               }
             }
             if (next.attempts >= maxAttempts) {
@@ -1419,7 +2004,41 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               const gaveUp = abandoned(reason, handlers.get(next.kind)?.maxOutcomeBytes)
               yield* endItem(next.job_id, next.position, next.lease, gaveUp, now)
               abandonedAny = true
+              wroteSinceRead = true
               continue
+            }
+            // A Site given since the room was read may have made a job that
+            // waits one that asks its margin of the others again: the room is
+            // read again, and the item looked for again with what it says,
+            // from the start, as the jobs that wait are passed over while it
+            // cannot be read.
+            if (floor !== undefined && siteGiven) {
+              take(yield* readRoom(floor, now, Effect.succeed(kept)))
+              siteGiven = false
+              expiredOnly = false
+              continue
+            }
+            if (floor !== undefined && read?.room !== undefined) {
+              const reuse = next.status === "running"
+              const decision = yield* decide(floor, { ...read, room: read.room }, reuse)
+              if (decision === "hold" && !reuse && !expiredOnly) {
+                expiredOnly = true
+                noRoom = decision
+                continue
+              }
+              if (decision !== "start") {
+                noRoom = decision
+                return Option.none<Claim>()
+              }
+              noRoom = undefined
+            }
+            // A job that waited for room goes on as its item starts, and is
+            // told so, whether or not this Engine keeps a floor.
+            const resumed = yield* sql`UPDATE jobs SET waiting_for_room = 0
+              WHERE id = ${next.job_id} AND waiting_for_room <> 0 RETURNING id`
+            if (resumed.length > 0) {
+              yield* appendEvent(next.job_id, "JobResumed", null)
+              roomMarked = true
             }
             const lease = randomUUID()
             const expires = now + leaseMillis
@@ -1433,17 +2052,34 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               kind: next.kind,
               attempt: next.attempts + 1,
               lease,
-              site: next.site ?? undefined
+              site: next.site === null || next.site === "" ? undefined : next.site
             })
           }
         }))
-        if (abandonedAny) yield* notify
+        // A room that holds an item again, as the claim last read it, ends
+        // the last warning, whether or not an item was found to start; a
+        // claim that wrote since that read, which may have overturned it,
+        // leaves that to the next.
+        if (
+          !wroteSinceRead && floor !== undefined && lastRead?.room !== undefined &&
+          holdsOne(floor, lastRead, lastRead.room)
+        ) {
+          yield* roomReturned(floor, lastRead.room, now)
+        }
+        if (sitesLeft) yield* notify
+        if (noRoom === "wait" && floor !== undefined && (yield* markWaiting(floor, now))) roomMarked = true
+        if (abandonedAny || roomMarked) yield* notify
         if (Option.isNone(claimed)) {
+          // Items held for room look again as an item ends, which tells the
+          // loops, or a second later, for room freed elsewhere.
+          const recheckAt = noRoom !== undefined || watchRoom
+            ? Math.min(now + Duration.toMillis(recheckRoomEvery), bounded.recheckAt ?? Infinity)
+            : bounded.recheckAt
           return {
             _tag: "NoneReady",
             at: now,
             kept: keptSites,
-            ...(bounded.recheckAt !== undefined ? { recheckAt: bounded.recheckAt } : {})
+            ...(recheckAt !== undefined ? { recheckAt } : {})
           } satisfies ClaimResult
         }
         const { site } = claimed.value
@@ -1691,41 +2327,73 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         }
       })
 
-      // Removes, from the first job whose time to be kept passed by `now`, up
-      // to `removePerTransaction` rows, and only as many of its items as fit
-      // `removeBytesPerTransaction` of inputs and outcomes, at least one when
-      // the rows leave room for one: its events, then its items, then the
-      // job itself once nothing of it is left. It looks for the job before
-      // taking the database's write lock, and takes it only when there is
-      // one: SQLite waits for another Engine's lock without yielding, which
+      // The first job whose time to be kept passed by `now`, after `after`
+      // in the order of their times and ids, if any. It looks before taking
+      // the database's write lock, which a removal takes only for a job it
+      // found: SQLite waits for another Engine's lock without yielding, which
       // holds this Engine's every fiber, so a look that finds nothing due
-      // never waits. Gives whether it found none, removed some of one, or
-      // removed the last of one.
-      const removeSome = Effect.fn("JobQueue.removeSome")(function*(now: number) {
-        const [due] = yield* sql`SELECT id FROM jobs WHERE expires_at <= ${now} ORDER BY expires_at LIMIT 1`.pipe(
-          Effect.mapError(storageFailed),
-          Effect.flatMap(decode(DueRows))
-        )
-        if (due === undefined) return "none" as const
+      // never waits. A cursor, not a list of the jobs passed over, so that
+      // the query's size never grows with them.
+      const nextDue = (now: number, after: { readonly expiresAt: number; readonly id: JobId } | undefined) =>
+        sql`SELECT id, expires_at FROM jobs WHERE expires_at <= ${now}
+          ${after === undefined ? sql.literal("") : sql`AND (expires_at, id) > (${after.expiresAt}, ${after.id})`}
+          ORDER BY expires_at, id LIMIT 1`.pipe(Effect.mapError(storageFailed), Effect.flatMap(decode(DueJobRows)))
+
+      // Removes, from `job`, up to `removePerTransaction` rows, and only as
+      // many of its items as fit `removeBytesPerTransaction` of inputs, Sites
+      // and outcomes, at least one when the rows leave room for one: its
+      // events, then its items, then the job itself once nothing of it is
+      // left. Gives whether it removed some of it, the last of it, or found
+      // it gone, as another Engine may have removed it, or waits for room.
+      const removeSome = Effect.fn("JobQueue.removeSome")(function*(job: JobId) {
         return yield* transaction(Effect.gen(function*() {
-          // So that no reader finds the job once any of it is gone ({@link jobStillKept}).
-          yield* sql`UPDATE jobs SET expires_at = 0 WHERE id = ${due.id}`
-          const removedEvents = yield* sql`DELETE FROM job_events WHERE rowid IN (
-            SELECT rowid FROM job_events WHERE job_id = ${due.id} LIMIT ${removePerTransaction}) RETURNING sequence`
-          const left = removePerTransaction - removedEvents.length
-          if (left === 0) return "part" as const
-          // The next items' sizes, which SQLite keeps beside each value, so
-          // reading them reads none of the content.
-          const next = yield* sql`SELECT rowid AS id, octet_length(input) + COALESCE(octet_length(outcome), 0) AS bytes
-            FROM job_items WHERE job_id = ${due.id} ORDER BY position LIMIT ${left}`.pipe(
+          const eventIds = yield* sql`SELECT rowid AS id FROM job_events WHERE job_id = ${job}
+            LIMIT ${removePerTransaction}`.pipe(Effect.flatMap(decode(RowIds)))
+          const left = removePerTransaction - eventIds.length
+          // The next items' sizes, with their Sites', which SQLite keeps
+          // beside each value, so reading them reads none of the content.
+          const next = left === 0 ? [] : yield* sql`SELECT i.rowid AS id, i.position,
+              COALESCE(octet_length(q.input), 0) + COALESCE(octet_length(i.outcome), 0)
+                + COALESCE(octet_length(i.site), 0) AS bytes
+            FROM job_items i LEFT JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+            WHERE i.job_id = ${job} ORDER BY i.position LIMIT ${left}`.pipe(
             Effect.flatMap(decode(ItemSizeRows))
           )
           const chosen = itemsWithin(next, removeBytesPerTransaction)
-          if (chosen.length > 0) yield* sql`DELETE FROM job_items WHERE ${sql.in("rowid", chosen)}`
+          const chosenRows = next.filter((item) => chosen.includes(item.id))
+          // `secure_delete` overwrites the pages it frees, through the log:
+          // with a reader that keeps the log from being folded back, each
+          // removal adds to it. So before it writes anything, a removal that
+          // the file system could not hold, with the room the items running
+          // keep for their outcomes and the part of the floor the file
+          // system keeps alone but for a removal's own (`keptBesideRemoval`),
+          // waits for the next pass, once the reader has let go. One of events alone is checked too, for the pages it
+          // changes. Room that cannot be read is no reason to wait.
+          if (floor !== undefined) {
+            const pending = yield* floor.pending.bytes
+            const room = yield* Effect.option(floor.room)
+            const bytes = chosenRows.reduce((sum, item) => sum + item.bytes, 0)
+            if (
+              Option.isSome(room) &&
+              !holdsRemoval(room.value, pending, writtenBytesOfRemoval(bytes), itemWrittenBytes, keptBesideRemovalBytes)
+            ) {
+              return "held" as const
+            }
+          }
+          // So that no reader finds the job once any of it is gone ({@link jobStillKept}).
+          yield* sql`UPDATE jobs SET expires_at = 0 WHERE id = ${job}`
+          if (eventIds.length > 0) {
+            yield* sql`DELETE FROM job_events WHERE ${sql.in("rowid", eventIds.map(({ id }) => id))}`
+          }
+          if (left === 0) return "part" as const
+          if (chosen.length > 0) {
+            const positions = chosenRows.map((item) => item.position)
+            yield* sql`DELETE FROM job_item_inputs WHERE job_id = ${job} AND ${sql.in("position", positions)}`
+            yield* sql`DELETE FROM job_items WHERE ${sql.in("rowid", chosen)}`
+          }
           if (next.length === left || chosen.length < next.length) return "part" as const
-          // Another Engine on the database may have removed it meanwhile.
-          const removedJob = yield* sql`DELETE FROM jobs WHERE id = ${due.id} RETURNING id`
-          return removedJob.length > 0 ? "whole" as const : "part" as const
+          const removedJob = yield* sql`DELETE FROM jobs WHERE id = ${job} RETURNING id`
+          return removedJob.length > 0 ? "whole" as const : "gone" as const
         }))
       })
 
@@ -1737,12 +2405,30 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const removeExpired = Effect.gen(function*() {
         const now = yield* Clock.currentTimeMillis
         let removed = 0
+        // Jobs whose removal waits for room in this pass: the others, as
+        // ones of smaller items are, are still removed. Each job is removed
+        // to its end before the next, which is looked for after it.
+        let held = 0
+        let after: { readonly expiresAt: number; readonly id: JobId } | undefined
         while (true) {
-          const some = yield* removeSome(now)
-          if (some === "none") break
-          if (some === "whole") removed++
-          yield* Effect.yieldNow
+          const [due] = yield* nextDue(now, after)
+          if (due === undefined) break
+          after = { expiresAt: due.expires_at, id: due.id }
+          while (true) {
+            const some = yield* removeSome(due.id)
+            yield* Effect.yieldNow
+            if (some === "part") continue
+            if (some === "held") held++
+            if (some === "whole") removed++
+            break
+          }
         }
+        if (held > 0 && !removalHeld) {
+          yield* logWarning(
+            "The job queue waits to remove some of the jobs it no longer keeps: its disk has too little room for the log"
+          ).pipe(Effect.annotateLogs({ jobs: held }))
+        }
+        removalHeld = held > 0
         if (removed > 0) {
           yield* logInfo("The job queue removed the jobs it no longer keeps").pipe(
             Effect.annotateLogs({ jobs: removed })

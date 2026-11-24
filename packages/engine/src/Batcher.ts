@@ -13,6 +13,7 @@ import {
   Internal,
   InvalidRequest,
   type JobId,
+  maxBatchPageRequestBytes,
   maxFetchUrls,
   maxFormatsLength,
   maxScriptBytes,
@@ -43,6 +44,28 @@ const tookBytes = (bytes: number | undefined) =>
   bytes === undefined
     ? `more than one string can hold, ${JobQueue.maxStringLength.toLocaleString("en-US")} characters`
     : byteCount(bytes)
+
+// Why a Batch was not queued for the room on the Engine's disk: the room it
+// had, in its parts, what keeping the Batch's requests would have written,
+// the floor, and which part fell short.
+const noRoomMessage = (error: JobQueue.JobNoRoom) => {
+  const held = error.pendingBytes === 0
+    ? ""
+    : `, ${byteCount(error.pendingBytes)} of it held for cache files being written,`
+  const log = error.checkpointBytes === 0
+    ? ""
+    : `, and its log holds ${byteCount(error.checkpointBytes)} that may still be copied into those pages`
+  const room = `The Engine's disk has ${byteCount(error.fileSystemBytes)} free on its file system${held} and ` +
+    `${byteCount(error.databaseBytes)} in its database's free pages${log}`
+  const written = `this Batch's requests, of ${byteCount(error.bytes)}, with what the pages being fetched may ` +
+    `still write, may take ${byteCount(error.writtenBytes)} as written, which pass through the database's log, ` +
+    "on the file system, before they reach its pages"
+  const short = error.short === "fileSystem"
+    ? "and the file system's free space cannot hold the log's copy, what the free pages do not, and the " +
+      `${byteCount(error.keptBytes)} of the floor it keeps alone for the Engine's own writes and a page's removal`
+    : "and the room left would be less than the floor"
+  return `${room}, against a floor of ${byteCount(error.floorBytes)}; ${written}, ${short}, so it was not queued`
+}
 
 // Where the bound comes from, so that its caller can find what to change.
 const batchBoundPhrase = (maxStoredBytes: number) =>
@@ -136,7 +159,12 @@ const overBoundError = (detail: JobQueue.OverBound<FetchResponse, typeof PageFai
 export const kind = JobQueue.makeKind(
   "batch",
   { item: FetchRequest, result: FetchResponse, error: PageFailure },
-  { siteOf: (request) => Site.of(request.url), maxOutcomeBytes: maxPageOutcomeBytes, overBoundError }
+  {
+    siteOf: (request) => Site.of(request.url),
+    maxOutcomeBytes: maxPageOutcomeBytes,
+    maxInputBytes: maxBatchPageRequestBytes,
+    overBoundError
+  }
 )
 
 /**
@@ -148,9 +176,12 @@ export const kind = JobQueue.makeKind(
 export class Batcher extends Context.Service<Batcher, {
   /**
    * Queues a Batch, one page for each of its URLs, and gives its id at once.
-   * A Batch whose options every page would refuse (`checkPageOptions`), or
+   * A Batch whose options every page would refuse (`checkPageOptions`),
    * whose pages' requests alone take more than the bytes a Batch keeps at
-   * most, fails with `InvalidRequest`, and is not queued.
+   * most, or with a page whose request takes more than
+   * `maxBatchPageRequestBytes`, fails with `InvalidRequest`, and one whose
+   * requests the Engine's disk has too little room for above the floor of
+   * free space it keeps fails with `Internal`; neither is queued.
    */
   readonly submit: (request: BatchRequest) => Effect.Effect<JobId, InvalidRequest | Internal>
   /** A Batch, and how many of its pages are where. */
@@ -261,6 +292,19 @@ export const make = Effect.fn("Batcher.make")(function*() {
               batchBoundPhrase(error.maxStoredBytes)
             }`
           })
+          : error._tag === "JobItemOverBound"
+          ? new InvalidRequest({
+            message: `The Batch's page ${error.position + 1}'s request takes ${byteCount(error.bytes)} as kept, more ` +
+              `than the ${byteCount(error.maxInputBytes)} a Batch keeps of one page's request, so it was not queued`
+          })
+          : error._tag === "JobSiteOverBound"
+          ? new InvalidRequest({
+            message: `The Batch's page ${error.position + 1}'s Site, its host's registrable domain, takes ` +
+              `${byteCount(error.bytes)}, more than the ${byteCount(error.maxSiteBytes)} a DNS name takes at most, ` +
+              `so no such host can be fetched and it was not queued`
+          })
+          : error._tag === "JobNoRoom"
+          ? new Internal({ message: noRoomMessage(error) })
           : new Internal({ message: `The Batch could not be queued: ${error.reason}` })
       )
     )
@@ -309,6 +353,12 @@ export const make = Effect.fn("Batcher.make")(function*() {
       const toEvent = (event: JobQueue.JobEvent<FetchResponse, typeof PageFailure.Type>) => {
         if (event._tag === "JobEnded") {
           return Effect.succeed<BatchEvent>({ type: "batchEnded", sequence: event.sequence, status: event.status })
+        }
+        if (event._tag === "JobWaiting") {
+          return Effect.succeed<BatchEvent>({ type: "batchWaiting", sequence: event.sequence, reason: event.reason })
+        }
+        if (event._tag === "JobResumed") {
+          return Effect.succeed<BatchEvent>({ type: "batchResumed", sequence: event.sequence })
         }
         const url = urls[event.position]
         return url === undefined

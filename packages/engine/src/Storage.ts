@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { Clock, Context, Duration, Effect, FileSystem, Layer, Path, Ref, Schema, type Scope, Semaphore } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import * as SqlClient from "effect/sql/SqlClient"
 import { SqlError } from "effect/sql/SqlError"
+import { statfsSync, statSync } from "node:fs"
+import { join } from "node:path"
+import { maxSiteBytes } from "./Site.ts"
 
 /**
  * The Engine's state is out of reach: its directory or database could not be
@@ -212,6 +215,69 @@ export const migrations: ReadonlyArray<Migration> = [
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     yield* sql`ALTER TABLE playbook_attempts ADD COLUMN shown_characters INTEGER CHECK (shown_characters >= 0)`
+  }),
+  // 11. Waiting for room (`JobQueue`): whether a job's items wait, since the
+  // Engine keeps a floor of free space and the disk has too little above
+  // it, and whether for the room above the floor (1) or for the file
+  // system's free space (2), kept with the job so that every Engine on the database, and the next
+  // to open it, knows; an index of the items running, counted for the room
+  // each may still write; and two more kinds of a job's events, that its
+  // items wait and that they go on. SQLite cannot change a table's check, so
+  // the table of events is made again with its rows, which takes room for a
+  // copy of them.
+  //
+  // And the cache's results indexed by when they expire and when they were
+  // stored, each with its key, as the cache's removal reads them; building
+  // the two takes room for an index of every cached result's key and time,
+  // a state directory with no job among them.
+  //
+  // And each item's input in a table of its own, written once and deleted
+  // only with its item: SQLite writes a row whole when a change alters its
+  // size, as a claim, a cancel and an outcome do, and with `secure_delete`
+  // overwrites the pages it frees too, so an item's row held its input
+  // through each of them, writing about twice its size. The inputs are moved
+  // there, and dropping their column writes the items' rows again, their
+  // outcomes with them, which takes room for a copy of the inputs and of the
+  // items' rows too. A Site past the most a
+  // DNS name takes (`maxSiteBytes`), which no host can be fetched at, is
+  // forgotten, '' for none, as the queue keeps for an item whose Site it
+  // cannot keep. The Playbooks forget such a Site too, which they now never keep,
+  // so that no row they change or remove later holds one; removing their
+  // rows of it takes room for about their size in the log.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE job_item_inputs (
+      job_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      input TEXT NOT NULL,
+      PRIMARY KEY (job_id, position)
+    ) STRICT`
+    yield* sql`INSERT INTO job_item_inputs (job_id, position, input)
+      SELECT job_id, position, input FROM job_items`
+    yield* sql`ALTER TABLE job_items DROP COLUMN input`
+    yield* sql`UPDATE job_items SET site = '' WHERE octet_length(site) > ${maxSiteBytes}`
+    // The cache removes the results past their time, by their own and by an
+    // Engine's own time to keep results, reading only those, in the order
+    // of each index, its key last, as its cursor reads them.
+    yield* sql`DROP INDEX cache_entries_expiring`
+    yield* sql`CREATE INDEX cache_entries_expiring ON cache_entries (expires_at, key)`
+    yield* sql`CREATE INDEX cache_entries_stored ON cache_entries (stored_at, key)`
+    yield* sql`DELETE FROM playbook_attempts WHERE octet_length(site) > ${maxSiteBytes}`
+    yield* sql`DELETE FROM playbook_sites WHERE octet_length(site) > ${maxSiteBytes}`
+    yield* sql`ALTER TABLE jobs ADD COLUMN waiting_for_room INTEGER NOT NULL DEFAULT 0
+      CHECK (waiting_for_room IN (0, 1, 2))`
+    yield* sql`CREATE INDEX job_items_running ON job_items (status) WHERE status = 'running'`
+    yield* sql`CREATE TABLE job_events_next (
+      job_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('ItemEnded', 'JobEnded', 'JobWaiting', 'JobResumed')),
+      position INTEGER,
+      PRIMARY KEY (job_id, sequence)
+    ) STRICT`
+    yield* sql`INSERT INTO job_events_next (job_id, sequence, type, position)
+      SELECT job_id, sequence, type, position FROM job_events`
+    yield* sql`DROP TABLE job_events`
+    yield* sql`ALTER TABLE job_events_next RENAME TO job_events`
   })
 ]
 
@@ -343,6 +409,440 @@ const connect = Effect.fn("Storage.connect")(function*(filename: string, steps: 
   yield* Effect.forkScoped(checkpointWriteAheadLog.pipe(Effect.andThen(Effect.sleep(checkpointEvery)), Effect.forever))
   return Storage.of({ sql })
 })
+
+/**
+ * The room left for the Engine's state: what the state directory's file
+ * system has free for this user, and what the database's free pages hold,
+ * which a removed job leaves and later writes to the database reuse, though
+ * the file never shrinks, in bytes; how many job items run, in any Engine on
+ * the database, each of which may still write its outcome; the size of the
+ * file system's blocks, in which a file outside the database takes its room,
+ * 4 KiB if not given; and the write-ahead log's size, the most of what was
+ * written that a checkpoint may still have to copy into the database's
+ * pages, as a reader can keep it from, 0 if not given.
+ */
+export interface Room {
+  readonly fileSystem: number
+  readonly database: number
+  readonly running: number
+  readonly blockBytes?: number
+  readonly checkpointBytes?: number
+}
+
+/**
+ * What a check of the room asks besides the floor and a write: `kept`, the
+ * part of the floor the file system keeps alone; `outside`, a file written
+ * beside the database, and the Engine's other files being written; and
+ * `margin` and `fileSystemMargin`, what one that waits asks before it goes
+ * on, of the room above the floor and of the file system's free space.
+ */
+export interface RoomCheck {
+  readonly kept: number
+  readonly outside?: number
+  readonly margin?: number
+  readonly fileSystemMargin?: number
+}
+
+/**
+ * Which part of `room` would fall short, if any, once `writtenBytes` have
+ * been written to the database and a file of `outside` bytes beside it, as
+ * a cache's is: `fileSystem` if its free space cannot hold them and `kept`,
+ * the part of the floor it keeps alone (`keptOnFileSystem`), or `floor` if
+ * the room left would be under `floorBytes`; with `fileSystemMargin` bytes
+ * more of the first and `margin` more of the second, as one that waits asks
+ * before it goes on (`neededOf`). What is written to the database goes to
+ * its write-ahead log first, outside its pages, and then to its pages, its
+ * free ones first, so it takes as much of the file system again; the log's
+ * own room is counted though it is reused once a checkpoint has copied it.
+ * What the log holds already (`checkpointBytes`) may still have to be
+ * copied into the pages too.
+ */
+export const shortOf = (
+  room: Room,
+  floorBytes: number,
+  writtenBytes: number,
+  options: RoomCheck
+): "fileSystem" | "floor" | undefined => {
+  const needed = neededOf(room, floorBytes, writtenBytes, options)
+  if (room.fileSystem - (options.outside ?? 0) < needed.fileSystem) return "fileSystem"
+  if (room.fileSystem - (options.outside ?? 0) + room.database < needed.room) return "floor"
+  return undefined
+}
+
+/**
+ * What `shortOf` asks of `room`: of the file system's free space, beside a
+ * file of `outside` bytes, and of the room in all, the database's free
+ * pages with it.
+ */
+export const neededOf = (
+  room: Room,
+  floorBytes: number,
+  writtenBytes: number,
+  options: RoomCheck
+): { readonly fileSystem: number; readonly room: number } => {
+  const { kept, margin = 0, fileSystemMargin = 0 } = options
+  // What the database's pages must still take: this write, and what the
+  // log holds that a checkpoint may not have copied yet.
+  const pages = writtenBytes + (room.checkpointBytes ?? 0)
+  return {
+    fileSystem: writtenBytes + Math.max(0, pages - room.database) + kept + fileSystemMargin,
+    room: floorBytes + writtenBytes + pages + margin
+  }
+}
+
+/**
+ * 64 MiB: the part of a floor the file system's free space keeps alone
+ * beside one item's worst case (`keptOnFileSystem`). The floor leaves room
+ * for the Engine's own writes, a claim, a cancel, a submit or its start, and
+ * each passes through the write-ahead log, a file the database's free pages
+ * cannot hold, which a reader that pins the log keeps from being folded
+ * back. 64 MiB is about thirteen times the largest such write measured, 4.9
+ * MB of the log for the cancel of a job of 10,000 items.
+ */
+export const fileSystemFloorBytes = 64 * 2 ** 20
+
+/**
+ * The part of a floor of `floorBytes` the file system's free space keeps
+ * alone: `fileSystemFloorBytes`, and what removing one item may write,
+ * `removalWrittenBytes`, its input, its Site and its outcome, or all of a
+ * smaller floor. Removing a stored item overwrites its pages, as
+ * `secure_delete` asks, and so writes about its own size to the log: the
+ * room for one lets the Engine remove a job, whatever it holds, and so make
+ * room come back. That holds as long as the job queue's removal writes no
+ * more than one item's worst case a transaction
+ * (`removeBytesPerTransaction`), and SQLite's own checkpoint, which Storage
+ * leaves on, folds the log back between; a removal the file system could not
+ * hold waits.
+ */
+export const keptOnFileSystem = (floorBytes: number, removalWrittenBytes: number): number =>
+  Math.min(floorBytes, fileSystemFloorBytes + removalWrittenBytes)
+
+/**
+ * What a removal leaves of the part of a floor of `floorBytes` the file
+ * system keeps alone (`keptOnFileSystem`): all but what removing one item
+ * may write, `removalWrittenBytes`, which that part keeps for it, so that a
+ * removal can always spend it and make room come back. 64 MiB of a floor
+ * large enough, and none of one smaller than a removal.
+ */
+export const keptBesideRemoval = (floorBytes: number, removalWrittenBytes: number): number =>
+  Math.max(0, keptOnFileSystem(floorBytes, removalWrittenBytes) - removalWrittenBytes)
+
+/** Whether `room` holds what `shortOf` checks. */
+export const holds = (room: Room, floorBytes: number, writtenBytes: number, options: RoomCheck): boolean =>
+  shortOf(room, floorBytes, writtenBytes, options) === undefined
+
+const pageBytes = 4_096
+
+// The pages of the tables and indexes an item's outcome's transaction
+// changes besides those that hold the outcome, each written whole to the
+// write-ahead log: the item's row and its indexes, its job's row, and an
+// event and its index.
+const outcomePages = 8
+
+// The pages a job's submit changes besides those that hold its inputs and
+// Sites, each written whole: the job's row and its indexes, its items' rows
+// and their inputs' in their tables and indexes, and those a split of any of
+// them adds. Of 4,000 jobs of one item submitted one at a time, each after a
+// truncating checkpoint, the most log one wrote was 103,032 bytes, 25 pages,
+// at splits.
+const submitPages = 48
+
+/**
+ * The most bytes a write of `bytes` of one value, an item's outcome, takes
+ * in the database: its own, a sixty-fourth more for the pages that hold it
+ * and their headers, which measured 0.7% of a large one, and the pages its
+ * transaction changes beside it (`outcomePages`), each written whole.
+ */
+export const writtenBytesOfValue = (bytes: number): number => Math.ceil(bytes * 65 / 64) + outcomePages * pageBytes
+
+// The pages a removal's transaction changes besides those that held the
+// values it deletes: the job's row and its indexes, up to 20 events and
+// their index, and its items' rows and their indexes. Of 100 jobs of 25
+// items and 26 events each among 3,000, removed as the job queue removes
+// them, each transaction after a truncating checkpoint, the most log one
+// wrote was 61,832 bytes, 15 pages.
+const removalPages = 32
+
+/**
+ * The most bytes a removal of values of `bytes` in all, its items' inputs,
+ * Sites and outcomes, writes to the database's log: as `secure_delete`
+ * overwrites the pages it frees, their own and a sixty-fourth more, and the
+ * pages its transaction changes beside them (`removalPages`), each written
+ * whole.
+ */
+export const writtenBytesOfRemoval = (bytes: number): number => Math.ceil(bytes * 65 / 64) + removalPages * pageBytes
+
+/**
+ * The most bytes a removal of `rows` rows of `bytes` in all writes to the
+ * database's log, rows that may lie anywhere in their table, as the
+ * Playbooks' attempts at a Site do: a removal's own (`writtenBytesOfRemoval`) and, for each row, a page of its table and
+ * one of its index, each written whole. Of 5 Sites of 60 attempts each,
+ * scattered among 300 Sites, the removal changed 71 pages, as measured
+ * (`Playbook.test.ts`).
+ */
+export const writtenBytesOfScatteredRows = (bytes: number, rows: number): number =>
+  writtenBytesOfRemoval(bytes) + 2 * rows * pageBytes
+
+// The pages a change of one row's indexed time may write beside the
+// transaction's own (`removalPages`), as these lie apart: its table's page,
+// its index's page at the time it had, and where it goes, which may split
+// when full, as many pages of an index the upgrade has just built are:
+// SQLite then balances that page with up to two of its siblings into up to
+// five, and writes their parent, and two more for a split of that parent.
+// Of 250,000 results stored about 21 seconds apart, one in 500 kept past
+// seven days, through indexes built over them all, lowering 500 of them to
+// seven days wrote at most 10,897,432 bytes of log, 2,645 pages, 5.3 a row;
+// through indexes that grew as the rows came, 3.1 (`Storage.test.ts`).
+const movedRowPages = 10
+
+/**
+ * The most bytes a change of the indexed time of `rows` rows writes to the
+ * database's log, rows that may lie anywhere in their table and their index,
+ * as the cache lowering its results' times: the pages of a removal's
+ * transaction (`removalPages`), and `movedRowPages` for each row, each
+ * written whole.
+ */
+export const writtenBytesOfMovedRows = (rows: number): number =>
+  writtenBytesOfRemoval(0) + movedRowPages * rows * pageBytes
+
+/**
+ * Whether `room` holds a removal that writes `writtenBytes` to the log, as
+ * `secure_delete` writes it (`writtenBytesOfRemoval`), on the file system's
+ * free space beside `pending` bytes of files being written, the room the
+ * items running keep, `itemWrittenBytes` each, and `keptBytes`, what a
+ * removal leaves of the floor's part on the file system
+ * (`keptBesideRemoval`), and the room a checkpoint may still take to copy
+ * what the log holds into the database, beyond its free pages. A removal
+ * short of that waits, as when a reader keeps the log from being folded
+ * back.
+ */
+export const holdsRemoval = (
+  room: Room,
+  pending: number,
+  writtenBytes: number,
+  itemWrittenBytes: number,
+  keptBytes: number
+): boolean =>
+  room.fileSystem - pending >=
+    writtenBytes + Math.max(0, (room.checkpointBytes ?? 0) - room.database) + room.running * itemWrittenBytes +
+      keptBytes
+
+/**
+ * The most bytes `items` rows of `bytes` in all take in the database, a
+ * job's inputs and Sites, each item with a row of its input and a row of its
+ * own, and their indexes: twice their bytes and 512 bytes a row, and the
+ * pages their transaction changes beside them (`submitPages`), each written
+ * whole. Twice, as an input just over half a page takes a page of its own:
+ * as measured, 4,000 inputs of 1,999 bytes wrote 17,439,992 bytes to the
+ * log, 2.18 times their bytes, and 4,000 of 12 bytes wrote 290 bytes a row.
+ * Of the sizes measured, from 12 bytes to 100 KB, with and without Sites,
+ * none wrote more than 97% of what this allows (`JobQueue.test.ts`).
+ */
+export const writtenBytesOfRows = (bytes: number, items: number): number =>
+  2 * bytes + 512 * items + submitPages * pageBytes
+
+/**
+ * The most bytes a file of `bytes` takes on a file system whose blocks are
+ * `blockBytes`: whole blocks.
+ */
+export const writtenBytesOfFile = (bytes: number, blockBytes: number): number =>
+  Math.ceil(bytes / blockBytes) * blockBytes
+
+// The pages a cached result's row in the cache's index changes besides the
+// one that holds it: the indexes of its key, of the time it is to be removed
+// and of when it was stored, their parents and the table's, and those a
+// split of any adds. Of 10,000 rows stored a millisecond apart and kept seven
+// days, added one at a time, each after a truncating checkpoint, the most log
+// one wrote was 98,912 bytes, 24 pages, at splits (`Storage.test.ts`).
+const indexRowPages = 48
+
+/**
+ * The most bytes one row of `bytes` in the cache's index takes in the
+ * database, a cached result's: twice its bytes and 256, as a job's rows are
+ * counted, and the pages its write changes beside it (`indexRowPages`), each
+ * written whole.
+ */
+export const writtenBytesOfIndexRow = (bytes: number): number => 2 * bytes + 256 + indexRowPages * pageBytes
+
+/**
+ * The bytes the Engine is writing outside the database, a cache's files, so
+ * that the room each write checks is what the others leave. `hold` decides,
+ * with the bytes held already, how many more may be written, or none, one
+ * decision at a time, and holds them until its scope closes. Another
+ * Engine's are not counted.
+ */
+export interface Pending {
+  readonly bytes: Effect.Effect<number>
+  readonly hold: <E, R>(
+    decide: (pending: number) => Effect.Effect<number | undefined, E, R>
+  ) => Effect.Effect<boolean, E, R | Scope.Scope>
+}
+
+/** A new count of the bytes being written outside the database. */
+export const makePending: Effect.Effect<Pending> = Effect.gen(function*() {
+  const held = yield* Ref.make(0)
+  const deciding = yield* Semaphore.make(1)
+  return {
+    bytes: Ref.get(held),
+    hold: (decide) =>
+      deciding.withPermit(
+        Effect.flatMap(Ref.get(held), decide).pipe(
+          Effect.flatMap((bytes) =>
+            bytes === undefined
+              ? Effect.succeed(false)
+              : Effect.acquireRelease(Ref.update(held, (all) => all + bytes), () =>
+                Ref.update(held, (all) => all - bytes)).pipe(Effect.as(true))
+          )
+        )
+      )
+  }
+})
+
+/** The size of the file system's blocks when a room does not give it: 4 KiB, what most allocate. */
+export const defaultBlockBytes = 4_096
+
+/**
+ * The free space the Engine keeps on its state directory's disk for its own
+ * writes, `bytes`; how to read the room left, a reader that logs a room it
+ * cannot read once at each change (`watchedRoom`), as the job queue and the
+ * cache rely on; the most bytes one job item running may still write as its
+ * outcome, `itemBytes`, and the most one item's input takes, `inputBytes`,
+ * for the room its removal takes; and what it is writing outside the
+ * database, so that what it stores, such as a job's results or a cached
+ * page, never takes the room claiming a page, cancelling a job or opening
+ * the database needs. `makeFloor` makes one.
+ */
+export interface Floor {
+  readonly bytes: number
+  readonly room: Effect.Effect<Room, StorageUnavailable>
+  readonly itemBytes: number
+  readonly inputBytes: number
+  readonly pending: Pending
+}
+
+/**
+ * `room` as the floor reads it: a read that fails after one that did not is
+ * logged as a warning, and the first that does not after it as news, so
+ * that the job queue's claims and submits and the cache, which each go on
+ * as without a floor while it fails, say so once. A log line that fails is
+ * dropped.
+ */
+export const watchedRoom = (room: Effect.Effect<Room, StorageUnavailable>) =>
+  Effect.map(Ref.make(true), (readable) =>
+    room.pipe(
+      Effect.tapError((error) =>
+        Ref.getAndSet(readable, false).pipe(
+          Effect.flatMap((was) =>
+            was
+              ? Effect.logWarning(
+                "The Engine could not read the room left on its disk, so it goes on as without a floor, but for " +
+                  "the jobs that wait for room",
+                error
+              ).pipe(Effect.catchCause(() => Effect.void))
+              : Effect.void
+          )
+        )
+      ),
+      Effect.tap(() =>
+        Ref.getAndSet(readable, true).pipe(
+          Effect.flatMap((was) =>
+            was
+              ? Effect.void
+              : Effect.logInfo("The Engine reads the room left on its disk again").pipe(
+                Effect.catchCause(() => Effect.void)
+              )
+          )
+        )
+      )
+    ))
+
+/**
+ * A floor of `bytes` read with `room`, watched (`watchedRoom`), for items
+ * each of which may still write `itemBytes` as its outcome and keeps an
+ * input of at most `inputBytes`, with a count of its own of the files being
+ * written outside the database.
+ */
+export const makeFloor = (
+  bytes: number,
+  room: Floor["room"],
+  itemBytes: number,
+  inputBytes = 0
+): Effect.Effect<Floor> =>
+  Effect.map(
+    Effect.all([watchedRoom(room), makePending]),
+    ([watched, pending]): Floor => ({ bytes, room: watched, itemBytes, inputBytes, pending })
+  )
+
+/** Reads the room left for the Engine's state (`Room`). */
+export class StorageRoom extends Context.Service<StorageRoom, {
+  readonly read: Effect.Effect<Room, StorageUnavailable>
+}>()("xrio/engine/StorageRoom") {}
+
+const RunningRows = Schema.Tuple([Schema.Struct({ running: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })])
+
+/**
+ * How many job items run in any Engine on the database `sql` reads: each,
+ * whether its lease has run out or not, until the transaction that writes
+ * its outcome, since a writer whose lease ran out may still write it.
+ */
+export const runningItems = Effect.fn("Storage.runningItems")((sql: SqlClient.SqlClient) =>
+  sql`SELECT COUNT(*) AS running FROM job_items WHERE status = 'running'`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(RunningRows)),
+    Effect.map(([{ running }]) => running)
+  )
+)
+
+const FreePagesRows = Schema.Tuple([Schema.Struct({ free: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })])
+
+/**
+ * The room left in `directory`, the state directory, and in the database
+ * Storage holds there: the file system's free space as `statfs` gives it to
+ * this user, the database's free pages times their size, and the job items
+ * running (`runningItems`). The free space is read at once, not awaited,
+ * since the job queue reads it in a transaction that holds the database's
+ * lock: an Engine in the same process waiting for that lock blocks the
+ * thread, and an awaited read would wait for it in turn.
+ */
+export const roomLayer = (directory: string): Layer.Layer<StorageRoom, never, Storage> =>
+  Layer.effect(
+    StorageRoom,
+    Effect.gen(function*() {
+      const { sql } = yield* Storage
+      // What only falls as writes land, the items running, is read before
+      // the free space, so that one that lands in between is counted twice
+      // rather than not at all.
+      const read = Effect.gen(function*() {
+        const running = yield* runningItems(sql).pipe(Effect.mapError(unavailable(directory)))
+        const [{ free }] = yield* sql`SELECT f.freelist_count * p.page_size AS free
+          FROM pragma_freelist_count() f, pragma_page_size() p`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(FreePagesRows)),
+          Effect.mapError(unavailable(directory))
+        )
+        const stats = yield* Effect.try({
+          try: () => statfsSync(directory),
+          catch: (cause) =>
+            new StorageUnavailable({ path: directory, reason: `its free space cannot be read: ${String(cause)}` })
+        })
+        // The log, which is missing until the database is first written.
+        const checkpointBytes = yield* Effect.try({
+          try: () => {
+            const log = statSync(join(directory, `${databaseFile}-wal`), { throwIfNoEntry: false })
+            return log === undefined ? 0 : log.size
+          },
+          catch: (cause) =>
+            new StorageUnavailable({ path: directory, reason: `its write-ahead log cannot be read: ${String(cause)}` })
+        })
+        return {
+          fileSystem: stats.bavail * stats.bsize,
+          database: free,
+          running,
+          blockBytes: stats.bsize,
+          checkpointBytes
+        } satisfies Room
+      }).pipe(Effect.withSpan("StorageRoom.read"))
+      return StorageRoom.of({ read })
+    })
+  )
 
 /**
  * Storage in a new database in memory, migrated with `steps`, until the scope

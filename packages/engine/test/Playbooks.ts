@@ -3,9 +3,13 @@ import { Context, Effect, Layer } from "effect"
 import * as Playbook from "../src/Playbook.ts"
 import * as Storage from "../src/Storage.ts"
 
-/** The Playbooks, with `settings`, on `storage`, until the scope closes. */
-export const openPlaybooks = (storage: Storage.Storage["Service"], settings: Playbook.PlaybookSettingsInput = {}) =>
-  Playbook.layer(settings).pipe(
+/** The Playbooks, with `settings`, on `storage`, under `floor` if given, until the scope closes. */
+export const openPlaybooks = (
+  storage: Storage.Storage["Service"],
+  settings: Playbook.PlaybookSettingsInput = {},
+  floor?: Storage.Floor
+) =>
+  Playbook.layer(settings, floor).pipe(
     Layer.provide(Layer.succeed(Storage.Storage, storage)),
     Layer.build,
     Effect.map(Context.get(Playbook.Playbooks))

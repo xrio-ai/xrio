@@ -9,6 +9,15 @@ import { JobId, JobStatus } from "./Job.ts"
 export const maxBatchUrls = 10_000
 
 /**
+ * The most bytes one page's request takes as a Batch keeps it, in UTF-8:
+ * 16 MiB, room for a script action's code and the rest. A Batch with a page
+ * whose request would take more is refused with `InvalidRequest`. The
+ * Engine's floor of free space keeps room to remove one page, its request
+ * and its result, so their bounds are what it keeps it for.
+ */
+export const maxBatchPageRequestBytes = 16 * 2 ** 20
+
+/**
  * Fetch many URLs as a job. Each URL is fetched as a Fetch of that URL with
  * this request's other fields would be, in a Fresh Session of its own, and is a
  * request of its Site under the politeness limits, so the pages of one Site
@@ -37,7 +46,11 @@ export const maxBatchUrls = 10_000
  * bound counts the pages' requests and the results and errors their Fetches
  * gave, not the short errors written in their place, nor those Xrio writes
  * when it gives up on a page. One page's result larger than the most one
- * may take ends its page with `InvalidRequest` too.
+ * may take ends its page with `InvalidRequest` too, and a Batch with a page
+ * whose request takes more than `maxBatchPageRequestBytes` as kept is
+ * refused with `InvalidRequest`, as is one with a page whose host's
+ * registrable domain takes more than a DNS name's 253 bytes, since no such
+ * host can be fetched.
  *
  * A Batch whose options every page would refuse, as `httpInAuto` with a Mode
  * other than `auto`, or a wait condition or actions in `http` Mode, is
@@ -118,6 +131,21 @@ export type Batch = typeof Batch.Type
  * follower can go on after the last one it saw: one `pageEnded` for each
  * page as it ends, with its result or error, and then one `batchEnded`. A
  * page that a cancel stopped has no `pageEnded`.
+ *
+ * Between them, `batchWaiting` says that the Batch's pages wait in the queue
+ * and why, as its next page would have started, and `batchResumed` that they
+ * start again. Its one `reason` today is `storage`: the Engine keeps a floor
+ * of free space on the disk that holds its results, and has too little room
+ * above it, so it starts no page of any Batch until room returns, as Batches
+ * expire or the disk is freed. A waiting Batch fails no page for it, and can
+ * be cancelled. Its pages start again once the room is a margin above what
+ * they need, so that a Batch does not wait and go on again and again, or as
+ * soon as an Engine on the same state with no floor (`minFreeBytes` of 0)
+ * runs them. While the Engine cannot read the room, a waiting Batch keeps
+ * waiting, and the pages of the Batches that do not wait start as without a
+ * floor. A Batch whose next pages' Sites are all held back, or whose pages
+ * the room would hold but for the margin of the Batches that wait, waits
+ * without `batchWaiting`, and starts once its Site or the room allows.
  */
 export const BatchEvent = Schema.Union([
   Schema.Struct({
@@ -131,6 +159,13 @@ export const BatchEvent = Schema.Union([
     type: Schema.Literal("batchEnded"),
     sequence: Count,
     status: JobStatus.pick(["completed", "cancelled"])
-  })
+  }),
+  Schema.Struct({
+    type: Schema.Literal("batchWaiting"),
+    sequence: Count,
+    /** Why the Batch's pages wait; another reason may be added. */
+    reason: Schema.Literal("storage")
+  }),
+  Schema.Struct({ type: Schema.Literal("batchResumed"), sequence: Count })
 ])
 export type BatchEvent = typeof BatchEvent.Type

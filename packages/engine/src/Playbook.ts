@@ -2,7 +2,16 @@
 import { ResolvedMode, Verdict } from "@xrio/contract"
 import { Clock, Context, Duration, Effect, Layer, Random, Schema } from "effect"
 import * as Site from "./Site.ts"
-import { reasonOf, Storage } from "./Storage.ts"
+import {
+  type Floor,
+  holdsRemoval,
+  keptBesideRemoval,
+  reasonOf,
+  Storage,
+  writtenBytesOfRemoval,
+  writtenBytesOfScatteredRows,
+  writtenBytesOfValue
+} from "./Storage.ts"
 
 /**
  * How many of a Site's latest attempts in each Mode its Playbook keeps and
@@ -156,11 +165,16 @@ export const PlaybookSettings = Schema.Struct({
   pinnedModes: PinnedModes.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /**
    * How long a Site's Playbook is kept after its latest attempt: 30 days by
-   * default. A Site with no attempt for this long is forgotten, every
+   * default. A Site with no attempt for this long is to be forgotten, every
    * attempt at it deleted from Storage, by the next look of an Engine, which
    * looks as it starts and once a minute while it runs, and is learned again
-   * from its next attempts as a new one is. With 0, a Site is forgotten by
-   * the first look after its attempt.
+   * from its next attempts as a new one is. With 0, a Site is to be
+   * forgotten by the first look after its attempt. Under the Engine's floor
+   * of free space, a look whose removal's log the file system could not
+   * hold, beside the room kept for the pages running, the cache's files
+   * being written, what a checkpoint still owes the database and the part
+   * of the floor kept there, waits for a later one, keeping the Site
+   * meanwhile.
    */
   forgetAfterMs: Schema.Natural.pipe(Schema.withDecodingDefault(Effect.succeed(defaultForgetAfterMs))),
   /**
@@ -291,6 +305,13 @@ const forgetEvery = Duration.minutes(1)
 // for an average hold below a millisecond.
 const forgetPerTransaction = 5
 
+// The bytes of an attempt's row, or a Site's, besides its Site: its Mode,
+// Verdict, times, the characters its page showed and the record's own,
+// within this.
+const attemptRowBytes = 64
+
+const RowBytes = Schema.Tuple([Schema.Struct({ bytes: Schema.Number, rows: Schema.Number })])
+
 const median = (sorted: ReadonlyArray<number>): number => {
   const middle = Math.floor(sorted.length / 2)
   return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2
@@ -340,15 +361,22 @@ const checkSettings = Effect.fn("Playbooks.checkSettings")(function*(input: Play
  * Builds the Playbooks on the Engine's Storage, with its settings. Until the
  * scope closes, they look for Sites to forget once a minute, from their
  * start, and remove each one whose latest attempt is `forgetAfterMs` old or
- * older. Several Engines may share one database, each forgetting by its own
- * setting, so the shortest of theirs is the one that holds.
+ * older, once the file system holds the removal's log beside the room
+ * `floor`, the Engine's floor of free space, keeps there for the pages
+ * running, the files being written and a checkpoint's copy, if given.
+ * Several Engines may share one database, each
+ * forgetting by its own setting, so the shortest of theirs is the one that
+ * holds, once the disk has room.
  */
-export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSettingsInput = {}) {
+export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSettingsInput = {}, floor?: Floor) {
   const { forgetAfterMs, pinnedModes: pinned, probeShare } = yield* checkSettings(input)
   const { sql } = yield* Storage
 
   const record = Effect.fn("Playbooks.record")(function*(attempt: Attempt) {
     const { clearedAfterMs, mode, shownCharacters, site, verdict } = yield* Schema.decodeEffect(Attempt)(attempt)
+    // A Site past the most a DNS name takes is no host's that can be
+    // fetched: nothing is learned of it, and none of it is kept.
+    if (Buffer.byteLength(site) > Site.maxSiteBytes) return
     const now = yield* Clock.currentTimeMillis
     yield* sql.withTransaction(Effect.gen(function*() {
       yield* sql`INSERT INTO playbook_attempts (site, mode, verdict, cleared_after_ms, shown_characters)
@@ -404,11 +432,48 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     const due = sql`SELECT site FROM playbook_sites
       WHERE ${sql.in("site", found.map(({ site }) => site))} AND last_attempt_at <= ${cutoff}`
     const forgotten = yield* sql.withTransaction(Effect.gen(function*() {
+      // Removing rows overwrites their pages through the log
+      // (`secure_delete`), so a removal the file system could not hold,
+      // beside the room the items running keep and the part of the floor it
+      // keeps alone, waits for the next pass, as the job queue's does. Room
+      // that cannot be read is no reason to wait.
+      if (floor !== undefined) {
+        const pending = yield* floor.pending.bytes
+        const room = yield* Effect.option(floor.room)
+        const [rows] = yield* sql`SELECT
+            (SELECT COALESCE(SUM(octet_length(site) + ${attemptRowBytes}), 0) FROM playbook_attempts
+              WHERE site IN (${due}))
+            + (SELECT COALESCE(SUM(octet_length(site) + ${attemptRowBytes}), 0) FROM playbook_sites
+              WHERE site IN (${due})) AS bytes,
+            (SELECT COUNT(*) FROM playbook_attempts WHERE site IN (${due}))
+            + (SELECT COUNT(*) FROM playbook_sites WHERE site IN (${due})) AS rows`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(RowBytes))
+        )
+        const removal = writtenBytesOfRemoval(floor.itemBytes + Site.maxSiteBytes + floor.inputBytes)
+        if (
+          room._tag === "Some" &&
+          !holdsRemoval(
+            room.value,
+            pending,
+            writtenBytesOfScatteredRows(rows?.bytes ?? 0, rows?.rows ?? 0),
+            writtenBytesOfValue(floor.itemBytes),
+            keptBesideRemoval(floor.bytes, removal)
+          )
+        ) {
+          return undefined
+        }
+      }
       yield* sql`DELETE FROM playbook_attempts WHERE site IN (${due})`
       return yield* sql`DELETE FROM playbook_sites WHERE site IN (${due}) RETURNING site`
     }))
-    return { found: found.length, forgotten: forgotten.length }
+    return forgotten === undefined
+      ? { found: found.length, forgotten: 0, held: true }
+      : { found: found.length, forgotten: forgotten.length, held: false }
   })
+
+  // Whether the last pass waited to forget some Sites for room, so that each
+  // change is logged once.
+  let held = false
 
   // Forgets every Site past its time, as of now. A look that fails is
   // logged, and the next one tries again: it runs beside the Fetches, so
@@ -417,12 +482,23 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   const forget = Effect.gen(function*() {
     const cutoff = (yield* Clock.currentTimeMillis) - forgetAfterMs
     let forgotten = 0
+    let heldNow = false
     while (true) {
       const some = yield* forgetSome(cutoff)
       forgotten += some.forgotten
+      if (some.held) {
+        heldNow = true
+        break
+      }
       if (some.found < forgetPerTransaction) break
       yield* Effect.yieldNow
     }
+    if (heldNow && !held) {
+      yield* Effect.logWarning(
+        "The Playbooks wait to forget some Sites with no recent attempt: the disk has too little room for the log"
+      )
+    }
+    held = heldNow
     if (forgotten > 0) {
       yield* Effect.logInfo("The Playbooks forgot the Sites with no recent attempt").pipe(
         Effect.annotateLogs({ sites: forgotten })
@@ -441,4 +517,5 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
 })
 
 /** The Playbooks as a Layer, with their settings, for the Engine to provide. */
-export const layer = (settings: PlaybookSettingsInput = {}) => Layer.effect(Playbooks, make(settings))
+export const layer = (settings: PlaybookSettingsInput = {}, floor?: Floor) =>
+  Layer.effect(Playbooks, make(settings, floor))

@@ -7,8 +7,12 @@ import { Context, Effect, Exit, FileSystem, Layer, Logger, Path, Schema } from "
 import * as SqlClient from "effect/sql/SqlClient"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
+import { statfsSync, statSync } from "node:fs"
+import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { kind } from "../src/Batcher.ts"
+import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 
 // Steps that record, in a table the first creates, the order they ran in.
@@ -334,7 +338,7 @@ describe("Storage, the step that counts what each job keeps", () => {
       assert.deepStrictEqual(items.map((item) => item.started), [1, 1, 1])
     }).pipe(Effect.scoped))
 
-  it.effect("adds the mark of each item's start without rewriting the items, so it runs on a full disk", () =>
+  it.effect("adds the mark of each item's start without rewriting the items, so a job of 2,000 items upgrades with no page to spare", () =>
     Effect.gen(function*() {
       const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 8))
       const { sql } = storage
@@ -345,12 +349,280 @@ describe("Storage, the step that counts what each job keeps", () => {
       // one byte longer, would need more of them.
       const [counted] = yield* sql<{ readonly pages: number }>`SELECT page_count AS pages FROM pragma_page_count`
       yield* sql.unsafe(`PRAGMA max_page_count = ${counted?.pages ?? 0}`)
-      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 8)
+      // Step 9 alone: step 11 makes the table of events again, which takes
+      // room for a copy of them. Step 9 writes each job's bytes, which for
+      // one job fits in the pages it has; for thousands it takes more.
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations.slice(0, 9)), 1)
       const [started] = yield* sql<
         { readonly items: number }
       >`SELECT COUNT(*) AS items FROM job_items WHERE started = 1`
       assert.strictEqual(started?.items, 2000)
     }).pipe(Effect.scoped))
+})
+
+const EventRows = Schema.Array(Schema.Struct({
+  job_id: Schema.String,
+  sequence: Schema.Int,
+  type: Schema.String,
+  position: Schema.NullOr(Schema.Int)
+}))
+
+describe("Storage, the step that lets a job's events say it waits", () => {
+  it.effect("keeps every event as it was, takes the two new kinds and nothing else, and marks no job as waiting", () =>
+    Effect.gen(function*() {
+      const stepsBefore = Storage.migrations.slice(0, 10)
+      const storage = yield* Storage.connectMemory(stepsBefore)
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('j', 'batch', 'running', 0)`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position) VALUES ('j', 1, 'ItemEnded', 0)`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type, position) VALUES ('j', 2, 'JobEnded', NULL)`
+      // Before the step, the table refuses them.
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(sql`INSERT INTO job_events (job_id, sequence, type) VALUES ('k', 1, 'JobWaiting')`)
+        )
+      )
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 10)
+      yield* sql`INSERT INTO job_events (job_id, sequence, type) VALUES ('k', 1, 'JobWaiting')`
+      yield* sql`INSERT INTO job_events (job_id, sequence, type) VALUES ('k', 2, 'JobResumed')`
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(sql`INSERT INTO job_events (job_id, sequence, type) VALUES ('k', 3, 'Other')`)
+        )
+      )
+      const rows = yield* sql`SELECT job_id, sequence, type, position FROM job_events ORDER BY job_id, sequence`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(EventRows))
+      )
+      assert.deepStrictEqual(rows, [
+        { job_id: "j", sequence: 1, type: "ItemEnded", position: 0 },
+        { job_id: "j", sequence: 2, type: "JobEnded", position: null },
+        { job_id: "k", sequence: 1, type: "JobWaiting", position: null },
+        { job_id: "k", sequence: 2, type: "JobResumed", position: null }
+      ])
+      const jobs = yield* sql<{ readonly waiting_for_room: number }>`SELECT waiting_for_room FROM jobs`
+      assert.deepStrictEqual(jobs.map((job) => job.waiting_for_room), [0])
+      const index = yield* sql<{ readonly name: string }>`SELECT name FROM sqlite_schema
+        WHERE type = 'index' AND name = 'job_items_running'`
+      assert.strictEqual(index.length, 1)
+    }).pipe(Effect.scoped))
+})
+
+const MovedRows = Schema.Array(Schema.Struct({
+  position: Schema.Int,
+  status: Schema.String,
+  site: Schema.NullOr(Schema.String),
+  outcome: Schema.NullOr(Schema.String),
+  input: Schema.String
+}))
+
+describe("Storage, the step that keeps each item's input in a table of its own", () => {
+  it.effect("moves every input as it was, keeps the rest of each item, and forgets a Site past the most a Site takes, in the Playbooks too", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 10))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('j', 'batch', 'running', 0)`
+      const long = "x".repeat(maxSiteBytes + 1)
+      yield* sql`INSERT INTO job_items (job_id, position, input, status, outcome, site)
+        VALUES ('j', 0, '"狐狸"', 'succeeded', '{"result":"狗"}', 'shop.test'),
+          ('j', 1, '"b"', 'queued', NULL, ${long}), ('j', 2, '"c"', 'queued', NULL, NULL)`
+      // The Playbooks' attempts at a Site past the bound, kept before it, and at one within it.
+      for (const site of [long, "shop.test"]) {
+        yield* sql`INSERT INTO playbook_attempts (site, mode, verdict) VALUES (${site}, 'http', 'ok')`
+        yield* sql`INSERT INTO playbook_sites (site, last_attempt_at) VALUES (${site}, 0)`
+      }
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 10)
+      const rows = yield* sql`SELECT i.position, i.status, i.site, i.outcome, q.input
+        FROM job_items i JOIN job_item_inputs q ON q.job_id = i.job_id AND q.position = i.position
+        ORDER BY i.position`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(MovedRows)))
+      assert.deepStrictEqual(rows, [
+        { position: 0, status: "succeeded", site: "shop.test", outcome: "{\"result\":\"狗\"}", input: "\"狐狸\"" },
+        { position: 1, status: "queued", site: "", outcome: null, input: "\"b\"" },
+        { position: 2, status: "queued", site: null, outcome: null, input: "\"c\"" }
+      ])
+      const playbookSites = yield* sql<{ readonly site: string }>`SELECT site FROM playbook_attempts
+        UNION ALL SELECT site FROM playbook_sites`
+      assert.deepStrictEqual(playbookSites.map(({ site }) => site), ["shop.test", "shop.test"])
+      // The items' table keeps no input.
+      const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('job_items')`
+      assert.notInclude(columns.map((column) => column.name), "input")
+    }).pipe(Effect.scoped))
+
+  it.effect("needs room for a copy of the items' rows, their outcomes too, and keeps the database as it was on a disk too full for it", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.connectMemory(Storage.migrations.slice(0, 10))
+      const { sql } = storage
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('j', 'batch', 'completed', 0)`
+      // A short input and an outcome of 2 MB, which the column's drop writes again.
+      const outcome = JSON.stringify({ _tag: "Succeeded", result: "x".repeat(2_000_000) })
+      yield* sql`INSERT INTO job_items (job_id, position, input, status, outcome) VALUES ('j', 0, '"a"', 'succeeded', ${outcome})`
+      // Room for the inputs' copy, and not for the items' rows.
+      const [counted] = yield* sql<{ readonly pages: number }>`SELECT page_count AS pages FROM pragma_page_count`
+      yield* sql.unsafe(`PRAGMA max_page_count = ${(counted?.pages ?? 0) + 16}`)
+      const failed = yield* Effect.flip(migrateAgain(storage, Storage.migrations))
+      assert.instanceOf(failed, Storage.MigrationFailed)
+      const [version] = yield* sql<{ readonly user_version: number }>`PRAGMA user_version`
+      assert.strictEqual(version?.user_version, 10)
+      const [kept] = yield* sql<{ readonly outcome: string }>`SELECT outcome FROM job_items`
+      assert.strictEqual(kept?.outcome, outcome)
+      // With room for it, the step goes on.
+      yield* sql.unsafe("PRAGMA max_page_count = 1073741823")
+      assert.strictEqual(yield* migrateAgain(storage, Storage.migrations), Storage.migrations.length - 10)
+    }).pipe(Effect.scoped))
+})
+
+describe("Storage's room", () => {
+  it.effect("reads its file system's free space, its database's free pages, which a removal leaves, and the job items running", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped()
+      const read = yield* Storage.roomLayer(directory).pipe(
+        Layer.provideMerge(Storage.layer(directory)),
+        Layer.build,
+        Effect.map((context) => ({
+          room: Context.get(context, Storage.StorageRoom),
+          storage: Context.get(context, Storage.Storage)
+        }))
+      )
+      const before = yield* read.room.read
+      assert.isAbove(before.fileSystem, 0)
+      // Rows removed leave their pages free in the database, which never shrinks.
+      const { sql } = read.storage
+      yield* sql`CREATE TABLE filler (x TEXT)`
+      for (let row = 0; row < 64; row++) yield* sql`INSERT INTO filler VALUES (${"x".repeat(8_000)})`
+      yield* sql`DELETE FROM filler`
+      const after = yield* read.room.read
+      assert.isAtLeast(after.database, 64 * 4_096)
+      // What the write-ahead log holds, and the file system's blocks.
+      assert.isAbove(after.checkpointBytes ?? 0, 0)
+      assert.strictEqual(after.blockBytes, statfsSync(directory).bsize)
+      assert.strictEqual(after.running, 0)
+      // Two items running, one of them with its lease run out, counted too:
+      // its writer may still write its outcome. A queued one is not.
+      yield* sql`INSERT INTO jobs (id, kind, status, submitted_at) VALUES ('j', 'batch', 'running', 0)`
+      yield* sql`INSERT INTO job_items (job_id, position, status, lease, lease_expires_at)
+        VALUES ('j', 0, 'running', 'live', ${Date.now() + 60_000}), ('j', 1, 'running', 'gone', 0),
+          ('j', 2, 'queued', NULL, NULL)`
+      assert.strictEqual((yield* read.room.read).running, 2)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe("Storage's figure for a row of the cache's index", () => {
+  it.effect(
+    "allows each row the most log its write takes, a split's pages included, as rows are added one at a time",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const log = join(directory, `${Storage.databaseFile}-wal`)
+        // A key as the cache makes one, a SHA-256 in hex, and its row's two times.
+        const allowed = Storage.writtenBytesOfIndexRow(64 + 32)
+        let most = 0
+        // Stored a millisecond apart, as now, and kept seven days, the
+        // default, so that each time takes as many bytes as a real one.
+        const now = 1_800_000_000_000
+        for (let row = 0; row < 10_000; row++) {
+          yield* sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+          const key = createHash("sha256").update(String(row)).digest("hex")
+          yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at)
+            VALUES (${key}, ${now + row}, ${now + row + 7 * 24 * 60 * 60 * 1_000})`
+          most = Math.max(most, statSync(log).size)
+        }
+        // Splits write more log than a row alone, past the 16 pages a row
+        // was counted with before its indexes held its times: the figure
+        // holds them.
+        assert.isAbove(most, 16 * 4_096)
+        assert.isAtMost(most, allowed)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    300_000
+  )
+})
+
+describe("Storage's figure for results whose times the cache lowers", () => {
+  it.effect(
+    "allows a batch the most log its change takes, as its rows lie apart in their table and in indexes built over them all",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const log = join(directory, `${Storage.databaseFile}-wal`)
+        const day = 24 * 60 * 60 * 1_000
+        // 250,000 results stored about 21 seconds apart, two months, each
+        // kept a time of its own, as Engines given different times keep
+        // them: one in 500 past seven days, the rest within. So a batch of
+        // those to lower lies apart in the table, and their times, before
+        // and after, lie among the others' in the index.
+        let seed = 7
+        const random = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647
+        const now = 1_800_000_000_000
+        yield* sql.withTransaction(Effect.gen(function*() {
+          for (let row = 0; row < 250_000; row++) {
+            const key = createHash("sha256").update(String(row)).digest("hex")
+            const stored = now + row * 20_736
+            const kept = row % 500 === 0
+              ? 7 * day + 1 + random() * 23 * day
+              : 3_600_000 + random() * (7 * day - 3_600_000)
+            yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at)
+              VALUES (${key}, ${stored}, ${Math.round(stored + kept)})`
+          }
+        }))
+        // The indexes of times built over them all, as the upgrade builds
+        // them, from the schema's own definitions: many of their pages are
+        // then full, and an entry moved into one may split it.
+        const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`SELECT name, sql
+          FROM sqlite_master WHERE type = 'index' AND name IN ('cache_entries_expiring', 'cache_entries_stored')`
+        assert.strictEqual(indexes.length, 2)
+        for (const index of indexes) {
+          yield* sql.unsafe(`DROP INDEX ${index.name}`)
+          yield* sql.unsafe(index.sql)
+        }
+        // A batch lowered to seven days as the cache lowers it, after a
+        // truncating checkpoint.
+        const ids = yield* sql<{ readonly id: number }>`SELECT rowid AS id FROM cache_entries
+          WHERE expires_at > stored_at + ${7 * day} ORDER BY rowid LIMIT 500`
+        assert.strictEqual(ids.length, 500)
+        yield* sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+        yield* sql.withTransaction(
+          sql`UPDATE cache_entries SET expires_at = stored_at + ${7 * day}
+            WHERE ${sql.in("rowid", ids.map(({ id }) => id))} AND expires_at > stored_at + ${7 * day}`
+        )
+        const written = statSync(log).size
+        // More than five pages a row: the figure holds it.
+        assert.isAbove(written, Storage.writtenBytesOfRemoval(0) + 5 * 500 * 4_096)
+        assert.isAtMost(written, Storage.writtenBytesOfMovedRows(500))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    300_000
+  )
+})
+
+describe("Storage's floor", () => {
+  it.effect("reads a room that logs a failed read once, at the first, and once more when it reads it again", () => {
+    const lines: Array<string> = []
+    const logger = Logger.make(({ logLevel, message }) => {
+      lines.push(`${logLevel} ${String(Array.isArray(message) ? message[0] : message)}`)
+    })
+    return Effect.gen(function*() {
+      const readable = [false, false, false, true, true, false]
+      let read = 0
+      const room = Effect.suspend(() =>
+        (readable[read++] ?? true)
+          ? Effect.succeed({ fileSystem: 0, database: 0, running: 0 })
+          : Effect.fail(new Storage.StorageUnavailable({ path: ":memory:", reason: "unreadable" }))
+      )
+      // Through a floor as the Engine makes one.
+      const watched = (yield* Storage.makeFloor(0, room, 0)).room
+      for (const _ of readable) yield* Effect.ignore(watched)
+      assert.deepStrictEqual(
+        lines.map((line) => line.split(":")[0]),
+        [
+          "Warn The Engine could not read the room left on its disk, so it goes on as without a floor, but for the jobs that wait for room",
+          "Info The Engine reads the room left on its disk again",
+          "Warn The Engine could not read the room left on its disk, so it goes on as without a floor, but for the jobs that wait for room"
+        ]
+      )
+    }).pipe(Effect.provide(Logger.layer([logger])))
+  })
 })
 
 const DataVersionRows = Schema.Tuple([Schema.Struct({ data_version: Schema.Int })])

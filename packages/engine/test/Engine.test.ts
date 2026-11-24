@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio/driver"
 import { Effect, FileSystem, Option, Schema } from "effect"
+import * as Batcher from "../src/Batcher.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type * as Playbook from "../src/Playbook.ts"
@@ -16,7 +17,12 @@ import * as CacheKeyProcess from "./CacheKeyProcess.ts"
  * first, or else its state directory, which is a file, and which it opens
  * before the browser starts.
  */
-const startWith = (jobs: Engine.JobSettingsInput, rates: Engine.EngineOptions["rates"] = {}, maxBodyMiB?: number) =>
+const startWith = (
+  jobs: Engine.JobSettingsInput,
+  rates: Engine.EngineOptions["rates"] = {},
+  maxBodyMiB?: number,
+  minFreeBytes?: number
+) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const stateDirectory = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
@@ -34,7 +40,8 @@ const startWith = (jobs: Engine.JobSettingsInput, rates: Engine.EngineOptions["r
         allow: [],
         jobs,
         rates,
-        ...(maxBodyMiB === undefined ? {} : { maxBodyMiB })
+        ...(maxBodyMiB === undefined ? {} : { maxBodyMiB }),
+        ...(minFreeBytes === undefined ? {} : { minFreeBytes })
       })
     ))
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -130,6 +137,30 @@ describe("Engine.layer", () => {
         const error = yield* startWith(jobs)
         assert.strictEqual(error._tag, "StorageUnavailable", JSON.stringify(jobs))
       }
+    }))
+})
+
+describe("Engine.layer's floor of free space", () => {
+  it.effect("refuses a floor it cannot use before it starts anything, and takes one at each end of its range", () =>
+    Effect.gen(function*() {
+      for (const minFreeBytes of [-1, 1.5, Infinity, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
+        const error = yield* startWith({}, {}, undefined, minFreeBytes)
+        assert.strictEqual(error._tag, "InvalidMinFreeBytes", String(minFreeBytes))
+      }
+      for (const minFreeBytes of [0, Number.MAX_SAFE_INTEGER]) {
+        // Past the floor, the state directory, a file, stops it.
+        const error = yield* startWith({}, {}, undefined, minFreeBytes)
+        assert.strictEqual(error._tag, "StorageUnavailable", String(minFreeBytes))
+      }
+    }))
+
+  it.effect("keeps a gibibyte free by default, for a Batch's pages, and checks no room for 0", () =>
+    Effect.gen(function*() {
+      const room = Effect.succeed({ fileSystem: 0, database: 0, running: 0 })
+      const floor = yield* Engine.floorOf(undefined, room)
+      assert.deepStrictEqual([floor?.bytes, floor?.itemBytes], [2 ** 30, Batcher.maxPageOutcomeBytes])
+      assert.strictEqual((yield* Engine.floorOf(4_096, room))?.bytes, 4_096)
+      assert.isUndefined(yield* Engine.floorOf(0, room))
     }))
 })
 

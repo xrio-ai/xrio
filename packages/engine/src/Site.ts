@@ -12,6 +12,13 @@ export const Site = Schema.String.pipe(Schema.brand("Site"))
 export type Site = typeof Site.Type
 
 /**
+ * The most bytes a Site takes: a DNS name's 253, the most any host that can
+ * be fetched has. The job queue keeps no Site past it, and a Batch with a
+ * page whose Site would be is refused.
+ */
+export const maxSiteBytes = 253
+
+/**
  * The Site of a URL: its host's registrable domain under the
  * Public Suffix List, as the URL standard defines it, with the list's private
  * suffixes, so that `alice.github.io` and `bob.github.io` are two Sites, as

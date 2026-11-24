@@ -1,9 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { defaultCacheRetentionMs, type FetchRequest, FetchResponse, MaxAgeMs } from "@xrio/contract"
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
+import { Cause, Clock, Context, Duration, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
+import { SqlError } from "effect/sql/SqlError"
+import type * as Statement from "effect/sql/Statement"
 import { createHash, randomUUID } from "node:crypto"
 import type * as Stopwatch from "./Stopwatch.ts"
-import { makePrivateDirectory, privateFile, reasonOf, Storage } from "./Storage.ts"
+import {
+  defaultBlockBytes,
+  type Floor,
+  holds,
+  makePrivateDirectory,
+  privateFile,
+  reasonOf,
+  type Room,
+  Storage,
+  writtenBytesOfFile,
+  writtenBytesOfIndexRow,
+  writtenBytesOfMovedRows,
+  writtenBytesOfValue
+} from "./Storage.ts"
 
 /** The cache's settings cannot be used. */
 export class InvalidCacheSettings extends Schema.TaggedError<InvalidCacheSettings>()("InvalidCacheSettings", {
@@ -42,6 +57,36 @@ export interface CacheSettings {
    * Engine's Guard no longer lets through, for one, is not returned.
    */
   readonly partition?: string
+  /**
+   * The free space the Engine keeps on its state directory's disk, and how
+   * to read the room there: a result whose file, in whole blocks, and row in
+   * the index would leave the room under it, once the job items running
+   * have written the most their outcomes may and the other files this
+   * Engine, and only this one, is writing have been written, is not kept,
+   * with a warning, and its Fetch returns it all the same.
+   * A cache's file is outside the database, so only the file system's free
+   * space holds it, and the database's free pages count for none of the
+   * floor. Without it, every result is kept.
+   */
+  readonly floor?: Floor
+}
+
+// The bytes of a row of the cache's index besides its key: the times it was
+// kept and is to be removed, and the row's header.
+const indexRowBytes = 32
+
+// What a transaction of the cache's ended with, as a failure of the cache's:
+// a rollback that fails, which the SQL client gives as a defect, and the
+// failures it gives as defects beside it, the cache's own refusal among
+// them, are failures of the cache's like any other, never of the Fetch. An
+// interruption, or a defect of another kind, stays as it was.
+const asCacheFailure = (cause: Cause.Cause<CacheUnavailable | SqlError>) => {
+  for (const reason of cause.reasons) {
+    const value = Cause.isFailReason(reason) ? reason.error : Cause.isDieReason(reason) ? reason.defect : undefined
+    if (value instanceof CacheUnavailable) return Effect.fail(value)
+    if (value instanceof SqlError) return Effect.fail(unavailable(value))
+  }
+  return Effect.failCause(cause)
 }
 
 /** What a Fetch is, for the cache: its id, and how long it has taken so far. */
@@ -109,7 +154,7 @@ const Entry = Schema.Struct({ storedAt: Schema.Int, response: FetchResponse })
 const EntryJson = Schema.fromJsonString(Entry)
 
 const StoredAt = Schema.Array(Schema.Struct({ stored_at: Schema.Int }))
-const Expired = Schema.Array(Schema.Struct({ key: Schema.String, expires_at: Schema.Int }))
+const Scanned = Schema.Array(Schema.Struct({ key: Schema.String, time: Schema.Int, stored: Schema.Int }))
 const Keys = Schema.Array(Schema.Struct({ key: Schema.String }))
 const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
 
@@ -230,6 +275,74 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     return ageMs <= maxAgeMs ? Option.some({ response, ageMs }) : Option.none()
   })
 
+  // Indexes the result, with the time it is to be removed.
+  const indexEntry = (key: string, storedAt: number) =>
+    sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, ${storedAt}, ${expiresAtFor(storedAt)})
+      ON CONFLICT (key) DO UPDATE SET stored_at = excluded.stored_at, expires_at = excluded.expires_at`
+
+  // Writes the result's file under a name of its own and renames it.
+  const writeFile = Effect.fn("Cache.writeFile")(function*(key: string, text: string) {
+    const file = fileOf(key)
+    // A new file, so its mode is its permissions, whatever the umask leaves.
+    const partial = `${file}.${randomUUID()}${unfinishedSuffix}`
+    yield* makePrivateDirectory(folder).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.andThen(fileSystem.writeFileString(partial, text, { mode: privateFile })),
+      Effect.andThen(fileSystem.rename(partial, file)),
+      Effect.onError(() => fileSystem.remove(partial, { force: true }).pipe(Effect.ignore)),
+      Effect.mapError(unavailable)
+    )
+  })
+
+  // Holds room for a result's file of `bytes`, for `key`, until the scope
+  // closes, or fails when it would leave the file system's free space under
+  // the floor, once its file's blocks and its row in the index have been
+  // written, the job items running have written the most their outcomes
+  // may, and the other files this Engine is writing have been written. Run
+  // in the transaction that indexes the result, which holds the database's
+  // lock, so that no claim or submit decides between the read and the
+  // hold; the bytes held are read before the room, so that a file that
+  // lands meanwhile is counted twice rather than not at all. The file is
+  // outside the database, so the cache counts none of its free pages: the
+  // floor it keeps is on the file system alone. Room that cannot be read is
+  // no reason to keep nothing, and is logged.
+  const roomForFile = Effect.fn("Cache.roomForFile")(function*(key: string, bytes: number) {
+    const { floor } = settings
+    if (floor === undefined) return undefined
+    const indexBytes = writtenBytesOfIndexRow(Buffer.byteLength(key) + indexRowBytes)
+    const itemBytes = writtenBytesOfValue(floor.itemBytes)
+    let short: Room | undefined
+    let fileBytes = writtenBytesOfFile(bytes, defaultBlockBytes)
+    // The bytes held are read first, and the room in the decision after them.
+    yield* floor.pending.hold((pending) =>
+      Effect.option(floor.room).pipe(
+        Effect.map((read) => {
+          // A room that cannot be read, which its reader logs, keeps the result.
+          if (Option.isNone(read)) return fileBytes
+          const room = read.value
+          fileBytes = writtenBytesOfFile(bytes, room.blockBytes ?? defaultBlockBytes)
+          // The cache counts none of the database's free pages: the whole
+          // floor is the file system's.
+          const fits = holds({ ...room, database: 0 }, floor.bytes, room.running * itemBytes + indexBytes, {
+            kept: floor.bytes,
+            outside: fileBytes + pending
+          })
+          if (!fits) short = room
+          return fits ? fileBytes : undefined
+        })
+      )
+    )
+    return short === undefined
+      ? undefined
+      : yield* new CacheUnavailable({
+        reason: `the disk has ${short.fileSystem} bytes free on its file system, its database's log holding ` +
+          `${short.checkpointBytes ?? 0} that may still be copied into its pages, too few to write this ` +
+          `result's ${bytes}, in ${fileBytes} of its blocks, and its index's row, and keep the floor of ` +
+          `${floor.bytes} the Engine keeps free there, with what the ${short.running} job items running and its ` +
+          "other results being written may take"
+      })
+  })
+
   /**
    * Keeps `response` as the result for `key`, replacing the one before. It
    * is indexed first, with the time it is to be removed, so that a write
@@ -246,22 +359,18 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     const text = yield* Schema.encodeEffect(EntryJson)({ storedAt, response }).pipe(
       Effect.mapError((error) => new CacheUnavailable({ reason: `The result cannot be kept: ${error.message}` }))
     )
-    yield* sql`INSERT INTO cache_entries (key, stored_at, expires_at) VALUES (${key}, ${storedAt}, ${
-      expiresAtFor(storedAt)
-    })
-      ON CONFLICT (key) DO UPDATE SET stored_at = excluded.stored_at, expires_at = excluded.expires_at`.pipe(
-      Effect.mapError(unavailable)
-    )
-    const file = fileOf(key)
-    // A new file, so its mode is its permissions, whatever the umask leaves.
-    const partial = `${file}.${randomUUID()}${unfinishedSuffix}`
-    yield* makePrivateDirectory(folder).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.andThen(fileSystem.writeFileString(partial, text, { mode: privateFile })),
-      Effect.andThen(fileSystem.rename(partial, file)),
-      Effect.onError(() => fileSystem.remove(partial, { force: true }).pipe(Effect.ignore)),
-      Effect.mapError(unavailable)
-    )
+    yield* Effect.scoped(Effect.gen(function*() {
+      yield* sql.withTransaction(Effect.gen(function*() {
+        yield* roomForFile(key, Buffer.byteLength(text))
+        yield* indexEntry(key, storedAt)
+      })).pipe(
+        Effect.catchCause(asCacheFailure),
+        // Never runs: `asCacheFailure` leaves no `SqlError` failure. It is
+        // there for the type, which still names one.
+        Effect.catchTag("SqlError", (error) => Effect.fail(unavailable(error)))
+      )
+      yield* writeFile(key, text)
+    }))
   })
 
   /** Whether the cache's folder is there, as a folder: without it, no result has a file to remove. */
@@ -271,8 +380,10 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
   )
 
   /**
-   * Removes the results that expired by `now`, a batch at a time, in the
-   * order they expired: each file first, then its row, unless another Fetch
+   * Removes the results that expired by `now`, a batch at a time: those past
+   * their own time, in the order of those times, and then, when this Engine
+   * was given a time to keep results, those stored longer ago than that, in the order
+   * they were stored. Each file first, then its row, unless another Fetch
    * has kept a result for the same request since, whose row then stays
    * though the pass may have removed its file, so that the next Fetch loads
    * it live. A row indexed within the time a write may take is left, though
@@ -287,32 +398,73 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     const indexedBefore = now - writeTimeLimitMs
     let removed = 0
     const failures: Array<string> = []
-    // Where the last batch ended, in the order the rows are taken.
-    let after = { expiresAt: Number.MIN_SAFE_INTEGER, key: "" }
-    while (true) {
-      const rows = yield* sql`SELECT key, expires_at FROM cache_entries
-        WHERE expires_at <= ${now} AND stored_at <= ${indexedBefore}
-          AND (expires_at, key) > (${after.expiresAt}, ${after.key})
-        ORDER BY expires_at, key LIMIT ${passBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Expired)))
-      const last = rows.at(-1)
-      if (last === undefined) return { removed, failures }
-      after = { expiresAt: last.expires_at, key: last.key }
-      // The keys whose files are gone.
-      const keys: Array<string> = []
-      for (const { key } of rows) {
-        const gone = withFiles ? yield* Effect.result(fileSystem.remove(fileOf(key), { force: true })) : undefined
-        if (gone === undefined || Result.isSuccess(gone)) keys.push(key)
-        else failures.push(reasonOf(gone.failure))
-      }
-      if (keys.length > 0) {
-        const deleted = yield* sql`DELETE FROM cache_entries WHERE ${sql.in("key", keys)}
-          AND expires_at <= ${now} AND stored_at <= ${indexedBefore} RETURNING key`.pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(Keys))
+    // The keys whose files could not be removed, which a later scan of the
+    // same pass leaves for the next pass.
+    const failed = new Set<string>()
+    // Removes the results `scan` gives, a batch at a time: a scan by an
+    // indexed column, `time`, from its cursor, so that each statement reads
+    // at most `passBatch` results past their time, in the index's order. A
+    // result stored within the time a write may take is passed over here,
+    // not in the statement, so that a statement never reads on past many of
+    // those to find one it may remove.
+    const removeAll = Effect.fn("Cache.removeAll")(function*(
+      scan: (after: { readonly time: number; readonly key: string }) => Statement.Fragment,
+      past: Statement.Fragment
+    ) {
+      let after = { time: Number.MIN_SAFE_INTEGER, key: "" }
+      while (true) {
+        const rows = yield* sql`${scan(after)} LIMIT ${passBatch}`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Scanned))
         )
-        removed += deleted.length
+        const last = rows.at(-1)
+        if (last === undefined) return
+        after = { time: last.time, key: last.key }
+        // The keys whose files are gone.
+        const keys: Array<string> = []
+        for (const { key, stored } of rows) {
+          if (failed.has(key) || stored > indexedBefore) continue
+          const gone = withFiles ? yield* Effect.result(fileSystem.remove(fileOf(key), { force: true })) : undefined
+          if (gone === undefined || Result.isSuccess(gone)) keys.push(key)
+          else {
+            failures.push(reasonOf(gone.failure))
+            failed.add(key)
+          }
+        }
+        if (keys.length > 0) {
+          const deleted = yield* sql`DELETE FROM cache_entries WHERE ${sql.in("key", keys)}
+              AND ${past} AND stored_at <= ${indexedBefore} RETURNING key`.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Keys))
+          )
+          removed += deleted.length
+        }
+        if (rows.length < passBatch) return
+        // A batch of results passed over writes nothing, and the next
+        // statement would follow at once: the Engine's other work runs
+        // between them.
+        yield* Effect.yieldNow
       }
-      if (rows.length < passBatch) return { removed, failures }
+    })
+    // Past their own time, in the order they expired.
+    yield* removeAll(
+      (after) =>
+        sql`SELECT key, expires_at AS time, stored_at AS stored FROM cache_entries
+          WHERE expires_at <= ${now} AND (expires_at, key) > (${after.time}, ${after.key})
+          ORDER BY expires_at, key`,
+      sql`expires_at <= ${now}`
+    )
+    // Past this Engine's time to keep results, when it was given one, in
+    // the order they were stored, whether or not their own time was lowered.
+    if (givenRetentionMs !== undefined) {
+      const storedBy = Math.min(now - givenRetentionMs, indexedBefore)
+      yield* removeAll(
+        (after) =>
+          sql`SELECT key, stored_at AS time, stored_at AS stored FROM cache_entries
+            WHERE stored_at <= ${storedBy} AND (stored_at, key) > (${after.time}, ${after.key})
+            ORDER BY stored_at, key`,
+        sql`stored_at <= ${storedBy}`
+      )
     }
+    return { removed, failures }
   })
 
   /**
@@ -343,13 +495,40 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
         WHERE rowid > ${after} AND expires_at > stored_at + ${keptForMs}
         ORDER BY rowid LIMIT ${passBatch}`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(RowIds)))
       const last = rows.at(-1)
-      if (last === undefined) return
-      yield* sql`UPDATE cache_entries SET expires_at = stored_at + ${keptForMs}
-        WHERE ${sql.in("rowid", rows.map(({ id }) => id))} AND expires_at > stored_at + ${keptForMs}`
-      if (rows.length < passBatch) return
+      if (last === undefined) return "done" as const
+      const lowered = yield* sql.withTransaction(Effect.gen(function*() {
+        if (!(yield* roomForRows(rows.length))) return false
+        yield* sql`UPDATE cache_entries SET expires_at = stored_at + ${keptForMs}
+          WHERE ${sql.in("rowid", rows.map(({ id }) => id))} AND expires_at > stored_at + ${keptForMs}`
+        return true
+      }))
+      if (!lowered) return "held" as const
+      if (rows.length < passBatch) return "done" as const
       after = last.id
       yield* Effect.yieldNow
     }
+  })
+
+  // Whether the file system's free space holds the floor once `rows` rows
+  // of the index have been given lower times, their pages lying anywhere
+  // in the table and its index (`writtenBytesOfMovedRows`), beside the room
+  // the job items running keep and the files being written, as the cache
+  // counts a result's room.
+  // Read in the transaction that changes them. Room that cannot be read, or
+  // no floor, is no reason to wait.
+  const roomForRows = Effect.fn("Cache.roomForRows")(function*(rows: number) {
+    const { floor } = settings
+    if (floor === undefined) return true
+    const pending = yield* floor.pending.bytes
+    const read = yield* Effect.option(floor.room)
+    if (Option.isNone(read)) return true
+    const room = read.value
+    return holds(
+      { ...room, database: 0 },
+      floor.bytes,
+      room.running * writtenBytesOfValue(floor.itemBytes) + writtenBytesOfMovedRows(rows),
+      { kept: floor.bytes, outside: pending }
+    )
   })
 
   /**
@@ -403,11 +582,23 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * one, and the files no row names. It runs beside the Fetches, which never
    * wait for it, and what it cannot do, it says and tries again next time.
    */
+  // Whether the last pass waited for room to lower the times of results
+  // kept longer, so that each change is logged once.
+  let shortenHeld = false
   const removeStale = Effect.gen(function*() {
     const now = yield* Clock.currentTimeMillis
     const withFiles = yield* hasFolder
-    if (givenRetentionMs !== undefined) yield* shorten(givenRetentionMs)
+    // What expired removed first, by its own time or this Engine's, which
+    // frees room and needs no lowering; then the times of those kept longer
+    // lowered, for every Engine that reads them, which waits for room.
     const expired = yield* removeExpired(now, withFiles)
+    const lowered = givenRetentionMs === undefined ? "done" : yield* shorten(givenRetentionMs)
+    if (lowered === "held" && !shortenHeld) {
+      yield* Effect.logWarning(
+        "The cache waits to lower the time it keeps some results: its disk has too little room for the change"
+      )
+    }
+    shortenHeld = lowered === "held"
     const strays = withFiles ? yield* removeStrays(now) : { removed: 0, failures: [] }
     const failures = [...expired.failures, ...strays.failures]
     if (failures.length > 0) {
