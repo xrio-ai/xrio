@@ -139,6 +139,14 @@ const chromeHtmlStart =
 // The same list's first entry, read as XML.
 const chromeXmlStart = /^[\t\n\v\f\r ]*<\?xml/
 
+/**
+ * How many of a body's first bytes `readServed` reads to tell what the
+ * response is: Chrome's window for sniffing, `kMaxBytesToSniff` in
+ * `net/base/mime_sniffer.h`, 1,024, the widest it reads, where the MIME
+ * Sniffing Standard reads 1,445.
+ */
+export const sniffedBytes = 1024
+
 // How many bytes Chrome looks for those tags in: `SniffForHTML` cuts a body to
 // 512. A tag past them leaves the body to the other rules, as Chrome for
 // Testing 156 read an untyped page with 600 spaces before its doctype as text.
@@ -242,8 +250,11 @@ const savedTypes: ReadonlySet<string> = new Set([
   "application/force-download"
 ])
 
+// How many first bytes say a body is a PDF: its signature, `%PDF-`.
+const startsAsPdfBytes = 5
+
 /** Whether a body starts as a PDF's does, with `%PDF-`, as Chrome names a PDF by its first bytes. */
-const startsAsPdf = (body: Uint8Array) => Buffer.from(body.subarray(0, 5)).toString("latin1") === "%PDF-"
+const startsAsPdf = (body: Uint8Array) => Buffer.from(body.subarray(0, startsAsPdfBytes)).toString("latin1") === "%PDF-"
 
 /**
  * Whether Chrome shows a type in a viewer of its own, which is no page: an
@@ -632,9 +643,8 @@ const typeOf = (
   noSniff: boolean
 ): MIMEType => {
   if (noSniff) return extracted?.type ?? new MIMEType("text/plain")
-  // The bytes Chrome sniffs, its `kMaxBytesToSniff` in `net/base/mime_sniffer.h`,
-  // where the standard reads 1,445.
-  const sniffed = body.subarray(0, 1024)
+  // The bytes Chrome sniffs (`sniffedBytes`).
+  const sniffed = body.subarray(0, sniffedBytes)
   if (extracted === undefined || unknownTypes.has(extracted.type.essence)) {
     const start = Buffer.from(body.subarray(0, tagWindow)).toString("latin1")
     if (chromeHtmlStart.test(start)) return new MIMEType("text/html")
@@ -712,6 +722,54 @@ export const readServed = (response: ServedResponse): Served => {
     shownAsText: kind === "json" || kind === "text"
   }
 }
+
+// The types whose supplied value the MIME Sniffing Standard reads the body
+// for, beside those `typeOf` sniffs itself: an image, a sound or a video,
+// which it matches against their signatures. `*/*`, which it reads as
+// unknown, never reaches here: `extractMediaType` skips it, as the Fetch
+// standard does.
+const sniffsSupplied = (essence: string) =>
+  essence.startsWith("image/") || essence.startsWith("audio/") || essence.startsWith("video/") ||
+  essence === "application/ogg"
+
+/**
+ * How many of a body's first bytes `readServed` needs, given the response's
+ * headers, to tell whether it is a file to download, as `isDownload` asks:
+ * `sniffedBytes` when its type is read from its bytes, as for one sent
+ * without a type, with an unknown one, as plain text, or as an image, a
+ * sound or a video; five, a PDF's signature, for one sent under a type
+ * Chrome saves as a file, which is a PDF when it starts as one, its
+ * sniffing forbidden or not; and none when its headers alone tell, as for
+ * any other type sent, one whose sniffing they forbid, and an attachment
+ * that cannot be a PDF, whatever its type. `readServed`, given none of such
+ * an attachment's bytes, names it by the type it was sent as, where its
+ * bytes could name another, as a GIF sent as `image/png`.
+ */
+export const bytesToTell = (headers: ReadonlyArray<Header>): number => {
+  const extracted = extractMediaType(valuesOf(headers, "content-type"))
+  const essence = extracted?.type.essence
+  const noSniff = forbidsSniffing(headers)
+  // Only a body sent without a type, or with an unknown one, can be sniffed to a PDF; one sent as a PDF, or under a
+  // type Chrome saves as a file, is one by its type or its first five bytes.
+  const mayBeSniffedPdf = !noSniff && (essence === undefined || unknownTypes.has(essence))
+  // An attachment that cannot be a PDF is a file to download by its headers alone.
+  const attached = isAttachment(valuesOf(headers, "content-disposition").at(-1))
+  if (attached && !mayBeSniffedPdf && essence !== pdfType && !savedTypes.has(essence ?? "")) return 0
+  const sniffs = !noSniff &&
+    (essence === undefined || unknownTypes.has(essence) || essence === "text/plain" || sniffsSupplied(essence))
+  if (sniffs) return sniffedBytes
+  return savedTypes.has(essence ?? "text/plain") ? startsAsPdfBytes : 0
+}
+
+/**
+ * Whether `readServed` reads the response as a file to download, given its
+ * headers and its body's first `bytesToTell` bytes, or all of it when
+ * shorter: the bytes after those never change it, so the rest of such a
+ * body need not be read. A page, a PDF and a response that is no page, such
+ * as an image, are not.
+ */
+export const isDownload = (response: ServedResponse): boolean =>
+  readServed({ ...response, body: response.body.subarray(0, sniffedBytes) })._tag === "Download"
 
 /**
  * Whether a response's headers leave it to be a PDF, as Chrome reads them,

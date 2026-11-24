@@ -2,7 +2,15 @@
 import { assert, describe, it } from "@effect/vitest"
 import { maxFormatsLength } from "@xrio/contract"
 import { Schema } from "effect"
-import { isPdf, mayBePdf, readServed, type ServedResponse } from "../src/Served.ts"
+import {
+  bytesToTell,
+  isDownload,
+  isPdf,
+  mayBePdf,
+  readServed,
+  type ServedResponse,
+  sniffedBytes
+} from "../src/Served.ts"
 
 /**
  * A response with `body`, `contentType`'s values, each a `Content-Type`
@@ -562,6 +570,116 @@ describe("readServed", () => {
 
 /** A response's headers alone, as `mayBePdf` reads them. */
 const headers = (response: ServedResponse) => response.headers
+
+describe("isDownload", () => {
+  it("tells a file to download from its headers and the first bytes they leave it to, and nothing else", () => {
+    const zip = Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), Buffer.alloc(64)])
+    const cases: ReadonlyArray<readonly [string, ServedResponse, number, boolean]> = [
+      ["HTML", served("<!doctype html><p>A page</p>", "text/html"), 0, false],
+      ["untyped HTML", served("<!doctype html><p>A page</p>"), sniffedBytes, false],
+      ["JSON", served("{\"a\":1}", "application/json"), 0, false],
+      ["a PDF", served("%PDF-1.4\n", "application/pdf"), 0, false],
+      ["a PDF Chrome saves", served("%PDF-1.4\n", "application/octet-stream"), 5, false],
+      ["a file Chrome saves", served(zip, "application/octet-stream"), 5, true],
+      ["a zip", served(zip, "application/zip"), 0, true],
+      ["an untyped zip", served(zip), sniffedBytes, true],
+      ["an attachment", served("<p>A page</p>", "text/html", "attachment; filename=a.html"), 0, true],
+      ["an SVG attachment", served("<svg/>", "image/svg+xml", "attachment"), 0, true],
+      ["a plain text attachment", served("Rivers", "text/plain", "attachment"), 0, true],
+      ["an untyped attachment", served("%PDF-1.4\n", undefined, "attachment"), sniffedBytes, false],
+      ["an image, no page", served(Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), "image/png"), sniffedBytes, false],
+      // A sound's type its bytes change, to one that is a file to download, and from one.
+      ["an Ogg sent as MP3", served(Buffer.from("OggS\x00\x02\x00\x00", "latin1"), "audio/mpeg"), sniffedBytes, true],
+      [
+        "an MP3 sent as Ogg",
+        served(Buffer.from("ID3\x04\x00\x00\x00\x00", "latin1"), "application/ogg"),
+        sniffedBytes,
+        false
+      ],
+      ["CSV", served("a,b\n1,2\n", "text/csv"), 0, true],
+      ["plain text", served("Rivers", "text/plain"), sniffedBytes, false]
+    ]
+    for (const [name, response, bytes, download] of cases) {
+      assert.deepStrictEqual([bytesToTell(response.headers), isDownload(response)], [bytes, download], name)
+    }
+  })
+
+  it("names an attachment its headers alone tell by the type it was sent as, which its bytes could change", () => {
+    const gif = Buffer.from("GIF89a\x01\x00\x01\x00", "latin1")
+    const binary = Buffer.from("Rivers\x01", "latin1")
+    const cases: ReadonlyArray<readonly [ServedResponse, string, string]> = [
+      [served(gif, "image/png", "attachment"), "image/gif", "image/png"],
+      [served(binary, "text/plain", "attachment"), "application/octet-stream", "text/plain"]
+    ]
+    for (const [response, whole, told] of cases) {
+      const start = { ...response, body: response.body.subarray(0, bytesToTell(response.headers)) }
+      assert.deepStrictEqual(readServed(response), { _tag: "Download", mediaType: whole })
+      assert.deepStrictEqual(readServed(start), { _tag: "Download", mediaType: told })
+    }
+  })
+
+  it("reads an untyped body's type from its first 1,024 bytes, and no further", () => {
+    // Text, but for one byte the MIME Sniffing Standard counts as binary: within the window, a file to download.
+    for (const at of [1023, 1024]) {
+      const body = Buffer.alloc(4096, 0x61)
+      body[at] = 0x01
+      assert.strictEqual(isDownload(served(body)), at < sniffedBytes, String(at))
+      assert.strictEqual(readServed(served(body))._tag === "Download", at < sniffedBytes, String(at))
+    }
+  })
+
+  it.prop(
+    "tells from the first bytesToTell bytes what readServed tells from the whole body",
+    [
+      // A format's signature, so that matching an image, a sound, a video or an Ogg against its own is reached.
+      Schema.Literals([
+        "",
+        "GIF89a",
+        "\x89PNG\r\n\x1a\n",
+        "OggS\x00",
+        "\x00\x00\x00\x18ftypmp42",
+        "\x1aE\xdf\xa3",
+        "ID3",
+        "RIFF\x00\x00\x00\x00WAVE",
+        "%PDF-",
+        "PK\x03\x04",
+        "<html>"
+      ]),
+      Schema.Uint8Array,
+      Schema.Literals([
+        "",
+        "text/html",
+        "text/plain",
+        "application/octet-stream",
+        "application/zip",
+        "image/png",
+        "image/gif",
+        "image/x-unknown",
+        "audio/mpeg",
+        "video/mp4",
+        "application/ogg",
+        "unknown/unknown",
+        "*/*"
+      ]),
+      Schema.Boolean,
+      Schema.Boolean,
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 * 1024 })),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
+    ],
+    ([signature, bytes, type, attached, noSniff, at, byte]) => {
+      // Text with a generated start and one generated byte anywhere in its first 4 KiB, so that a byte past the
+      // window, or within it, is reached.
+      const body = Buffer.concat([Buffer.from(signature, "latin1"), bytes, Buffer.alloc(4 * 1024, 0x61)])
+      body[at] = byte
+      const response = served(body, type === "" ? undefined : type, attached ? "attachment" : undefined)
+      const sent = noSniff
+        ? [...response.headers, { name: "X-Content-Type-Options", value: "nosniff" }]
+        : response.headers
+      const whole = readServed({ body, headers: sent })._tag === "Download"
+      assert.strictEqual(isDownload({ body: body.subarray(0, bytesToTell(sent)), headers: sent }), whole)
+    }
+  )
+})
 
 describe("mayBePdf", () => {
   it("leaves a response to be a PDF when its headers name a PDF's type, or a type Chrome sniffs, or none", () => {

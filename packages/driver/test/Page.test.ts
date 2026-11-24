@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Scheduler, Schema, Scope, Stream } from "effect"
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Result,
+  Scheduler,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
 import { TestClock } from "effect/testing"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
@@ -973,7 +987,7 @@ describe("Page.navigate", () => {
       assert.deepStrictEqual(asked, ["https://a.test/"])
     }))
 
-  it.effect("asks for no held page while the browser has not enabled interception", () =>
+  it.effect("asks for no held page while the browser has not enabled interception, and gives up at a caller's cutoff", () =>
     Effect.gen(function*() {
       const { browser, page } = yield* openPage({
         navigate: { frameId: "F1", loaderId: "L1" },
@@ -981,16 +995,23 @@ describe("Page.navigate", () => {
       })
       const asked: Array<string> = []
       const onNavigating = Effect.sync(() => asked.push("https://a.test/"))
+      // A caller's cutoff of 5 seconds, within the hold's 10.
       const fiber = yield* Effect.forkChild(
-        Page.navigateHeld(page, "https://a.test/", { maxWait, onNavigating, maxBodyBytes: Page.BodyBytes.make(1024) })
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "10 seconds",
+          onNavigating,
+          maxBodyBytes: Page.BodyBytes.make(1024)
+        }).pipe(Effect.timeoutOption("5 seconds"))
       )
       const enable = yield* browser.waitFor("Fetch.enable")
-      // Stopped before the browser answers, as by a Fetch's timeout, which takes effect once it has: the page was
-      // never asked for.
-      const stopping = yield* Effect.forkChild(Fiber.interrupt(fiber))
-      yield* Effect.yieldNow
+      yield* TestClock.adjust("5 seconds")
+      // Ended at the cutoff, and the hold released, before the browser answers.
+      yield* settle(() => fiber.pollUnsafe() !== undefined)
+      assert.isDefined(fiber.pollUnsafe())
+      yield* browser.waitFor("Fetch.disable")
       yield* browser.reply({ id: enable.id, result: {}, sessionId: "S1" })
-      yield* Fiber.join(stopping)
+      assert.isTrue(Option.isNone(yield* Fiber.join(fiber)))
+      // The page was never asked for.
       assert.deepStrictEqual(asked, [])
     }))
 
@@ -1931,7 +1952,252 @@ const commits = (browser: FakeBrowser, loaderId: string, frameId = "F1", parentI
     type: "Navigation"
   }, "S1")
 
+/** A command's refusal, as the browser writes one. */
+interface Refusal {
+  readonly code: number
+  readonly message: string
+}
+
+// The browser's refusal to fail a request it no longer has, and of a command on a page it no longer has.
+const invalidInterception: Refusal = { code: -32000, message: "Invalid InterceptionId." }
+const sessionGone: Refusal = { code: -32001, message: "Session with given id not found" }
+
+/**
+ * A page whose browser holds the navigation's response with a zip's body of
+ * 4 KiB, given 16 bytes at a time, leaves `unanswered` unanswered, and
+ * refuses to fail the request, or to give the body's stream, with the errors
+ * `refusals` gives.
+ */
+const zipHolding = (
+  unanswered: ReadonlyArray<string>,
+  refusals: { readonly failing?: Refusal; readonly stream?: Refusal } = {}
+) =>
+  Effect.gen(function*() {
+    const body = Buffer.from("PK\u0003\u0004".padEnd(4096, "a"), "latin1")
+    let read = 0
+    const browser = yield* makeFakeBrowser((command) => {
+      if (command.method === "Fetch.takeResponseBodyAsStream") {
+        return refusals.stream === undefined ? { result: { stream: "H1" } } : { error: refusals.stream }
+      }
+      if (command.method === "IO.read") {
+        const piece = body.subarray(read, read + 16)
+        read += piece.length
+        return { result: { data: piece.toString("base64"), base64Encoded: true, eof: read >= body.length } }
+      }
+      if (command.method === "Fetch.failRequest" && refusals.failing !== undefined) return { error: refusals.failing }
+      return answers({ unanswered })(command)
+    })
+    const connection = yield* Connection.make(browser.transport)
+    return { browser, page: yield* Page.open(yield* BrowserContext.make(connection)) }
+  })
+
 describe("Page.navigateHeld, reading its body", () => {
+  it.effect("reads no more than a body's first bytes when keepRest keeps none of the rest, and all of it otherwise", () =>
+    Effect.gen(function*() {
+      for (const kept of [false, true]) {
+        const body = Buffer.from("PK\u0003\u0004".padEnd(4096, "a"), "latin1")
+        const asked: Array<number> = []
+        let read = 0
+        const browser = yield* makeFakeBrowser((command) => {
+          if (command.method === "Fetch.takeResponseBodyAsStream") return { result: { stream: "H1" } }
+          if (command.method === "IO.read") {
+            const params = command.params
+            const size =
+              typeof params === "object" && params !== null && "size" in params && typeof params.size === "number"
+                ? params.size
+                : body.length
+            asked.push(size)
+            const piece = body.subarray(read, read + size)
+            read += piece.length
+            return { result: { data: piece.toString("base64"), base64Encoded: true, eof: read >= body.length } }
+          }
+          return answers({ unanswered: ["Page.navigate"] })(command)
+        })
+        const connection = yield* Connection.make(browser.transport)
+        const page = yield* Page.open(yield* BrowserContext.make(connection))
+        const starts: Array<string> = []
+        const holding = yield* Effect.forkChild(
+          Page.navigateHeld(page, "https://a.test/", {
+            maxWait: "30 seconds",
+            maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+            keepRest: {
+              startBytes: () => 16,
+              keep: (response, start) => {
+                starts.push(`${response.url} ${Buffer.from(start).toString("latin1").slice(0, 4)} ${start.length}`)
+                return kept
+              }
+            }
+          })
+        )
+        yield* browser.waitFor("Page.navigate")
+        yield* pausedHeld(browser)
+        yield* browser.waitFor("Fetch.failRequest")
+        // The navigation the failed request ends is never answered here: the hold waits a command's time for it.
+        yield* TestClock.adjust("30 seconds")
+        const held = yield* Fiber.join(holding)
+        assert.deepStrictEqual(starts, [`https://a.test/ PK\u0003\u0004 16`], String(kept))
+        assert.strictEqual(Option.getOrUndefined(held)?.body.length, kept ? body.length : 16, String(kept))
+        assert.strictEqual(asked[0], 16, String(kept))
+        if (!kept) assert.lengthOf(asked, 1)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("gives the response held, its first bytes read, however late the browser answers what follows", () =>
+    Effect.gen(function*() {
+      const navigationFailed = { error: { code: -32000, message: "Cannot navigate" } }
+      const aborted = { result: { frameId: "F1", loaderId: "L1", errorText: "net::ERR_ABORTED" } }
+      const cases: ReadonlyArray<{
+        readonly name: string
+        readonly unanswered: ReadonlyArray<string>
+        readonly refuses?: Refusal
+        // The browser answers `Fetch.enable` 8 seconds into the hold's 10, which its time counts.
+        readonly slowEnable?: boolean
+        // What the browser does once the request's failing is sent: answers the navigation, or crashes.
+        readonly after?: typeof aborted | typeof navigationFailed | "crash"
+      }> = [
+        // The browser ends the navigation for the failed request before it answers the failing.
+        { name: "navigation ended first", unanswered: ["Page.navigate", "Fetch.failRequest"], after: aborted },
+        // The request is no longer the browser's to fail.
+        { name: "failing refused", unanswered: ["Page.navigate"], refuses: invalidInterception },
+        // The page is gone by the time the failing comes, which ends the hold as a crash does.
+        { name: "page gone at the failing", unanswered: ["Page.navigate"], refuses: sessionGone },
+        // Neither the failing nor the navigation answered by the hold's time.
+        { name: "nothing answered", unanswered: ["Page.navigate", "Fetch.failRequest"] },
+        // The failing answered, and the navigation it ends never.
+        { name: "navigation unanswered", unanswered: ["Page.navigate"] },
+        // The navigation's command fails, before the failing is answered and after.
+        {
+          name: "navigation failed first",
+          unanswered: ["Page.navigate", "Fetch.failRequest"],
+          after: navigationFailed
+        },
+        { name: "navigation failed after", unanswered: ["Page.navigate"], after: navigationFailed },
+        // The renderer crashes, before the failing is answered and after: the page ended, not one command.
+        { name: "crash first", unanswered: ["Page.navigate", "Fetch.failRequest"], after: "crash" },
+        { name: "crash after", unanswered: ["Page.navigate"], after: "crash" },
+        // Interception enabled late, the failing answered, and the navigation it ends never.
+        { name: "enabled late", unanswered: ["Fetch.enable", "Page.navigate"], slowEnable: true }
+      ]
+      for (const held of cases) {
+        const { browser, page } = yield* zipHolding(
+          held.unanswered,
+          held.refuses === undefined ? {} : { failing: held.refuses }
+        )
+        const holding = yield* Effect.forkChild(
+          Page.navigateHeld(page, "https://a.test/", {
+            maxWait: "10 seconds",
+            maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+            keepRest: { startBytes: () => 16, keep: () => false }
+          })
+        )
+        if (held.slowEnable === true) {
+          const enable = yield* browser.waitFor("Fetch.enable")
+          yield* TestClock.adjust("8 seconds")
+          yield* browser.reply({ id: enable.id, result: {}, sessionId: "S1" })
+        }
+        const navigating = yield* browser.waitFor("Page.navigate")
+        yield* pausedHeld(browser)
+        yield* browser.waitFor("Fetch.failRequest")
+        if (held.after === "crash") yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+        else if (held.after !== undefined) yield* browser.reply({ id: navigating.id, ...held.after, sessionId: "S1" })
+        // At most the hold's time, its 10 seconds: ended by then, not by the test's own time.
+        yield* TestClock.adjust(held.slowEnable === true ? "2 seconds" : "10 seconds")
+        yield* settle(() => holding.pollUnsafe() !== undefined)
+        assert.isDefined(holding.pollUnsafe(), held.name)
+        const ended = yield* Effect.result(Fiber.join(holding))
+        assert.deepStrictEqual(
+          Result.isSuccess(ended) ? Option.getOrUndefined(ended.success)?.body.length : ended.failure._tag,
+          held.after === "crash" ? "PageCrashed" : held.refuses === sessionGone ? "CdpTargetGone" : 16,
+          held.name
+        )
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with the read's own failure when failing the request fails too, unless the page is gone", () =>
+    Effect.gen(function*() {
+      const cases = [
+        { failing: invalidInterception, ends: "CdpProtocolError Fetch.takeResponseBodyAsStream" },
+        { failing: sessionGone, ends: "CdpTargetGone Fetch.failRequest" }
+      ] as const
+      for (const { ends, failing } of cases) {
+        const { browser, page } = yield* zipHolding(["Page.navigate"], {
+          stream: { code: -32000, message: "Body stream unavailable" },
+          failing
+        })
+        const holding = yield* Effect.forkChild(
+          Page.navigateHeld(page, "https://a.test/", {
+            maxWait: "10 seconds",
+            maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+            keepRest: { startBytes: () => 16, keep: () => false }
+          })
+        )
+        yield* browser.waitFor("Page.navigate")
+        yield* pausedHeld(browser)
+        yield* browser.waitFor("Fetch.failRequest")
+        const error = yield* Effect.flip(Fiber.join(holding))
+        assert.strictEqual(`${error._tag} ${"method" in error ? error.method : ""}`, ends, failing.message)
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("fails with PageCrashed at once when the renderer crashes while interception is being enabled", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* zipHolding(["Fetch.enable", "Page.navigate"])
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "10 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+          keepRest: { startBytes: () => 16, keep: () => false }
+        })
+      )
+      yield* browser.waitFor("Fetch.enable")
+      yield* TestClock.adjust("1 second")
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      // Ended by the crash, a second into the hold's 10.
+      yield* settle(() => holding.pollUnsafe() !== undefined)
+      assert.isDefined(holding.pollUnsafe())
+      assert.strictEqual((yield* Effect.flip(Fiber.join(holding)))._tag, "PageCrashed")
+    }).pipe(Effect.scoped))
+
+  it.effect("gives no response at its time when the browser never answers interception's enabling", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* zipHolding(["Fetch.enable", "Page.navigate"])
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "10 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+          keepRest: { startBytes: () => 16, keep: () => false }
+        })
+      )
+      yield* browser.waitFor("Fetch.enable")
+      yield* TestClock.adjust("10 seconds")
+      yield* settle(() => holding.pollUnsafe() !== undefined)
+      assert.isDefined(holding.pollUnsafe())
+      assert.isTrue(Option.isNone(yield* Fiber.join(holding)))
+    }).pipe(Effect.scoped))
+
+  it.effect("asks for no body's stream when keepRest keeps none of it from its headers alone", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(
+        answers({ unanswered: ["Page.navigate", "Fetch.takeResponseBodyAsStream"] })
+      )
+      const connection = yield* Connection.make(browser.transport)
+      const page = yield* Page.open(yield* BrowserContext.make(connection))
+      const holding = yield* Effect.forkChild(
+        Page.navigateHeld(page, "https://a.test/", {
+          maxWait: "30 seconds",
+          maxBodyBytes: Page.BodyBytes.make(1024 * 1024),
+          keepRest: { startBytes: () => 0, keep: () => false }
+        })
+      )
+      yield* browser.waitFor("Page.navigate")
+      yield* pausedHeld(browser)
+      // The first command after the pause fails the request: no stream is asked for.
+      assert.strictEqual((yield* browser.nextSent).method, "Fetch.failRequest")
+      yield* TestClock.adjust("30 seconds")
+      const held = yield* Fiber.join(holding)
+      assert.strictEqual(Option.getOrUndefined(held)?.body.length, 0)
+    }).pipe(Effect.scoped))
+
   it.effect("gives up within its time a body the browser does not give", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser(

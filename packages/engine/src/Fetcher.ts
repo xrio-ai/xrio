@@ -3331,7 +3331,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
               tooLarge = refusal
               refused(refusal)
             },
-            maxBodyBytes
+            maxBodyBytes,
+            // A file to download is told from its headers and as many of its first bytes as they leave it to,
+            // and the rest of it never read: the Fetch refuses it from them alone (`attemptHeld`). Asked with
+            // none, for a body its length says is past the bound, only one its headers alone tell is a file to
+            // download is not kept, and any other is refused by its length at once, rather than waiting for
+            // bytes that would tell it apart from a page or a PDF.
+            keepRest: {
+              startBytes: (response) => Content.bytesToTell(response.headers),
+              keep: (response, start) =>
+                start.length === 0 && Content.bytesToTell(response.headers) > 0
+                  ? true
+                  : !Content.isDownload({ body: start, headers: response.headers })
+            }
           }).pipe(Effect.catchTag(["NavigationError", "BodyTooLarge"], Effect.succeed))
           const answerBy = yield* answerByOf(plan, deadline)
           // The setting stays on after the hold: an escalation that keeps the
@@ -3376,6 +3388,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const { url, status, body } = held.value
       const headers = joinedHeaders(held.value.headers)
       const served = Content.readServed({ body, headers: held.value.headers })
+      // Named by the type its first bytes give, or, for an attachment its headers alone tell, none of whose
+      // bytes were read, by the type it was sent as (`Content.bytesToTell`).
       if (served._tag === "Download") {
         return yield* new InvalidRequest({
           message: `${withoutQuery(url)} is a file to download, ${served.mediaType}; Xrio fetches pages`

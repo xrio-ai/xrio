@@ -28,7 +28,7 @@ export {
   UnreadablePdf
 } from "./Errors.ts"
 export type { FormatOptions, Rendered, RenderOptions, Source } from "./Reading.ts"
-export { isPdf, mayBePdf, readServed } from "./Served.ts"
+export { bytesToTell, isDownload, isPdf, mayBePdf, readServed } from "./Served.ts"
 export type { Served, ServedResponse } from "./Served.ts"
 export { captchaSelector, refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"

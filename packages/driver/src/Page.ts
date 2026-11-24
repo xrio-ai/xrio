@@ -842,7 +842,11 @@ export interface HeldResponse {
   readonly status: number
   /** The response's headers, in the order received; a name may come more than once, as `Set-Cookie` does. */
   readonly headers: ReadonlyArray<Fetch.HeaderEntry>
-  /** The body, without the content encoding it was sent with, such as gzip, and otherwise as sent. */
+  /**
+   * The body, without the content encoding it was sent with, such as gzip,
+   * and otherwise as sent; for one whose rest was not read, as `keepRest`
+   * or `keepHeld` decide, its first bytes alone.
+   */
   readonly body: Uint8Array
 }
 
@@ -852,8 +856,8 @@ export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | 
    * How long the whole navigation may take, its redirects and the body
    * included. A navigation that fails within it fails as `navigate`'s
    * `maxWait` describes. Once its response is held, the browser's answer to
-   * the navigation, which ends it, is waited for past `maxWait` if need be,
-   * for at most a command's usual 30 seconds.
+   * the navigation, which ends it, is waited for within what `maxWait`
+   * leaves, and for at most a command's usual 30 seconds.
    */
   readonly maxWait: Duration.Input
   /**
@@ -874,6 +878,22 @@ export type HoldOptions = Pick<NavigateOptions, "referrer" | "referrerPolicy" | 
    * `BodyTooLarge`.
    */
   readonly maxBodyBytes: BodyBytes
+  /**
+   * Whether to read the rest of the body, from the response's headers and
+   * its first `startBytes`, as many as `startBytes` gives for its headers, a
+   * whole number, or all there are: a body it does not keep is those bytes
+   * alone, its `HeldResponse.body`, the rest never read, whatever its
+   * `Content-Length` says. When that says the body is past `maxBodyBytes`,
+   * `keep` is asked first with no bytes: a response it keeps from its
+   * headers alone is then refused with `BodyTooLarge` before any of it is
+   * read, and any other is decided from its first bytes, and refused by its
+   * length only when kept. All of it is read, up to `maxBodyBytes`, unless
+   * given.
+   */
+  readonly keepRest?: {
+    readonly startBytes: (response: Pick<HeldResponse, "url" | "status" | "headers">) => number
+    readonly keep: (response: Pick<HeldResponse, "url" | "status" | "headers">, start: Uint8Array) => boolean
+  }
 }
 
 /**
@@ -931,8 +951,9 @@ const releaseHold = Effect.fn("Page.releaseHold")(function*(page: Page) {
  * Each redirect is followed as the browser follows it, its cookies stored,
  * and the final response's body is read as a DevTools stream, counted as it
  * comes, after the browser has undone its content encoding, up to
- * `maxBodyBytes`, as `readDocumentBodies` reads a body, and then failed, so
- * the page stays on the document it had.
+ * `maxBodyBytes`, as `readDocumentBodies` reads a body, or only its first
+ * bytes when `keepRest` keeps none of the rest, and then failed, so the page
+ * stays on the document it had.
  * Its request is held at the response stage of the DevTools Fetch domain,
  * which the page has only for the navigation.
  *
@@ -944,22 +965,31 @@ const releaseHold = Effect.fn("Page.releaseHold")(function*(page: Page) {
  * at once when the page's renderer crashes; with `BodyTooLarge` for a body
  * longer than `maxBodyBytes`, once that is found, whatever the browser then
  * answers or when; and with `NotHeld` should the browser load the page
- * without holding it.
+ * without holding it. Likewise, once a held response's body is read, whole
+ * or as far as `keepRest` keeps it, that response is the answer whatever
+ * the browser then answers or when, `maxWait` and a failed navigation
+ * command included: its failing, and the end of the navigation that follows
+ * it, are waited for no longer than `maxWait` leaves. A crashed renderer, a
+ * closed page and a closed connection, which end the page itself, still
+ * fail it with `PageCrashed` or their own error.
  */
 export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page, url: string, options: HoldOptions) {
   if (!isWebUrl(url)) return yield* notWebUrl(url)
-  // An earlier hold's release first, within this call's own time, which it counts against.
-  // On the monotonic clock, as `navigate` counts its time, so that a step of
-  // the system's clock does not lengthen it.
+  // An earlier hold's release first, within this call's own time, which it
+  // counts against, as it does the hold's setting up: every wait below is of
+  // what is left of `maxWait` since this moment. On the monotonic clock, as
+  // `navigate` counts its time, so that a step of the system's clock does not
+  // lengthen it.
   const before = yield* Clock.monotonicTimeNanos
   if (!(yield* releasedOn(page, options.maxWait))) return Option.none<HeldResponse>()
-  const waited = Duration.nanos((yield* Clock.monotonicTimeNanos) - before)
-  const maxWait = Duration.millis(Math.max(0, Duration.toMillis(options.maxWait) - Duration.toMillis(waited)))
   return yield* Effect.scoped(Effect.gen(function*() {
     const paused = yield* page.listen("Fetch.requestPaused")
     const sentRequests = yield* watchSentRequests(page)
+    const keepRest = options.keepRest
     // A held body past the bound, as soon as it is found.
     let refused: BodyTooLarge | undefined
+    // The response held, once its body is read, before its request is failed.
+    let heldBefore: HeldResponse | undefined
     // Kept, and told, once: as the body's reader finds it, before what it closes after.
     const refuse = (refusal: BodyTooLarge) => {
       if (refused !== undefined) return
@@ -977,12 +1007,26 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     // request for its body, which an interruption can fall in. On a fiber of
     // its own, so that what the hold found, as a body past the bound, is the
     // answer at once, however late the browser answers these.
-    yield* Effect.acquireRelease(
+    // The release is registered before interception is asked for, so that
+    // the hold is released however the asking ends: the browser may enable
+    // interception after the command gave up, or was cut short. Asked within
+    // what is left of `maxWait`, so that a browser that does not answer
+    // leaves the hold with no response at its time, and raced with the
+    // crash, which ends the hold as a crash does at any other moment.
+    yield* Effect.addFinalizer(() => releaseHold(page))
+    const enableWithin = Duration.min(defaultTimeout, yield* leftSince(options.maxWait, before))
+    const enabled = yield* Effect.exit(Effect.raceFirst(
       page.send("Fetch.enable", {
         patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }]
-      }),
-      () => releaseHold(page)
-    )
+      }, { timeout: enableWithin }),
+      crash.crashed
+    ))
+    if (Exit.isFailure(enabled)) {
+      const failure = Cause.findErrorOption(enabled.cause)
+      const byHold = Duration.isLessThan(enableWithin, defaultTimeout)
+      if (byHold && Option.isSome(failure) && failure.value._tag === "CdpTimeout") return Option.none<HeldResponse>()
+      return yield* Effect.failCause(enabled.cause)
+    }
     const navigating = yield* startNavigation(page, url, options).pipe(Effect.forkScoped)
 
     // Each response of the page's document: a redirect goes on, a failed
@@ -1004,7 +1048,16 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
           // Failed whether it was read or not, so that the domain, once
           // disabled, has nothing to let through.
           const body = yield* Effect.exit(
-            takeBody(page, event.requestId, responded, options.maxBodyBytes, undefined, refuse)
+            takeBody(
+              page,
+              event.requestId,
+              responded,
+              options.maxBodyBytes,
+              keepRest === undefined
+                ? undefined
+                : { startBytes: keepRest.startBytes(responded), keep: (start) => keepRest.keep(responded, start) },
+              refuse
+            )
           )
           // Kept before the request is failed, so that a navigation the browser
           // ends for that failure, answered before this goes on, is the body's
@@ -1013,15 +1066,30 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
             const failure = Cause.findErrorOption(body.cause)
             if (Option.isSome(failure) && failure.value instanceof BodyTooLarge) refuse(failure.value)
           }
-          const failing = page.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "Aborted" })
+          // The response held, its body read whole or as far as `keepRest`
+          // keeps it, kept before its request is failed, so that a navigation
+          // the browser ends for that failure, answered first, is this
+          // response and not a navigation's failure.
+          const response: HeldResponse | undefined = Exit.isSuccess(body)
+            ? { ...responded, body: body.value }
+            : undefined
+          heldBefore = response
           // A body past the bound is its refusal however its failing goes:
-          // the browser refuses to fail a request it no longer has.
-          if (refused !== undefined) {
-            yield* Effect.ignore(failing)
-            return yield* refused
+          // the browser refuses to fail a request it no longer has. So is a
+          // response held, its body read, as when the browser has ended the
+          // navigation for it first.
+          const failing = yield* Effect.exit(
+            page.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "Aborted" })
+          )
+          if (refused !== undefined) return yield* refused
+          // A failing that finds the page itself gone, not only the request,
+          // ends the hold as that does, whatever the read did.
+          if (Exit.isFailure(failing)) {
+            const failure = Cause.findErrorOption(failing.cause)
+            if (Option.isSome(failure) && endsPage(failure.value)) return yield* failure.value
           }
-          yield* failing
-          const response: HeldResponse = { ...responded, body: yield* body }
+          // The read's own failure, not its failing's.
+          if (Exit.isFailure(body)) return yield* Effect.failCause(body.cause)
           return response
         })
       }),
@@ -1038,31 +1106,65 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
     const ended = Fiber.join(navigating).pipe(Effect.map((answer) => ({ _tag: "Ended" as const, answer })))
     // Once a body past the bound was found, it is the answer, whatever ends
     // the page after it, a crash or the connection's close included: the
-    // body, not the renderer or the browser, ended the page.
+    // body, not the renderer or the browser, ended the page. So is a
+    // response whose body was read, when only the navigation's command fails
+    // after it, and not the page (`endsPage`).
     const reached = yield* Effect.raceFirst(
       Effect.raceFirst(held.pipe(Effect.map((response) => ({ _tag: "Held" as const, response }))), ended),
       crash.crashed
     ).pipe(
-      Effect.catch((error) => Effect.fail(refused ?? error)),
-      Effect.timeoutOption(maxWait)
+      Effect.catch((error) =>
+        refused !== undefined
+          ? Effect.fail(refused)
+          : heldBefore === undefined || endsPage(error)
+          ? Effect.fail(error)
+          : Effect.succeed({ _tag: "Held" as const, response: heldBefore })
+      ),
+      Effect.timeoutOption(yield* leftSince(options.maxWait, before))
     )
     // A body found past the bound is the answer, though failing its request
-    // took the rest of the time.
-    if (Option.isNone(reached)) return refused === undefined ? Option.none<HeldResponse>() : yield* refused
+    // took the rest of the time, and so is a response whose body was read.
+    if (Option.isNone(reached)) {
+      if (refused !== undefined) return yield* refused
+      return heldBefore === undefined ? Option.none<HeldResponse>() : Option.some(heldBefore)
+    }
     if (reached.value._tag === "Ended") {
       if (refused !== undefined) return yield* refused
+      // The held response, its body read, whose failing the browser answered
+      // by ending the navigation before the hold went on.
+      if (heldBefore !== undefined) return Option.some(heldBefore)
       const { answer } = reached.value
       if (answer.errorText === undefined) return yield* new NotHeld({ url })
       return yield* navigationFailure(page, url, answer, sentRequests)
     }
     // The failed response ends the navigation, which the browser answers at
-    // once; within a command's usual time, so that a browser that stops
-    // answering cannot hold the caller, and raced with the crash, whose
-    // renderer answers never. The release stops it if need be.
-    yield* Effect.raceFirst(Fiber.join(navigating), crash.crashed).pipe(Effect.timeoutOption(defaultTimeout))
+    // once; within a command's usual time, and the hold's own, so that a
+    // browser that stops answering cannot hold the caller, and raced with the
+    // crash, whose renderer answers never. The release stops it if need be.
+    // A failed navigation command leaves the response the answer; what ends
+    // the page does not.
+    yield* Effect.raceFirst(Fiber.join(navigating), crash.crashed).pipe(
+      Effect.timeoutOption(Duration.min(defaultTimeout, yield* leftSince(options.maxWait, before))),
+      Effect.catch((error) => endsPage(error) ? Effect.fail(error) : Effect.succeed(Option.none()))
+    )
     return Option.some(reached.value.response)
   }))
 })
+
+// What ends a page itself, its renderer's crash, its closing or the
+// connection's, rather than one command of it: a hold's response, its body
+// read, is not its answer then.
+const endsPage = (error: { readonly _tag: string }) =>
+  error._tag === "PageCrashed" || error._tag === "CdpTargetGone" || error._tag === "CdpConnectionClosed"
+
+// What is left of `budget` since `since`, a time on the monotonic clock:
+// none once it has passed.
+const leftSince = (budget: Duration.Input, since: bigint) =>
+  Effect.map(
+    Clock.monotonicTimeNanos,
+    (now) =>
+      Duration.max(Duration.zero, Duration.subtract(Duration.fromInputUnsafe(budget), Duration.nanos(now - since)))
+  )
 
 // How many of a held body's first bytes `keepHeld` is given: enough for a
 // format's signature, such as a PDF's `%PDF-`.
@@ -1132,13 +1234,14 @@ const readStream = Effect.fn("Page.readStream")(function*(
  * so that a body is never read past `maxBodyBytes`. One whose
  * `Content-Length` is over it (`declaredLength`) is not read at all, and one
  * that runs past it is read no further; either fails with `BodyTooLarge`,
- * keeping nothing of it. Given `keepRest`, the body's first five bytes are
- * read first, or all there are, or one more than `maxBodyBytes` when that is
- * fewer, and `keepRest` says from them whether the rest is read; one it does
- * not keep is those bytes alone, whatever its `Content-Length`, and only one
- * it keeps is refused by it: at once when `keepRest`, given no bytes, keeps
- * it from its headers alone. The stream is closed once read, or once the
- * read is given up, without waiting for the browser's reply.
+ * keeping nothing of it. Given `keepRest`, the body's first
+ * `keepRest.startBytes` are read first, or all there are, or one more than
+ * `maxBodyBytes` when that is fewer, and `keepRest.keep` says from them
+ * whether the rest is read; one it does not keep is those bytes alone,
+ * whatever its `Content-Length`, and only one it keeps is refused by it: at
+ * once when `keep`, given no bytes, keeps it from its headers alone. The
+ * stream is closed once read, or once the read is given up, without waiting
+ * for the browser's reply.
  *
  * A body past the bound is given up in the middle, and its response failed
  * then, before the rest of it has come; `onTooLarge` is told of it as it is
@@ -1151,7 +1254,7 @@ const takeBody = Effect.fn("Page.takeBody")(function*(
   requestId: Fetch.RequestId,
   response: Pick<HeldResponse, "url" | "headers">,
   maxBodyBytes: number,
-  keepRest?: (start: Uint8Array) => boolean,
+  keepRest?: { readonly startBytes: number; readonly keep: (start: Uint8Array) => boolean },
   onTooLarge?: (refusal: BodyTooLarge) => void
 ) {
   const found = new BodyTooLarge({ url: response.url, maxBodyBytes })
@@ -1164,7 +1267,10 @@ const takeBody = Effect.fn("Page.takeBody")(function*(
   const declaredTooLarge = declared !== undefined && declared > maxBodyBytes
   // A body to be read whole, as one whose headers alone keep it, `keepRest`
   // given no bytes, is refused by its length before any of it is read.
-  if (declaredTooLarge && (keepRest === undefined || keepRest(new Uint8Array(0)))) return yield* tooLarge
+  if (declaredTooLarge && (keepRest === undefined || keepRest.keep(new Uint8Array(0)))) return yield* tooLarge
+  // One whose headers alone tell that none of it is kept is none of it, and
+  // its stream, which the read does not need, is not asked for.
+  if (keepRest?.startBytes === 0 && !keepRest.keep(new Uint8Array(0))) return Buffer.alloc(0)
   // Taken where the caller's time can cut it short, as a stream the browser
   // gives after that is released with the request the caller then fails or
   // lets go; closed once taken, however its read ends, by a command left to
@@ -1174,9 +1280,9 @@ const takeBody = Effect.fn("Page.takeBody")(function*(
     Effect.gen(function*() {
       const start = keepRest === undefined
         ? undefined
-        : yield* readStream(page, stream, Math.min(heldStart, maxBodyBytes + 1))
+        : yield* readStream(page, stream, Math.min(keepRest.startBytes, maxBodyBytes + 1))
       if (start !== undefined && start.length > maxBodyBytes) return yield* tooLarge
-      const kept = start !== undefined && keepRest?.(Buffer.concat(start.chunks)) === true
+      const kept = start !== undefined && keepRest?.keep(Buffer.concat(start.chunks)) === true
       // One `keepRest` keeps is refused by its length once its first bytes
       // have said so, though they are the whole body decoded.
       if (kept && declaredTooLarge) return yield* tooLarge
@@ -1526,7 +1632,9 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
             requestId,
             response,
             options.maxBodyBytes,
-            reading === "held" && keepHeld !== undefined ? (start) => keepHeld(response, start) : undefined,
+            reading === "held" && keepHeld !== undefined
+              ? { startBytes: heldStart, keep: (start) => keepHeld(response, start) }
+              : undefined,
             // Given as soon as it is found, before the stream's close goes to the browser.
             (refusal) => {
               tooLarge = refusal
