@@ -87,6 +87,16 @@ export interface Turn {
    */
   readonly start: Effect.Effect<void, NoTurnInTime>
   /**
+   * Fails at once as `start` would, except for the interval, so that a
+   * request can check its time before it prepares its start, as by opening
+   * its page. It fails with the Site's hold when one that has not ended
+   * lasts until the deadline or later, even once the deadline has come, and
+   * otherwise for no time left once the deadline has come. The clock and the
+   * hold are read at one moment, so that a hold recorded as the deadline
+   * comes is not passed over for it.
+   */
+  readonly checkHold: Effect.Effect<void, NoTurnInTime>
+  /**
    * Tells the Site's limits how the Site answered the request, once for each
    * response it gave, as when a page replaces itself. An answer of 429 or
    * 5xx, or none, is an error, which holds the Site's next request
@@ -436,6 +446,7 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
 
     return {
       start: start(site, state, deadline),
+      checkHold: checkHold(site, deadline),
       // One step, so that an interruption cannot count an error without its hold.
       answered: (answer) => Effect.uninterruptible(answered(site, state, answer))
     } satisfies Turn

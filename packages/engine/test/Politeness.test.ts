@@ -664,6 +664,40 @@ describe("Politeness", () => {
       assert.deepStrictEqual([error.reason, error.heldUntil], ["no time was left for the request", undefined])
     }).pipe(Effect.scoped))
 
+  it.effect("tells a turn whose place came just before its deadline of a hold that came after, at the deadline", () =>
+    Effect.gen(function*() {
+      // Starts two minutes apart, which the check leaves to the start.
+      const politeness = yield* limits({ intervalMs: 120_000 })
+      const first = yield* politeness.turn(shop, never)
+      yield* first.start
+      // A second takes its place just before its deadline; nothing the check weighs keeps it yet.
+      yield* TestClock.setTime(9_999)
+      const second = yield* politeness.turn(shop, 10_000)
+      yield* second.checkHold
+      // At the deadline, a 503 to the first holds the Site until 70 seconds.
+      yield* TestClock.setTime(10_000)
+      yield* first.answered(responded(503, "60"))
+      const error = yield* Effect.flip(second.checkHold)
+      assert.deepStrictEqual([error.reason, error.heldUntil], [
+        "its errors or its Retry-After hold it until 1970-01-01T00:01:10.000Z",
+        70_000
+      ])
+    }).pipe(Effect.scoped))
+
+  it.effect("tells a turn at its deadline that no time is left once its Site's hold has ended", () =>
+    Effect.gen(function*() {
+      const politeness = yield* limits({ intervalMs: 0, backoffMs: 1 })
+      const first = yield* politeness.turn(shop, never)
+      yield* first.start
+      yield* TestClock.setTime(9_999)
+      const second = yield* politeness.turn(shop, 10_000)
+      // A 503 at 9,999 holds the Site until 10,000, its deadline, and no later.
+      yield* first.answered(responded(503))
+      yield* TestClock.setTime(10_000)
+      const error = yield* Effect.flip(second.checkHold)
+      assert.deepStrictEqual([error.reason, error.heldUntil], ["no time was left for the request", undefined])
+    }).pipe(Effect.scoped))
+
   it.effect("gives back at once the place of a turn its Site's hold fails", () =>
     Effect.gen(function*() {
       const politeness = yield* limits({ maxInFlight: 1, intervalMs: 0 })

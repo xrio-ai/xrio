@@ -3337,16 +3337,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
   )
 
   /**
-   * Fails with `NotBegun` when the time for the page ran out while its
+   * Fails, before its page is opened, when its Site's hold or its deadline
+   * already keeps the page from its start: with the turn's `NoTurnInTime`
+   * when its Site is held until the page's deadline or later, even once the
+   * deadline has come, so that a caller that can wait learns until when; and
+   * otherwise with `NotBegun` when the time for the page ran out while its
    * Session was prepared.
    */
-  const checkTimeLeft = Effect.fn("Fetcher.checkTimeLeft")(function*(request: FetchRequest, deadline: number) {
-    return yield* Clock.currentTimeMillis.pipe(
-      Effect.filterOrFail(
-        (now) => now < deadline,
-        () => noTimeLeft(request)
-      ),
-      Effect.asVoid
+  const checkTimeLeft = Effect.fn("Fetcher.checkTimeLeft")(function*(request: FetchRequest, turn: Turn) {
+    return yield* turn.checkHold.pipe(
+      // Only a hold says until when; the check's other failure is for no time left.
+      Effect.mapError((error) => error.heldUntil === undefined ? noTimeLeft(request) : error)
     )
   })
 
@@ -3379,7 +3380,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       plan: AttemptPlan,
       refused: (refusal: Page.BodyTooLarge) => void
     ) {
-      yield* checkTimeLeft(request, deadline)
+      yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
       // All that follows, raced with the browser's failure of the page.
@@ -3732,7 +3733,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       plan: AttemptPlan,
       refused: (refusal: Page.BodyTooLarge) => void
     ) {
-      yield* checkTimeLeft(request, deadline)
+      yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
       // A body past the bound, once the hold has found one: the attempt's end,
       // though the browser's connection closes as it is failed.
