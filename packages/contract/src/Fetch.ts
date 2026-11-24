@@ -406,6 +406,24 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * whose `meta.mode` is `http` (see `Meta.mode`).
    */
   screenshot: Schema.optionalKey(ScreenshotRequest),
+  /**
+   * How long the request may take, in milliseconds, from 1,000 to 300,000,
+   * 60,000 by default, counted from the start of its live load, after any
+   * look into the cache, whose reads and writes come on top. The Fetch
+   * answers as it ends, if not before: with its result, or with an error,
+   * `Timeout` when nothing else ended it within the time. What the request
+   * was doing then is stopped, and its pages and Sessions finish closing
+   * after the Fetch has answered: only the part of that stopping which runs
+   * at once, on the Engine's own thread, comes before the answer. So the
+   * answer comes a few milliseconds past the end while that thread runs the
+   * timer, that part and the answer, and later while other work holds the
+   * thread, such as another request's page read on it or a garbage
+   * collection. Its `meta.cost` counts a Session that is still open or
+   * closing when the Fetch answers only until then (see `Cost`). The page's
+   * own waits and actions get this time less the tenth kept for reading and
+   * rendering it, and less the time kept for its Screenshot when the request
+   * asks for one (`screenshotTimeMs`); see `waitFor` and `actions`.
+   */
   timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).pipe(
     Schema.withDecodingDefault(defaultTimeoutMs),
     Schema.withConstructorDefault(defaultTimeoutMs)

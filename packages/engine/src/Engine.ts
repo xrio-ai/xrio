@@ -575,6 +575,8 @@ const jobQueue = (settings: typeof JobSettings.Type, floor: Storage.Floor | unde
  * Playbooks, and the job queue in Storage, which runs Batches through the
  * Batcher, wired together as every interface needs them. Closing the Layer
  * first hands the pages of jobs it was fetching back to the queue, then
+ * waits for the Fetches and diagnoses whose own time ran out to finish
+ * closing their pages and Sessions, which they do after answering, then
  * stops the browser, and then closes the database. Before the browser
  * starts, on Linux, it lowers this process's core size limit to 1 byte, so
  * that the browser and every other process it starts inherit it

@@ -22,6 +22,20 @@ import { timeScale } from "./TimeScale.ts"
 // comes here only once it has failed so. What they share with the other
 // Fetcher files is in Fetchers.ts.
 
+/**
+ * How far past its `timeoutMs` a Fetch may answer, as these tests time it,
+ * when its own time ends it: it answers as its timer fires, and the Engine's
+ * thread runs the timer, and the answer after it, late while other work
+ * holds the thread, as other Fetches' work does here. Twice the largest time
+ * past `timeoutMs`, as the tests time it, among the Fetches the Fetch's own
+ * timer ended in the count beside 64 busy processes in the CI runner's
+ * image, a stand-in for a browser build's load, on the current timer: 7 ms,
+ * of the 40 Fetches whose own time ended them in 20 runs of these tests, all
+ * of the page whose Formats outlast their time. Counts on earlier versions
+ * of the timer gave 3.99 to 7 ms.
+ */
+const answerLatenessMs = 2 * 7
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
@@ -206,7 +220,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 label
               )
               assert.isAtLeast(tookMs, timeoutMs * 0.85, label)
-              assert.isBelow(tookMs, timeoutMs, label)
+              assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, label)
               assert.strictEqual(received.filter((url) => url === path).length, 1, label)
             }), { concurrency: "unbounded" })
         }))
@@ -241,9 +255,41 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               if (outcome._tag === "Success") {
                 assert.deepStrictEqual(outcome.success.data.scripts, [{ index: 0, value: 1 }])
               }
-              assert.isBelow(tookMs, timeoutMs, `${timer} ${delayMs} ${givenMs}`)
+              assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, `${timer} ${delayMs} ${givenMs}`)
             }), { concurrency: "unbounded" })
         }))
+
+      // Not under ASan, which scales the other tests' times: preparing a Session there takes longer than this
+      // test's one second, so the Fetch would end before it came to the page's Formats.
+      it.effect.skipIf(timeScale > 1)(
+        "answers as its own time ends, within the allowance, when its page's Formats take longer than the time kept for them",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin } = yield* makeScriptingSite
+            // Not scaled: the Formats are made in the Engine's own process, which no variant of the browser slows.
+            const timeoutMs = 1_000
+            // Each is still making the page's Formats, in a worker or on the Engine's thread, when its time ends, so
+            // that its own timer ends it in every run, as it ends the other cases only in a few. Made in a request of
+            // 5 seconds, these Formats took the request 1.3 seconds or more, so a load that ended past the time, and
+            // gave the same error as the timer, would answer far past the allowance.
+            yield* Effect.forEach(["http", "headless"] as const, (mode) =>
+              Effect.gen(function*() {
+                const startedAt = yield* Clock.currentTimeMillis
+                const error = yield* Effect.flip(
+                  fetcher.fetch(yield* request({ url: `${origin}/long?mode=${mode}`, mode, timeoutMs }))
+                )
+                const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+                assert.deepStrictEqual(
+                  [error._tag, error.message],
+                  ["Timeout", `The fetch took longer than ${timeoutMs} ms`],
+                  mode
+                )
+                assert.isAtLeast(tookMs, timeoutMs, mode)
+                assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, mode)
+              }), { concurrency: "unbounded" })
+          })
+      )
     }
   )
 })

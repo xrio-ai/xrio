@@ -471,7 +471,9 @@ const inFetch = (scene: CaptureScene) =>
     })
     // The revision of the read that judged `L1`, which the capture is tied to, as `withScreenshot` ties it.
     let revision = 0
-    const kept = screenshotRefusal(() => revision)
+    // The Fetch's time limit, as the load is given it, which `withScreenshot` hands the refusal.
+    let limitOfLoad: { readonly isOver: () => boolean } | undefined
+    const kept = screenshotRefusal(() => revision, () => limitOfLoad?.isOver() ?? false)
     const at = revision
     if (scene.commitsBeforeCapture === true) revision += 1
     // The capture as `withScreenshot` makes it, of the read that judged `L1` at revision `at`.
@@ -489,15 +491,20 @@ const inFetch = (scene: CaptureScene) =>
       ? Effect.never
       : Effect.andThen(Effect.sleep(Duration.millis(scene.crashMs)), Effect.fail(crashed))
     const running = yield* Effect.forkChild(Effect.flip(
-      withinTimeLimit(1_000, (_settle, _limit, refuseAtLimit) =>
+      withinTimeLimit(1_000, yield* Effect.scope, (_settle, limit, refuseAtLimit) =>
         Effect.andThen(
-          refuseAtLimit(kept.now),
-          Effect.raceFirst(Effect.andThen(capture, Effect.never), failedOrRefused(pageFailed, kept.now))
-        ).pipe(Effect.onInterrupt(() =>
           Effect.sync(() => {
-            if (scene.commitsInCleanup === true) revision += 1
-          })
-        )))
+            limitOfLoad = limit
+          }),
+          Effect.andThen(
+            refuseAtLimit(kept.now),
+            Effect.raceFirst(Effect.andThen(capture, Effect.never), failedOrRefused(pageFailed, kept.now))
+          ).pipe(Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              if (scene.commitsInCleanup === true) revision += 1
+            })
+          ))
+        ))
     ))
     for (let step = 0; step < 60; step++) {
       const now = yield* since
@@ -1461,10 +1468,19 @@ describe("diagnosticRetryVerdictOf", () => {
 /** How a load that takes `ms` milliseconds, settling on `settled` in turn first, ends within one second. */
 const endOf = (ms: number, ...settled: ReadonlyArray<Blocked | undefined>) =>
   Effect.gen(function*() {
+    // The clock moves once the load has started, which it does a turn after the call.
+    const started = yield* Deferred.make<void>()
     const fiber = yield* withinTimeLimit(
       1_000,
-      (settle) => Effect.forEach(settled, settle).pipe(Effect.andThen(Effect.sleep(ms)), Effect.as("loaded"))
+      yield* Effect.scope,
+      (settle) =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.forEach(settled, settle)),
+          Effect.andThen(Effect.sleep(ms)),
+          Effect.as("loaded")
+        )
     ).pipe(Effect.exit, Effect.forkChild)
+    yield* Deferred.await(started)
     yield* TestClock.adjust(2_000)
     return yield* Fiber.join(fiber)
   })
@@ -1475,11 +1491,21 @@ const endOf = (ms: number, ...settled: ReadonlyArray<Blocked | undefined>) =>
  */
 const endedWith = (refusedWith: Page.BodyTooLarge | undefined, settled?: Blocked) =>
   Effect.gen(function*() {
+    // The clock moves once the load has started, which it does a turn after the call.
+    const started = yield* Deferred.make<void>()
     const fiber = yield* withinTimeLimit(
       1_000,
-      (settle) => (settled === undefined ? Effect.void : settle(settled)).pipe(Effect.andThen(Effect.never)),
-      () => refusedWith
+      yield* Effect.scope,
+      (settle, _limit, _refuseAtLimit, refuse) =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.sync(() => {
+            if (refusedWith !== undefined) refuse(refusedWith)
+          })),
+          Effect.andThen(settled === undefined ? Effect.void : settle(settled)),
+          Effect.andThen(Effect.never)
+        )
     ).pipe(Effect.flip, Effect.forkChild)
+    yield* Deferred.await(started)
     yield* TestClock.adjust(2_000)
     return yield* Fiber.join(fiber)
   })
@@ -1506,6 +1532,40 @@ describe("heldOrLost", () => {
     }))
 })
 
+/**
+ * A clock the test moves, whose timers wake only when the test says, so that
+ * the time can pass a limit of `ms` while its timer still waits, as when the
+ * Engine's thread holds it.
+ */
+const heldTimer = (ms: number) => {
+  let now = 0n
+  const wakes: Array<() => void> = []
+  const clock: Clock.Clock = {
+    currentTimeMillisUnsafe: () => Number(now / 1_000_000n),
+    currentTimeMillis: Effect.sync(() => Number(now / 1_000_000n)),
+    currentTimeNanosUnsafe: () => now,
+    currentTimeNanos: Effect.sync(() => now),
+    monotonicTimeNanosUnsafe: () => now,
+    monotonicTimeNanos: Effect.sync(() => now),
+    sleep: () =>
+      Effect.callback<void>((resume) => {
+        wakes.push(() => resume(Effect.void))
+      })
+  }
+  return {
+    clock,
+    pass: () => {
+      now = BigInt(ms) * 1_000_000n + 1_000_000n
+    },
+    wake: () => {
+      for (const wake of wakes.splice(0)) wake()
+    },
+    waiting: Effect.suspend(function waiting(): Effect.Effect<void> {
+      return wakes.length > 0 ? Effect.void : Effect.andThen(Effect.yieldNow, Effect.suspend(waiting))
+    })
+  }
+}
+
 describe("withinTimeLimit", () => {
   const refusal = { message: "refused", verdict: "captcha", status: 200, attempts: 2 } as const
   const refused = new Blocked(refusal)
@@ -1525,8 +1585,9 @@ describe("withinTimeLimit", () => {
 
   it.effect("fails with the last block the load settled on when the time runs out after, as while its Sessions close", () =>
     Effect.gen(function*() {
-      assert.deepStrictEqual(yield* endOf(1_500, refused), Exit.fail(refused))
-      assert.deepStrictEqual(yield* endOf(1_500, refused, withPage), Exit.fail(withPage))
+      // The error each ends with, not the trace its failure's cause carries.
+      assert.deepStrictEqual(Exit.findErrorOption(yield* endOf(1_500, refused)), Option.some(refused))
+      assert.deepStrictEqual(Exit.findErrorOption(yield* endOf(1_500, refused, withPage)), Option.some(withPage))
     }))
 
   it.effect("fails with the size refusal an attempt was stopped on when the time runs out, settled or not", () =>
@@ -1546,10 +1607,14 @@ describe("withinTimeLimit", () => {
   it.effect("fails with the size refusal an attempt was stopped on, though it settled on a block before", () =>
     Effect.gen(function*() {
       const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/big", maxBodyBytes: 1024 })
+      const owner = yield* Effect.scope
       const ended = (then: Effect.Effect<never, Page.BodyTooLarge | Internal>) =>
-        withinTimeLimit(1_000, (settle) => settle(refused).pipe(Effect.andThen(then)), () => tooLarge).pipe(
-          Effect.flip
-        )
+        withinTimeLimit(
+          1_000,
+          owner,
+          (settle, _limit, _refuseAtLimit, refuse) =>
+            settle(refused).pipe(Effect.andThen(Effect.sync(() => refuse(tooLarge))), Effect.andThen(then))
+        ).pipe(Effect.flip)
       // The load's own refusal, or any other failure once the attempt was stopped on it.
       assert.deepStrictEqual(yield* ended(Effect.fail(tooLarge)), tooLarge)
       assert.deepStrictEqual(
@@ -1560,21 +1625,149 @@ describe("withinTimeLimit", () => {
 
   it.effect("fails with the block it settled on whatever the load then fails with, a defect included", () =>
     Effect.gen(function*() {
+      const owner = yield* Effect.scope
       const failing = (after: Effect.Effect<never, Internal>, settleFirst: boolean) =>
-        withinTimeLimit(1_000, (settle) => (settleFirst ? settle(refused) : Effect.void).pipe(Effect.andThen(after)))
-          .pipe(Effect.exit)
+        withinTimeLimit(
+          1_000,
+          owner,
+          (settle) => (settleFirst ? settle(refused) : Effect.void).pipe(Effect.andThen(after))
+        )
+          // The error it ends with, not the trace its failure's cause carries.
+          .pipe(Effect.flip)
       const internal = new Internal({ message: "The browser stopped answering" })
-      assert.deepStrictEqual(yield* failing(Effect.fail(internal), true), Exit.fail(refused))
-      assert.deepStrictEqual(yield* failing(Effect.die(Object.create(null)), true), Exit.fail(refused))
+      assert.deepStrictEqual(yield* failing(Effect.fail(internal), true), refused)
+      assert.deepStrictEqual(yield* failing(Effect.die(Object.create(null)), true), refused)
       // Before the load settled on a block, its failure is its own.
-      assert.deepStrictEqual(yield* failing(Effect.fail(internal), false), Exit.fail(internal))
+      assert.deepStrictEqual(yield* failing(Effect.fail(internal), false), internal)
       // A block of the load's own, as with its page, is the one it ends with.
       const ended = yield* withinTimeLimit(
         1_000,
+        owner,
         (settle) => settle(refused).pipe(Effect.andThen(Effect.fail(withPage)))
       )
-        .pipe(Effect.exit)
-      assert.deepStrictEqual(ended, Exit.fail(withPage))
+        .pipe(Effect.flip)
+      assert.deepStrictEqual(ended, withPage)
+    }))
+
+  it.effect("keeps the answer its time gave once the time ran out, though a fiber the load left running then settles on a block or refuses a body", () =>
+    Effect.gen(function*() {
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/big", maxBodyBytes: 1024 })
+      for (const settling of [true, false]) {
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        // The line that says the time ran out releases a fiber the load started and left running, while the
+        // load's own cleanup waits on the gate, before Effect stops that fiber.
+        const releasing = Logger.make(() => {
+          Deferred.doneUnsafe(release, Exit.void)
+        })
+        const owner = yield* Scope.make()
+        const fiber = yield* withinTimeLimit(
+          1_000,
+          owner,
+          (settle, _limit, _refuseAtLimit, refuse) =>
+            Effect.forkChild(
+              Deferred.await(release).pipe(
+                Effect.andThen(settling ? settle(refused) : Effect.sync(() => refuse(tooLarge)))
+              )
+            ).pipe(
+              Effect.andThen(Deferred.succeed(started, undefined)),
+              Effect.andThen(Effect.never),
+              Effect.ensuring(Deferred.await(gate))
+            )
+        ).pipe(Effect.flip, Effect.provide(Logger.layer([releasing])), Effect.forkChild)
+        yield* Deferred.await(started)
+        yield* TestClock.adjust(2_000)
+        const error = yield* Fiber.join(fiber)
+        assert.instanceOf(error, Timeout, `${settling}`)
+        yield* Deferred.succeed(gate, undefined)
+        yield* Scope.close(owner, Exit.void)
+      }
+    }))
+
+  it.effect("keeps what the load settled on in time, though it settles, refuses or unsettles once the time has passed and before its timer fires", () =>
+    Effect.gen(function*() {
+      const tooLarge = new Page.BodyTooLarge({ url: "https://a.test/big", maxBodyBytes: 1024 })
+      type Late = (
+        settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
+        refuse: (refusal: Page.BodyTooLarge) => void
+      ) => Effect.Effect<void>
+      const endedWithLate = (inTime: Blocked | undefined, late: Late) =>
+        Effect.gen(function*() {
+          const { clock, pass, wake, waiting } = heldTimer(1_000)
+          const started = yield* Deferred.make<void>()
+          const passed = yield* Deferred.make<void>()
+          const written = yield* Deferred.make<void>()
+          const owner = yield* Scope.make()
+          const fiber = yield* withinTimeLimit(
+            1_000,
+            owner,
+            (settle, _limit, _refuseAtLimit, refuse) =>
+              (inTime === undefined ? Effect.void : settle(inTime)).pipe(
+                Effect.andThen(Deferred.succeed(started, undefined)),
+                Effect.andThen(Deferred.await(passed)),
+                Effect.andThen(late(settle, refuse)),
+                Effect.andThen(Deferred.succeed(written, undefined)),
+                Effect.andThen(Effect.never)
+              )
+          ).pipe(Effect.flip, Effect.provideService(Clock.Clock, clock), Effect.forkChild)
+          yield* Deferred.await(started)
+          yield* waiting
+          // The limit passes while its timer waits, and the load goes on before the timer fires.
+          pass()
+          yield* Deferred.succeed(passed, undefined)
+          // The timer wakes once the load has made its late write.
+          yield* Deferred.await(written)
+          wake()
+          const error = yield* Fiber.join(fiber)
+          yield* Scope.close(owner, Exit.void)
+          return error
+        })
+      assert.instanceOf(yield* endedWithLate(undefined, (settle) => settle(refused)), Timeout)
+      assert.instanceOf(
+        yield* endedWithLate(undefined, (_settle, refuse) => Effect.sync(() => refuse(tooLarge))),
+        Timeout
+      )
+      // A block settled on in time is kept, though the load then unsettles it, as an attempt that starts does.
+      assert.deepStrictEqual(yield* endedWithLate(refused, (settle) => settle(undefined)), refused)
+    }))
+
+  it.effect("fails with Timeout though a Screenshot's image too long is kept once the time has passed, whether the timer or the load's end comes next", () =>
+    Effect.gen(function*() {
+      for (const next of ["timer", "end"] as const) {
+        const { clock, pass, wake, waiting } = heldTimer(1_000)
+        const started = yield* Deferred.make<void>()
+        const passed = yield* Deferred.make<void>()
+        const written = yield* Deferred.make<void>()
+        const owner = yield* Scope.make()
+        const fiber = yield* withinTimeLimit(
+          1_000,
+          owner,
+          (_settle, limit, refuseAtLimit) => {
+            // Kept as `withScreenshot` keeps it, with the page still at the revision its document was judged at.
+            const kept = screenshotRefusal(() => 0, limit.isOver)
+            return refuseAtLimit(kept.now).pipe(
+              Effect.andThen(Deferred.succeed(started, undefined)),
+              Effect.andThen(Deferred.await(passed)),
+              Effect.andThen(
+                Effect.sync(() => kept.keep(new InvalidRequest({ message: "The Screenshot is too long" }), 0))
+              ),
+              Effect.andThen(Deferred.succeed(written, undefined)),
+              Effect.andThen(next === "timer" ? Effect.never : Effect.fail(new Internal({ message: "after" })))
+            )
+          }
+        ).pipe(Effect.flip, Effect.provideService(Clock.Clock, clock), Effect.forkChild)
+        yield* Deferred.await(started)
+        yield* waiting
+        // The limit passes while its timer waits, and the image too long comes before the timer fires.
+        pass()
+        yield* Deferred.succeed(passed, undefined)
+        yield* Deferred.await(written)
+        if (next === "timer") wake()
+        const error = yield* Fiber.join(fiber)
+        assert.instanceOf(error, Timeout, next)
+        yield* Scope.close(owner, Exit.void)
+      }
     }))
 
   it.effect("fails with Timeout when the load unsettled its block before the time ran out, as a new attempt does", () =>

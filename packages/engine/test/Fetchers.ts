@@ -1003,6 +1003,9 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
  * of its own and to a refusal. With the URL of each request it received.
  */
 export const makeScriptingSite = Effect.gen(function*() {
+  // A page whose Formats take longer to make than a request of one second has, made with the site, before any
+  // Fetch of it is timed.
+  const long = page(`<h1>Long</h1>${`<p>${paragraph}</p>`.repeat(40_000)}`, "<title>Long</title>")
   const received: Array<string> = []
   const scripting = page(
     `<h1>Scripting</h1><p>${paragraph}</p><p id="mark">As served</p><pre id="seen"></pre>
@@ -1031,6 +1034,8 @@ document.getElementById("look").addEventListener("click", () => {
       ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
       : pathname === "/refused"
       ? [403, page("<h1>Access denied</h1>")]
+      : pathname === "/long"
+      ? [200, long]
       : [404, page("<h1>Not found</h1>")]
     response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
   })

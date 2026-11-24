@@ -126,7 +126,10 @@ export class Fetcher extends Context.Service<Fetcher, {
    * Fetches `request.url` in a Fresh Session and returns its content with how
    * it was obtained, or, when the request allows a maximum age above 0, a
    * result cached within it (`Cache`). `timeoutMs` bounds the live load alone,
-   * from its start: reading and writing the cache come on top. A page that
+   * from its start: reading and writing the cache come on top. When it ends,
+   * the Fetch answers at once, and what the load was doing finishes
+   * stopping, its pages and Sessions closing, in the Fetcher's own scope,
+   * which the Engine waits for as it stops (`withinTimeLimit`). A page that
    * holds the reads that judge it past a command's usual 30 seconds, as one
    * running a long task or navigating by itself does, is read once it
    * answers, the checks of the Retry Rules' `wait` included, and a page that
@@ -319,21 +322,23 @@ export class Fetcher extends Context.Service<Fetcher, {
    * `meta` of how it ran (`FailureMeta`): the Mode and Session of its last
    * attempt that began, that attempt's number, every attempt before it
    * counted, as `Blocked.attempts` counts them, and its time and cost until
-   * it ended, every Session it prepared counted until it closed, one whose
-   * preparing failed or that a time limit stopped included, and one whose
-   * preparing the Fetch gave up, which closes after it, until it ended. An attempt
-   * begins as its page is asked for, once its turn among its Site's requests
-   * has started, as the Engine's log records it ("The request's attempt
-   * began"). One whose page was never asked for has not begun, as an `http`
-   * attempt whose first answer was due before the browser could hold it,
-   * though the Retry Rules may go on from its Verdict and the attempts after
-   * it count it. An error of a later attempt whose page could not be set up
-   * thus gives the last attempt before it that began in `meta`, with the
-   * later one's Session in the cost; so does one the browser failed before
-   * its page was asked for, which a result's `meta.attempts` counts when a
-   * later attempt gives the result. One the Fetch ends with before any
-   * attempt began, as when its only attempt's page could not be set up or
-   * had no turn, carries none, though its Session used some.
+   * it ended, every Session it prepared counted, one whose preparing failed
+   * or that a time limit stopped included: each that had closed by then until
+   * it closed, and each still open or closing then, as one whose preparing
+   * the Fetch gave up, or one of a Fetch whose own time ran out, until the
+   * Fetch ended. An attempt begins as its page is asked for, once its turn
+   * among its Site's requests has started, as the Engine's log records it
+   * ("The request's attempt began"). One whose page was never asked for has
+   * not begun, as an `http` attempt whose first answer was due before the
+   * browser could hold it, though the Retry Rules may go on from its Verdict
+   * and the attempts after it count it. An error of a later attempt whose
+   * page could not be set up thus gives the last attempt before it that
+   * began in `meta`, with the later one's Session in the cost; so does one
+   * the browser failed before its page was asked for, which a result's
+   * `meta.attempts` counts when a later attempt gives the result. One the
+   * Fetch ends with before any attempt began, as when its only attempt's
+   * page could not be set up or had no turn, carries none, though its
+   * Session used some.
    */
   readonly fetch: (request: FetchRequest, options?: FetchOptions) => Effect.Effect<FetchResponse, FetchError>
   /**
@@ -650,13 +655,15 @@ export const captureOfJudged = <A, E extends { readonly _tag: string }, R, E2, R
  * gives it only while the page is still at that revision, as its events tell
  * at that moment, so that whatever reads it, the page's failure or the
  * Fetch's time, never finds one of a document the page has left, though it
- * came back to it.
+ * came back to it. One kept once `over` says the Fetch's time limit is over
+ * (`TimeLimit.isOver`) is ignored, so that an image that came too long past
+ * the time cannot change what the Fetch answers.
  */
-export const screenshotRefusal = (revision: () => number) => {
+export const screenshotRefusal = (revision: () => number, over: () => boolean) => {
   let kept: { readonly refusal: InvalidRequest; readonly at: number } | undefined
   return {
     keep: (refusal: InvalidRequest, at: number) => {
-      kept = { refusal, at }
+      if (!over()) kept = { refusal, at }
     },
     now: (): InvalidRequest | undefined => kept !== undefined && revision() === kept.at ? kept.refusal : undefined
   }
@@ -1485,44 +1492,61 @@ const asSettled = (refusal: Blocked, reason: string) =>
  * the Fetch with that `Blocked`, which says what the site did, and the reason
  * is logged. Only an interruption from outside, or a `Blocked` of its own,
  * passes as it is. The load is given its time limit (`TimeLimit.within`), so
- * that an attempt the limit stops is timed to the moment it ran out. Once an
- * attempt was stopped on a body past the bound, `refusedWith`'s, the load
- * ends with that refusal, whatever it settled on before and however it then
- * ends, the end of `timeoutMs` included, as what was stopped may still be
- * unwinding (`AttemptEnd`): a body past the bound ends the request, a block
- * met before it too. The load can also name where to read the
- * `InvalidRequest` the end of `timeoutMs` ends it with when it has settled on
- * no block, as a Screenshot whose image came too long before then, while it
- * is checked (`refuseAtLimit`), read in the timer's own step, so that what
- * the attempt's cleanup does after cannot change it.
+ * that an attempt the limit stops is timed to the moment it ran out, and the
+ * Fetch is answered then, while the load's cleanup goes on in `owner`. Once an
+ * attempt was stopped on a body past the bound, which the load gives to
+ * `refuse`, the load ends with that refusal, whatever it settled on before
+ * and however it then ends, the end of `timeoutMs` included, as what was
+ * stopped may still be unwinding (`AttemptEnd`): a body past the bound ends
+ * the request, a block met before it too. The load can also name where to
+ * read the `InvalidRequest` the end of `timeoutMs` ends it with when it has
+ * settled on no block, as a Screenshot whose image came too long before
+ * then, while it is checked (`refuseAtLimit`), read in the timer's own step,
+ * so that what the attempt's cleanup does after cannot change it. What the
+ * load settles on, refuses or names once its limit is over
+ * (`TimeLimit.isOver`), as a fiber it left running can before the timer
+ * stops it, is ignored, so that nothing it does then changes the result the
+ * limit gives.
  */
 export const withinTimeLimit = <A, E, R>(
   timeoutMs: number,
+  owner: Scope.Scope,
   load: (
     settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
     limit: TimeLimit.TimeLimit,
-    refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>
-  ) => Effect.Effect<A, E, R>,
-  refusedWith: () => Page.BodyTooLarge | undefined = () => undefined
+    refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>,
+    refuse: (refusal: Page.BodyTooLarge) => void
+  ) => Effect.Effect<A, E, R>
 ): Effect.Effect<A, E | Blocked | Timeout | InvalidRequest, R> =>
   Effect.suspend(() => {
     let settled: Blocked | undefined
+    // The size refusal an attempt was stopped on, once one is: what the
+    // Fetch ends with, though its own deadline comes while what was stopped
+    // still unwinds (`AttemptEnd`).
+    let refusedWith: Page.BodyTooLarge | undefined
     let atLimit: (() => InvalidRequest | undefined) | undefined
     // The refusal as it was when the timer fired.
     let refusedAsItRanOut: InvalidRequest | undefined
-    const settle = (blocked: Blocked | undefined) =>
-      Effect.sync(() => {
-        settled = blocked
-      })
-    const refuseAtLimit = (refusal: () => InvalidRequest | undefined) =>
-      Effect.sync(() => {
-        atLimit = refusal
-      })
     return TimeLimit.within(
       timeoutMs,
-      (limit) => load(settle, limit, refuseAtLimit),
+      owner,
+      (limit) =>
+        load(
+          (blocked) =>
+            Effect.sync(() => {
+              if (!limit.isOver()) settled = blocked
+            }),
+          limit,
+          (refusal) =>
+            Effect.sync(() => {
+              if (!limit.isOver()) atLimit = refusal
+            }),
+          (refusal) => {
+            if (!limit.isOver()) refusedWith ??= refusal
+          }
+        ),
       (): Effect.Effect<never, Blocked | Timeout | InvalidRequest> => {
-        const refusal = refusedWith()
+        const refusal = refusedWith
         if (refusal !== undefined) return Effect.fail(bodyRefused(refusal))
         if (settled !== undefined) return asSettled(settled, `the request's time of ${timeoutMs} ms ran out`)
         return refusedAsItRanOut === undefined
@@ -1537,7 +1561,7 @@ export const withinTimeLimit = <A, E, R>(
         if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
         const failure = Option.getOrUndefined(Cause.findErrorOption(cause))
         // A body past the bound an attempt was stopped on is the end, whatever came before it.
-        const tooLarge = refusedWith()
+        const tooLarge = refusedWith
         if (tooLarge !== undefined) {
           return failure instanceof Page.BodyTooLarge ? Effect.failCause(cause) : Effect.fail(bodyRefused(tooLarge))
         }
@@ -1745,6 +1769,8 @@ interface AttemptPlan {
    * that refusal (`withinTimeLimit`).
    */
   readonly refusedAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>
+  /** Whether the Fetch's time limit is over (`TimeLimit.isOver`), after which what the attempt finds is ignored. */
+  readonly over: () => boolean
 }
 
 /** A page the site refused, as the Fetch's `Blocked` names it. */
@@ -2398,6 +2424,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const politeness = yield* Politeness
   const cache = yield* Cache
   const playbooks = yield* Playbooks
+  // Where a request stopped at the end of its time finishes stopping, as its
+  // pages and Sessions close, once its caller has been answered: the
+  // Fetcher's own scope, so that the Engine waits for them as it stops.
+  const stoppedLoads = yield* Effect.scope
 
   /**
    * Judges a page read in `mode`, from its HTML and, where a browser laid
@@ -2623,7 +2653,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     act: Act<E>,
     pageFailed: PageFailed,
     refused: (refusal: Refusal | undefined) => Effect.Effect<void>,
-    refusedAtLimit: AttemptPlan["refusedAtLimit"]
+    refusedAtLimit: AttemptPlan["refusedAtLimit"],
+    over: AttemptPlan["over"]
   ) {
     const asked = request.screenshot
     const { page, snapshot } = opened
@@ -2632,7 +2663,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // the Fetch's time read it
     // (`failedOrRefused`, `refusedAtLimit`) only while the page is still at
     // that revision, as its events tell at that moment.
-    const tooLong = screenshotRefusal(snapshot.revision)
+    const tooLong = screenshotRefusal(snapshot.revision, over)
     const failed = failedOrRefused(pageFailed, tooLong.now)
     yield* refusedAtLimit(tooLong.now)
     // The latest document judged, which a failure or the cutoff leaves the page with when it is a block.
@@ -2943,7 +2974,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             )),
           attempt: attempts,
           refused: () => Effect.void,
-          refusedAtLimit: () => Effect.void
+          refusedAtLimit: () => Effect.void,
+          over: () => false
         }
         // The Session's scope and its turns', closed by one close alone
         // (`closeOnce`): its latest page's first, then the Session's, then
@@ -3482,7 +3514,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       act,
       pageFailed,
       plan.refused,
-      plan.refusedAtLimit
+      plan.refusedAtLimit,
+      plan.over
     )
     const { response, verdict } = shown
     yield* Effect.annotateCurrentSpan({ "fetch.status": response.status, "fetch.verdict": verdict })
@@ -3982,9 +4015,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
   /**
    * Fails with `error`, which ends a Fetch whose attempts reached `progress`,
    * and, once one of them began, with the `meta` that says how the Fetch ran:
-   * what every Session it prepared has used, read once the live load has
-   * ended and so once each has closed, but one whose preparation was given
-   * up, which closes on its own and is read as it is then; and its time
+   * what every Session it prepared has used, read as the Fetch ends: each
+   * that has closed by then as it closed, and each still open or closing,
+   * as one whose preparation was given up or one of a Fetch whose own time
+   * ran out, which closes after the Fetch, as it is then; and its time
    * until then.
    */
   const failedAfter = Effect.fn("Fetcher.failedAfter")(
@@ -4026,19 +4060,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
     // Kept outside the live load, which its time limit can stop anywhere, for the `meta` of an error it ends with.
     const progress = noProgress()
-    // The size refusal an attempt was stopped on, once one is: what the
-    // Fetch ends with, though its own deadline comes while what was stopped
-    // still unwinds (`AttemptEnd`).
-    let refusedWith: Page.BodyTooLarge | undefined
-    const refuse = (refusal: Page.BodyTooLarge) => {
-      refusedWith ??= refusal
-    }
     const fetched = (
       settle: (blocked: Blocked | undefined) => Effect.Effect<void>,
       limit: TimeLimit.TimeLimit,
-      refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>
+      refuseAtLimit: (refusal: () => InvalidRequest | undefined) => Effect.Effect<void>,
+      refuse: (refusal: Page.BodyTooLarge) => void
     ) =>
       Effect.scoped(Effect.gen(function*() {
+        // A load that finds none of its time left as it starts, in the step
+        // its first work runs in, as when the thread was held after the time
+        // limit's own check, loads nothing: the timer, due, ends it.
+        if (limit.isOver()) return yield* Effect.never
         // The page's time counts from the live load's start, after any look
         // into the cache, as `timeoutMs` does. `total` counts from the Fetch's
         // start to its result, but not the time the cache then takes to keep it.
@@ -4073,12 +4105,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
             )
           // Unsettled once the attempt's turn has started, so that one that
           // never starts leaves the Fetch on the refusal before it; and so is
-          // an earlier attempt's Screenshot refusal.
+          // an earlier attempt's Screenshot refusal. An attempt whose turn
+          // starts with none of the Fetch's time left goes no further, and
+          // asks its Site for nothing: the timer, due, ends it.
           const started: Turn = {
             ...turn,
-            start: Effect.andThen(turn.start, Effect.andThen(settle(undefined), refuseAtLimit(() => undefined)))
+            start: Effect.andThen(
+              turn.start,
+              Effect.suspend(() =>
+                limit.isOver() ? Effect.never : Effect.andThen(settle(undefined), refuseAtLimit(() => undefined))
+              )
+            )
           }
-          return each(session, started, { ...plan, refused, refusedAtLimit: refuseAtLimit })
+          return each(session, started, { ...plan, refused, refusedAtLimit: refuseAtLimit, over: limit.isOver })
         }
         const { outcome, session, mode, attempts } = yield* underRetryRules(
           request,
@@ -4134,7 +4173,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // The time limit is the page's: a result loaded in time is returned
     // whether or not the cache then keeps it. A result from the cache loads
     // no page, so it takes no turn of its Site.
-    const live = withinTimeLimit(timeoutMs, fetched, () => refusedWith)
+    const live = withinTimeLimit(timeoutMs, stoppedLoads, fetched)
     return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({
@@ -4571,6 +4610,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
     return yield* TimeLimit.within(
       request.timeoutMs + diagnosisGraceMs,
+      stoppedLoads,
       (limit) =>
         Effect.scoped(Effect.gen(function*() {
           // Always in `headless`, whatever the Site's Playbook says, and never

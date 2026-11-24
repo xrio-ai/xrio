@@ -18,18 +18,23 @@ export const Cost = Schema.Struct({
    * a request whose upload was cut off counts more than its route carried.
    * A connection counted while it is open or still closing, as those of the
    * Session that gave the result are, among others, can count all it holds
-   * then. Once one has finished closing, it still counts up to about 64 KiB
-   * of what it held on Linux, and on macOS all of it. A request counts this
-   * excess for each of its connections, in one Session or across its
-   * attempts.
+   * then. A Session still open or closing when the Fetch answers, such as
+   * one of a Fetch whose own time ran out, is counted until then, and what
+   * it carries after is not. Once a connection has finished closing, it
+   * still counts up to about 64 KiB of what it held on Linux, and on macOS
+   * all of it. A request counts this excess for each of its connections, in
+   * one Session or across its attempts.
    */
   bytes: NonNegativeInt,
   /**
    * Browser time, in milliseconds: how long the request's Sessions held a
    * place in the browser, each from when it began preparing, its Exit IP's
-   * check included, until it closed, or, for one still open or closing then,
-   * as the Session that gave the result or one whose preparing the Fetch gave
-   * up, until the result or the error was made. Summed
+   * check included, until it closed, or, for one still open or closing when
+   * the result or the error was made, until then: the Session that gave the
+   * result, one whose preparing the Fetch gave up, and those of a Fetch whose
+   * own time ran out that were still open or closing as it answered, which
+   * close after it (see `FetchRequest.timeoutMs`); one its Retry Rules closed
+   * before then counts until it closed. Summed
    * over every Session the request used, the ones its Retry Rules closed
    * included, in every Mode, since `http` Mode also loads its page in a
    * Session. A wait for the browser itself to start is not counted.
