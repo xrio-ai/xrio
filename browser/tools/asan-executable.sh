@@ -1,10 +1,21 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # run-asan.sh installs this beside an unstripped executable named NAME.real.
 # It captures sanitizer output even when a caller discards standard error, and
 # forwards the same standard error to a caller such as the driver's log capture.
+#
+# A caller may give the browser a PATH that holds none of the tools this
+# wrapper runs, as the Engine's tests of a headed browser without Xvfb do, and
+# the browser starts all the same. So bash is named by its path, as the runner
+# image has it, and the wrapper's own tools are looked for after the caller's
+# PATH; the browser gets the caller's PATH as it was. A caller that gives no
+# PATH leaves bash one of its own, which it does not export, so the browser
+# then gets none.
 set -euo pipefail
+caller_path=$PATH
+tools_path=${PATH:+$PATH:}/usr/bin:/bin
+PATH=$tools_path
 
 directory=$(cd "$(dirname "$0")" && pwd)
 program=$(basename "$0")
@@ -39,6 +50,9 @@ export G_SLICE=always-malloc
 export NSS_DISABLE_ARENA_FREE_LIST=1
 export NSS_DISABLE_UNLOAD=1
 
+# The browser gets the caller's PATH back; the copier sets its own below.
+PATH=$caller_path
+
 # Descriptor 3 carries Xrio's CDP commands and descriptor 4 carries its events,
 # so this wrapper must not repurpose either. The copier runs outside the
 # browser's session, closes both CDP descriptors, appends all standard error to
@@ -53,6 +67,7 @@ export NSS_DISABLE_UNLOAD=1
 # report write leaves a capture that the validator rejects as incomplete.
 # shellcheck disable=SC2016
 exec "$executable" "$@" 2> >(
+  PATH=$tools_path
   exec setsid bash -c '
     exec 3>&- 4>&-
     tee --append -p "$1" >&2 &&
