@@ -69,6 +69,20 @@ const pointerLogged = (page: Page.Page) =>
     )
   )
 
+/**
+ * The furthest down the page went in `lines`, what the page logged, or
+ * `from`, where the page started, should it have logged nothing further
+ * down: the scroll's closing step can bring the page back, so where it ends
+ * does not show how far a notch took it.
+ */
+const furthestDown = (lines: ReadonlyArray<string>, from: number) =>
+  Math.max(
+    from,
+    ...lines.filter((line) => line.startsWith("scrolled page ")).map((line) =>
+      Number(line.slice("scrolled page ".length))
+    )
+  )
+
 /** The page's scroll position, as the browser has laid it out. */
 const scrolledTo = (page: Page.Page) =>
   page.send("Page.getLayoutMetrics").pipe(
@@ -969,9 +983,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         assert.isAbove(leaving.indexOf("waited 204"), -1)
         assert.isBelow(leaving.indexOf("waited 204"), leaving.lastIndexOf("scrolled leaving 1200 0"))
         // A frame at the pointer whose document goes to another at the first notch, which keeps its window: at most
-        // one notch reaches the new document, whose offsets are not the old one's.
+        // one notch reaches another box, since the new document's offsets are not the old one's.
         yield* scroll("#refreshing-frame", 0, 0)
         const refreshingInView = yield* scrolledTo(page)
+        const beforeRefreshing = (yield* logged(page)).length
         yield* scroll("#refreshing-frame", 0, 1_200)
         // The new document came during the scroll, which it ended short of the ten notches asked once the frame
         // showed it. That can be before the document's last script runs, as here, where the line that logs
@@ -979,8 +994,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // finish loading, so the test does.
         const refreshed = yield* untilLogged(page, "refreshed")
         assert.isBelow(refreshed.filter((line) => line === "wheel refreshing").length, 10)
-        assert.isAtMost(refreshed.filter((line) => line === "wheel refreshed").length, 1)
-        assert.deepStrictEqual(yield* scrolledTo(page), refreshingInView)
+        // One notch can reach another box before the wheel stops: the new document, or, should the notch come once
+        // the frame shows the new document but before that document has a box, the page around the frame, one notch
+        // down, where the page stays, since the scroll's closing step moves nothing while part of the frame is in
+        // view. Never both, and never more than one: counted by the boxes that scrolled, as nothing rules out that the
+        // new document's own listener for the wheel hears a notch whose scroll went to the page.
+        const during = refreshed.slice(beforeRefreshing)
+        assert.isAtMost(during.filter((line) => line === "wheel refreshed").length, 1)
+        const pageAfter = yield* scrolledTo(page)
+        const pageFurthest = furthestDown(during, refreshingInView.y)
+        assert.strictEqual(pageAfter.x, refreshingInView.x)
+        assert.include([refreshingInView.y, refreshingInView.y + 120], pageAfter.y)
+        assert.isAtMost(pageFurthest, refreshingInView.y + 120)
+        const newScrolled = during.some((line) => line.startsWith("scrolled refreshed "))
+        const pageScrolled = pageFurthest > refreshingInView.y
+        assert.isFalse(
+          newScrolled && pageScrolled,
+          `the new document scrolled, and so did the page, to ${pageFurthest - refreshingInView.y} px down`
+        )
         // A quirks-mode frame with no scrolling element, whose viewport's range cannot be read: the notch that
         // moved it is its last, though it has 262 pixels to scroll, and no notch reaches the page.
         yield* scroll("#zoomed-frame", 0, 0)
@@ -999,6 +1030,44 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* scroll("#zoomed-standard-frame", 0, 600)
         assert.strictEqual(yield* last("zoomed-standard"), "scrolled zoomed-standard 120 120")
         assert.deepStrictEqual(yield* scrolledTo(page), zoomedStandardInView)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "lets one notch, and no more, reach the page around a frame whose new document has no box yet",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-unboxed`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        // With Humanize, the hand pauses after each read and before the next notch. This seed's first turn of the
+        // finger is one notch, so the second comes after a pause between turns, of 250 to 600 milliseconds, by which
+        // the frame shows its new document, with no box yet: the browser scrolls the page around the frame instead,
+        // and the next read stops the wheel.
+        const { inView, during } = yield* Effect.gen(function*() {
+          const hand = yield* Input.makeHand(page, { humanize: true, world })
+          const scroll = (y: number) =>
+            Input.scroll(hand, world, {
+              x: Input.ScrollDistance.make(0),
+              y: Input.ScrollDistance.make(y),
+              notch: Input.WheelNotch.make(120),
+              over: { selector: "#unboxed-frame" }
+            })
+          yield* scroll(0)
+          const scrolledInto = yield* scrolledTo(page)
+          const before = (yield* logged(page)).length
+          yield* scroll(1_200)
+          return { inView: scrolledInto, during: (yield* logged(page)).slice(before) }
+        }).pipe(Random.withSeed("unboxed-7"))
+        // The frame's first document went before it had taken the ten notches asked.
+        assert.isBelow(during.filter((line) => line === "wheel unboxed").length, 10)
+        // One notch reached the page, which stays where it took it, since part of the frame is still in view; and no
+        // more, however far the closing step would have brought the page back.
+        const after = yield* scrolledTo(page)
+        assert.strictEqual(after.x, inView.x)
+        assert.strictEqual(furthestDown(during, inView.y), inView.y + 120)
+        assert.strictEqual(after.y, inView.y + 120)
       })
   )
 

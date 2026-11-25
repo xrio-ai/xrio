@@ -616,15 +616,49 @@ addEventListener("wheel", () => {
 
 /**
  * The document `inputRefreshing` goes to, as tall, telling its parent of
- * each turn of the wheel, and then, in `inputRefreshedCame`, that it has
- * come. The server sends the last half a second after the rest.
+ * each turn of the wheel and where it has scrolled to, and then, in
+ * `inputRefreshedCame`, that it has come. The server sends the last half a
+ * second after the rest.
  */
 const inputRefreshed = `<style>body { margin: 0 }</style><div style="height: 3000px"></div><script>
 addEventListener("wheel", () => parent.log("wheel refreshed"))
+addEventListener("scroll", () => parent.log("scrolled refreshed " + scrollY))
 </script>`
 
 /** The end of `inputRefreshed`'s document, which tells its parent the document has come. */
 const inputRefreshedCame = `<script>parent.log("refreshed")</script>`
+
+/**
+ * A page whose frame, 60 pixels down, holds a document that goes to another
+ * at its first turn of the wheel and, unlike `inputRefreshing`'s, does not
+ * hold the page at the turns after. A notch of the page leaves part of the
+ * frame in view, so that the scroll's closing step leaves the page where the
+ * notch took it. The server sends the new document's headers 150
+ * milliseconds after it is asked for and its body a second and a half after
+ * them, so that the frame shows the new document, with no box, while the
+ * wheel turns on. The page tells where it has scrolled to, and each turn of
+ * the wheel the frame's first document gets.
+ */
+const inputUnboxed = `<style>body { margin: 0 }</style>
+<pre id="log" style="position: fixed; bottom: 0; right: 0; width: 400px; height: 200px; overflow: hidden; margin: 0"></pre>
+<div style="height: 60px"></div>
+<iframe id="unboxed-frame" src="/input-unboxed-first" style="width: 300px; height: 100px; border: 0"></iframe>
+<div style="height: 3000px"></div>
+<script>
+window.log = (line) => { document.getElementById("log").textContent += line + "\\n" }
+addEventListener("scroll", () => log("scrolled page " + scrollY))
+</script>`
+
+/** The unboxed frame's first document, which goes to the next at its first turn of the wheel. */
+const inputUnboxedFirst = `<style>body { margin: 0 }</style><div style="height: 3000px"></div><script>
+let going = false
+addEventListener("wheel", () => {
+  parent.log("wheel unboxed")
+  if (going) return
+  going = true
+  location.replace("/input-unboxed-next")
+}, { passive: false })
+</script>`
 
 /**
  * A frame's document in quirks mode whose root and body both scroll, so
@@ -990,8 +1024,9 @@ root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></
     case "/input-refreshing":
       return send(response, 200, inputRefreshing)
     case "/input-refreshed": {
-      // Its content and its listener for the wheel at once, and the line telling the document has come half a
-      // second later, so that the scroll ends before that line on a fast machine as on a slow one.
+      // Its content and its listeners, for the wheel and for its scroll, at once, so that they are in place before
+      // the document has a box and log any notch it takes; and the line telling the document has come half a second
+      // later, so that the scroll ends before that line on a fast machine as on a slow one.
       const whole = html(inputRefreshed + inputRefreshedCame)
       const came = whole.indexOf(inputRefreshedCame)
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
@@ -1001,6 +1036,22 @@ root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></
       }, 500)
       return
     }
+    case "/input-unboxed":
+      return send(response, 200, inputUnboxed)
+    case "/input-unboxed-first":
+      return send(response, 200, inputUnboxedFirst)
+    case "/input-unboxed-next":
+      // Its headers after 150 milliseconds, while the wheel turns on the first document, and its body a second and a
+      // half later, so that the frame shows a document with no box in the meantime.
+      setTimeout(() => {
+        if (response.destroyed) return
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        response.flushHeaders()
+        setTimeout(() => {
+          if (!response.destroyed) response.end(html(`<div style="height: 3000px"></div>`))
+        }, 1_500)
+      }, 150)
+      return
     case "/input-hiding-frame":
       return send(response, 200, inputHidingFrame)
     case "/input-boxed-object":
