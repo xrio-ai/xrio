@@ -101,63 +101,68 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
     (it) => {
-      it.effect("ends each page of the block site as it should: blocked, of its kind, or a result", () =>
-        Effect.gen(function*() {
-          const fetcher = yield* Fetcher.Fetcher
-          const { origin, served } = yield* makeBlockSite
-          // Every page is fetched, four at a time, before any is compared, so
-          // that a failure shows every page that differs. A block is waited
-          // for until its time is up, so each page has less than the default,
-          // and one attempt, so that the Retry Rules start no other.
-          const timeoutMs = 10_000 * timeScale
-          const outcomes = yield* Effect.forEach(
-            blockPages,
-            ({ path }) =>
-              Effect.flatMap(
-                request({ url: `${origin}${path}`, timeoutMs, retryRules: { maxAttempts: 1 } }),
-                (fetchRequest) =>
-                  fetcher.fetch(fetchRequest).pipe(
-                    Effect.map((response): Readonly<Record<string, unknown>> => ({
-                      path,
-                      _tag: "Result",
-                      status: response.meta.status,
-                      verdict: response.meta.verdict
-                    })),
-                    Effect.catch((error) =>
-                      Effect.succeed<Readonly<Record<string, unknown>>>(
-                        error._tag === "Blocked"
-                          ? { path, _tag: "Blocked", verdict: error.verdict, attempts: error.attempts }
-                          : { path, _tag: error._tag, message: error.message }
+      it.effect(
+        "ends each page of the block site as it should: blocked, of its kind, or a result",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin, served } = yield* makeBlockSite
+            // Every page is fetched, four at a time, before any is compared, so
+            // that a failure shows every page that differs. A block is waited
+            // for until its time is up, so each page has less than the default,
+            // and one attempt, so that the Retry Rules start no other.
+            const timeoutMs = 10_000 * timeScale
+            const outcomes = yield* Effect.forEach(
+              blockPages,
+              ({ path }) =>
+                Effect.flatMap(
+                  request({ url: `${origin}${path}`, timeoutMs, retryRules: { maxAttempts: 1 } }),
+                  (fetchRequest) =>
+                    fetcher.fetch(fetchRequest).pipe(
+                      Effect.map((response): Readonly<Record<string, unknown>> => ({
+                        path,
+                        _tag: "Result",
+                        status: response.meta.status,
+                        verdict: response.meta.verdict
+                      })),
+                      Effect.catch((error) =>
+                        Effect.succeed<Readonly<Record<string, unknown>>>(
+                          error._tag === "Blocked"
+                            ? { path, _tag: "Blocked", verdict: error.verdict, attempts: error.attempts }
+                            : { path, _tag: error._tag, message: error.message }
+                        )
                       )
                     )
-                  )
-              ),
-            { concurrency: 4 }
-          )
-          assert.deepStrictEqual(
-            outcomes,
-            blockPages.map(({ expected, path }): Readonly<Record<string, unknown>> =>
-              expected._tag === "Blocked"
-                ? { path, _tag: "Blocked", verdict: expected.verdict, attempts: 1 }
-                : { path, _tag: "Result", status: expected.status, verdict: expected.verdict }
+                ),
+              { concurrency: 4 }
             )
-          )
-          // Each check a browser passes was served, and then the article.
-          for (
-            const [path, status] of [
-              ["/passed-in-a-browser", 403],
-              ["/passed-in-a-frame", 403],
-              ["/accepted-while-checking", 202],
-              ["/served-check-passed", 200]
-            ] as const
-          ) {
             assert.deepStrictEqual(
-              served.filter((entry) => entry.path === path).map((entry) => entry.status),
-              [status, 200],
-              path
+              outcomes,
+              blockPages.map(({ expected, path }): Readonly<Record<string, unknown>> =>
+                expected._tag === "Blocked"
+                  ? { path, _tag: "Blocked", verdict: expected.verdict, attempts: 1 }
+                  : { path, _tag: "Result", status: expected.status, verdict: expected.verdict }
+              )
             )
-          }
-        }))
+            // Each check a browser passes was served, and then the article.
+            for (
+              const [path, status] of [
+                ["/passed-in-a-browser", 403],
+                ["/passed-in-a-frame", 403],
+                ["/accepted-while-checking", 202],
+                ["/served-check-passed", 200]
+              ] as const
+            ) {
+              assert.deepStrictEqual(
+                served.filter((entry) => entry.path === path).map((entry) => entry.status),
+                [status, 200],
+                path
+              )
+            }
+          }),
+        // Its blocked pages each wait out their time, four at a time, so the case takes `timeScale` times as long.
+        { timeout: 120_000 * timeScale }
+      )
 
       it.effect("fetches the page a refused page replaces itself with once its check in a frame of another site passes", () =>
         Effect.gen(function*() {

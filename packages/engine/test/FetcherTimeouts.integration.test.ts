@@ -54,12 +54,22 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // page whose renderer a handler holds, within the tenth kept; shorter than the hold.
             const shortTimeoutMs = 15_000 * timeScale
             // A long task of 28 seconds, within a command's 30 seconds wherever the wait's first check lands in it, so
-            // that the browser answers the check it holds as the task ends, having held it about 26 seconds. The wait
-            // ends about 11.5 seconds after the task, 11.2 under ASan, less the time the page took to load, since the
-            // request's last tenth is kept for reading the page: past the element the page adds 2 seconds after the
-            // task, and before a check that came as long after the task as the hold.
+            // that the browser answers the check it holds as the task ends, having held it about 26 seconds. With L the
+            // time the page takes to load, from the request's start: the task begins `lateMs` after it and ends at
+            // L + `lateMs` + 28 s, the element comes 2 s later, and a check that came as long after the task as the hold
+            // would come about 26 s after its end. The wait ends at the page's deadline, nine tenths of the request's
+            // time, since the last tenth is kept for reading the page. It must fall past the element and before such a
+            // check. A margin of 16 s puts it 11.45 s after the task's end, less L, in a release build. In a run under
+            // ASan (`lateMs` 4.5 s) with 30 s of margin, beside this case's other long tasks, the element was found
+            // 48.0 s into the request, past the 43.65 s deadline a margin of 16 s gives, so the page loaded in about
+            // 13.5 s. 7 s more for each step of `timeScale`, 30 s in all, put the deadline at 56.25 s: past the element
+            // whenever L is under 21.75 s, and before such a check at any L while the first check is held about 26 s.
+            // The case does not measure that hold, and a first check that comes later is held for less, so under ASan
+            // the deadline rules out such a check only at loads near the measured one: the release build's deadline,
+            // which CI runs, is the case's guard. A whole `timeScale`, 48 s, would put the ASan deadline at 72.45 s,
+            // past a check that comes 26 s after the task whenever L is under 13.95 s.
             const withinMs = 28_000
-            const withinTimeoutMs = lateMs + withinMs + 16_000
+            const withinTimeoutMs = lateMs + withinMs + 16_000 + 7_000 * (timeScale - 1)
             // A wait for the element the page adds 2 seconds after a long task of `lengthMs`: its first check is
             // held, answers no, and the next comes soon after the task, not as long after as the hold.
             const afterTask = (lengthMs: number, timeoutMs: number, label: string) =>

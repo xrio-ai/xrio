@@ -146,8 +146,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           yield* ended(fetchPath("/blank")),
           yield* ended(fetchPath("/diagnostic-challenge")),
           // blocked, timeout and error. The block with 10 s, as the refusal
-          // case above has, for the time reading the page keeps after it.
-          yield* ended(fetchPath("/diagnostic-refusal", { timeoutMs: 10_000 * timeScale })),
+          // case above has, for the time reading the page keeps after it. Its
+          // wait, 15 s by default, outlasts that time, so the refusal takes one
+          // attempt; scaled with it, so that the longer time under ASan leaves
+          // no room for a second.
+          yield* ended(fetchPath("/diagnostic-refusal", {
+            timeoutMs: 10_000 * timeScale,
+            retryRules: { waitMs: 15_000 * timeScale }
+          })),
           yield* ended(fetcher.fetch(yield* request({ url: stalled.origin, timeoutMs: 3_000 }))),
           yield* ended(fetcher.fetch(yield* request({ url: `http://127.0.0.1:${unusedPort}/` }))),
           // Neither a file to download nor a TLS handshake that failed before any
