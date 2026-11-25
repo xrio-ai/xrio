@@ -17,22 +17,38 @@ import { makeTestServer, unusedPort } from "./TestServer.ts"
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
-/** Launches a browser and opens a page in a new BrowserContext, with the connection it is on. */
-const openPageOn = (options: BrowserContext.BrowserContextOptions = {}, pageOptions: Page.OpenOptions = {}) =>
+/**
+ * What this file's browser whose renderer a case crashes on purpose is
+ * started with: the file, as the run's ASan results check names it. Under
+ * ASan, the capture of that browser's standard error then names the file, and
+ * the check accepts the fatal Chromium logs for `Page.crash` from that
+ * browser alone, for this file's crash case. Other builds ignore it.
+ */
+const crashesOnPurpose = { XRIO_ASAN_CRASHES_ON_PURPOSE: "packages/driver/test/Page.integration.test.ts" }
+
+/**
+ * Launches a browser, with `environment` beside what it takes from this
+ * process, and opens a page in a new BrowserContext, with the connection it is on.
+ */
+const openPageOn = ({ context = {}, environment = {}, page = {} }: {
+  readonly context?: BrowserContext.BrowserContextOptions
+  readonly page?: Page.OpenOptions
+  readonly environment?: Readonly<Record<string, string>>
+} = {}) =>
   Effect.gen(function*() {
     const { connection } = yield* Browser.launch({
       executablePath: executablePath ?? "",
       headless: true,
       screen: { width: 1920, height: 1080 },
       webRtcPolicy: "default",
-      environment: Browser.environmentFrom(process.env)
+      environment: { ...Browser.environmentFrom(process.env), ...environment }
     })
-    return { connection, page: yield* Page.open(yield* BrowserContext.make(connection, options), pageOptions) }
+    return { connection, page: yield* Page.open(yield* BrowserContext.make(connection, context), page) }
   })
 
 /** Launches a browser and opens a page in a new BrowserContext. */
 const openPage = (options: BrowserContext.BrowserContextOptions = {}, pageOptions: Page.OpenOptions = {}) =>
-  Effect.map(openPageOn(options, pageOptions), ({ page }) => page)
+  Effect.map(openPageOn({ context: options, page: pageOptions }), ({ page }) => page)
 
 const maxWait = "10 seconds"
 
@@ -375,7 +391,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
-        const page = yield* openPage()
+        const { page } = yield* openPageOn({ environment: crashesOnPurpose })
         const url = `${server.origin}/never-loads`
         const navigated = yield* page.listen("Page.frameNavigated")
         const navigating = yield* Effect.forkChild(Effect.flip(Page.navigate(page, url, { maxWait })))

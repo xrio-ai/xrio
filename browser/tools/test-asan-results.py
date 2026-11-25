@@ -10,7 +10,30 @@ import tempfile
 import unittest
 
 from asan_resources import COLUMNS as RESOURCE_COLUMNS
-from asan_results import CAPTURE_COMPLETE, check_results, rewrite_modules
+from asan_results import (CAPTURE_COMPLETE, CRASHES_ON_PURPOSE, INTENTIONAL_CRASHES, check_results,
+                          crash_mark, rewrite_modules)
+
+
+FATAL_LINE = ("[213:5:1008/232921.696761:FATAL:third_party/blink/renderer/core/"
+              "inspector/devtools_session.cc:145] NOTREACHED hit. ")
+DRIVER_CRASH = ("packages/driver/test/Page.integration.test.ts",
+                "fails at once when the page crashes while loading")
+ENGINE_CRASH = ("packages/engine/test/FetcherCaptures.integration.test.ts",
+                "ends a refused page whose renderer crashes while it is drawn Blocked, with no Screenshot")
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+def capture(*lines, mark=None):
+    """A complete capture of a browser's standard error, which names first, when
+    `mark` gives it, the file whose case crashes the browser's renderers on purpose."""
+    return "".join(line + "\n" for line in ([crash_mark(mark)] if mark else []) + list(lines)) \
+        + "\n" + CAPTURE_COMPLETE + "\n"
+
+
+def unaccounted(case):
+    """The failure for a passing crash case whose browser logged no crash."""
+    return ("No intentional crash was logged by the browser that its case crashes on purpose: "
+            + ": ".join(case))
 
 
 class AsanResultsTest(unittest.TestCase):
@@ -30,9 +53,9 @@ class AsanResultsTest(unittest.TestCase):
         for phase in self.phases[1:]:
             self.write_json(phase, dict(numTotalTests=2, numPassedTests=1,
                                         numPendingTests=1, numFailedTests=0))
-            capture = self.root / "raw" / phase / "chrome.complete"
-            capture.parent.mkdir(parents=True, exist_ok=True)
-            capture.write_text(CAPTURE_COMPLETE + "\n")
+            complete = self.root / "raw" / phase / "chrome.complete"
+            complete.parent.mkdir(parents=True, exist_ok=True)
+            complete.write_text(CAPTURE_COMPLETE + "\n")
 
     def write_phases(self, phases):
         (self.root / "phases.tsv").write_text("phase\tseconds\texit\n" + "".join(
@@ -276,17 +299,18 @@ class AsanResultsTest(unittest.TestCase):
         expected = f"({browser}/chrome+0x123) ({browser}/libffmpeg.so+0xabc)"
         self.assertEqual(rewrite_modules(text, browser), expected)
 
-    def intentional_crash_result(self, status):
-        self.write_json("integration", dict(numTotalTests=1, numPassedTests=1,
+    def intentional_crash_result(self, status, cases=(DRIVER_CRASH,), mark=True):
+        """An integration result with one file for each case given, holding it,
+        and one capture holding Page.crash's fatal, whose first line names, as a
+        browser that a case crashes on purpose does, `mark`: a file, the first
+        case's when True, or none when None."""
+        self.write_json("integration", dict(numTotalTests=len(cases), numPassedTests=len(cases),
             numPendingTests=0, numFailedTests=0, testResults=[dict(
-                name="/tmp/xrio-asan/repo/packages/driver/test/Page.integration.test.ts",
-                assertionResults=[dict(
-                    title="fails at once when the page crashes while loading", status=status)])]))
+                name="/tmp/xrio-asan/repo/" + path, assertionResults=[dict(title=title, status=status)])
+                for path, title in cases]))
         (self.root / "raw" / "integration").mkdir(exist_ok=True)
         report = self.root / "raw" / "integration" / "chrome.intentional"
-        report.write_text("[213:5:1008/232921.696761:FATAL:third_party/blink/renderer/core/"
-                          "inspector/devtools_session.cc:145] NOTREACHED hit. \n"
-                          "\n" + CAPTURE_COMPLETE + "\n")
+        report.write_text(capture(FATAL_LINE, mark=cases[0][0] if mark is True else mark))
         return report
 
     def test_intentional_crash_requires_passing_test(self):
@@ -300,15 +324,13 @@ class AsanResultsTest(unittest.TestCase):
 
     def test_intentional_crash_never_hides_other_diagnostics(self):
         report = self.intentional_crash_result("passed")
-        original = report.read_text()
         for diagnostic in ("ERROR: AddressSanitizer: heap-use-after-free", "FATAL:other.cc:1"):
             with self.subTest(diagnostic=diagnostic):
-                report.write_text(original + diagnostic)
+                report.write_text(capture(FATAL_LINE, diagnostic, mark=DRIVER_CRASH[0]))
                 self.assertEqual(check_results(self.root).reports, [report])
 
     def test_intentional_crash_allowance_requires_its_file(self):
-        self.intentional_crash_result("passed")
-        report = self.root / "raw" / "integration" / "chrome.intentional"
+        report = self.intentional_crash_result("passed")
         data = json.loads((self.root / "integration.json").read_text())
         data["testResults"][0]["name"] = "/tmp/xrio-asan/repo/tests/other/File.test.ts"
         (self.root / "integration.json").write_text(json.dumps(data))
@@ -327,7 +349,107 @@ class AsanResultsTest(unittest.TestCase):
         (self.root / "raw" / "parity").mkdir(exist_ok=True)
         other = self.root / "raw" / "parity" / report.name
         report.rename(other)
-        self.assertEqual(check_results(self.root).reports, [other])
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [other])
+        self.assertIn(unaccounted(DRIVER_CRASH), result.failures)
+
+    def test_only_a_browser_capture_holds_an_intentional_crash(self):
+        report = self.intentional_crash_result("passed")
+        log = report.with_name("arbitrary.log")
+        report.rename(log)
+        report.write_text(capture())
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [log])
+        self.assertEqual(result.expected_diagnostics, [])
+        self.assertIn(unaccounted(DRIVER_CRASH), result.failures)
+
+    def test_the_engines_intentional_crash_is_accepted(self):
+        report = self.intentional_crash_result("passed", cases=(ENGINE_CRASH,))
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [])
+        self.assertEqual(result.expected_diagnostics, [report])
+        self.assertNotIn(unaccounted(ENGINE_CRASH), result.failures)
+
+    def test_each_passing_crash_case_accepts_one_crash_from_its_own_browser(self):
+        report = self.intentional_crash_result("passed", cases=(DRIVER_CRASH, ENGINE_CRASH))
+        engine = report.with_name("chrome.engine")
+        engine.write_text(capture(FATAL_LINE, mark=ENGINE_CRASH[0]))
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [])
+        self.assertEqual(result.expected_diagnostics, [engine, report])
+        third = report.with_name("chrome.third")
+        third.write_text(engine.read_text())
+        self.assertEqual(check_results(self.root).reports, [third])
+
+    def test_a_crash_from_another_cases_browser_never_fills_a_cases_place(self):
+        # Both cases pass, the Engine's browser logs nothing, and the driver's
+        # logs its fatal twice, in two browsers: the second is reported, and
+        # the Engine's case left with none.
+        report = self.intentional_crash_result("passed", cases=(DRIVER_CRASH, ENGINE_CRASH))
+        second = report.with_name("chrome.second")
+        second.write_text(report.read_text())
+        report.with_name("chrome.engine").write_text(capture(mark=ENGINE_CRASH[0]))
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [second])
+        self.assertIn(unaccounted(ENGINE_CRASH), result.failures)
+        self.assertNotIn(unaccounted(DRIVER_CRASH), result.failures)
+        # The driver's case fails, and its browser's fatal is no Engine case's.
+        report = self.intentional_crash_result("passed", cases=(ENGINE_CRASH,), mark=DRIVER_CRASH[0])
+        second.unlink()
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [report])
+        self.assertIn(unaccounted(ENGINE_CRASH), result.failures)
+
+    def test_a_crash_from_a_browser_no_case_crashes_on_purpose_is_rejected(self):
+        report = self.intentional_crash_result("passed", cases=(ENGINE_CRASH,), mark=None)
+        result = check_results(self.root)
+        self.assertEqual(result.reports, [report])
+        self.assertEqual(result.expected_diagnostics, [])
+        self.assertIn(unaccounted(ENGINE_CRASH), result.failures)
+
+    def test_a_like_fatal_from_another_browser_never_stands_in_for_a_cases_own(self):
+        # Another browser logs the same fatal, beside the case's own browser,
+        # which logs it in one subtest and not in the other.
+        for own in (capture(mark=ENGINE_CRASH[0]), capture(FATAL_LINE, mark=ENGINE_CRASH[0])):
+            with self.subTest(own=own.splitlines()[1]):
+                other = self.intentional_crash_result("passed", cases=(ENGINE_CRASH,), mark=None)
+                case_browser = other.with_name("chrome.case")
+                case_browser.write_text(own)
+                result = check_results(self.root)
+                self.assertEqual(result.reports, [other])
+                self.assertEqual(result.expected_diagnostics, [] if FATAL_LINE not in own else [case_browser])
+                case_browser.unlink()
+
+    def test_the_mark_counts_only_as_a_captures_whole_first_line_naming_the_case(self):
+        randomizer = random.Random(1406)
+        mark = crash_mark(DRIVER_CRASH[0])
+        # Noise on one line, of the mark's own words, before or after it.
+        tokens = ["[xrio] ", "Page.crash", " crashes this browser's renderers on purpose", ": ", " ", "\t",
+                  CRASHES_ON_PURPOSE, mark, ENGINE_CRASH[0], "note"]
+        report = self.intentional_crash_result("passed", mark=None)
+        for _ in range(300):
+            noise = "".join(randomizer.choices(tokens, k=12))
+            for text, accepted in ((mark + "\n" + noise, True),
+                                   (noise + "\n" + mark, False),
+                                   ("note: " + mark + noise, False),
+                                   (mark + "x" + noise.lstrip(), False),
+                                   (crash_mark(ENGINE_CRASH[0]) + "\n" + noise, False),
+                                   (CRASHES_ON_PURPOSE + "\n" + noise, False)):
+                report.write_text(text + "\n" + FATAL_LINE + "\n\n" + CAPTURE_COMPLETE + "\n")
+                result = check_results(self.root)
+                self.assertEqual(result.expected_diagnostics, [report] if accepted else [], text)
+
+    def test_each_listed_crash_case_is_in_its_file_and_marks_its_browser(self):
+        # A renamed case, or a file whose browser is no longer marked with it,
+        # would otherwise leave its crash a report until the next full run.
+        self.assertEqual(INTENTIONAL_CRASHES, (DRIVER_CRASH, ENGINE_CRASH))
+        for path, title in INTENTIONAL_CRASHES:
+            with self.subTest(path=path):
+                source = (REPOSITORY / path).read_text()
+                self.assertIn(json.dumps(title), source)
+                self.assertIn(f"XRIO_ASAN_CRASHES_ON_PURPOSE: {json.dumps(path)}", source)
+        wrapper = (REPOSITORY / "browser" / "tools" / "asan-executable.sh").read_text()
+        self.assertIn(f'printf "{CRASHES_ON_PURPOSE}: %s\\n"', wrapper)
 
     def test_existing_system_module_is_not_rewritten(self):
         library = self.root / "libsystem.so"

@@ -75,7 +75,9 @@ export const recordingLaunches = (executablePath: string) =>
  *   the driver measures the page with, is answered.
  * - `crashes`: each capture beyond the viewport is passed to the browser, its
  *   answer dropped, and the page's renderer is then crashed with
- *   `Page.crash`, whose answer is dropped too.
+ *   `Page.crash`, whose answer is dropped too. Give the browser
+ *   `XRIO_ASAN_CRASHES_ON_PURPOSE` (`keepingCaptures`' `environment`), so
+ *   that under ASan the results check accepts the fatal Chromium logs for it.
  * - `failsChecks`: as `dropsAnswers`, and each `Page.getFrameTree` from the
  *   first capture on, with which the driver checks the page's document, is
  *   answered at once with an error and never reaches the browser.
@@ -102,10 +104,15 @@ export type KeptCaptures =
  * The browser at `executablePath` behind a relay of its DevTools pipes that
  * keeps its Screenshots from the driver as `keeps` says, and passes
  * everything else on as it is. Messages on the pipes end with a NUL byte.
- * Gives the path of a program to launch as the browser, removed with the
- * scope. Not for Windows, which does not run its script.
+ * The browser gets the relay's environment and `environment`. Gives the path
+ * of a program to launch as the browser, removed with the scope. Not for
+ * Windows, which does not run its script.
  */
-export const keepingCaptures = (executablePath: string, keeps: KeptCaptures) =>
+export const keepingCaptures = (
+  executablePath: string,
+  keeps: KeptCaptures,
+  environment: Readonly<Record<string, string>> = {}
+) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -118,7 +125,8 @@ export const keepingCaptures = (executablePath: string, keeps: KeptCaptures) =>
 import { createReadStream, createWriteStream } from "node:fs"
 const keeps = ${JSON.stringify(keeps)}
 const browser = spawn(${JSON.stringify(executablePath)}, process.argv.slice(2), {
-  stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"]
+  stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"],
+  env: { ...process.env, ...${JSON.stringify(environment)} }
 })
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => browser.kill(signal))
 browser.on("exit", (code, signal) => process.exit(code ?? (signal === null ? 1 : 128)))

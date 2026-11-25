@@ -21,6 +21,17 @@ fi
 
 report_directory=$(<"$directory/asan-report-directory")
 report=$(mktemp "$report_directory/$program.XXXXXX")
+# A test file that crashes this browser's renderers on purpose, with DevTools'
+# Page.crash, starts it with XRIO_ASAN_CRASHES_ON_PURPOSE set to the file's
+# path. The capture then names the file on its first line, which
+# asan_results.py reads to accept the fatal Chromium logs for Page.crash from
+# this browser alone, for that file's crash case. The browser itself does not
+# get the variable.
+if [[ -n ${XRIO_ASAN_CRASHES_ON_PURPOSE-} ]]; then
+  printf "[xrio] Page.crash crashes this browser's renderers on purpose: %s\n" \
+    "$XRIO_ASAN_CRASHES_ON_PURPOSE" > "$report"
+fi
+unset XRIO_ASAN_CRASHES_ON_PURPOSE
 # Match Chromium's sandbox-compatible offline symbolization. Leak detection
 # retains Chromium's compiled default; this adds no sanitizer suppression.
 export ASAN_OPTIONS=symbolize=0:handle_abort=1

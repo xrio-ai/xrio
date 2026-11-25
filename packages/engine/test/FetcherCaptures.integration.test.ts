@@ -16,14 +16,24 @@ import { timeScale } from "./TimeScale.ts"
 // Fetchers.ts.
 
 /**
- * An Engine on a browser that keeps its Screenshots as `keeps` says
- * (`keepingCaptures`), and a Fetch through it of a page of the local site,
- * in Markdown, with its Screenshot, in one attempt.
+ * What this file's browser whose renderer a case crashes on purpose is
+ * started with: the file, as the run's ASan results check names it. Under
+ * ASan, the capture of that browser's standard error then names the file, and
+ * the check accepts the fatal Chromium logs for `Page.crash` from that
+ * browser alone, for this file's crash case. Other builds ignore it.
  */
-const keptCaptures = (keeps: KeptCaptures) =>
+const crashesOnPurpose = { XRIO_ASAN_CRASHES_ON_PURPOSE: "packages/engine/test/FetcherCaptures.integration.test.ts" }
+
+/**
+ * An Engine on a browser that keeps its Screenshots as `keeps` says
+ * (`keepingCaptures`), with `environment` beside what the browser takes from
+ * the Engine, and a Fetch through it of a page of the local site, in
+ * Markdown, with its Screenshot, in one attempt.
+ */
+const keptCaptures = (keeps: KeptCaptures, environment: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function*() {
     const { origin, received } = yield* site
-    const browser = yield* keepingCaptures(executablePath ?? "", keeps)
+    const browser = yield* keepingCaptures(executablePath ?? "", keeps, environment)
     const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace`, browser }))
     const fetcher = Context.get(engine, Fetcher.Fetcher)
     // A path of the local site, or a URL of another.
@@ -164,7 +174,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // The relay holds the whole page's answer and crashes the renderer, so
             // that only the crash ends the capture before the end of the time kept
             // for drawing, 18 seconds in.
-            const { fetchOf } = yield* keptCaptures("crashes")
+            const { fetchOf } = yield* keptCaptures("crashes", crashesOnPurpose)
             const took = yield* Stopwatch.start
             assertBlockedWithoutImage(
               yield* Effect.flip(fetchOf("/screenshot-refusal", {

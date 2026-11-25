@@ -129,7 +129,9 @@ check "default build targets and test-list inputs" "$tools/test-build-targets.sh
 check "complete browser input identities" python3 -B "$browser_dir/tools/test-browser-inputs.py"
 check "ASan report capture and copied resources" env \
   CXX="${CXX:-$src/third_party/llvm-build/Release+Asserts/bin/clang++}" "$tools/test-asan-executable.sh"
-check "ASan result validation" python3 -B "$tools/test-asan-results.py"
+# This test also reads the cases that crash a renderer on purpose, in packages/,
+# which the browser-only copy lacks.
+check "ASan result validation" python3 -B "$browser_dir/tools/test-asan-results.py"
 check "ASan resource record" python3 -B "$tools/test-asan-resources.py"
 check "Linux font set lines" python3 -B "$tools/test-linux-font-set.py"
 

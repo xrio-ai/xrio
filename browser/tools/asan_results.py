@@ -14,6 +14,23 @@ from native_test_results import native_test_statuses
 
 CAPTURE_COMPLETE = "[xrio] ASan stderr kept in full"
 
+# The integration cases that crash a renderer on purpose with DevTools'
+# Page.crash, by file and title. Chromium answers it with the one NOTREACHED
+# below, whose log line is otherwise a fatal like any other. Each case's
+# browser is started with XRIO_ASAN_CRASHES_ON_PURPOSE set to its file, and
+# asan-executable.sh then writes `CRASHES_ON_PURPOSE: <file>` as the first line
+# of the browser's capture.
+INTENTIONAL_CRASHES = (
+    ("packages/driver/test/Page.integration.test.ts",
+     "fails at once when the page crashes while loading"),
+    ("packages/engine/test/FetcherCaptures.integration.test.ts",
+     "ends a refused page whose renderer crashes while it is drawn Blocked, with no Screenshot"),
+)
+CRASHES_ON_PURPOSE = "[xrio] Page.crash crashes this browser's renderers on purpose"
+INTENTIONAL_FATAL = re.compile(
+    r"^\[[^\]\n]*:FATAL:third_party/blink/renderer/core/inspector/devtools_session\.cc:"
+    r"\d+\] NOTREACHED hit\.[ \t]*$", re.MULTILINE)
+
 
 @dataclass(frozen=True)
 class Validation:
@@ -65,14 +82,55 @@ def check_limits(root: Path) -> list[str]:
         return ["Invalid limits record: " + str(error)]
 
 
+def passing_crash_cases(data: dict) -> list[tuple[str, str]]:
+    """The listed cases that crash a renderer on purpose and passed, in an
+    integration phase's Vitest result, each as its file and title."""
+    return [(path, title)
+            for file in data.get("testResults", [])
+            for test in file.get("assertionResults", [])
+            for path, title in INTENTIONAL_CRASHES
+            if file.get("name", "").endswith("/" + path)
+            and test.get("title") == title and test.get("status") == "passed"]
+
+
+def crash_mark(path: str) -> str:
+    """The first line of the capture of a browser that the case in the file at
+    `path` crashes on purpose."""
+    return CRASHES_ON_PURPOSE + ": " + path
+
+
+def holds_crash_of(source: Path, path: str) -> bool:
+    """Whether `source` is the capture of a browser that the case in the file
+    at `path` crashes on purpose, holding exactly one intentional fatal."""
+    if not source.name.startswith("chrome."):
+        return False
+    contents = source.read_text(errors="replace")
+    return contents.startswith(crash_mark(path) + "\n") and len(INTENTIONAL_FATAL.findall(contents)) == 1
+
+
+def intentional_crashes(captures: list[Path],
+                        cases: list[tuple[str, str]]) -> tuple[set[Path], list[tuple[str, str]]]:
+    """The browser captures that the passing crash cases account for, one
+    each, from the case's own browser; and the cases left with none."""
+    accepted = set()
+    unaccounted = []
+    for path, title in cases:
+        found = next((source for source in sorted(captures)
+                      if source not in accepted and holds_crash_of(source, path)), None)
+        if found is None:
+            unaccounted.append((path, title))
+        else:
+            accepted.add(found)
+    return accepted, unaccounted
+
+
 def check_results(root: Path) -> Validation:
     """Require every suite and native tests to finish with passing cases, each
     phase's resource record, and the limits the container asked for."""
     counts = {}
     failures = []
     seen = set()
-    intentional_crash_passed = False
-    intentional_test_file = ""
+    crash_cases: list[tuple[str, str]] = []
     native_filters = {}
     try:
         for line in (root / "unit_tests.txt").read_text().splitlines():
@@ -112,16 +170,7 @@ def check_results(root: Path) -> Validation:
                                 failures.append("Native filter matched no tests: " + binary + " " + pattern)
                 else:
                     if phase == "integration":
-                        intentional_test_file = next((
-                            file.get("name", "") for file in data.get("testResults", [])
-                            for test in file.get("assertionResults", [])
-                            if test.get("title") == "fails at once when the page crashes while loading"
-                        ), "")
-                        intentional_crash_passed = any(
-                            test.get("title") == "fails at once when the page crashes while loading"
-                            and test.get("status") == "passed"
-                            for file in data.get("testResults", [])
-                            for test in file.get("assertionResults", []))
+                        crash_cases = passing_crash_cases(data)
                     todo = data.get("numTodoTests", 0)
                     if type(todo) is not int or todo < 0:
                         raise ValueError("todo count must be a nonnegative integer")
@@ -166,22 +215,22 @@ def check_results(root: Path) -> Validation:
             if not source.read_text(errors="replace").endswith(CAPTURE_COMPLETE + "\n"):
                 failures.append("Incomplete ASan stderr capture: " + source.relative_to(root).as_posix())
 
-    # Page.crash intentionally reaches this one NOTREACHED in Chromium. Keep its
-    # log, but only accept it once and when the crash-handling test passed.
-    intentional_fatal = re.compile(
-        r"^\[[^\]\n]*:FATAL:third_party/blink/renderer/core/inspector/devtools_session\.cc:"
-        r"\d+\] NOTREACHED hit\.[ \t]*$", re.MULTILINE)
+    # Keep each intentional crash's log, but accept one for each case that
+    # passed, and only from the browser that case crashes on purpose. A passing
+    # case left with no such fatal fails the run too, so a run passes only with
+    # exactly one for each passing case, each from that case's own browser.
+    raw_files = [source for source in (root / "raw").rglob("*") if source.is_file()]
+    accepted, unaccounted = intentional_crashes(
+        [source for source in raw_files if source.parent == root / "raw" / "integration"], crash_cases)
+    failures.extend("No intentional crash was logged by the browser that its case crashes on purpose: "
+                    + path + ": " + title for path, title in unaccounted)
     reports = []
     expected_diagnostics = []
-    raw_files = [source for source in (root / "raw").rglob("*") if source.is_file()]
     for source in sorted([*root.glob("*.log"), *raw_files]):
         contents = source.read_text(errors="replace")
-        if (intentional_crash_passed and source.parent == root / "raw" / "integration"
-                and intentional_test_file.endswith("packages/driver/test/Page.integration.test.ts")
-                and len(intentional_fatal.findall(contents)) == 1):
+        if source in accepted:
             expected_diagnostics.append(source)
-            contents = intentional_fatal.sub("", contents)
-            intentional_crash_passed = False
+            contents = INTENTIONAL_FATAL.sub("", contents)
         # Never exclude sanitizer reports, even beside an intentional crash.
         if re.search(r"AddressSanitizer|LeakSanitizer|FATAL:|(?:D?CHECK|Check) failed:", contents):
             reports.append(source)

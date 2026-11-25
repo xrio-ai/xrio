@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Checks capture after stderr is discarded, capture forwarded to a caller,
-# capture completion, resource lookup in a copied fixture, and shutdown of the
-# independent logging helper. Requires Linux and ASan C++.
+# capture completion, resource lookup in a copied fixture, shutdown of the
+# independent logging helper, and the mark of a browser that a test crashes on
+# purpose. Requires Linux and ASan C++.
 set -euo pipefail
 [[ $(uname -s) == Linux ]] || { echo 'This test requires Linux.' >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -14,6 +15,7 @@ cat > "$fixture/probe.cc" <<'CPP'
 // SPDX-License-Identifier: AGPL-3.0-only
 #include <unistd.h>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -29,6 +31,11 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "burst") {
     for (int index = 0; index < 20001; ++index) std::cerr << "line " << index << '\n';
     return 7;
+  }
+  if (argc == 2 && std::string(argv[1]) == "marked") {
+    const char* marked = std::getenv("XRIO_ASAN_CRASHES_ON_PURPOSE");
+    std::cout << (marked ? marked : "(unset)") << '\n';
+    return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "hold") {
     if (write(3, "command\n", 8) != 8 || write(4, "event\n", 6) != 6) return 2;
@@ -183,4 +190,17 @@ grep -q '^held$' "$fixture"/reports/*
 for report in "$fixture"/reports/*; do
   [[ $(tail -n 1 "$report") != "[xrio] ASan stderr kept in full" ]] && { echo "Incomplete report: $report" >&2; exit 1; }
 done
-echo 'ASan stderr capture, forwarding, completion and shutdown passed.'
+
+# A browser that a test file crashes on purpose names the file on its
+# capture's first line, and does not see the variable that told the wrapper.
+before=$(find "$fixture/reports" -type f | sort)
+[[ $(XRIO_ASAN_CRASHES_ON_PURPOSE=packages/a/test/File.test.ts "$fixture/copied/chrome" marked 2>/dev/null) \
+  == "(unset)" ]] ||
+  { echo 'The browser saw XRIO_ASAN_CRASHES_ON_PURPOSE.' >&2; exit 1; }
+wait_for_complete_reports 5
+wait_for_copiers_to_exit
+marked=$(comm -13 <(printf '%s\n' "$before") <(find "$fixture/reports" -type f | sort))
+[[ $(head -n 1 "$marked") == "[xrio] Page.crash crashes this browser's renderers on purpose: packages/a/test/File.test.ts" ]] ||
+  { echo 'The capture of a browser crashed on purpose does not say so first.' >&2; exit 1; }
+grep -q '^native stderr$' "$marked"
+echo 'ASan stderr capture, forwarding, completion, shutdown and the mark of a browser crashed on purpose passed.'
